@@ -318,7 +318,7 @@ test("prepared recoveries reserve fee inputs through the existing journal before
   f.raws.set(second.rootParent.id,second.rootParent);f.status.add(second.rootParent.id);
   const saved=await queueRecovery(account,f.key,`exit:${material.outpoint}`,material),record=decodeRecovery(f.key,saved.event,saved.parts);
   const records=new Map([[saved.entity,{event:saved.event,parts:saved.parts,record:{...record,payload:material}}]]),options={...f.options(account),material,records};
-  await assert.rejects(prepareFeeSponsorship(options,second.root.id),/Insufficient funds/);
+  await assert.rejects(prepareFeeSponsorship(options,second.root.id),/Available: 0 confirmed sats.*Reserved for saved fee transactions: 100000 sats/);
   const fund=new Transaction({version:2});fund.addInput({txid:"bd".repeat(32),index:0});fund.addOutput({script:f.feeWallet.onchainP2TR.script!,amount:100000n});
   f.raws.set(fund.id,fund);f.status.add(fund.id);
   const next=await prepareFeeSponsorship(options,second.root.id);

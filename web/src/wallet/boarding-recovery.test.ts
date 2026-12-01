@@ -7,7 +7,7 @@ import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly} from "./ark";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery} from "./boarding-recovery";
 import type {RecoveryRecord} from "./recovery";
-import {checkBitcoinExitRecords,executeSavedExit} from "./bitcoin-recovery";
+import {bitcoinRecoveryPackages,checkBitcoinExitRecords,executeSavedExit} from "./bitcoin-recovery";
 import {verifyExitGraph,readExitPackage} from "./exit";
 import {RecoveryReplicas} from "./recovery";
 import {queueRecovery} from "./recovery-store";
@@ -107,6 +107,9 @@ test("a restored escrow registration protects only its exact boarding outpoint f
   const prepared=boardingRecoveryInputs(records,f.feeWallet.address,[f.input,other],true);
   assert.match(prepared.get(`${f.input.txid}:0`)!.blocked!,/retained boarding operation/);
   assert.equal(prepared.get(`${other.txid}:0`)!.blocked,undefined);
+  const material=await f.prepare();
+  const review=await bitcoinRecoveryPackages([material],records,f.keys.bitcoin,[],new Map());
+  assert.match(review.packages[0].blocked!,/exact escrow registration/);
   assert.throws(()=>checkBitcoinExitRecords(new Set([`${f.input.txid}:0`]),records,[]),/exact escrow registration/);
   assert.doesNotThrow(()=>checkBitcoinExitRecords(new Set([`${other.txid}:0`]),records,[]));
  }finally{f.close();}

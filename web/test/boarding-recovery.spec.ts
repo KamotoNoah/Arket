@@ -56,17 +56,17 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await expect(recovery().getByRole("alert")).toBeVisible({timeout:30000});expect(f.calls.register).toBe(0);f.bitcoinOutage(false);
    await recovery().getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
   }
-  await expect(recovery().getByLabel("Saved Bitcoin output")).toContainText(`${coin.txid}:0`,{timeout:30000});
+  await expect(recovery().getByLabel("Saved Bitcoin output")).toHaveValue(`${coin.txid}:0`,{timeout:30000});
   const discoveryMs=performance.now()-started,discoveryProbes=f.calls.boardingProbes-before;
   expect(discoveryProbes).toBeGreaterThan(20);expect([...a.records.keys()].sort()).toEqual(initial);expect([...b.records.keys()].sort()).toEqual(initial);
   expect(f.calls.register).toBe(0);expect(f.calls.finalize).toBe(0);expect(f.calls.bitcoinBroadcast).toBe(0);
   if(mode==="history required"){
    await expect(recovery().getByText("Verify both recovery backups before preparing an input with no saved boarding operation.",{exact:true})).toBeVisible();
-   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toBeDisabled();return;
+   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toHaveCount(0);return;
   }
   if(mode==="uncertain without locator"){
    await expect(recovery().getByText("Reconcile or cancel the exact retained boarding operation before recovering its original input.",{exact:true})).toBeVisible();
-   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toBeDisabled();return;
+   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toHaveCount(0);return;
   }
   if(mode==="known offline"){
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await first.route(f.url+"/ark/**",route=>route.abort());

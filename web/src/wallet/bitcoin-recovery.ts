@@ -421,6 +421,22 @@ export async function feeChild(o:Options,parent:string,manual=false){
  o.abort.signal.throwIfAborted();await o.authority();o.abort.signal.throwIfAborted();
  return value;
 }
+function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
+ return new Set(walletFees.flatMap(value=>{
+   const child=raw(value.child);return Array.from({length:child.inputsLength-1},(_,i)=>{const input=child.getInput(i+1);return `${hex(input.txid!)}:${input.index}`;});
+  }));
+}
+
+export async function reviewFeeBalance(account:string,key:Uint8Array,feeWallet:OnchainWallet) {
+ const reserved=reservedFeeCoins(await feeRecords(account,key,feeWallet.address));
+ const coins=await feeWallet.getCoins();
+ return coins.reduce((balance,coin)=>{
+  if(reserved.has(`${coin.txid}:${coin.vout}`)) balance.reserved+=coin.value;
+  else if(coin.status.confirmed) balance.confirmed+=coin.value;
+  else balance.pending+=coin.value;
+  return balance;
+ },{confirmed:0,pending:0,reserved:0});
+}
 async function prepareFeeChild(o:Options,parent:string,manual=false){
  const {account,key,provider,replicas}=o,destination=o.feeWallet.address,id=raw(parent).id;
  o.abort.signal.throwIfAborted();await o.authority();o.abort.signal.throwIfAborted();
@@ -448,16 +464,22 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
   // The public SDK has no bumpAnchor exclusion argument. This public-method
   // view removes journal-reserved fee coins; SDK selection/signing is unchanged.
   // Uncertain and unsent children retain their reservations across restoration.
-  const reserved=new Set(walletFees.flatMap(value=>{
-   const child=raw(value.child);return Array.from({length:child.inputsLength-1},(_,i)=>{const input=child.getInput(i+1);return `${hex(input.txid!)}:${input.index}`;});
-  }));
+  const reserved=reservedFeeCoins(walletFees);
   const eligible=Object.create(o.feeWallet) as OnchainWallet;
-  eligible.getCoins=async()=>(await o.feeWallet.getCoins()).filter(coin=>!reserved.has(`${coin.txid}:${coin.vout}`));
+  let confirmedSats = 0, pendingSats = 0, reservedSats = 0;
+  eligible.getCoins = async () => {
+   const coins = await o.feeWallet.getCoins();
+   const available = coins.filter(coin => !reserved.has(`${coin.txid}:${coin.vout}`));
+   confirmedSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? coin.value : 0), 0);
+   pendingSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? 0 : coin.value), 0);
+   reservedSats = coins.reduce((sum, coin) => sum + (reserved.has(`${coin.txid}:${coin.vout}`) ? coin.value : 0), 0);
+   return available;
+  };
   let original:string,child:string;
   try{[original,child]=await eligible.bumpAnchor(parent,o.feeRate);}
   catch(error){
    if(error instanceof Error&&error.message==="Insufficient funds")
-    throw new Error("Bitcoin recovery: Insufficient funds; additional confirmed fee outputs are required. Retained children keep their reserved inputs; fund separate outputs and continue the exact preparation.");
+    throw new Error(`Insufficient funds for the Bitcoin network fee. Available: ${confirmedSats} confirmed sats. Awaiting confirmation: ${pendingSats} sats. Reserved for saved fee transactions: ${reservedSats} sats. ${pendingSats ? "Wait for the pending payment to confirm, then retry." : "Send a separate Bitcoin payment to the fee funding address shown here. Once it confirms, retry."} Use the same saved output and fee budget.`);
    throw error;
   }
   if(original!==parent)throw new Error("SDK fee child changed its saved parent.");
@@ -771,6 +793,7 @@ export async function bitcoinRecoveryPackages(
   identity: MnemonicIdentity,
   sponsorships: Awaited<ReturnType<typeof savedFeeSponsorships>>,
   boardingInputs: Map<string, import("./boarding-recovery").BoardingInput>,
+  operations: Iterable<FinancialOperation> = [],
 ) {
   const choices = new Map<string, { material?: ExitMaterial; parts?: ExitMaterial[]; blocked?: string }>();
   const groups = new Map<string, ExitMaterial[]>();
@@ -837,7 +860,54 @@ export async function bitcoinRecoveryPackages(
     if (existing) existing.blocked = input.blocked;
     else packages.push({ outpoint, kind: "boarding", value: input.value, blocked: input.blocked });
   }
+  const conflict = retainedBitcoinInputs(records, operations);
+  for (const output of packages) {
+    const choice = choices.get(output.outpoint);
+    const inputs = choice?.material ? exitInputs(choice.material) : choice?.parts;
+    output.blocked ??= conflict(inputs?.map(input => input.outpoint) ?? [output.outpoint], choice?.material?.kind);
+  }
   return { choices, packages };
+}
+
+function retainedBitcoinInputs(
+  records: ReadonlyMap<string, { record: RecoveryRecord }>,
+  operations: Iterable<FinancialOperation>,
+) {
+  const all = new Map<string, string>(), escrow = new Map<string, string>();
+  function reserve(point: string, reason: string, includesEscrow = true) {
+    all.set(point, reason);
+    if (includesEscrow) escrow.set(point, reason);
+  }
+  function reserveBatch(request: BatchRequest) {
+    const proof = financialPSBT(request.intent!.proof);
+    for (let i = 1; i < proof.inputsLength; i++) {
+      const input = proof.getInput(i);
+      reserve(`${hex(input.txid!)}:${input.index}`, "A saved boarding or renewal operation uses this input. Check the original operation before retrying recovery.");
+    }
+  }
+  for (const [entity, { record }] of records) {
+    const value = record.payload;
+    for (const point of retainedEscrowInputs(record.entity, value))
+      reserve(`${point.txid}:${point.vout}`, "This input is reserved for an exact escrow registration. Reconcile the original batch first.");
+    if (value.stage === "boarding" && !records.has(entity.replace(/:boarding$/, ":boarding-aborted")))
+      reserveBatch(value.request as BatchRequest);
+    if (value.stage === "submit") {
+      const includesEscrow = records.has(entity.replace(/:submit$/, ":finalize")) || records.has(entity.replace(/:submit$/, ":observed"));
+      for (const point of selectedInputs(value.request as import("./financial").Submit))
+        reserve(`${point.txid}:${point.vout}`, `Saved Ark operation ${entity.replace(/:submit$/, "")} uses this input. Check that operation’s outcome before retrying recovery.`, includesEscrow);
+    }
+  }
+  for (const operation of operations) {
+    const batch = operation.stages.get("boarding");
+    if (batch?.stage === "boarding" && !operation.stages.has("boarding-aborted")) reserveBatch(batch.request);
+  }
+  return (targets: Iterable<string>, kind?: ExitMaterial["kind"]) => {
+    const reservations = kind === "escrow" ? escrow : all;
+    for (const point of targets) {
+      const reason = reservations.get(point);
+      if (reason) return reason;
+    }
+  };
 }
 
 export function checkBitcoinExitRecords(
@@ -846,27 +916,6 @@ export function checkBitcoinExitRecords(
   operations: Iterable<FinancialOperation>,
   materialKind?: ExitMaterial["kind"],
 ) {
-  for (const [entity, { record }] of records) {
-    const value = record.payload;
-    if (retainedEscrowInputs(record.entity,value).some(point=>targets.has(`${point.txid}:${point.vout}`)))
-      throw new Error("Bitcoin recovery input is reserved for an exact escrow registration. Reconcile the original batch first.");
-    if (value.stage === "boarding" && !records.has(entity.replace(/:boarding$/, ":boarding-aborted"))) {
-      const proof = financialPSBT((value.request as BatchRequest).intent!.proof);
-      if (Array.from({ length: proof.inputsLength - 1 }, (_, i) => proof.getInput(i + 1)).some((input) => targets.has(`${hex(input.txid!)}:${input.index}`)))
-        throw new Error("Bitcoin recovery input is bound to a retained boarding or renewal. Reconcile that exact operation first.");
-    }
-    if (
-      value.stage === "submit" &&
-      selectedInputs(value.request as import("./financial").Submit).some((input) => targets.has(`${input.txid}:${input.vout}`)) &&
-      (materialKind !== "escrow" || records.has(entity.replace(/:submit$/, ":finalize")) || records.has(entity.replace(/:submit$/, ":observed")))
-    )
-      throw new Error("Bitcoin recovery input is bound to another retained Ark operation. Reconcile it first.");
-  }
-  for (const operation of operations) {
-    const batch = operation.stages.get("boarding");
-    if (batch?.stage !== "boarding" || operation.stages.has("boarding-aborted")) continue;
-    const proof = financialPSBT(batch.request.intent.proof);
-    if (Array.from({ length: proof.inputsLength - 1 }, (_, i) => proof.getInput(i + 1)).some((input) => targets.has(`${hex(input.txid!)}:${input.index}`)))
-      throw new Error("Bitcoin recovery input has a retained boarding or renewal operation; reconcile it first.");
-  }
+  const reason = retainedBitcoinInputs(records, operations)(targets, materialKind);
+  if (reason) throw new Error(reason);
 }

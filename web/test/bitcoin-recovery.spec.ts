@@ -103,6 +103,12 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   await expect(recovery.getByLabel("Saved Bitcoin output")).toBeFocused();
   await expect(recovery.getByLabel("Saved Bitcoin output")).toBeInViewport();
   await uiCapture(page,"bitcoin-recovery/"+mode,"review");
+  if(mode==="pending Ark spend"){
+   await expect(recovery.getByLabel("Recovery purpose")).toHaveValue("Needs attention");
+   await expect(recovery.getByRole("alert")).toContainText("Saved Ark operation");
+   await expect(recovery.getByRole("checkbox")).toHaveCount(0);
+   expect(f.calls.bitcoinBroadcast).toBe(0);return;
+  }
   if(mode==="already spent")f.spendBitcoin(point);
   if(mode==="provider outage")f.bitcoinOutage(true);
   if(mode==="lost broadcast reply"||mode==="unpublished root reply")f.loseBitcoinReply();
@@ -126,7 +132,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);
    await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
   }
-  if(mode==="already spent"||mode==="stale writer"||mode==="pending Ark spend"||mode==="SDK pending payment"||mode==="SDK pending renewal"){
+  if(mode==="already spent"||mode==="stale writer"||mode==="SDK pending payment"||mode==="SDK pending renewal"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);
    if(mode==="SDK pending payment")await expect(recovery.getByRole("alert")).toContainText("pending SDK payment");
   }else{
@@ -167,8 +173,9 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
   const restoreRoot=f.unpublishBitcoin(root);
   await navigate(page,"Settings");let recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
   await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+  await recovery.getByText("Sponsor a parent transaction (optional)",{exact:true}).click();
   await expect(recovery.getByLabel("Bitcoin parent to sponsor")).toHaveValue(root);
-  const feeAddress=(await recovery.locator("code").first().textContent())!;await f.deposit(feeAddress,10000);
+  const feeAddress=(await recovery.getByLabel("Bitcoin fee funding address").textContent())!;await f.deposit(feeAddress,10000);
   await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");
   if(mode==="backup failure")b.rejectWrites=true;
   const prepared=performance.now();await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();

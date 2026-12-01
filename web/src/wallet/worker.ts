@@ -55,7 +55,7 @@ import { ReceivingSession, lightningExitPolicy, lightningExitTerms, prepareCombi
 import { WriterSession } from "./writer";
 import {readTradeWithMatchReceipt,restoreCoordinatorHistory} from "./coordinator-recovery";
 import { validateExitRecords, readExitPackage, saveEscrowExit, savedExit, savedExitMaterials,exitInputs,type ExitMaterial } from "./exit";
-import {bitcoinRecoveryProvider,executeSavedExit,validateBitcoinRecords,prepareFeeSponsorship,savedFeeSponsorships,bitcoinRecoveryPackages,checkBitcoinExitRecords,prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-recovery";
+import {reviewFeeBalance,bitcoinRecoveryProvider,executeSavedExit,validateBitcoinRecords,prepareFeeSponsorship,savedFeeSponsorships,bitcoinRecoveryPackages,checkBitcoinExitRecords,prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-recovery";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery,type BoardingInput} from "./boarding-recovery";
 import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
@@ -1236,9 +1236,10 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     }
     const historyVerified=()=>!!state.recoveryVerified&&!!replicas?.matches(urls);
     const boardingInputs=boardingRecoveryInputs(records,destination,knownBoarding,historyVerified());
-    const {choices,packages}=await bitcoinRecoveryPackages(exitPackages,records,keys.bitcoin,sponsorships,boardingInputs);
+    const {choices,packages}=await bitcoinRecoveryPackages(exitPackages,records,keys.bitcoin,sponsorships,boardingInputs,financialJournal?.operations.values());
     if(command.action==="review"){
-      state={...state,bitcoinRecovery:{packages,feeAddress:feeWallet.address,feeRate,phase:"review",stage:"Review the saved output and additional Bitcoin fee budget."}};return {state};
+      const feeBalance=await reviewFeeBalance(keys.accountID,keys.recovery,feeWallet).catch(()=>undefined);
+      state={...state,bitcoinRecovery:{packages,feeBalance,feeAddress:feeWallet.address,feeRate,phase:"review",stage:"Review the saved output and additional Bitcoin fee budget."}};return {state};
     }
     const original=boardingInputs.get(command.outpoint??""),choice=choices.get(command.outpoint??"");
     if(original?.blocked)throw new Error(original.blocked);

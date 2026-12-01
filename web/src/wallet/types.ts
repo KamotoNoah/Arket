@@ -127,7 +127,7 @@ export type WalletState = {
   };
   exitRecovery?: import("./exit-collector").ExitStatus;
   savedTradeExit?: string;
-  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeAddress?:string;feeRate?:number;outpoint?:string;
+  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number};feeAddress?:string;feeRate?:number;outpoint?:string;
     phase:"review"|"running"|"waiting"|"done"|"paused";stage:string;error?:string};
   renewal?:{phase:"checking"|"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
   withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;source?:"sdk";
