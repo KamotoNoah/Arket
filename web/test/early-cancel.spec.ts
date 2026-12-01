@@ -1,0 +1,212 @@
+import {reviewFundedTake,confirmFundedTake} from "./helpers";
+import {test,expect} from "@playwright/test";
+import {ArkAddress} from "@arkade-os/sdk";
+import {financialPSBT} from "../src/wallet/financial";
+import {hex} from "../src/protocol";
+import {boardingFixture} from "./boarding-fixture";
+import {createWallet,restoreWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openSavedTrade,unlockWallet} from "./helpers";
+import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
+import {deriveKeys} from "../src/wallet/keys";
+import {uiCapture,uiReflow} from "./ui-review";
+
+for(const [makerRole,canceller,width,approvalRace]of [["seller","taker",390,false],["seller","maker",1440,false],["buyer","taker",390,false],["seller","maker",1440,true]] as const)
+test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent returns and reload${approvalRace?", buyer approval race":""}`,async({browser})=>{
+ test.setTimeout(180000);
+ const f=await boardingFixture(),makerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"}),takerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});
+ const maker=await makerContext.newPage(),taker=await takerContext.newPage(),errors:string[]=[];
+ const phrases=new Map<typeof maker,string>();let restoredContext:Awaited<ReturnType<typeof browser.newContext>>|undefined;
+ for(const page of [maker,taker])page.on("pageerror",error=>errors.push(error.message));
+ const openRoom=async(page:typeof maker,id:string)=>{
+  if(await page.locator(`[data-trade-state][data-trade-id="${id}"]`).isVisible())return;
+  await expect(page.locator(`[data-trade-state][data-trade-id="${id}"]`).or(page.locator(`[data-activity-trade="${id}"]`)).first()).toBeVisible();
+  if(!await page.locator(`[data-trade-state][data-trade-id="${id}"]`).isVisible()&&await page.locator(`[data-activity-trade="${id}"]`).isVisible())await page.locator(`[data-activity-trade="${id}"]`).click();
+ };
+ const unlock=async(page:typeof maker)=>{const field=page.getByLabel("Wallet password",{exact:true}),open=page.locator("[data-application].is-unlocked");await field.or(open).first().waitFor();if(!await open.isVisible()){await field.fill("fixture-only-password");await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}await navigate(page,"Trades");};
+ try{
+  for(const page of [maker,taker]){
+   await page.goto(f.url);phrases.set(page,await createWallet(page));await connectWallet(page);
+   await page.getByRole("button",{name:"Receive",exact:true}).click();
+   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
+   await navigate(page,"Market");
+  }
+  await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);
+  await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  const room=maker.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");
+  const id=(await room.getAttribute("data-trade-id"))!;
+  await taker.locator(`[data-offer-id="${id}"]`).click();
+  await reviewFundedTake(taker);
+  if(canceller==="taker")await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  await confirmFundedTake(taker);
+  const cancelPage=canceller==="maker"?maker:taker;let peerPage=canceller==="maker"?taker:maker;
+  await expect(cancelPage.getByRole("button",{name:"Cancel trade",exact:true})).toBeEnabled({timeout:30000});
+  if(approvalRace){
+   let reached=false;
+   f.serviceHook(async(request,phase)=>{
+    if(request.operation!=="command"||phase!=="request")return;
+    const command=JSON.parse(request.payload).command;
+    if(command?.action==="payout"){reached=true;return false;}
+   });
+   await confirmTradeAction(maker,"Lock 100,000 sats");
+   await expect.poll(()=>reached).toBe(true);
+   expect(details(await f.trade(id)).payout).toBeUndefined();
+   // Interrupt the in-flight command. The durable recipient approval must
+   // remain reserved, then be retired only by the observed independent return.
+   await taker.reload();await unlock(taker);
+  }
+  const before=await f.trade(id),actor=canceller==="maker"?before.maker:before.taker!;
+  const peerActor=canceller==="maker"?before.taker!:before.maker;
+  expect(details(before).paymentReadyAt).toBeUndefined();
+  const adversity=makerRole==="seller"&&canceller==="taker";
+  let drop=false,refuse=adversity;
+  const commands:string[]=[];
+  const stop=f.serviceHook(async(request,phase)=>{
+   if(!["command","receipt"].includes(request.operation))return;const signed=JSON.parse(request.payload);
+   if(signed.command?.action!=="cancel_early")return;
+   if(phase==="request")commands.push(JSON.stringify(signed));
+   if(phase==="request"&&request.operation==="command"&&refuse)f.vtxoOutage(true);
+   if(phase==="reply"&&refuse){refuse=false;f.vtxoOutage(false);return;}
+   if(phase==="reply"&&drop)return false;
+  });
+  await cancelPage.getByRole("button",{name:"Cancel trade",exact:true}).click();
+  const review=cancelPage.getByRole("dialog",{name:"Cancel and forfeit your deposit?",exact:true});
+  const cancelRole=actor===before.maker?before.maker_role:before.maker_role==="buyer"?"seller":"buyer";
+  await expect(review.getByRole("figure",{name:"Signing overview"})).toContainText(`To ${cancelRole==="buyer"?"seller":"buyer"}`);await expect(review).toContainText("2,500 sats");
+  await uiCapture(cancelPage,`early-cancel/${makerRole}-${canceller}`,"review",true);await uiReflow(cancelPage,`early-cancel/${makerRole}-${canceller}`,"review");
+  await review.getByRole("button",{name:"Cancel and pay 5,000 sats",exact:true}).click();
+  if(adversity){
+   await expect(cancelPage.getByRole("alert")).toContainText("exact Ark funding is not currently available");
+   expect((await f.trade(id)).state).toBe("matched");
+   drop=true;await cancelPage.getByRole("button",{name:"Review cancellation again",exact:true}).click();
+   await review.getByRole("button",{name:"Cancel and pay 5,000 sats",exact:true}).click();
+  }
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
+  if(drop){await cancelPage.reload();drop=false;await unlock(cancelPage);await openRoom(cancelPage,id);}
+  await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[actor]?.observed,{timeout:45000}).toBeTruthy();
+  const afterPenalty=await f.trade(id);let submitted=f.calls.submitArk;
+  verifyTradeConsent(checkpointTrade(afterPenalty));expect(details(afterPenalty).locks).toEqual(details(before).locks);
+  expect(details(afterPenalty).earlyCancellation?.returns[peerActor]).toBeUndefined();
+  await uiCapture(cancelPage,`early-cancel/${makerRole}-${canceller}`,"penalty-confirmed",true);
+  await cancelPage.reload();await unlock(cancelPage);
+
+  await expect(cancelPage.locator(`[data-activity-trade="${id}"]`)).toHaveCount(0);
+  await navigate(cancelPage,"Activity");
+  await cancelPage.getByRole("tab",{name:"Trade history",exact:true}).click();
+  await expect(cancelPage.locator(`[data-activity-trade="${id}"]`)).toContainText("Cancelled");
+  await cancelPage.locator(`[data-activity-trade="${id}"]`).click();
+  await expect(cancelPage.getByText("Your cancellation payment is confirmed.",{exact:false})).toBeVisible();
+  await expect(cancelPage.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
+  await expect(cancelPage.getByText("Returning locked funds",{exact:true})).toHaveCount(0);
+  if(adversity){
+   // The offline peer still owes its own return. This account must already
+   // be able to publish and withdraw another offer with the normal owner.
+   await navigate(cancelPage,"Market");
+   await expect(cancelPage.getByRole("complementary",{name:"Trade room"})).toBeHidden();
+   await cancelPage.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+   await prepareOfferReview(cancelPage,{role:"buyer"});await confirmOffer(cancelPage);
+   await confirmTradeAction(cancelPage,"Lock 5,000 sats and publish offer");
+   await expect(cancelPage.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+   await confirmTradeAction(cancelPage,"Close offer");
+   await expect(cancelPage.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+   expect(details(await f.trade(id)).earlyCancellation?.returns[peerActor]).toBeUndefined();
+   expect(f.calls.submitArk).toBe(submitted+2);submitted=f.calls.submitArk;
+  }
+  if(canceller==="taker"&&makerRole==="buyer"){
+   const owner=deriveKeys(phrases.get(maker)!);
+   try{await f.expireWriter(owner.coordinationPublicKey,{trade_id:id,generation:details(before).generation});}
+   finally{owner.coordination.fill(0);owner.recovery.fill(0);owner.lifecycles.fill(0);}
+   restoredContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});peerPage=await restoredContext.newPage();
+   peerPage.on("pageerror",error=>errors.push(error.message));
+   await peerPage.goto(f.url);await restoreWallet(peerPage,phrases.get(maker)!);await navigate(peerPage,"Trades");
+  }else if(canceller==="taker")await unlock(peerPage);
+  else{await navigate(peerPage,"Trades");}
+  const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
+  await openRoom(peerPage,id);
+  await expect(collect).toBeEnabled();expect(f.calls.submitArk).toBe(submitted);
+  await collect.click();await peerPage.getByRole("dialog").getByRole("button",{name:"Return my funds",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
+  const final=await f.trade(id);verifyTradeConsent(checkpointTrade(final));expect(Object.values(details(final).earlyCancellation!.returns).every(leg=>!!leg.observed)).toBe(true);
+  const finalTerms=details(final),peer=peerActor===final.maker?finalTerms.maker:finalTerms.taker!;
+  const returns=new Set(Object.values(finalTerms.earlyCancellation!.returns).map(leg=>leg.observed));
+  const received=f.coins.filter(coin=>returns.has(coin.outpoint.txid)&&coin.script===hex(ArkAddress.decode(peer.address).pkScript))
+    .reduce((total,coin)=>total+BigInt(coin.amount),0n);
+  expect(received).toBeGreaterThan(0n);
+  await expect(peerPage.getByText("Returned to you",{exact:true}).locator("..")).toContainText(`${received.toLocaleString("en-US")} sats`);
+  await uiCapture(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt",true);await uiReflow(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt");
+  expect(f.calls.submitArk).toBe(submitted+1);
+  await navigate(cancelPage,"Home");await expect(cancelPage.locator("[data-wallet-balance]")).toContainText("295,000");
+  await navigate(peerPage,"Home");await expect(peerPage.locator("[data-wallet-balance]")).toContainText("302,500");
+  expect(new Set(commands).size).toBe(1);if(makerRole==="seller"&&canceller==="taker")expect(commands.length).toBeGreaterThanOrEqual(2);expect(errors).toEqual([]);stop();
+ }catch(error){
+  const pages:[string,typeof maker][]=[["maker",maker],["taker",taker],...(restoredContext?.pages().map((page,i)=>[`restored-${i}`,page] as [string,typeof maker])??[])];
+  for(const [name,page]of pages){
+   const diagnostic={page:name,alerts:await page.getByRole("alert").allTextContents(),feedback:await page.locator(".feedback").allTextContents(),states:await page.locator("[data-trade-state]").evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-trade-state"))),sdk:{submit:f.calls.submitArk,finalize:f.calls.finalizeArk},commands:f.serviceCalls.filter(call=>call.operation==="command").map(call=>call.action).slice(-20)};
+   console.log(JSON.stringify(diagnostic));await test.info().attach(name,{body:JSON.stringify(diagnostic),contentType:"application/json"});
+   await uiCapture(page,`early-cancel/${makerRole}-${canceller}`,`failed-${name}`,true);
+  }
+  throw error;
+ }finally{await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();}
+});
+
+test("paired seller default returns the exact deposits with the seller offline",async({browser})=>{
+ test.setTimeout(180000);
+ // Leave a short real window to pair before the signed funding deadline.
+ const f=await boardingFixture({clockOffset:-5340,verifyArkScripts:true});
+ const makerContext=await browser.newContext(),buyerContext=await browser.newContext();
+ const maker=await makerContext.newPage(),buyer=await buyerContext.newPage();
+ try{
+  for(const page of [maker,buyer]){
+   await page.goto(f.url);await createWallet(page);await connectWallet(page);
+   await page.getByRole("button",{name:"Receive",exact:true}).click();
+   const address=(await page.locator("[data-receive-code]").textContent())!;
+   await page.keyboard.press("Escape");
+   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+   await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
+   await navigate(page,"Market");
+  }
+  await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
+  await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  const offer=maker.locator("[data-trade-state]");
+  await expect(offer).toHaveAttribute("data-trade-state","listed");
+  const id=(await offer.getAttribute("data-trade-id"))!;
+  await buyer.locator(`[data-offer-id="${id}"]`).click();
+  await reviewFundedTake(buyer);
+  await confirmFundedTake(buyer);
+  // Pair but interrupt the seller before the principal reservation reaches the coordinator.
+  const stop=f.serviceHook(async(request,phase)=>{
+    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="funding")return false;
+  });
+  await confirmTradeAction(maker,"Secure trade");
+  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
+  await maker.goto("about:blank");
+  stop();
+  const matched=await f.trade(id),inputs=details(matched).locks;
+  expect(inputs.map(lock=>lock.role)).toEqual(["maker_bond","taker_bond"]);
+  const before=f.calls.finalizeArk;
+  const closed=buyer.getByRole("button",{name:"Review funding closure",exact:true});
+  await expect(closed).toBeVisible({timeout:70000});
+  await closed.click();
+  const review=buyer.getByRole("dialog",{name:"Close the funding window?"});
+  await expect(review).toContainText("7,500 sats");
+  await expect(review).toContainText("2,500 sats");
+  f.loseArkFinalizeReply();
+  await review.getByRole("button",{name:"Confirm funding closure",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
+  const settled=await f.trade(id),d=details(settled),leg=d.earlyCancellation!.returns[matched.taker!];
+  expect(d.earlyCancellation?.sellerDefault).toBe(true);
+  verifyTradeConsent(checkpointTrade(settled));
+  const payout=financialPSBT(leg.payout.signedArkTx);
+  expect(leg.observed).toBe(payout.id);
+  for(const lock of inputs)
+   expect(f.coins.find(coin=>coin.outpoint.txid===lock.txid&&coin.outpoint.vout===lock.vout)).toMatchObject({isSpent:true,arkTxid:payout.id});
+  expect(f.coins.filter(coin=>coin.outpoint.txid===payout.id).map(coin=>[coin.amount,coin.script])).toEqual([
+   ["7500",hex(ArkAddress.decode(d.taker!.address).pkScript)],["2500",hex(ArkAddress.decode(d.feeAddress).pkScript)],
+  ]);
+  expect(f.calls.finalizeArk).toBe(before+1);
+  await buyer.reload();await unlockWallet(buyer);await openSavedTrade(buyer,id,true);
+  await expect(buyer.getByRole("heading",{name:"Funding closed",exact:true})).toBeVisible();
+  expect(f.calls.finalizeArk).toBe(before+1);
+ }finally{await makerContext.close();await buyerContext.close();await f.close();}
+});

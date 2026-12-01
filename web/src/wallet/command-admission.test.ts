@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {classifyCommandError,commandAdmission,commandContention,handoverAdmission} from "./command-admission";
+import {FinancialBusy,FinancialPending,RecoveryFailure,WalletPaymentPending,WalletRefusal} from "./types";
+import type {Trade} from "../protocol";
+
+const trade = {} as Trade; // Only the action affects contention.
+
+test("metadata and reads do not inherit the trade funding gate",()=>{
+  for(const action of ["pause","resume","discard"] as const)
+    assert.deepEqual(commandContention({method:"tradeAction",trade,action}),{});
+  assert.deepEqual(commandContention({method:"tradeChat",trade}),{});
+  assert.equal(commandContention({method:"tradeAction",trade,action:"match"}).sdk,undefined);
+  assert.equal(commandContention({method:"tradeAction",trade,action:"release"}).sdk,"tradeFunding");
+  assert.deepEqual(commandContention({method:"tradeAction",trade,action:"sync"}),{deferTradeSync:true});
+});
+
+test("handover distinguishes posted effects, worker-owned work and interruptible opening",()=>{
+  assert.equal(handoverAdmission("tradeAction"),"posted");
+  assert.equal(handoverAdmission("discover"),"worker");
+  assert.equal(handoverAdmission("cacheTrades"),"worker");
+  assert.equal(handoverAdmission("connect"),"interruptible");
+  assert.equal(handoverAdmission("configure"),"interruptible");
+});
+
+test("contention distinguishes waiting for exact work from starting work",()=>{
+  assert.equal(commandContention({method:"writer",action:"resume"}).withdrawal,"wait");
+  assert.equal(commandContention({method:"writer",action:"claim"}).withdrawal,undefined);
+  assert.equal(commandContention({method:"discover"}).withdrawal,"wait");
+  assert.equal(commandContention({method:"receiveLightning",id:"saved"}).sdk,undefined);
+  const invoice=commandContention({method:"receiveLightning",amount:"1000"});
+  assert.equal(invoice.sdk,"refuse");
+  assert.equal(invoice.withdrawal,"refuse");
+});
+
+test("the admission gate defers exact sync and rechecks SDK contention after a withdrawal",async()=>{
+  let finish!:()=>void;
+  let active:Promise<void>|undefined=new Promise<void>(resolve=>{finish=resolve;});
+  let sdkBusy=false;
+  const admission=commandAdmission({withdrawal:()=>active,bitcoinBusy:()=>false,sdkBusy:()=>sdkBusy,deferTrade:()=>{throw new Error("deferred");}});
+  assert.throws(()=>admission.admit({method:"tradeAction",action:"sync",trade}),/deferred/);
+  assert.equal(admission.admit({method:"tradeAction",action:"pause",trade}),undefined);
+  const waiting=admission.admit({method:"discover"});
+  assert.ok(waiting);
+  active=undefined;sdkBusy=true;finish();
+  await assert.rejects(waiting,/No new payment has started/);
+});
+
+test("foreground and matched follow-up keep one ordered lane after a failed command",async()=>{
+  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
+  const stages:string[]=[];
+  const first=admission.enqueue(async()=>{stages.push("command");throw new Error("failed");},()=>{
+    assert.equal(admission.foreground,0);
+    stages.push("wake");
+  });
+  const next=admission.enqueue(async()=>{stages.push("follow-up");});
+  assert.equal(admission.foreground,1);
+  await assert.rejects(first,/failed/);
+  await next;
+  assert.deepEqual(stages,["command","wake","follow-up"]);
+});
+
+test("session-guarded concurrent reads reject stale sessions before publishing and classify command errors",async()=>{
+  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
+  const replies:unknown[]=[];
+  let current=true;
+  admission.runSessionGuard("req-1",msg=>replies.push(msg),()=>current?()=>{if(!current)throw new Error("Wallet session changed.");}:undefined,
+    async()=>{current=false;return {tradeIDs:["a"]};},()=>"unavailable");
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.deepEqual(replies,[{id:"req-1",error:"unavailable"}]);
+
+  const state={status:"unlocked",connected:true} as const;
+  assert.equal(classifyCommandError("1",new Error("internal stack detail"),state).error,"Arket could not complete this request.");
+  assert.equal(classifyCommandError("2",new WalletPaymentPending("Financial check earlier payment"),state).pending,"wallet");
+  assert.equal(classifyCommandError("3",new FinancialBusy("Financial busy"),state).pending,"busy");
+  assert.equal(classifyCommandError("4",new FinancialPending("Financial pending"),state).pending,"effect");
+  assert.equal(classifyCommandError("5",new RecoveryFailure("unavailable"),state).recoveryIssue?.kind,"unavailable");
+  // A refusal written for the trader keeps its own words; raw errors stay hidden.
+  assert.equal(classifyCommandError("6",new WalletRefusal("This invoice has expired. Ask for a new invoice."),state).error,"This invoice has expired. Ask for a new invoice.");
+  assert.equal(classifyCommandError("6",new WalletRefusal("x"),state).pending,undefined);
+});

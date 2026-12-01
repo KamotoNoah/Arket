@@ -1,0 +1,184 @@
+import {expect,type Page} from "@playwright/test";
+import type {WalletState} from "../web/src/wallet/types";
+
+// Activity retains hidden progress space to preserve scroll. Only visible
+// progress blocks a runner; this helper never retries a financial command.
+export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
+
+// Drive the same draft-only steps as a user. Funding still needs its own exact
+// confirmation through confirmTradeAction; this helper never locks funds.
+export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"seller";minimum?:string;maximum?:string;currency?:string;method?:string}={}){
+ const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+ await dialog.getByRole("radio",{name:options.role==="seller"?"Sell Bitcoin":"Buy Bitcoin",exact:false}).check();
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+ if(options.currency)await dialog.getByLabel("Currency",{exact:true}).selectOption(options.currency);
+ if(options.method){
+  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+  const selected=await dialog.getByRole("listbox",{name:"Payment methods",exact:true}).getByRole("option",{selected:true}).all();for(const option of selected)await option.click();
+  await dialog.getByLabel("Search payment methods").fill(options.method);
+  await dialog.getByRole("option",{name:options.method,exact:true}).click();
+  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+ }else{
+  // Nothing is preselected in the UI. Pick a method so Continue can proceed.
+  const triggerText=await dialog.getByRole("button",{name:"Payment methods",exact:true}).textContent();
+  if(triggerText?.includes("Select payment methods")){
+    await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+    await dialog.getByLabel("Search payment methods").fill("SEPA transfer");
+    await dialog.getByRole("option",{name:"SEPA transfer",exact:true}).click();
+    await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+  }
+ }
+ await expect(dialog.getByRole("button",{name:"Continue",exact:true})).toBeEnabled();
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+ const currency=options.currency??"USD";
+ if(options.maximum){
+  await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
+  if(options.minimum)await dialog.getByLabel(`Minimum amount (${currency})`,{exact:true}).fill(options.minimum);
+  await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
+ }else if(options.minimum)await dialog.getByLabel(`Amount (${currency})`,{exact:true}).fill(options.minimum);
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+ await expect(dialog.getByLabel("Chat timer",{exact:true})).toBeVisible();
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+ await expect(dialog.getByRole("button",{name:"Confirm offer terms",exact:true})).toBeVisible();
+}
+
+// Persona confirmation creates only the unfunded draft. The separate exact
+// deposit approval remains confirmTradeAction's responsibility.
+export async function confirmOffer(page:Page){
+ const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+ await dialog.getByRole("button",{name:"Confirm offer terms",exact:true}).click();
+ await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();
+}
+
+export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Activity"|"Settings"){
+  const dialog=page.getByRole("dialog");
+  if(await dialog.isVisible())await page.keyboard.press("Escape");
+  const link=page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name,exact:true});
+  await link.click();
+  await expect(link).toHaveAttribute("aria-current","page");
+}
+
+export async function openSavedTrade(page:Page,id:string,history=false){
+  await walletScreen(page,history?"Activity":"Trades");
+  const screen=page.getByRole("main",{name:history?"Activity":"Trades",exact:true});
+  const row=screen.locator(`[data-activity-trade="${id}"]:visible, [data-owned-offer="${id}"]:visible`);
+  const back=screen.getByRole("button",{name:"Back to your trades",exact:true});
+  if(history)await screen.getByRole("tab",{name:"Trade history",exact:true}).click();
+  if(!await row.isVisible()&&await back.isVisible()){await back.click();await walletIdle(page);}
+  if(!await row.isVisible())await walletIdle(page);
+  if(await row.getAttribute("data-owned-offer"))await row.getByRole("button",{name:/^(Continue|Open offer)$/}).click();
+  else await row.click();
+}
+
+// Settings keeps its controls in tabs, so a disclosure opens in the section
+// that actually owns it; clicking behind a hidden tab is not a user path.
+const disclosureSections:Record<string,"Wallet"|"Recovery & access"|"Preferences">={
+  "How offline renewal works":"Wallet",
+  "Payment recovery details":"Wallet","Escrow-preserving packages":"Wallet",
+  "Advanced recovery service addresses":"Recovery & access","Previous recovery locations":"Recovery & access",
+  "Device and saved-operation details":"Recovery & access",
+};
+export async function openSettingsSection(page:Page,section:"Wallet"|"Recovery & access"|"Preferences"){
+  const tab=page.getByRole("navigation",{name:"Settings sections"}).getByRole("button",{name:section,exact:true});
+  if(await tab.getAttribute("aria-pressed")!=="true")await tab.click();
+  await expect(tab).toHaveAttribute("aria-pressed","true");
+}
+export async function openDisclosure(page:Page,title:string|RegExp){
+  const section=typeof title==="string"?disclosureSections[title]:undefined;
+  if(section)await openSettingsSection(page,section);
+  const summary=page.locator("summary").filter({hasText:title,visible:true});
+  if(await summary.locator("..").getAttribute("open")===null)await summary.click();
+}
+
+// Administrative actions live behind their actual product disclosure, never
+// behind hidden/legacy controls. Readiness and signatures remain worker checks.
+export async function writerAction(page:Page,name:string){
+  const action=page.getByRole("button",{name,exact:true});
+  if(!await action.isVisible()){
+    await openDisclosure(page,"Device and saved-operation details");
+  }
+  await action.click();
+}
+
+// Opening a saved receipt never dispatches or repeats its financial operation.
+export async function walletPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
+  await walletScreen(page,"Home");
+  const saved=page.getByRole("button",{name:rail==="bitcoin"?"View withdrawal":rail==="lightning"?"View Lightning payment":"View payment",exact:true});
+  if(await saved.isVisible())await saved.click();
+  else await page.getByRole("button",{name:"Send",exact:true}).click();
+
+}
+
+// Explicit retained-operation handover only; ordinary wallet/trade acceptance
+// does not acquire or release the account-wide authority.
+export async function releaseWriter(page:Page){
+  await walletScreen(page,"Settings");
+  await openSettingsSection(page,"Recovery & access");
+  // Observe the normal UI command's worker reply, including its fresh writer
+  // projection. No hidden financial command or transport-specific interception.
+  const watch=async(action:string)=>{
+    await page.evaluate(action=>{
+      const scope=window as typeof window&{writerReply?:Promise<WalletState>};
+      scope.writerReply=new Promise((resolve,reject)=>{
+        const original=Worker.prototype.postMessage,timer=setTimeout(()=>{Worker.prototype.postMessage=original;reject(Error("Writer observation timed out."));},45000);
+        Worker.prototype.postMessage=function(message,transfer){
+          if(message?.command?.method==="writer"&&message.command.action===action){
+            Worker.prototype.postMessage=original;
+            const read=(event:MessageEvent)=>{if(event.data.id!==message.id)return;this.removeEventListener("message",read);clearTimeout(timer);if(event.data.error)reject(Error(event.data.error));else resolve(event.data.result.state);};
+            this.addEventListener("message",read);
+          }
+          Reflect.apply(original,this,[message,transfer]);
+        };
+      });
+    },action);
+  };
+  const result=()=>page.evaluate(()=>(window as typeof window&{writerReply:Promise<WalletState>}).writerReply).then(s=>s.writer!);
+  const status=async()=>{await watch("status");await writerAction(page,"Check device status");const current=await result();await walletIdle(page);return current;};
+  let current=await status();
+  if(current.activeOperation){await writerAction(page,"Check completion");await walletIdle(page);current=await status();}
+  if(current.activeOperation)throw new Error('Live validation: the exact observed operation remains fenced; retain this profile and reconcile it before another payment.');
+  if(Date.parse(current.expiresAt)<=Date.now())return;
+  await watch("release");await page.getByRole('button',{name:"Disable saved-operation access",exact:true}).click();
+  const released=await result();await walletIdle(page);
+  expect(released.activeOperation).toBe(false);expect(Date.parse(released.expiresAt)).toBeLessThan(Date.now());
+}
+
+// Financial confirmation stays in the normal UI. Reopen only an explicitly
+// invalidated, still-disabled review; never retry a dispatched financial action.
+export async function confirmTradeAction(page:Page,name:string|RegExp){
+  for(let attempt=0;attempt<2;attempt++){
+    if(typeof name==="string"&&["Ask to cancel","Open dispute"].includes(name))
+      await openDisclosure(page,/Resolve this trade|More trade options/);
+    const action=page.getByRole("button",{name,exact:typeof name==="string"});
+    await (typeof name==="string"&&/^Lock [\d,]+ sats$/.test(name)
+      ?action.or(page.getByRole("button",{name:"Secure trade",exact:true}))
+      :action).click();
+    const dialog=page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const confirm=dialog.getByRole("button",{name:/^(Lock [\d,]+ sats to escrow|Ask to cancel|Confirm payment and release|Close offer|Agree and return funds|Open dispute|Confirm and secure trade)$/});
+    try{await confirm.click();await expect(dialog).not.toBeVisible();return;}
+    catch(error){
+      if(attempt||!await dialog.getByText("This trade changed. Close this review and check the updated terms.",{exact:true}).isVisible()||!await confirm.isDisabled())throw error;
+      await page.keyboard.press("Escape");
+    }
+  }
+}
+
+export async function reviewFundedTake(taker:Page){
+  await taker.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/}).click();
+}
+export async function confirmFundedTake(taker:Page){
+  await taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/}).click();
+}
+
+export async function takeOffer(taker:Page){
+  await reviewFundedTake(taker);
+  await confirmFundedTake(taker);
+}
+
+export async function reviewRuling(page:Page,shares:{buyer:number;seller:number;arbiter:number},approvers:"buyer"|"seller"|"either"="either"){
+ for(const role of ["principal","maker_bond","taker_bond"])for(const [recipient,value]of Object.entries(shares))
+  await page.locator(`fieldset[data-contribution="${role}"]`).getByLabel(`${recipient==="buyer"?"Buyer":recipient==="seller"?"Seller":"Platform"} (%)`,{exact:true}).fill(String(value));
+ await page.getByLabel("Who may approve",{exact:true}).selectOption(approvers);
+ await page.getByRole("checkbox").check();await page.getByRole("button",{name:"Review ruling",exact:true}).click();
+}

@@ -1,0 +1,83 @@
+import {useEffect, useRef, useState} from "react";
+import {wallet} from "../wallet/client";
+import type {TradeUpdateRead} from "../wallet/storage";
+import {request} from "./client";
+import {newerSequence,presentTradeUpdate,type TradeUpdate,type TradeUpdatePage} from "./update-view";
+
+const PAGE_SIZE=30;
+const unread=(read:TradeUpdateRead|undefined,event:TradeUpdate)=>!!read&&newerSequence(event.seq,read.trades[event.trade_id]??read.baseline??"0");
+
+export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undefined){
+  const scope=useRef({actor,heads:new Map<string,TradeUpdate>(),seen:new Map<string,string>(),granted:new Set<string>()});
+  if(scope.current.actor!==actor)scope.current={actor,heads:new Map(),seen:new Map(),granted:new Set()};
+  const owner=scope.current;
+  const current=()=>!!actor&&scope.current===owner;
+  const [read,setRead]=useState<{owner:typeof owner; value:TradeUpdateRead}>();
+  const [recent,setRecent]=useState<{owner:typeof owner; rows:TradeUpdate[]}>();
+  const [cue,setCue]=useState<{owner:typeof owner; rows:TradeUpdate[]}>();
+  const [error,setError]=useState<{owner:typeof owner; message:string}>();
+  const visible=useRef(visibleTrade);
+  visible.current=visibleTrade;
+  const dismiss=()=>setCue(old=>old?.owner===owner?undefined:old);
+
+  useEffect(()=>{
+    if(!actor){setRead(undefined);setRecent(undefined);setCue(undefined);setError(undefined);}
+  },[actor]);
+  useEffect(()=>{
+    if(!visibleTrade)return;
+    setCue(old=>{
+      if(old?.owner!==owner||!old.rows.some(row=>row.trade_id===visibleTrade))return old;
+      const rows=old.rows.filter(row=>row.trade_id!==visibleTrade);
+      return rows.length?{owner,rows}:undefined;
+    });
+  },[owner,visibleTrade]);
+
+  function retain(mark:Parameters<typeof wallet.tradeUpdateRead>[0]){
+    if(!current())return;
+    void wallet.tradeUpdateRead(mark).then(value=>{
+      if(current()){setRead({owner,value});setError(undefined);}
+    }).catch(()=>{
+      if(current())setError({owner,message:"Read positions could not be saved on this device."});
+    });
+  }
+  function ingest(rows:TradeUpdate[],live=false){
+    if(!current()||!rows.length)return;
+    const attention:TradeUpdate[]=[];
+    for(const row of rows){
+      const head=owner.heads.get(row.trade_id);
+      if(!head||newerSequence(row.seq,head.seq))owner.heads.set(row.trade_id,row);
+      if(!live||!newerSequence(row.seq,owner.seen.get(row.trade_id)??"0"))continue;
+      owner.seen.set(row.trade_id,row.seq);
+      if(document.visibilityState==="visible"&&presentTradeUpdate(row).attention&&
+        (visible.current!==row.trade_id||row.action==="chat"))attention.push(row);
+    }
+    setRecent(old=>{
+      const rowsBySequence=new Map((old?.owner===owner?old.rows:[]).map(row=>[row.seq,row]));
+      for(const row of rows)rowsBySequence.set(row.seq,row);
+      return {owner,rows:[...rowsBySequence.values()].sort((a,b)=>newerSequence(a.seq,b.seq)?-1:1).slice(0,PAGE_SIZE)};
+    });
+    if(attention.length){
+      setCue(old=>({owner,rows:[...(old?.owner===owner?old.rows:[]),...attention].slice(-PAGE_SIZE)}));
+    }
+  }
+  const position=read?.owner===owner?read.value:undefined;
+  return {
+    ingest,
+    grant:(ids:string[])=>{if(current())for(const id of ids)owner.granted.add(id);},
+    historyVersion:owner.granted.size,
+    start:(baseline:string)=>retain({baseline}),
+    mark:(event:TradeUpdate)=>retain({trade:event.trade_id,through:event.seq}),
+    unread:(event:TradeUpdate)=>unread(position,event),
+    hasUnread:[...owner.heads.values()].some(event=>unread(position,event)),
+    recent:recent?.owner===owner?recent.rows:[],
+    cues:cue?.owner===owner?cue.rows:[],
+    dismiss,
+    error:error?.owner===owner?error.message:undefined,
+    history:async(before?:string)=>{
+      const page=await request<TradeUpdatePage>("changes",{history:true,...(before?{before}:{})});
+      if(!current())throw new Error("Wallet session changed.");
+      ingest(page.updates);
+      return page;
+    },
+  };
+}

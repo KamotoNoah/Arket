@@ -1,0 +1,11 @@
+import {schnorr} from "@noble/curves/secp256k1.js";
+import {sha256} from "@noble/hashes/sha2.js";
+import {NETWORK,COORDINATOR,unhex} from "../protocol";
+import {satsForFiat,type ExchangeRate} from "./catalog";
+
+export function rateBytes(rate:ExchangeRate){return new TextEncoder().encode(JSON.stringify(["arket.rate.v1",NETWORK,COORDINATOR,rate.currency,rate.rate,rate.as_of,rate.source]));}
+export function verifyRate(rate:ExchangeRate,authority:string,fresh=false,now=Date.now()) {
+ const asOf=Date.parse(rate.as_of);
+ if(!Number.isFinite(asOf)||rate.source!=="Yadio"||!/^[0-9a-f]{128}$/.test(rate.signature)||!/^[0-9a-f]{64}$/.test(authority)||!schnorr.verify(unhex(rate.signature),sha256(rateBytes(rate)),unhex(authority))||fresh&&(now-asOf>15*60_000||asOf>now+120_000))throw new Error("Financial exchange rate expired or could not be verified. Update the rate and review again.");
+ satsForFiat("1",rate);
+}

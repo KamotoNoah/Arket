@@ -1,0 +1,404 @@
+package httpapi
+
+import (
+	"arket/server/internal/ark"
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	"slices"
+	"time"
+)
+
+type disputeRefresher interface {
+	RefreshDispute(ctx context.Context, cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo, checkpoints ark.RefreshCheckpoints) (string, string, error)
+}
+
+type sponsoredRenewalPricing interface {
+	CheckSponsoredRenewalFee(context.Context, *psbt.Packet, []types.Vtxo, int64) error
+}
+
+func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeRefresh, coins []types.Vtxo) error {
+	pricing, ok := a.Offchain.(sponsoredRenewalPricing)
+	if !ok {
+		return errors.New("sponsored renewal pricing unavailable")
+	}
+	proof, err := market.ParsePSBT(refresh.Proof)
+	if err != nil {
+		return err
+	}
+	sponsor, err := a.observeRenewalSponsor(ctx, refresh)
+	if err != nil {
+		return err
+	}
+	return pricing.CheckSponsoredRenewalFee(ctx, proof, append(coins, sponsor), refresh.FeeSats)
+}
+
+func (a *API) observeRenewalSponsor(ctx context.Context, refresh market.DisputeRefresh) (types.Vtxo, error) {
+	proof, err := market.ParsePSBT(refresh.Proof)
+	if err != nil || len(proof.Inputs) != 5 || proof.Inputs[4].WitnessUtxo == nil {
+		return types.Vtxo{}, errors.New("missing exact renewal sponsor")
+	}
+	point := proof.UnsignedTx.TxIn[4].PreviousOutPoint
+	input := proof.Inputs[4].WitnessUtxo
+	coins, err := a.Ark.ExactUnspent(ctx, []ark.FundingOutput{{
+		Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
+		Amount:   uint64(input.Value), Script: hex.EncodeToString(input.PkScript),
+	}})
+	if err != nil || len(coins) != 1 || coins[0].IsRecoverable() || coins[0].Swept {
+		return types.Vtxo{}, errors.New("exact renewal sponsor is unavailable")
+	}
+	return coins[0], nil
+}
+
+// The same pinned key signs review requests and exact rulings. No account-wide
+// chat access is granted: only participant-selected, arbiter-encrypted evidence
+// is returned. Ruling signatures never substitute for participant signatures.
+
+func (a *API) arbiterCall(ctx context.Context, signed wire.SignedTradeCommand) (result applicationResult, failure *applicationError) {
+	if signed.Command.Action == "ruling" {
+		return a.applyTradeCall(ctx, authSession{}, signed)
+	}
+	if a.TradeAuthority == nil || !market.VerifyArbiter(signed, a.TradeAuthority.PublicKey) {
+		failure = &applicationError{403, "arbiter_signature", "A signature from this trade arbiter is required."}
+		return
+	}
+	var p struct {
+		At int64 `json:"at"`
+	}
+	if signed.Command.Action != "review" || json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.At < time.Now().Unix()-120 || p.At > time.Now().Unix()+30 {
+		failure = &applicationError{403, "arbiter_review", "A fresh authenticated review request is required."}
+		return
+	}
+	t, e := a.Store.PublicTrade(ctx, signed.Command.TradeId)
+	if e != nil {
+		failure = &applicationError{404, "trade_missing", "Disputed trade not found."}
+		return
+	}
+	d, e := market.ReadDetails(t)
+	if e != nil || d.Dispute == nil || d.Arbiter != a.TradeAuthority.PublicKey {
+		failure = &applicationError{409, "trade_dispute", "No dispute is available for this arbiter."}
+		return
+	}
+	var renewalStatus string
+	if (t.State == "disputed" && (d.Ruling == nil || d.Renewal != nil) || t.State == "adjudicating" && d.Renewal != nil && market.AcceptedRulingRenewal(t, d, d.Renewal.Command.Actor)) && !market.RetiredTradeHeld(t) {
+		t, renewalStatus, e = a.reviewEscrowFunding(ctx, t, d)
+		if e != nil {
+			failure = internalError(e)
+			return
+		}
+		d, e = market.ReadDetails(t)
+		if e != nil {
+			failure = internalError(e)
+			return
+		}
+	}
+	chat := make([]wire.SignedTradeCommand, 0)
+	for _, evidence := range d.Evidence {
+		var payload market.TradePayload
+		if json.Unmarshal([]byte(evidence.Command.Payload), &payload) != nil {
+			failure = &applicationError{409, "evidence_invalid", "The saved statement is invalid."}
+			return
+		}
+		if payload.ChatDisclosure != "all" {
+			continue
+		}
+		chat, e = a.Store.ChatAll(ctx, t.Id)
+		if e != nil {
+			failure = internalError(e)
+			return
+		}
+		ids := make([]string, len(chat))
+		for i, message := range chat {
+			ids[i] = message.Command.CommandId
+		}
+		digest, err := market.DisputeTranscriptDigest(chat)
+		if err != nil || !slices.Equal(ids, d.DisputeTranscript) || digest != d.DisputeTranscriptDigest {
+			failure = &applicationError{409, "chat_incomplete", "The complete frozen conversation is unavailable."}
+			return
+		}
+		break
+	}
+	// Recovery exchange is unrelated to the one-shot dispute submissions.
+	market.PutDetails(&t, d)
+	result.Body, _ = json.Marshal(struct {
+		Trade            wire.Trade                `json:"trade"`
+		CheckpointScript string                    `json:"checkpointScript"`
+		Chat             []wire.SignedTradeCommand `json:"chat"`
+		RenewalStatus    string                    `json:"renewalStatus,omitempty"`
+	}{t, a.TradeAuthority.CheckpointScript, chat, renewalStatus})
+	result.Status = 200
+	return
+}
+
+func (a *API) beginDisputeRenewal(tradeID string) bool {
+	a.renewalMu.Lock()
+	defer a.renewalMu.Unlock()
+	if a.renewalStopped || a.runningRenewals[tradeID] {
+		return false
+	}
+	if a.runningRenewals == nil {
+		a.runningRenewals = make(map[string]bool)
+	}
+	a.runningRenewals[tradeID] = true
+	a.activeRenewals.Add(1)
+	return true
+}
+
+func (a *API) endDisputeRenewal(tradeID string) {
+	a.renewalMu.Lock()
+	defer a.renewalMu.Unlock()
+	delete(a.runningRenewals, tradeID)
+	a.activeRenewals.Done()
+}
+
+func (a *API) StopDisputeRenewals() {
+	a.renewalMu.Lock()
+	a.renewalStopped = true
+	a.renewalMu.Unlock()
+}
+
+// WaitDisputeRenewals runs after admission has closed.
+func (a *API) WaitDisputeRenewals() {
+	a.activeRenewals.Wait()
+}
+
+func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.TradeDetails) (wire.Trade, string, error) {
+	const observing = "Escrow renewal is awaiting confirmation from Ark. Review the case again to check progress."
+	if a.Ark == nil {
+		return t, "Escrow funding could not be checked.", nil
+	}
+	withdrawal := t.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
+	attempt, err := a.Store.DisputeRefreshAttempt(ctx, t, d)
+	if err != nil {
+		return t, "", err
+	}
+	if attempt != nil && attempt.Stopped {
+		return t, "The Ark fee changed before registration. Review the renewal again.", nil
+	}
+	if attempt == nil || attempt.IntentID != "" && attempt.Commitment == "" && attempt.Leaf == "" {
+		var coins []types.Vtxo
+		var authorization market.TradePayload
+		var actor string
+		if withdrawal {
+			if d.ReleaseConsent == nil || json.Unmarshal([]byte(d.ReleaseConsent.Command.Payload), &authorization) != nil ||
+				authorization.Refresh == nil {
+				return t, "", errors.New("missing batch withdrawal consent")
+			}
+			actor = t.Maker
+			coins, err = a.observedFunding(ctx, t, d, d.Locks)
+			if err != nil || len(coins) != 1 || !coins[0].IsRecoverable() {
+				return t, "The maker bond is awaiting Ark recovery.", nil
+			}
+		} else {
+			var needed bool
+			coins, needed, err = a.checkDisputeLocks(ctx, t, d)
+			if err != nil {
+				return t, "Escrow funding could not be verified. The case remains open.", nil
+			}
+			// An explicit renewal already reserves these exact locks. A revised
+			// provider expiry cannot restore the payout that it superseded.
+			var ok bool
+			authorization, ok = market.CurrentEscrowRenewal(d)
+			if attempt == nil && !needed && !(d.Renewal != nil && ok) {
+				return t, "", nil
+			}
+			if !ok {
+				return t, "A new renewal authorization is needed before this ruling can proceed.", nil
+			}
+			actor = d.Dispute.Command.Actor
+			if d.Renewal != nil {
+				actor = d.Renewal.Command.Actor
+			}
+		}
+		refresher, ok := a.Offchain.(disputeRefresher)
+		if !ok {
+			return t, "The escrow needs renewal before a ruling. The Ark connection is unavailable. Review the case again after it reconnects.", nil
+		}
+		signed, key, err := a.TradeAuthority.SignDisputeRefresh(ctx, t, d, d.Locks, actor, *authorization.Refresh)
+		if err != nil {
+			return t, "The saved escrow renewal authorization could not be verified.", nil
+		}
+		if signed.FeeSats > 0 {
+			sponsor, err := a.observeRenewalSponsor(ctx, signed)
+			if err != nil {
+				key.Zero()
+				return t, "The approved renewal fee input could not be verified.", nil
+			}
+			coins = append(coins, sponsor)
+		}
+		if !a.beginDisputeRenewal(t.Id) {
+			key.Zero()
+			return t, observing, nil
+		}
+		var savedIntentID string
+		if attempt != nil {
+			savedIntentID, signed = attempt.IntentID, attempt.Signed
+		}
+		// A public batch can outlast a review request. The command row owns
+		// the attempt while subsequent reviews continue to serve the evidence.
+		claimed := make(chan struct{})
+		done := make(chan error, 1)
+		go func(t wire.Trade, d market.TradeDetails) {
+			defer a.endDisputeRenewal(t.Id)
+			defer key.Zero()
+			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+			defer cancel()
+			intentID := savedIntentID
+			if intentID != "" {
+				close(claimed)
+			}
+			_, _, err := refresher.RefreshDispute(batch, key, signed.Proof, signed.Message, signed.Forfeits, coins, ark.RefreshCheckpoints{
+				IntentID: savedIntentID,
+				FeeSats:  signed.FeeSats,
+				BeforeRegistration: func(ctx context.Context) error {
+					if signed.FeeSats > 0 {
+						if _, err := a.observeRenewalSponsor(ctx, signed); err != nil {
+							return err
+						}
+					}
+					if err := a.Store.StartDisputeRefresh(ctx, t, d, signed); err != nil {
+						return err
+					}
+					close(claimed)
+					return nil
+				},
+				Registered: func(ctx context.Context, id string) error {
+					if err := a.Store.SaveDisputeRefreshRegistration(ctx, t, d, signed, id); err != nil {
+						return err
+					}
+					intentID = id
+					return nil
+				},
+				BeforeSigning: func(ctx context.Context, commitment, leaf string) error {
+					return a.Store.BindDisputeRefreshBatch(ctx, t, d, signed, intentID, commitment, leaf)
+				},
+			})
+			done <- err
+		}(t, d)
+		select {
+		case err = <-done:
+		case <-claimed:
+			// Finish a fast batch inline. A longer batch can be observed on the next review.
+			select {
+			case err = <-done:
+			case <-time.After(time.Second):
+				return t, observing, nil
+			case <-ctx.Done():
+				return t, observing, nil
+			}
+		case <-ctx.Done():
+			return t, observing, nil
+		}
+		var fee *ark.RefreshFeeRequired
+		if attempt == nil && errors.As(err, &fee) {
+			if signed.FeeSats > 0 {
+				stopped, stopErr := a.Store.StopSponsoredRefresh(ctx, t, d, signed)
+				if stopErr != nil {
+					return t, "", stopErr
+				}
+				if stopped {
+					return t, fmt.Sprintf("The Ark renewal fee changed to %d sats. A fresh approval is required.", fee.Sats), nil
+				}
+				return t, observing, nil
+			}
+			return t, fmt.Sprintf("The estimated Ark renewal fee is %d sats. Review again when the fee is zero.", fee.Sats), nil
+		}
+		attempt, err = a.Store.DisputeRefreshAttempt(ctx, t, d)
+		if err != nil {
+			return t, "", err
+		}
+		if attempt == nil {
+			return t, "Escrow renewal did not start. Review the case again.", nil
+		}
+	}
+	if attempt.IntentID == "" {
+		proof, err := market.ParsePSBT(attempt.Signed.Proof)
+		if err != nil {
+			return t, "", err
+		}
+		return t, fmt.Sprintf("The Ark registration receipt is missing. The escrow remains reserved for recovery of the original attempt. Ark intent proof transaction ID %s.", proof.UnsignedTx.TxHash()), nil
+	}
+	if attempt.Commitment == "" || attempt.Leaf == "" {
+		return t, observing, nil
+	}
+	proof, err := market.ParsePSBT(attempt.Signed.Proof)
+	if err != nil {
+		return t, "", err
+	}
+	retired, err := a.Ark.BatchInputsRetired(ctx, attempt.Commitment, proof)
+	if err != nil || !retired {
+		return t, observing, nil
+	}
+	locks := slices.Clone(d.Locks)
+	for i := range locks {
+		locks[i].Txid = attempt.Leaf
+		locks[i].Vout = uint32(i)
+	}
+	var observed []types.Vtxo
+	if withdrawal {
+		outputs, err := market.PayoutOutputs(t, d)
+		if err != nil {
+			return t, "", err
+		}
+		expected := ark.FundingOutput{
+			Outpoint: types.Outpoint{Txid: attempt.Leaf, VOut: 0},
+			Script:   hex.EncodeToString(outputs[0].PkScript), Amount: uint64(outputs[0].Value),
+		}
+		snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{expected})
+		coin, ok := snapshot[expected.Outpoint]
+		if err != nil || !ok || coin.Script != expected.Script || coin.Amount != expected.Amount || len(coin.Assets) != 0 {
+			return t, observing, nil
+		}
+		observed = []types.Vtxo{coin}
+	} else {
+		observed, err = a.observedFunding(ctx, t, d, locks)
+		if err != nil {
+			return t, observing, nil
+		}
+	}
+	for _, v := range observed {
+		if !slices.Contains(v.CommitmentTxids, attempt.Commitment) {
+			return t, observing, nil
+		}
+	}
+	if attempt.Signed.FeeSats > 0 {
+		change := proof.UnsignedTx.TxOut[3]
+		expected := ark.FundingOutput{
+			Outpoint: types.Outpoint{Txid: attempt.Leaf, VOut: 3},
+			Script:   hex.EncodeToString(change.PkScript), Amount: uint64(change.Value),
+		}
+		snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{expected})
+		coin, ok := snapshot[expected.Outpoint]
+		if err != nil || !ok || coin.Script != expected.Script || coin.Amount != expected.Amount ||
+			len(coin.Assets) != 0 || !slices.Contains(coin.CommitmentTxids, attempt.Commitment) {
+			return t, observing, nil
+		}
+	}
+	var refreshed *market.DisputeRefreshProof
+	if !withdrawal {
+		refreshed, err = a.TradeAuthority.SignDisputeRefreshProof(ctx, t, d, attempt.Commitment, locks, a.now())
+		if err != nil {
+			return t, "", err
+		}
+	}
+	current, err := a.Store.FinishEscrowBatch(ctx, t.Id, d, attempt.Commitment, attempt.Leaf, locks, refreshed)
+	if err != nil {
+		return t, "", err
+	}
+	if withdrawal {
+		return current, "", nil
+	}
+	for _, v := range observed {
+		if v.Swept || !v.ExpiresAt.After(time.Now().Add(ark.DisputeRefreshWindow)) {
+			return current, "The renewed funds need more lifetime before a ruling.", nil
+		}
+	}
+	return current, "", nil
+}

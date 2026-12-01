@@ -1,0 +1,640 @@
+package httpapi
+
+import (
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"bufio"
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip44"
+	"fmt"
+	"github.com/coder/websocket"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Collect the production frame stream only for envelope interoperability tests.
+func wrapService(value any, secret nostr.SecretKey, recipient nostr.PubKey) ([]nostr.Event, error) {
+	message, err := newServiceMessage(value, time.Now().Unix()+120)
+	if err != nil {
+		return nil, err
+	}
+	key, err := nip44.GenerateConversationKey(recipient, secret)
+	if err != nil {
+		return nil, err
+	}
+	events := make([]nostr.Event, 0, message.count())
+	for index := 0; index < message.count(); index++ {
+		frame, err := message.frame(secret, recipient, key, index)
+		if err != nil {
+			return nil, err
+		}
+		var envelope []json.RawMessage
+		if err = json.Unmarshal(frame, &envelope); err != nil {
+			return nil, err
+		}
+		var event nostr.Event
+		if err = json.Unmarshal(envelope[1], &event); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
+	sender, recipient := nostr.Generate(), nostr.Generate()
+	// The executable TS functions generate the same persistent NIP-59 wraps
+	// used by the worker; Go authenticates their seal before assembly.
+	script := `import {wrapService,openService,ServiceAssembly} from './web/src/service.ts';const sk=Uint8Array.from(Buffer.from(process.argv[1],'hex'));const recipient=process.argv[2];const input=JSON.parse((await import("node:fs")).readFileSync(0,"utf8"));if(input.events){const a=new ServiceAssembly();let value;for(const e of input.events){const r=openService(e,sk,input.author);if(!r)throw Error('auth');value=a.add(r.author,r.part)??value;}console.log(JSON.stringify(value));}else console.log(JSON.stringify(wrapService(input,sk,recipient)));`
+	payload := map[string]any{"message": "UTF-8: café 日本語", "large": string(make([]byte, 50000))}
+	raw, _ := json.Marshal(payload)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, sender.Hex(), recipient.Public().Hex())
+	cmd.Dir = "../../.."
+	cmd.Stdin = strings.NewReader(string(raw))
+	result, err := cmd.Output()
+	if err != nil {
+		t.Fatal("TS wrap failed", err)
+	}
+	var events []nostr.Event
+	if json.Unmarshal(result, &events) != nil {
+		t.Fatal("invalid TS events")
+	}
+	var assembly serviceAssembly
+	var decoded []byte
+	for i := len(events) - 1; i >= 0; i-- {
+		author, p, e := openService(events[i], recipient)
+		if e != nil || author != sender.Public() {
+			t.Fatal("Go could not authenticate TS wrap", e)
+		}
+		value, e := assembly.add(author, p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if value != nil {
+			decoded = value
+		}
+	}
+	var got map[string]any
+	if json.Unmarshal(decoded, &got) != nil || got["message"] != payload["message"] {
+		t.Fatal("cross-language payload changed")
+	}
+	wraps, err := wrapService(payload, sender, recipient.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]any{"events": wraps, "author": sender.Public().Hex()})
+	cmd = exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, recipient.Hex(), sender.Public().Hex())
+	cmd.Dir = "../../.."
+	cmd.Stdin = strings.NewReader(string(input))
+	result, err = cmd.Output()
+	if err != nil || json.Unmarshal(result, &got) != nil || got["message"] != payload["message"] {
+		t.Fatal("TS could not authenticate Go wrap", err)
+	}
+	if _, _, err := openService(wraps[0], nostr.Generate()); err == nil {
+		t.Fatal("wrong recipient accepted")
+	}
+}
+func TestServiceSessionBindsActorToReplyKey(t *testing.T) {
+	db, _ := setup(t)
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	service, client := nostr.Generate(), nostr.Generate()
+	_, key, _ := ed25519.GenerateKey(nil)
+	actor := hex.EncodeToString(key.Public().(ed25519.PublicKey))
+	call := func(operation string, payload any, token string, author nostr.PubKey) wire.ServiceResponse {
+		raw, _ := json.Marshal(payload)
+		in := wire.ServiceRequest{Protocol: "arket.service.v1", Network: "mutinynet", Service: service.Public().Hex(), Id: "00000001-0000-4000-8000-000000000001", Operation: wire.ServiceRequestOperation(operation), Payload: string(raw), Digest: serviceDigest(string(raw)), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
+		if token != "" {
+			in.Session = &token
+		}
+		return api.serviceCall(context.Background(), in, author, service.Public())
+	}
+	challenge := call("challenge", struct{}{}, "", client.Public())
+	var c wire.Challenge
+	_ = json.Unmarshal([]byte(challenge.Payload), &c)
+	proof := wire.SessionProof{Nonce: c.Nonce, PublicKey: actor, Signature: hex.EncodeToString(ed25519.Sign(key, channelSessionBytes(c.Nonce, actor, client.Public().Hex())))}
+	response := call("authenticate", proof, "", client.Public())
+	if response.Status != 200 {
+		t.Fatal(response.Payload)
+	}
+	var session sessionResult
+	if json.Unmarshal([]byte(response.Payload), &session) != nil || session.Token == "" {
+		t.Fatal("missing session")
+	}
+	if out := call("snapshot", snapshotInput{Listed: true}, session.Token, client.Public()); out.Status != 200 {
+		t.Fatal(out.Payload)
+	}
+	if out := call("snapshot", snapshotInput{Listed: true}, session.Token, nostr.Generate().Public()); out.Status != 401 {
+		t.Fatal("substituted reply key admitted", out.Status)
+	}
+}
+
+func TestOriginalReceiptSurvivesReplyLossAndApplicationRestart(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "funded")
+	signed := tradeSigned(f.buyer, f.trade, "paid", market.TradePayload{})
+	api := f.buyer.api
+	auth := authSession{Actor: f.buyer.actor, Actors: []string{f.buyer.actor}}
+	if _, err := api.commandReceiptCall(context.Background(), auth, signed); err == nil || err.Code != "receipt_pending" {
+		t.Fatal("receipt lookup executed an absent command", err)
+	}
+	result, err := api.applyTradeCall(context.Background(), auth, signed)
+	if err != nil || result.Status != 200 {
+		t.Fatal("payment report failed", err)
+	}
+	cursor, _ := f.db.Cursor(context.Background())
+	// Nothing from the old request/response owner survives. The same committed
+	// SQL command is the receipt authority, with no repeat transition.
+	next := &API{Store: f.db, Hub: &Hub{}, Fixture: true, TradeAuthority: f.authority}
+	receipt, err := next.commandReceiptCall(context.Background(), auth, signed)
+	if err != nil || receipt.Status != result.Status || string(receipt.Body) != string(result.Body) {
+		t.Fatal("original receipt changed", err)
+	}
+	after, _ := f.db.Cursor(context.Background())
+	if cursor != after {
+		t.Fatal("read-only receipt repeated a financial effect")
+	}
+	changed := signed
+	changed.Command.Payload = `{"changed":true}`
+	if _, err = next.commandReceiptCall(context.Background(), auth, changed); err == nil {
+		t.Fatal("changed command retained old authority")
+	}
+}
+
+func TestServiceRejectsEnvelopeSubstitutionBeforeApplicationWork(t *testing.T) {
+	service, client := nostr.Generate(), nostr.Generate()
+	api := &API{} // Invalid frames must never reach SQL or another business owner.
+	raw := "{}"
+	base := wire.ServiceRequest{Protocol: "arket.service.v1", Network: "mutinynet", Service: service.Public().Hex(), Id: "00000001-0000-4000-8000-000000000001", Operation: "configuration", Payload: raw, Digest: serviceDigest(raw), Reply: client.Public().Hex(), Expires: time.Now().Unix() + 60}
+	cases := []func(*wire.ServiceRequest){func(r *wire.ServiceRequest) { r.Protocol = "other" }, func(r *wire.ServiceRequest) { r.Operation = "not-a-service-operation" }, func(r *wire.ServiceRequest) { r.Network = "bitcoin" }, func(r *wire.ServiceRequest) { r.Service = nostr.Generate().Public().Hex() }, func(r *wire.ServiceRequest) { r.Reply = nostr.Generate().Public().Hex() }, func(r *wire.ServiceRequest) { r.Digest = strings.Repeat("0", 64) }, func(r *wire.ServiceRequest) { r.Expires = time.Now().Unix() - 1 }, func(r *wire.ServiceRequest) { r.Expires = time.Now().Unix() + 121 }}
+	for i, change := range cases {
+		request := base
+		change(&request)
+		if result := api.serviceCall(context.Background(), request, client.Public(), service.Public()); result.Status != 400 {
+			t.Fatalf("case %d admitted", i)
+		}
+	}
+}
+
+// A read-only measurement fixture around the same current application call.
+// This installs no product HTTP command route or alternate financial executor.
+func TestServiceConfigurationTransportObservations(t *testing.T) {
+	relay := os.Getenv("ARKET_SERVICE_RELAYS")
+	if relay == "" {
+		t.Skip("isolated service relay required")
+	}
+	db, _ := setup(t)
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	channel, err := api.StartServiceChannel(ctx, "", strings.Split(relay, ","))
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(api.walletNetworkCall()) }))
+	defer direct.Close()
+	script := `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));let counting=false,sentAt=0,replyAt=0,ackAt=0;const timeline=[],mark=phase=>{if(timeline.length<128)timeline.push([Math.round(performance.now()),phase]);};const counts={sent:{},received:{},sentBytes:0,receivedBytes:0};const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{constructor(...args){super(...args);this.addEventListener('message',event=>{const value=String(event.data),kind=JSON.parse(value)[0];mark('receive_'+kind);if(!counting)return;if(kind==='EVENT')replyAt=performance.now();if(kind==='OK')ackAt=performance.now();counts.received[kind]=(counts.received[kind]??0)+1;counts.receivedBytes+=Buffer.byteLength(value);});}send(value){mark('send_'+JSON.parse(String(value))[0]);if(counting){const kind=JSON.parse(String(value))[0];if(kind==='EVENT')sentAt=performance.now();counts.sent[kind]=(counts.sent[kind]??0)+1;counts.sentBytes+=Buffer.byteLength(String(value));}return super.send(value);}};const {CoordinatorChannel}=await import('./web/src/service.ts');const channel=new CoordinatorChannel(input.connection);try{mark('channel_created');const http=async()=>{const response=await fetch(input.url);if(!response.ok)throw Error('read');return response.json();};const check=(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw Error('different application results');};check(await http(),await channel.call('configuration'));mark('warmup_complete');const samples={http:[],nostr:[]};for(let i=0;i<5;i++){let a,b;for(const transport of i%2?['nostr','http']:['http','nostr']){const start=performance.now();const value=transport==='http'?await http():await channel.call('configuration');samples[transport].push(performance.now()-start);if(transport==='http')a=value;else b=value;}check(a,b);}await new Promise(resolve=>setTimeout(resolve,50));const heapBefore=process.memoryUsage().heapUsed;const {timings}=await import('./web/src/wallet/timings.ts');const before={...timings};counting=true;await channel.call('configuration');await new Promise(resolve=>setTimeout(resolve,50));counting=false;console.log(JSON.stringify({fixture:'same current public configuration handler',pairs:5,samplesMs:samples,trafficPass:counts,sendToAuthenticatedReplyFrameMs:replyAt-sentAt,relayAckMs:ackAt-sentAt,transportMs:Object.fromEntries(['serviceWrapMs','serviceVerifyMs','serviceWriteMs','serviceReplyReads','serviceCursorReads'].map(k=>[k,timings[k]-before[k]])),sampledHeapBefore:heapBefore,sampledHeapAfter:process.memoryUsage().heapUsed,peakHeapMeasured:false,settlementMeasured:false}));}catch(error){console.error(JSON.stringify({fixture:'configuration failure phases',error:error.name,timeline}));throw error;}finally{channel.close();}`
+	input, _ := json.Marshal(map[string]any{"connection": channel.Connection, "url": direct.URL})
+	command := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script)
+	command.Dir = "../../.."
+	command.Stdin = strings.NewReader(string(input))
+	result, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatal("transport observation failed", err, string(result))
+	}
+	t.Log(strings.TrimSpace(string(result)))
+	t.Logf("Go transport totals verified=%d executions=%d duplicates=%d verify_us=%d application_us=%d wrap_us=%d socket_us=%d socket_writes=%d notify_recipients=%d notify_pages=%d notify_sql_us=%d", channel.metrics.verified.Load(), channel.metrics.executions.Load(), channel.metrics.duplicates.Load(), channel.metrics.verificationMicros.Load(), channel.metrics.applicationMicros.Load(), channel.metrics.wrappingMicros.Load(), channel.metrics.socketMicros.Load(), channel.metrics.socketWrites.Load(), channel.metrics.notifyRecipients.Load(), channel.metrics.notifyPages.Load(), channel.metrics.notifySQLMicros.Load())
+}
+
+func TestServiceRequestCoalescingBindsExactAuthenticatedContent(t *testing.T) {
+	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
+	author := nostr.Generate().Public()
+	request := wire.ServiceRequest{Id: "00000001-0000-4000-8000-000000000001", Expires: time.Now().Unix() + 60}
+	raw := []byte(`{"session":"bound","operation":"authenticate"}`)
+	const workers = 12
+	var owners atomic.Int32
+	var group sync.WaitGroup
+	for range workers {
+		group.Go(func() {
+			entry, owner, err := channel.admit(request, author, raw)
+			if err != nil {
+				t.Error(err)
+			}
+			if owner {
+				owners.Add(1)
+				if entry == nil {
+					t.Error("missing owner")
+				}
+			}
+		})
+	}
+	group.Wait()
+	if owners.Load() != 1 {
+		t.Fatal("duplicate one-use operation", owners.Load())
+	}
+	channel.mu.Lock()
+	original := channel.requests[serviceRequestKey{author, request.Id}]
+	original.response, _ = newServiceMessage(map[string]any{"status": 200, "payload": "same login"}, request.Expires)
+	original.running = false
+	channel.mu.Unlock()
+	replay, owner, err := channel.admit(request, author, raw)
+	if err != nil || owner || replay != original {
+		t.Fatal("exact retry lost its original reply", err)
+	}
+	if _, _, err = channel.admit(request, author, []byte(`{"session":"changed","operation":"authenticate"}`)); err == nil {
+		t.Fatal("changed request reused a response")
+	}
+	other, owner, err := channel.admit(request, nostr.Generate().Public(), raw)
+	if err != nil || !owner || other == original {
+		t.Fatal("authors share a request identity", err)
+	}
+}
+
+func TestServiceResponseRetentionBoundsAndExpiry(t *testing.T) {
+	channel := &ServiceChannel{requests: make(map[serviceRequestKey]*serviceRequestResult)}
+	author := nostr.Generate().Public()
+	for i := range serviceResultBytes / serviceMessageChars {
+		request := wire.ServiceRequest{Id: strconv.Itoa(i), Expires: time.Now().Unix() + 60}
+		if _, owner, err := channel.admit(request, author, []byte(request.Id)); err != nil || !owner {
+			t.Fatal("capacity refused", err)
+		}
+	}
+	request := wire.ServiceRequest{Id: "overflow", Expires: time.Now().Unix() + 60}
+	if _, _, err := channel.admit(request, author, []byte("overflow")); err == nil {
+		t.Fatal("unbounded in-flight response capacity")
+	}
+	channel.mu.Lock()
+	for _, entry := range channel.requests {
+		entry.expires = time.Now().Unix() - 1
+		entry.running = false
+	}
+	channel.mu.Unlock()
+	if _, owner, err := channel.admit(request, author, []byte("overflow")); err != nil || !owner {
+		t.Fatal("expired result capacity not reclaimed", err)
+	}
+	if len(channel.requests) != 1 || channel.resultBytes != serviceMessageChars {
+		t.Fatal("expired result retained memory")
+	}
+}
+
+func TestNotifyFanoutAndOccupiedEffectsKeepControlReadsUsable(t *testing.T) {
+	relay := os.Getenv("ARKET_SERVICE_RELAYS")
+	if relay == "" {
+		t.Skip("isolated service relay required")
+	}
+	db, _ := setup(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Closed channels retain their SQL session until expiry. Both active and
+	// recently closed unexpired sessions receive a hint; expired rows do not.
+	secrets := make([]string, 40)
+	for i := range 40 {
+		secret := nostr.Generate()
+		secrets[i] = secret.Hex()
+		expires := time.Now().Add(time.Hour)
+		if i >= 32 {
+			expires = time.Now().Add(-time.Hour)
+		}
+		_, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.sessions(token_hash,actor,expires_at,transport_key) VALUES($1,$2,$3,$4)`, fmt.Sprintf("session-%d", i), strings.Repeat("a", 64), expires, secret.Public().Hex())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	channel, err := api.StartServiceChannel(ctx, "", strings.Split(relay, ","))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range cap(channel.active) {
+		channel.active <- struct{}{}
+	}
+	started := time.Now()
+	// Keep attribution in this test owner: bounded count/timing snapshots, no
+	// request bodies, identities or awaited production diagnostic persistence.
+	stopSamples, sampled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sampled)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		var samples [][9]int64
+		last := [9]int64{}
+		for {
+			select {
+			case <-stopSamples:
+				encoded, _ := json.Marshal(samples)
+				t.Logf("control_attribution_us [elapsed,verified,executions,application,wrap,socket,writes,notify_sql,pool_acquire_wait]=%s", encoded)
+				return
+			case <-ticker.C:
+				snapshot := [9]int64{0, channel.metrics.verified.Load(), channel.metrics.executions.Load(), channel.metrics.applicationMicros.Load(), channel.metrics.wrappingMicros.Load(), channel.metrics.socketMicros.Load(), channel.metrics.socketWrites.Load(), channel.metrics.notifySQLMicros.Load(), db.Pool.Stat().EmptyAcquireWaitTime().Microseconds()}
+				if snapshot != last && len(samples) < 100 {
+					last = snapshot
+					snapshot[0] = time.Since(started).Microseconds()
+					samples = append(samples, snapshot)
+				}
+			}
+		}
+	}()
+	defer func() { close(stopSamples); <-sampled }()
+	script := `
+const timeline=[],mark=(phase)=>{if(timeline.length<256)timeline.push([Math.round(performance.now()),phase]);};
+const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
+ constructor(...args){super(...args);this.addEventListener('open',()=>mark('socket_open'));this.addEventListener('message',event=>{const frame=JSON.parse(String(event.data));mark('receive_'+frame[0]+(frame[0]==='EVENT'&&frame[2].tags.some(t=>t[0]==='e')?'_reply':''));});}
+ send(value){mark('send_'+JSON.parse(String(value))[0]);return super.send(value);}
+};
+const {monitorEventLoopDelay}=await import('node:perf_hooks');const delay=monitorEventLoopDelay({resolution:20});delay.enable();
+const {CoordinatorChannel,openService,ServiceAssembly}=await import('./web/src/service.ts');
+const {timings}=await import('./web/src/wallet/timings.ts');
+const {SimplePool}=await import('nostr-tools/pool');
+const {getPublicKey}=await import('nostr-tools/pure');
+const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
+const keys=input.secrets.map(value=>Uint8Array.from(Buffer.from(value,'hex')));
+const active=new Map(keys.slice(0,16).map(key=>[getPublicKey(key),key]));
+const pool=new SimplePool({enablePing:false,enableReconnect:false});
+const closed=new SimplePool({enablePing:false,enableReconnect:false});
+const received=new Set(),assembly=new ServiceAssembly();
+let subscription;
+try{
+ await closed.ensureRelay(input.connection.relays[0]);closed.destroy();
+ const delivered=new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>reject(Error('active session hints missing')),4000);
+  subscription=pool.subscribeMany(input.connection.relays,{kinds:[1059],'#p':[...active.keys()],limit:64},{onevent:event=>{
+   const recipient=event.tags.find(tag=>tag[0]==='p')?.[1],key=active.get(recipient);
+   if(!key)return;
+   const opened=openService(event,key,input.connection.service);
+   if(!opened)return;
+   const hint=assembly.add(opened.author,opened.part);
+   if(hint?.operation==='hint')received.add(recipient);
+   if(received.size===16){clearTimeout(timer);resolve();}
+  }});
+ });
+ const channel=new CoordinatorChannel(input.connection);
+ try{
+  mark('configuration_start');
+  const config=await channel.call('configuration',{},AbortSignal.timeout(3000));
+  mark('configuration_complete');
+  if(!config.fixture)throw Error('config');
+  await delivered;
+ }finally{channel.close();}
+ console.log(JSON.stringify({activeRecipients:received.size,closedRecipients:16,expiredRecipients:8}));
+}finally{subscription?.close();pool.destroy();closed.destroy();for(const key of keys)key.fill(0);delay.disable();console.log(JSON.stringify({timeline,eventLoopMaxMs:delay.max/1e6,wrapMs:timings.serviceWrapMs,verifyMs:timings.serviceVerifyMs,writeMs:timings.serviceWriteMs}));}
+`
+	input, _ := json.Marshal(map[string]any{"connection": channel.Connection, "secrets": secrets})
+	command := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script)
+	command.Dir = "../../.."
+	command.Stdin = strings.NewReader(string(input))
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatal("control read blocked by occupied effects", err, string(output))
+	} else {
+		t.Log(strings.TrimSpace(string(output)))
+	}
+	for channel.metrics.notifyRecipients.Load() < 32 && time.Since(started) < 5*time.Second {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if channel.metrics.notifyRecipients.Load() != 32 {
+		t.Fatal("notification traversal omitted or included expired sessions", channel.metrics.notifyRecipients.Load())
+	}
+	if _, err := db.Pool.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("fixture active=16 closed_unexpired=16 expired=8 occupied_effects=4 recipients=%d sql_pages=%d sql_us=%d elapsed_ms=%d", channel.metrics.notifyRecipients.Load(), channel.metrics.notifyPages.Load(), channel.metrics.notifySQLMicros.Load(), time.Since(started).Milliseconds())
+}
+
+func TestServiceStablePartialFramesAndMaximumMessage(t *testing.T) {
+	secret, recipient := nostr.Generate(), nostr.Generate()
+	response := wire.ServiceResponse{Id: "00000001-0000-4000-8000-000000000001", Payload: strings.Repeat("x", 8<<20)}
+	message, err := newServiceMessage(response, time.Now().Unix()+60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := nip44.GenerateConversationKey(recipient.Public(), secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assembly serviceAssembly
+	var decoded []byte
+	var total int
+	for index := message.count() - 1; index >= 0; index-- {
+		frame, err := message.frame(secret, recipient.Public(), key, index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(frame)
+		var envelope []json.RawMessage
+		var event nostr.Event
+		_ = json.Unmarshal(frame, &envelope)
+		_ = json.Unmarshal(envelope[1], &event)
+		author, part, err := openService(event, recipient)
+		if err != nil || part.Expires != message.expires || part.Group != message.group {
+			t.Fatal("unstable logical frame", err)
+		}
+		value, err := assembly.add(author, part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value != nil {
+			decoded = value
+		}
+	}
+	var got wire.ServiceResponse
+	if json.Unmarshal(decoded, &got) != nil || got.Payload != response.Payload {
+		t.Fatal("maximum message changed")
+	}
+	t.Logf("fixture encoded_result_bytes=%d wire_bytes=%d parts=%d max_frame_bytes=%d assembly_bytes_after=%d", len(message.text), total, message.count(), serviceEventBytes, assembly.reserved)
+}
+
+func TestServiceStalledWritesRetainBoundedWorkWithoutBlockingHealthyAdmission(t *testing.T) {
+	t.Run("deterministic relay", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// Reuse the existing relay fixture in its own process; the native relay's
+		// disk throughput and upstream dispatcher races are separate from this owner.
+		fixture := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", `const {relayFixture}=await import('./web/test/relay-fixture.ts');const relay=await relayFixture();console.log(relay.url);process.stdin.resume();`)
+		fixture.Dir = "../../.."
+		stdout, err := fixture.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = fixture.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = fixture.Process.Kill(); _ = fixture.Wait() }()
+		scanner := bufio.NewScanner(stdout)
+		if !scanner.Scan() {
+			t.Fatal("relay fixture unavailable")
+		}
+		healthy := scanner.Text()
+
+		testServiceStalledWrites(t, healthy)
+	})
+	if relays := os.Getenv("ARKET_SERVICE_RELAYS"); relays != "" {
+		t.Run("native relay", func(t *testing.T) { testServiceStalledWrites(t, strings.Split(relays, ",")[0]) })
+	}
+}
+
+func testServiceStalledWrites(t *testing.T, healthy string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer connection.CloseNow()
+		<-ctx.Done() // Complete the upgrade, then never read a frame.
+	}))
+	defer stalled.Close()
+	defer cancel()
+	db, _ := setup(t)
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	channel, err := api.StartServiceChannel(ctx, "", []string{healthy, "ws" + strings.TrimPrefix(stalled.URL, "http")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := func(check func() bool) {
+		t.Helper()
+		limit := time.Now().Add(4 * time.Second)
+		for !check() && time.Now().Before(limit) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !check() {
+			t.Fatal("transport did not converge")
+		}
+	}
+	until(func() bool {
+		for _, route := range channel.routes {
+			relay, ok := channel.pool.Relays.Load(route.url)
+			if !ok || !relay.IsConnected() {
+				return false
+			}
+		}
+		return true
+	})
+	// Retain actual completed results and start actual writes, rather than only
+	// occupying an execution semaphore. All publication references share these bytes.
+	author := nostr.Generate().Public()
+	for index := range 4 {
+		request := wire.ServiceRequest{Id: fmt.Sprintf("00000001-0000-4000-8000-%012d", index), Expires: time.Now().Unix() + 60}
+		entry, _, err := channel.admit(request, author, []byte(request.Id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err := newServiceMessage(wire.ServiceResponse{Id: request.Id, Payload: strings.Repeat("x", 2<<20)}, request.Expires)
+		if err != nil {
+			t.Fatal(err)
+		}
+		channel.mu.Lock()
+		channel.resultBytes += len(message.text) - entry.bytes
+		entry.bytes = len(message.text)
+		entry.response = message
+		entry.running = false
+		channel.mu.Unlock()
+		channel.publish(ctx, message, author, time.Now().Add(15*time.Second))
+	}
+	until(func() bool { return channel.metrics.socketWrites.Load() > 10 })
+	// Bounded test-only attribution under the original load/deadlines. Sampling
+	// must not persist diagnostics or become part of a financial response.
+	stopSamples, sampled := make(chan struct{}), make(chan struct{})
+	started := time.Now()
+	go func() {
+		defer close(sampled)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		var samples [][7]int64
+		last := [7]int64{}
+		for {
+			select {
+			case <-stopSamples:
+				encoded, _ := json.Marshal(samples)
+				t.Logf("stalled_write_attribution_us [elapsed,verified,wrap,socket,writes,healthy_work,stalled_work]=%s", encoded)
+				return
+			case <-ticker.C:
+				channel.mu.Lock()
+				row := [7]int64{0, channel.metrics.verified.Load(), channel.metrics.wrappingMicros.Load(), channel.metrics.socketMicros.Load(), channel.metrics.socketWrites.Load(), int64(channel.routes[0].publications), int64(channel.routes[1].publications)}
+				channel.mu.Unlock()
+				if row != last && len(samples) < 128 {
+					last = row
+					row[0] = time.Since(started).Microseconds()
+					samples = append(samples, row)
+				}
+			}
+		}
+	}()
+	defer func() { close(stopSamples); <-sampled }()
+	// Refusal is also nonblocking. A full execution lane must not stall the
+	// receive owner before the next admitted read or one-use authentication.
+	for range cap(channel.reads) {
+		channel.reads <- struct{}{}
+	}
+	input, _ := json.Marshal(map[string]any{"connection": channel.Connection})
+	run := func(script string) {
+		t.Helper()
+		commandCtx, stopCommand := context.WithTimeout(ctx, 10*time.Second)
+		defer stopCommand()
+		trace := `const timeline=[],mark=phase=>{if(timeline.length<256)timeline.push([Math.round(performance.now()),phase]);};
+const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
+ constructor(...args){super(...args);this.addEventListener('open',()=>mark('socket_open'));this.addEventListener('message',event=>{const frame=JSON.parse(String(event.data));mark('receive_'+frame[0]+(frame[0]==='EVENT'&&frame[2].tags.some(t=>t[0]==='e')?'_reply':''));});}
+ send(value){mark('send_'+JSON.parse(String(value))[0]);return super.send(value);}
+};`
+		command := exec.CommandContext(commandCtx, "node", "--import", "tsx", "--input-type=module", "-e", "("+"async()=>{"+trace+"try{"+script+"}finally{console.log(JSON.stringify({timeline}));}})().then(()=>process.exit(0),error=>{console.error(error.name);process.exit(1)});")
+		command.Dir = "../../.."
+		command.Stdin = strings.NewReader(string(input))
+		if output, err := command.CombinedOutput(); err != nil {
+			channel.mu.Lock()
+			t.Logf("transport executions=%d verified=%d writes=%d results=%d bytes=%d route_work=%d/%d", channel.metrics.executions.Load(), channel.metrics.verified.Load(), channel.metrics.socketWrites.Load(), len(channel.requests), channel.resultBytes, channel.routes[0].publications, channel.routes[1].publications)
+			channel.mu.Unlock()
+			t.Fatal(err, string(output))
+		} else {
+			t.Log(strings.TrimSpace(string(output)))
+		}
+	}
+	run(`const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input.connection);try{const r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));if(r.status!==503)throw Error('capacity refusal missing');console.log('Healthy route received capacity refusal.');}catch(error){console.log(JSON.stringify({routes:[...c.routes.values()].map(r=>({connected:r.connection?.connected,frames:r.frames})),pool:[...c.pool.listConnectionStatus().values()]}));throw error;}finally{c.close();}`)
+	channel.mu.Lock()
+	stalledDuringAdmission := channel.routes[1].publications
+	channel.mu.Unlock()
+	if stalledDuringAdmission == 0 {
+		t.Fatal("capacity refusal was not exercised during stalled publication")
+	}
+	for range cap(channel.reads) {
+		<-channel.reads
+	}
+	run(`const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');const {ed25519}=await import('@noble/curves/ed25519.js');const {hex}=await import('./web/src/protocol.ts');const c=new CoordinatorChannel(input.connection),samples=[];const started=performance.now();try{for(let i=0;i<12;i++){const before=performance.now(),r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));samples.push(performance.now()-before);if(r.status!==200)throw Error('healthy admission blocked');}const sk=ed25519.utils.randomSecretKey(),actor=hex(ed25519.getPublicKey(sk)),challenge=await c.call('challenge');const a=c.prepare('authenticate',{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,c.publicKey),sk))});const first=await c.send(a,AbortSignal.timeout(3000));if(first.status!==200||(await c.send(a,AbortSignal.timeout(3000))).payload!==first.payload)throw Error('exact mutation retry failed');console.log(JSON.stringify({controlReads:12,completeReadMs:samples,authenticationAndReadsMs:performance.now()-started}));}finally{c.close();console.log(JSON.stringify({completedControlReads:samples.length,elapsedMs:performance.now()-started}));}`)
+	channel.mu.Lock()
+	retained, count := channel.resultBytes, len(channel.requests)
+	for _, route := range channel.routes {
+		if route.publications > 8 || route.bytes > serviceResultBytes {
+			t.Error("unbounded route work")
+		}
+	}
+	channel.mu.Unlock()
+	if retained < 4*(2<<20) || retained > serviceResultBytes {
+		t.Fatal("fixture did not retain completed results", retained)
+	}
+	cancel()
+	until(func() bool {
+		channel.mu.Lock()
+		defer channel.mu.Unlock()
+		for _, route := range channel.routes {
+			if route.publications != 0 || route.bytes != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	writes := channel.metrics.socketWrites.Load()
+	time.Sleep(50 * time.Millisecond)
+	if channel.metrics.socketWrites.Load() != writes {
+		t.Fatal("write after channel shutdown")
+	}
+	t.Logf("fixture retained_results=%d retained_encoded_bytes=%d stalled_publications_at_admission=%d shutdown_remaining=0", count, retained, stalledDuringAdmission)
+}

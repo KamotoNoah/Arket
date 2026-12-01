@@ -1,0 +1,14 @@
+[
+  {"name":"seller before cutoff","actor":"maker","seconds":3599,"paired":true,"principal":true,"secured":true,"early":true},
+  {"name":"buyer before cutoff","actor":"taker","seconds":3599,"paired":true,"early":true},
+  {"name":"buyer at cutoff after pairing","actor":"taker","seconds":3600,"paired":true,"early":true,"sellerDefault":true},
+  {"name":"winning taker at cutoff before pairing","actor":"taker","seconds":3600,"early":true,"makerTimeout":true},
+  {"name":"maker cannot claim the taker's return","actor":"maker","seconds":3600,"early":true},
+  {"name":"buyer-maker cannot claim seller default","makerRole":"buyer","actor":"maker","seconds":3600,"paired":true,"early":true},
+  {"name":"payable trade cannot cancel early","actor":"taker","seconds":3600,"state":"funded","paired":true,"principal":true},
+  {"name":"pending principal blocks closure","actor":"taker","seconds":3600,"paired":true,"pending":true},
+  {"name":"pairing in flight blocks cancellation and secured status","actor":"maker","seconds":3600,"paired":true,"principal":true,"pairing":true},
+  {"name":"changed deadline cannot authorize closure","actor":"taker","seconds":3601,"paired":true,"changedDeadline":true,"early":true},
+  {"name":"absent taker consent cannot authorize closure","actor":"taker","seconds":3600,"paired":true,"missingConsent":true,"early":true},
+  {"name":"seller principal already locked","actor":"taker","seconds":3600,"paired":true,"principal":true,"secured":true,"early":true}
+]

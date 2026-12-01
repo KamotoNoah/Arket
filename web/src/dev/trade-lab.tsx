@@ -1,0 +1,239 @@
+import {createRoot} from "react-dom/client";
+import {useEffect,useMemo,useState} from "react";
+import {ArrowLeft,ArrowRight,ExternalLink,RotateCcw,Lock} from "lucide-react";
+import {Button,Field} from "../ui/controls";
+import {TradeRoom,type TradeRoomActions} from "../trade/TradeRoom";
+import {TradeNavigation} from "../trade/TradeNavigation";
+import {details,selectTradeAmount} from "../trade/model";
+import {FinancialPending,type WalletReply} from "../wallet/types";
+import {LAB_SCENES,VIEWPORTS,LAB_SURFACES,LAB_SCENARIOS,LAB_TIME,labFixture,labRate,labCommand,labMessages,readSelection,normalizeSelection,selectionQuery,sceneInfo,type LabSelection,type SceneID,type TraderRole,type Viewport} from "./trade-scenes";
+import type {Trade} from "../protocol";
+import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,type OfferFilter,type MarketFilter} from "../trade/TradeLists";
+import {RulingReview} from "../trade/RulingReview";
+import {DisputeAllocation,allocationDraft,allocationFromDraft} from "../trade/DisputeAllocation";
+import {returnContributions,allocateContributions} from "../trade/terms";
+import type {RulingApprovers} from "../trade/model";
+import {OfferPresets} from "../trade/OfferPresets";
+import type {OfferPreset} from "../trade/presets";
+import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
+import type {BackupStatus} from "../wallet/backup-status";
+import {ActivityRow,ActivityReceipt} from "../wallet/ActivityView";
+import {marketDataset,labMove,labTrades} from "./market-scenes";
+import "../ui/app.css";
+import {Brand} from "../ui/Brand";
+import {TradeUpdates} from "../trade/TradeUpdates";
+import type {TradeUpdate} from "../trade/update-view";
+import "./trade-lab.css";
+
+const initial=readSelection(location.search);
+// The lab workspace already picks the screen; only a standalone preview frame
+// needs its own switcher. Inside the lab the iframe shows the product screen.
+const standalonePreview=window.self===window.top;
+
+function BackupPreview(){
+ const [complete,setComplete]=useState(false),[note,setNote]=useState("");
+ const phase:BackupStatus["phase"]=complete?"complete":initial.scenario==="loading"?"copying":initial.scenario==="failed"?"pending":initial.scenario==="empty"?"empty":initial.scenario==="unknown"?"unknown":initial.scenario==="stale"?"idle":"copying";
+ const status:BackupStatus={phase,total:phase==="empty"?0:4,pending:["copying","pending"].includes(phase)?4:0,batch:["empty","unknown","idle"].includes(phase)?0:4,
+  destinations:["wss://example.test/relay","wss://relay.primal.net/","wss://relay.ditto.pub/"].map((url,i)=>({url,copied:complete?4:i===0?4:0,checkedAt:i===0||complete?LAB_TIME:undefined}))};
+ return <><header className="shell-topbar"><span className="brand"><Brand/></span><div className="account-controls"><BackupIndicator status={status} onRetry={()=>setNote("Sample retry queued; no transport started.")} onDetails={()=>setNote("Sample settings shown below.")}/><Button className="icon-button" aria-label="Sample lock control"><Lock aria-hidden="true"/></Button></div></header>
+  <section className="settings-section" aria-label="Sample backup status"><BackupDetails status={status} onRetry={()=>setNote("Sample retry queued; no transport started.")}/><Button onClick={()=>setComplete(true)}>Complete sample copying</Button>{note&&<p role="status">{note}</p>}</section></>;
+}
+const samplePresetDraft:Omit<OfferPreset,"id"|"name">={
+  role:"seller",currency:"USD",methods:["ach"],publicDuration:86400,
+  range:true,minimum:"100",maximum:"200",premiumBps:250,window:14400,
+};
+
+function TradePreview() {
+  const fixture=useMemo(()=>labFixture(initial),[]),dataset=useMemo(()=>marketDataset(initial),[]);
+  const [trades,setTrades]=useState(dataset.trades),[trade,setTrade]=useState<Trade|undefined>(initial.surface==="room"?fixture.trade:undefined);
+  const [surface,setSurface]=useState(initial.surface),[note,setNote]=useState(""),[closeReview,setCloseReview]=useState<string>();
+  const [limits,setLimits]=useState<Record<string,number>>({}),[receipt,setReceipt]=useState<string>();
+  const [failedOnce,setFailedOnce]=useState(false);
+  const [updateUnread,setUpdateUnread]=useState(false),[updateCue,setUpdateCue]=useState<TradeUpdate[]>([]),[updateRows,setUpdateRows]=useState<TradeUpdate[]>([]);
+  const [presetStore]=useState(()=>{
+    let presets:OfferPreset[]=[{...samplePresetDraft,id:"sample-template",name:"Weekend bank transfer"}];
+    return async (values?:OfferPreset[])=>{
+      if(values)presets=values;
+      return presets;
+    };
+  });
+  const rulingTrade=useMemo(()=>labFixture({...initial,scene:"disputed"}).trade,[]);
+  const [allocation,setAllocation]=useState(()=>allocationDraft(returnContributions(initial.maker))),[permission,setPermission]=useState<RulingApprovers>("either"),[rulingReview,setRulingReview]=useState(false);
+  let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
+  const [marketFilter,setMarketFilter]=useState<MarketFilter>({direction:"all",method:"",premium:""});
+  const [offerFilter,setOfferFilter]=useState<OfferFilter>("all");
+  const actorFor=(current:Trade)=>dataset.actors[current.id]??fixture.actor;
+  const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
+  const onTrade=(current:Trade)=>{
+    setTrades(old=>old.some(value=>value.id===current.id)?old.map(value=>value.id===current.id?current:value):[...old,current]);
+    setTrade(old=>old?.id===current.id?current:old);
+  };
+  const actions:TradeRoomActions={
+    tradeIdentity:async id=>({actor:dataset.actors[id]??fixture.actor,chatPublicKey:dataset.actors[id]??fixture.actor}),
+    prepareMarketplace:async()=>{},prepareTrade:async()=>{},
+    escrowRenewal:async()=>({}),
+    bitcoinDisputeDelivery:async()=>{throw new Error("Financial files cannot be imported in the visual lab.");},
+    bitcoinDisputeState:async()=>({status:"none"}),bitcoinDispute:async()=>({}),
+    tradeChat:async current=>{
+      if(initial.scenario==="failed"&&initial.scene==="payment_sent")throw new Error("Sample conversation could not be authenticated.");
+      if(initial.scene==="verifying")return new Promise<WalletReply>(()=>{});
+      const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
+      return {messages:[...rows]};
+    },
+    sendTradeChat:async(current,text,notify)=>{
+      const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
+      const id=`lab-message-${rows.length}`;
+      messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending:false}]);
+      setTimeout(()=>notify({id,trade:current.id,status:"delivered"}),0);
+      return {id};
+    },
+    tradeEvidence:async(current,statement,chatDisclosure)=>{
+      await pause();const d=details(current);
+      return {trade:{...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,evidence:{...d.evidence,[actorFor(current)]:labCommand("evidence",actorFor(current),{statement,chatDisclosure})}})}};
+    },
+    tradeAction:async(current,action,appearance,fiat,rate,paymentMethod)=>{
+      if(action==="sync"){
+        if(initial.scene==="service-outage")throw new Error("The trade service could not be reached. Your saved operation is retained.");
+        if(initial.scene==="outcome-unknown")throw new FinancialPending("Waiting for provider confirmation. The exact saved operation and its inputs are retained.");
+        return {};
+      }
+      await pause();
+      if(action==="pause"&&!failedOnce&&initial.scenario==="taken"){
+        setFailedOnce(true);
+        return {trade:labMove(current,"matched"),availabilityFailure:"This offer was taken. Open the trade to continue."};
+      }
+      if(["pause","resume"].includes(action)&&!failedOnce&&["unknown","failed"].includes(initial.scenario)){
+        setFailedOnce(true);
+        if(initial.scenario==="unknown")throw new Error("Sample lost reply. Retry the saved result.");
+        return {trade:current,availabilityFailure:"Sample refusal. The offer is unchanged."};
+      }
+      if(action==="discard"){const d=details(current);const discarded={...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,discardedAt:LAB_TIME/1000})};onTrade(discarded);return {trade:discarded};}
+      const next:Partial<Record<typeof action,SceneID>>={pause:"paused",resume:"listed",publish:"listed",match:"matched",lock:"funded",paid:"payment_sent",release:"completed",withdraw:"withdrawn",cancel_early:"early-cancelled",return_cancelled:"early-returned",cancel:"cancel-requested",decline:"funded",retract:"funded",refund:"refunded",dispute:"disputed",accept_ruling:"resolved"};
+      const scene=next[action];if(!scene)return {};
+      let projected=labMove(current,scene),d=details(projected);
+      if(action==="match"){
+        const selected=selectTradeAmount(current,fiat!,rate);projected={...projected,principal_sats:selected.principal_sats,fiat_minor:selected.fiat_minor,taker:actorFor(current)};
+        d.paymentMethod=paymentMethod!;d.acceptedRate=rate;d.taker={...d.taker!,actor:actorFor(current),appearance};
+      }
+      if(action==="cancel_early"){
+        const original=details(current),actor=actorFor(current),consent=labCommand("cancel_early",actor,{previousState:"matched"});
+        d={...original,outcome:"early_refund",paymentReadyAt:undefined,deadline:undefined,timingProof:undefined,earlyCancellation:{consent,returns:{[actor]:{consent,payout:{signedArkTx:"lab-only",checkpointTxs:[],pendingProof:"lab-only"},observed:"lab-observed-penalty"}}}};
+      }
+      if(action==="return_cancelled"){d={...details(current)};d.earlyCancellation=structuredClone(d.earlyCancellation!);d.earlyCancellation.returns[actorFor(current)]={consent:labCommand("return_cancelled",actorFor(current)),payout:{signedArkTx:"lab-only",checkpointTxs:[],pendingProof:"lab-only"},observed:"lab-observed-return"};}
+      if(action==="cancel")d.cancellation=labCommand("cancel",actorFor(current));
+      if(action==="dispute")d.dispute=labCommand("dispute",actorFor(current));
+      projected.details=JSON.stringify(d);onTrade(projected);
+      if(action==="match"){await pause();projected=labMove(projected,"funded");onTrade(projected);}
+      return {trade:projected};
+    },
+  };
+  const availability=useOfferAvailability(actions,onTrade,fixture.actor);
+  function pause(){return new Promise<void>(resolve=>setTimeout(resolve,400));}
+  const readRate=useMemo(()=>async(currency:string)=>labRate(currency,LAB_TIME),[]);
+  const all=labTrades(trades,surface,dataset.actors),limit=limits[surface]??25;
+  const loading=initial.scenario==="loading",page={loaded:!loading,loading,next:all.length>limit?String(limit):undefined,error:""};
+  const more=()=>setLimits(old=>({...old,[surface]:limit+25}));
+  const open=(current:Trade)=>{setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
+  const nav=(next:typeof surface)=>{setTrade(undefined);setSurface(next);setReceipt(undefined);};
+  if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
+  return <main className="lab-frame-page" data-lab-preview>
+    {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
+    {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1></header>}
+    {initial.surface!=="room"&&standalonePreview&&<nav className="lab-surface-navigation" aria-label="Sample screens">{Object.entries(LAB_SURFACES).filter(([id])=>id!=="room").map(([id,label])=><Button key={id} variant="quiet" aria-current={surface===id?"page":undefined} onClick={()=>nav(id as typeof surface)}>{label}</Button>)}</nav>}
+    {surface==="updates"&&<header className="shell-topbar"><span className="brand"><Brand/></span><div className="account-controls">
+      <TradeUpdates recent={updateRows} cues={updateCue} hasUnread={updateUnread} unread={()=>updateUnread}
+        history={async()=>({updates:updateRows})} dismiss={()=>setUpdateCue([])}
+        onOpen={async()=>{open(labMove(fixture.trade,"payment_sent"));setUpdateUnread(false);}}/>
+    </div></header>}
+    {trade?<aside className="trade-detail" aria-label="Trade room" data-trade-panel>
+      <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel="Back to your trades" onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
+      <TradeRoom trade={trade} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
+        available={initial.scenario!=="stale"} closeReview={closeReview} at={LAB_TIME} chatRevision={0} receivedAt={0}
+        onTrade={onTrade} onActor={()=>{}} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
+    </aside>:surface==="updates"?<Button onClick={()=>{
+      const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
+      setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
+    }}>Simulate reported payment</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
+      onCreate={()=>{const sample=labFixture({...initial,scene:"draft",viewer:initial.maker}).trade;open(sample);}} onOwnOffers={()=>nav("offers")}/>:
+    surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more} filter={offerFilter} onFilter={setOfferFilter}
+      onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}} onCreate={()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade)}/>:
+    surface==="arbitration"?<section aria-label="Sample ruling review" className="form-stack"><Button onClick={()=>setAllocation(allocationDraft(returnContributions(initial.maker)))}>Return contributions</Button>
+      <DisputeAllocation trade={rulingTrade} draft={allocation} onChange={setAllocation}/><Field label="Who may approve"><select value={permission} onChange={event=>setPermission(event.target.value as RulingApprovers)}><option value="buyer">Buyer</option><option value="seller">Seller</option><option value="either">Either trader</option></select></Field>
+      <Button disabled={!reviewedAllocation} onClick={()=>setRulingReview(true)}>Review ruling</Button><RulingReview open={rulingReview} trade={rulingTrade} allocation={reviewedAllocation} approvers={permission} onBack={()=>setRulingReview(false)} onConfirm={()=>{setRulingReview(false);setNote("Sample ruling confirmed. No signature or payment was created.");}}/>
+    </section>:surface==="templates"?<section aria-label="Sample offer templates"><OfferPresets store={presetStore} visible methodsReady draft={samplePresetDraft}
+      initialSelection="sample-template" apply={()=>{}}/>
+      <p className="caption">Sample editable terms. No wallet access, saved quote or spending approval.</p>
+    </section>:surface==="wallet"?<section aria-label="Wallet activity">
+      {loading?<p role="status">Updating wallet activity...</p>:<div className="payment-history">{dataset.activity.slice(0,limit).map(row=><ActivityRow key={row.id} row={row} selected={receipt===row.id}
+        onMovementReceipt={setReceipt} openWallet={()=>row.tradeID?open(trades.find(trade=>trade.id===row.tradeID)!):setReceipt(row.id)} checkBitcoin={async()=>setNote("Sample receipt is already observed; no provider was contacted.")}>
+        {receipt===row.id&&<ActivityReceipt row={row} onClose={()=>setReceipt(undefined)}/>}
+      </ActivityRow>)}</div>}
+      {!dataset.activity.length&&<p>No wallet payments yet.</p>}
+      {dataset.activity.length>limit&&<Button onClick={more}>More wallet activity</Button>}
+    </section>:<TradeList trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more} history={surface==="history"}/>
+    }
+    {note&&<p className="lab-frame-note" role="status">{note}</p>}
+  </main>;
+}
+
+function TradeLab() {
+  const [selection,setSelection]=useState(initial),[revision,setRevision]=useState(0),[query,setQuery]=useState(""),[share,setShare]=useState<""|"copied"|"manual">("");
+  const selected=sceneInfo(selection.scene),dimensions=VIEWPORTS[selection.viewport];
+  function select(next:LabSelection) {
+    next=normalizeSelection(next);
+    history.pushState(null,"",`${location.pathname}?${selectionQuery(next)}`);
+    setSelection(next);setShare("");
+  }
+  useEffect(()=>{
+    const restore=()=>{setSelection(readSelection(location.search));setShare("");};
+    window.addEventListener("popstate",restore);
+    return()=>window.removeEventListener("popstate",restore);
+  },[]);
+  function step(direction:number){
+    const index=LAB_SCENES.findIndex(scene=>scene.id===selection.scene);
+    select({...selection,scene:LAB_SCENES[(index+direction+LAB_SCENES.length)%LAB_SCENES.length].id});
+  }
+  async function copyLink(){
+    try{await navigator.clipboard.writeText(location.href);setShare("copied");}
+    catch{setShare("manual");}
+  }
+  const frameQuery=selectionQuery(selection);frameQuery.set("frame","1");frameQuery.set("replay",String(revision));
+  const frameURL=`${location.pathname}?${frameQuery}`;
+  const scenes=LAB_SCENES.filter(scene=>`${scene.group} ${scene.label} ${scene.description}`.toLowerCase().includes(query.toLowerCase()));
+  return <main className="lab-workspace" data-trade-lab>
+    <header className="lab-header">
+      <div><a className="brand" href="/"><Brand/></a><h1>Trade lab</h1><p>Explore the current trade UI. Visual fixtures only; no wallet access or payments.</p></div>
+      <a className="button" href="/">Open Arket <ExternalLink size={16} aria-hidden="true"/></a>
+    </header>
+    <div className="lab-controls" aria-label="Preview controls">
+      <Field label="Screen"><select value={selection.surface} onChange={event=>select({...selection,surface:event.target.value as LabSelection["surface"]})}>{Object.entries(LAB_SURFACES).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></Field>
+      <Field label="Scenario"><select value={selection.scenario} onChange={event=>select({...selection,scenario:event.target.value as LabSelection["scenario"]})}>{Object.entries(LAB_SCENARIOS).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></Field>
+      <Field label="Rows per list"><select value={selection.count} onChange={event=>select({...selection,count:Number(event.target.value) as LabSelection["count"]})}>{[0,5,50,250].map(count=><option value={count} key={count}>{count}</option>)}</select></Field>
+      <Field label="Dataset seed"><input value={selection.seed} maxLength={24} onChange={event=>select({...selection,seed:event.target.value.replace(/[^a-zA-Z0-9_-]/g,"")})}/></Field>
+      <Field label="Starting state"><select title={selected.label} value={selection.scene} onChange={event=>select({...selection,scene:event.target.value as SceneID})}>{Array.from(new Set(LAB_SCENES.map(scene=>scene.group))).map(group=><optgroup label={group} key={group}>{LAB_SCENES.filter(scene=>scene.group===group).map(scene=><option key={scene.id} value={scene.id}>{scene.label}</option>)}</optgroup>)}</select></Field>
+      <Field label="View as"><select value={selection.viewer} disabled={"makerOnly" in selected} onChange={event=>select({...selection,viewer:event.target.value as TraderRole})}><option value="buyer">Buyer</option><option value="seller">Seller</option></select></Field>
+      <Field label="Offer created by"><select value={selection.maker} onChange={event=>select({...selection,maker:event.target.value as TraderRole})}><option value="buyer">Buyer</option><option value="seller">Seller</option></select></Field>
+      <Field label="Screen size"><select value={selection.viewport} onChange={event=>select({...selection,viewport:event.target.value as Viewport})}>{Object.entries(VIEWPORTS).map(([id,value])=><option key={id} value={id}>{value.label} · {value.width}px</option>)}</select></Field>
+      <div className="lab-step-controls"><Button aria-label="Previous state" onClick={()=>step(-1)}><ArrowLeft size={16}/></Button><Button aria-label="Next state" onClick={()=>step(1)}><ArrowRight size={16}/></Button><Button aria-label="Reset preview" onClick={()=>setRevision(n=>n+1)}><RotateCcw size={16} aria-hidden="true"/>Reset</Button><Button variant="quiet" onClick={()=>void copyLink()}>{share==="copied"?"Link copied":"Copy link"}</Button></div>
+      {"makerOnly" in selected&&<span className="lab-role-note">Only the offer creator can see this state.</span>}
+    </div>
+    {share==="manual"&&<p role="status">Copy this preview link from your browser's address bar.</p>}
+    <div className="lab-layout">
+      <nav className="lab-scenes" aria-label="Trade states">
+        <label className="lab-search">Find a state<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Payment, refund, dispute…"/></label>
+        {Array.from(new Set(scenes.map(scene=>scene.group))).map(group=><section key={group}>
+          <h2>{group}</h2>
+          {scenes.filter(scene=>scene.group===group).map(scene=><button key={scene.id} type="button" aria-current={scene.id===selection.scene?"page":undefined} onClick={()=>select({...selection,scene:scene.id})}><span>{scene.label}</span><small>{scene.description}</small></button>)}
+        </section>)}
+        {!scenes.length&&<p className="lab-no-results">No matching states. Try another word.</p>}
+      </nav>
+      <section className="lab-preview" aria-label="Selected preview">
+        <header className="lab-preview-header"><div><h2>{selected.label}</h2><p>{selected.description} Buttons act only inside this preview.</p></div><a href={frameURL} target="_blank" rel="noreferrer">Open at full size <ExternalLink size={15} aria-hidden="true"/></a></header>
+        <div className="lab-canvas"><iframe title="Interactive trade preview" key={frameURL} src={frameURL} width={dimensions.width} height={dimensions.height} sandbox="allow-scripts allow-same-origin"/></div>
+        <footer className="lab-preview-footer"><span>Starting state: {selected.label} · {selection.viewer} · maker: {selection.maker}</span><span>{dimensions.width} × {dimensions.height}</span></footer>
+      </section>
+    </div>
+  </main>;
+}
+
+createRoot(document.getElementById("root")!).render(new URLSearchParams(location.search).has("frame")?<TradePreview/>:<TradeLab/>);

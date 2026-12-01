@@ -1,0 +1,80 @@
+import {test,expect} from "@playwright/test";
+import {createServer} from "vite";
+
+test("trade retries retain the original review and wallet failure at phone width",async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {tradeFailureProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return tradeFailureProbe();});
+  expect(result).toEqual({cancellationRetry:true,wrongRetry:false,reviewOpen:true,calls:["cancel_early","lock"],
+   busyStatus:"The trade amount is approved.",blockedStatus:"The trade amount is approved.",walletAction:true,exactError:true,genericError:false});
+ }finally{await server.close();}
+});
+
+test("offer controls retry the saved action even before pending membership arrives",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {offerAvailabilityProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return offerAvailabilityProbe();});
+  expect(result).toEqual({before:"Resume offer",after:{label:"Check saved result",status:"Checking whether your offer paused. Retry the saved action to check its result."},
+    reconciled:"Resume offer",calls:["resume","pause"]});
+ }finally{await server.close();}
+});
+
+test("marketplace read owner reuses complete replies and preserves newer hints and accounts",async({page})=>{
+ test.setTimeout(60000);
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const samples=await page.evaluate(async()=>{const {marketReadProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return marketReadProbe();});
+  console.info(JSON.stringify({fixture:"marketplace response reuse",samples,live:false}));
+  expect(samples).toEqual([
+   ...["buyer","seller"].map(makerRole=>({fixture:"action before unchanged hints",makerRole,hints:20,detailReads:0,returnedBytes:0,detailDecodes:0,workerMessages:0})),
+   {fixture:"newer hint during read",detailReads:2,finalRevision:"6"},
+   {fixture:"same hints during read",detailReads:1,finalRevision:"7"},
+   {fixture:"action supersedes held hint read",detailReads:1,finalRevision:"9"},
+   {fixture:"account replacement",detailReads:1,finalRevision:"1",staleSelection:false,stalePersona:false},
+   {fixture:"summary requires detail",detailReads:1,hasDetails:true},
+   {fixture:"same account reconnect",detailReads:0,finalRevision:"1"},
+   {fixture:"publication reply before listing hints",listingReads:0,listed:true},
+   {fixture:"old account read completes late",finalRevision:"1"},
+   {fixture:"action completes while receipt read is held",opening:false,revision:"2",hasDetails:true},
+   {fixture:"lock and reopen same account",revision:"1"},
+   {fixture:"complete reply supersedes failed refresh",errorCleared:true,detailReads:0},
+   {fixture:"rejected worker notification",retried:true,retained:true,detailReads:0,staleNotifications:0},
+   {fixture:"accepted completed hints",hints:20,workerMessages:0,workerJSONBytes:0,detailReads:0},
+   {fixture:"newer completed observation",workerMessages:1},
+   {fixture:"pending notifications and account replacement",workerMessages:3,latestRevision:"53"},
+   {fixture:"paused listing resists delayed pages and receipts",afterPage:false,afterReconnect:false,available:false,revision:"61"},
+   {fixture:"resume restores the same listing",listed:true,revision:"62"},
+   {fixture:"offer results while private membership is held",loaded:true,privateReady:false},
+   {fixture:"50 row offer snapshot",comparisons:49,offers:50},
+   {fixture:"private trades ready while public refresh is held",loaded:true,offers:50,privateReady:true},
+   {fixture:"initial listing page preserves newer rows and selected details",updated:"63",fresh:true,full:true},
+   {fixture:"older recipient outside recent and outgoing work",summaryReads:1,detailReads:1,workerMessages:1,saved:true},
+   {fixture:"unchanged older recipient hints",reads:0,workerMessages:0},
+   {fixture:"older recipient remount uses durable admission",summaryReads:1,detailReads:0,workerMessages:0},
+   {fixture:"recipient summary cannot hide other pending work",detailReads:1,workerMessages:1},
+   {fixture:"missing recipient check remains retryable",summaryReads:2,detailReads:0,errorCleared:true},
+   {fixture:"full reply during recipient recovery check",detailReads:0,workerMessages:1},
+  ]);
+ }finally{await server.close();}
+});
+
+test("only the visible conversation catches up, including a hint during a held read",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {chatReadProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return chatReadProbe();});
+  console.info(JSON.stringify({fixture:"visible conversation",...result}));
+  expect(result).toEqual({unrelated:0,hidden:0,reopened:{reads:1,latest:true},gap:{reads:1,latest:true},whileHeld:1,afterHeld:2});
+ }finally{await server.close();}
+});

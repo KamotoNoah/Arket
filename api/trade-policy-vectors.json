@@ -1,0 +1,13 @@
+[
+  {"currency":"USD","rate":"100000","fiat":"15000","premium":0,"sats":"150000"},
+  {"currency":"USD","rate":"100000","fiat":"15000","premium":500,"sats":"142858"},
+  {"currency":"USD","rate":"100000","fiat":"15000","premium":-500,"sats":"157895"},
+  {"currency":"USD","rate":"80000","fiat":"10500","premium":500,"sats":"125000"},
+  {"currency":"JPY","rate":"10000000","fiat":"15000","premium":250,"sats":"146342"},
+  {"currency":"BTC","rate":"1","fiat":"150000","premium":-1,"sats":"150016"},
+  {"currency":"USD","rate":"100000","fiat":"1","premium":-9999,"sats":"100000"},
+  {"currency":"USD","rate":"100000","fiat":"109900","premium":99900,"sats":"100000"},
+  {"currency":"USD","rate":"100000","fiat":"15000","premium":-10000},
+  {"currency":"USD","rate":"100000","fiat":"15000","premium":99901},
+  {"currency":"USD","rate":"0","fiat":"15000","premium":0}
+]

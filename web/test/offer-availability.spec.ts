@@ -1,0 +1,178 @@
+import {test,expect} from "@playwright/test";
+import {ArkAddress} from "@arkade-os/sdk";
+import {boardingFixture} from "./boarding-fixture";
+import {createWallet,unlockWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,restoreWallet,openDisclosure,openSavedTrade} from "./helpers";
+import {uiCapture,uiReflow} from "./ui-review";
+import {deriveKeys} from "../src/wallet/keys";
+
+for(const maker of ["buyer","seller"] as const)test(`offer availability keeps the exact bond through reload, restore and paused withdrawal: ${maker}`,async({browser})=>{
+ test.setTimeout(180000);
+ const f=await boardingFixture(),context=await browser.newContext({viewport:{width:maker==="buyer"?1440:390,height:900},reducedMotion:"reduce"}),page=await context.newPage();
+ const otherContext=await browser.newContext(),other=await otherContext.newPage();
+ try{
+  await page.goto(f.url);const phrase=await createWallet(page);await connectWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+  await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
+  await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=(await room.getAttribute("data-trade-id"))!;
+  const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
+  await other.goto(f.url);await createWallet(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
+  await other.locator(`[data-offer-id="${id}"]`).click();await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toBeEnabled();
+  const effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register},calls:string[]=[];
+  const stop=f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="command"){const action=JSON.parse(request.payload).command.action;if(["pause","resume"].includes(action))calls.push(action);}});
+  const held=f.holdVtxoReadAfter(0);
+  await navigate(page,"Settings");await openDisclosure(page,"Payment recovery details");
+  await page.getByRole("button",{name:"Renew expiring Ark funds",exact:true}).click();await held.entered;
+  await navigate(page,"Trades");
+  await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
+  const filters=page.getByRole("group",{name:"Offer availability filter"});
+  await filters.getByRole("button",{name:"Open",exact:true}).click();
+  const coordinatorReads=f.calls.coordinatorVtxos;
+  const started=performance.now();
+  try{
+   await page.getByRole("button",{name:"Pause offer",exact:true}).focus();await page.keyboard.press("Enter");
+   await expect(page.getByText("0 open offers · 1 total",{exact:true})).toBeVisible();
+   await expect(filters.getByRole("button",{name:"Open",exact:true})).toBeFocused();
+  }
+  finally{held.release();}
+  console.info(JSON.stringify({fixture:"pause with SDK read held",maker,elapsedMs:performance.now()-started,extraArkSubmissions:f.calls.submitArk-effects.submit,extraBatchRegistrations:f.calls.register-effects.register,extraCoordinatorVtxoReads:f.calls.coordinatorVtxos-coordinatorReads}));
+  expect(f.calls.coordinatorVtxos).toBe(coordinatorReads);
+  expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register}).toEqual(effects);expect(calls).toEqual(["pause"]);
+  await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toHaveCount(0);
+  await filters.getByRole("button",{name:"Paused",exact:true}).click();
+  const own=page.locator(`[data-owned-offer="${id}"]`);await expect(own).toContainText("Paused · Hidden from the market");await expect(own).toContainText("5,000 sats locked");
+  await own.getByRole("button",{name:"Open offer",exact:true}).click();
+  await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
+
+  await expect(filters.getByRole("button",{name:"Paused",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(page.getByText("1 paused offer · 1 total",{exact:true})).toBeVisible();
+  await uiCapture(page,"offer-availability",`${maker}-paused`,true);await uiReflow(page,"offer-availability",`${maker}-management`);
+  await page.reload();await unlockWallet(page,false);await navigate(page,"Trades");
+  await expect(own).toContainText("Paused · Hidden from the market");
+  if(maker==="buyer"){
+   await own.getByRole("button",{name:"Open offer",exact:true}).click();
+   await page.reload();
+   await expect(room).toHaveAttribute("data-trade-id",id);
+   await expect(room).toHaveAttribute("data-trade-state","paused");
+   await expect(page.getByLabel("Wallet password",{exact:true})).toBeHidden();
+   await page.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
+   await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
+   await unlockWallet(page,false);
+   await expect(room).toHaveAttribute("data-trade-id",id);
+   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
+  }
+  let dropResumedReply=false;
+  const resumeBodies:string[]=[],resumeRequests:string[]=[],resumes=f.serviceHook(async(request,phase)=>{
+   if(!["command","receipt"].includes(request.operation))return;
+   const signed=JSON.parse(request.payload);if(signed.command?.action!=="resume")return;
+   if(phase==="request"&&request.operation==="command"){resumeBodies.push(request.payload);resumeRequests.push(request.id);}
+   if(phase==="reply"&&dropResumedReply)return false;
+  });
+  f.vtxoOutage(true);
+  try{
+   await own.getByRole("button",{name:"Resume offer",exact:true}).click();
+   await expect(own).toContainText("This offer could not be resumed.");
+   expect((await f.trade(id)).state).toBe("paused");
+  }finally{f.vtxoOutage(false);}
+  dropResumedReply=true;
+  await own.getByRole("button",{name:"Resume offer",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("listed");
+  await page.reload();dropResumedReply=false;
+  await unlockWallet(page,false);await navigate(page,"Trades");
+  await expect(own.locator(".offer-state")).toContainText("Open offer");
+  await expect(own.getByRole("button",{name:"Pause offer",exact:true})).toHaveCount(0);
+  await own.getByRole("button",{name:"Check saved result",exact:true}).click();
+  await expect(own.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();resumes();
+  expect(new Set(resumeBodies).size).toBe(1);expect(new Set(resumeRequests).size).toBe(2);
+  await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
+  let drop=true;
+  const retried:string[]=[],lose=f.serviceHook(async(request,phase)=>{
+   if(!["command","receipt"].includes(request.operation))return;
+   const signed=JSON.parse(request.payload);
+   if(signed.command?.action!=="pause")return;
+   if(phase==="request")retried.push(JSON.stringify(signed));
+   if(phase==="reply"&&drop)return false;
+  });
+  await own.getByRole("button",{name:"Pause offer",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("paused");
+  await page.reload();drop=false;
+  await unlockWallet(page,false);await navigate(page,"Trades");
+  await expect(own).toContainText("Paused · Hidden from the market");
+  await own.getByRole("button",{name:"Check saved result",exact:true}).click();
+  await expect(own.getByRole("button",{name:"Resume offer",exact:true})).toBeVisible();
+  expect(retried.length).toBeGreaterThanOrEqual(2);expect(new Set(retried).size).toBe(1);
+  lose();stop();
+  // Release the sole writer before restoring the same account on fresh storage.
+  await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+  const owner=deriveKeys(phrase);
+  try{await f.expireWriter(owner.coordinationPublicKey,{trade_id:id,generation:JSON.parse(before.details!).generation});}
+  finally{owner.coordination.fill(0);owner.recovery.fill(0);owner.lifecycles.fill(0);}
+  const restoredContext=await browser.newContext(),restored=await restoredContext.newPage();
+  try{
+   await restored.goto(f.url);await restoreWallet(restored,phrase);await navigate(restored,"Trades");
+   const saved=restored.locator(`[data-owned-offer="${id}"]`);await expect(saved).toContainText("Paused · Hidden from the market",{timeout:30000});
+   expect(JSON.parse((await f.trade(id)).details!).locks).toEqual(locked);
+   await saved.getByRole("button",{name:"Close offer",exact:true}).click();await expect(restored.getByRole("dialog")).toContainText("5,000");
+   await restored.getByRole("dialog").getByRole("button",{name:"Close offer",exact:true}).click();
+   try{await expect(restored.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn",{timeout:30000});}
+   catch(error){console.info(JSON.stringify({fixture:"paused withdrawal",alerts:await restored.getByRole("alert").allTextContents(),actions:f.serviceCalls.slice(-10).map(row=>({operation:row.operation,action:row.action}))}));throw error;}
+   await expect(restored.locator(".receipt")).toContainText(/Deposit returned\s*5,000 sats/);await expect(restored.locator(".receipt")).toContainText(/Fee\s*0 sats/);
+   expect((await f.trade(id)).state).toBe("withdrawn");await uiCapture(restored,"offer-availability",`${maker}-withdrawn`,true);
+  }finally{await restoredContext.close();}
+ }finally{await context.close();await otherContext.close();await f.close();}
+});
+
+test("short funded listing stays private through lost publish reply and reload, then returns the exact deposit",async({browser})=>{
+ test.setTimeout(120000);
+ const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
+ try{
+  await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  // A deposit inside the renewal window is renewed automatically. Renewal refuses
+  // without a trusted chain tip before it saves or reserves anything, so this
+  // short-expiry deposit stays spendable and unreserved for the whole review.
+  f.bitcoinOutage(true);
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  f.quietHints(true);
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
+  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+86400+7200+60);
+  f.quietHints(false);f.hint();
+  await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+  await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(page,{role:"buyer"});
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"Back",exact:true}).click();
+  const shorter=dialog.getByRole("button",{name:/^Use \d+ minutes$/});
+  await expect(shorter).toBeVisible();
+  const minutes=Number((await shorter.innerText()).match(/\d+/)![0]);
+  await shorter.click();await expect(dialog.getByLabel("Public timer",{exact:true})).toHaveValue(String(minutes*60));
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();await confirmOffer(page);
+  const room=page.locator("[data-trade-state]"),id=(await room.getAttribute("data-trade-id"))!;
+  const stop=f.serviceHook(async(request,phase)=>{
+    if(request.operation!=="command")return;
+    const {command}=JSON.parse(request.payload);
+    if(command.action!=="publish")return;
+    if(phase==="reply")return false;
+    if(phase==="request"){
+      const lock=JSON.parse(command.payload).locks[0];
+      const coin=f.coins.find(v=>v.outpoint.txid===lock.txid&&v.outpoint.vout===lock.vout)!;
+      coin.expiresAt=String(Math.floor(Date.now()/1000)+3600);
+    }
+  });
+  await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("paused");
+  const record=JSON.parse((await f.trade(id)).details!);
+  expect(record.publicUntil).toBeUndefined();expect(record.locks).toHaveLength(1);expect(f.calls.submitArk).toBe(1);
+  expect(f.calls.register).toBe(0);f.bitcoinOutage(false);
+  await page.reload();stop();await unlockWallet(page,false);
+  await openSavedTrade(page,id);
+  await expect(room).toHaveAttribute("data-trade-state","paused");
+  await expect(page.getByText(/Offer wasn't published/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Resume offer"})).toHaveCount(0);
+  await confirmTradeAction(page,"Close offer");
+  await expect(room).toHaveAttribute("data-trade-state","withdrawn",{timeout:30000});
+  await expect(page.locator(".receipt")).toContainText(/Deposit returned\s*5,000 sats/);
+  expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);
+ }finally{await context.close();await f.close();}
+});

@@ -1,0 +1,222 @@
+import {openDisclosure,writerAction,openSettingsSection} from "./helpers";
+import {uiCapture} from "./ui-review";
+import {test,expect as standardExpect,type Page} from "@playwright/test";
+import {ArkAddress,Transaction} from "@arkade-os/sdk";
+import {boardingFixture} from "./boarding-fixture";
+import {relayFixture} from "./relay-fixture";
+import {createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,waitForExitCoverage,navigate} from "./helpers";
+import {deriveKeys} from "../src/wallet/keys";
+import {decodeRecovery,recoveryBundle} from "../src/wallet/recovery";
+
+const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:undefined;
+// These cases deliberately blackhole both exact status attempts (20s each).
+// Wait for that outage result before judging independent Bitcoin execution.
+const expect=standardExpect.configure({timeout:45000});
+
+for(const mode of ["coordinator unavailable","review navigation","phrase restore","pending Ark spend","SDK pending payment","SDK pending renewal","maturity","provider outage","lost broadcast reply","already spent","stale writer",
+ "unpublished root","unpublished root restore","unpublished root backup","unpublished root reply"] as const)test(`independent saved Bitcoin exit: ${mode}`,async({browser})=>{
+ test.setTimeout(120000);
+ const f=await boardingFixture(),a=await relayFixture(),b=await relayFixture(),first=await browser.newContext({viewport});let other:Awaited<ReturnType<typeof browser.newContext>>|undefined;
+ const routes=async(context:typeof first)=>{await context.route("https://**",route=>route.abort());await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{const response=await fetch(f.bitcoinURL+new URL(route.request().url()).pathname.replace(/^\/api/,""),{method:route.request().method(),body:route.request().postData()??undefined});await route.fulfill({status:response.status,body:await response.text(),contentType:response.headers.get("content-type")??"text/plain",headers:{"Access-Control-Allow-Origin":"*"}});});};
+ try{
+  await routes(first);
+  if(mode==="review navigation")await first.addInitScript(()=>{
+    const app=window as typeof window&{armReview:()=>void;reviewHeld:boolean;releaseReview:()=>void},Native=Worker;
+    let armed=false,held:unknown,worker:Worker;
+    app.armReview=()=>{armed=true;};app.releaseReview=()=>{worker.dispatchEvent(new MessageEvent("message",{data:held}));};
+    window.Worker=class extends Native{constructor(url:string|URL,options?:WorkerOptions){super(url,options);worker=this;
+      this.addEventListener("message",event=>{if(armed&&event.data.id&&event.data.result?.state?.bitcoinRecovery){armed=false;held=event.data;app.reviewHeld=true;event.stopImmediatePropagation();}},{capture:true});
+    }};
+  });
+  let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
+  await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  const unpublished=mode.startsWith("unpublished root");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,unpublished);
+  await waitForExitCoverage(page,1);
+  const point=`${f.coins[0].outpoint.txid}:0`;
+  if(unpublished)f.unpublishBitcoin(f.coins[0].outpoint.txid);
+  if(mode==="SDK pending renewal"){
+   f.loseRegisterReply(true);
+   f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+120);f.hint();
+   await expect.poll(()=>f.calls.register).toBe(1);
+   await page.reload();await unlockWallet(page);await navigate(page,"Home");
+   await expect(page.locator(".wallet-security-line")).toContainText("waiting for provider confirmation");
+  }
+  if(mode==="pending Ark spend"||mode==="SDK pending payment"){
+   b.rejectWrites=true;
+   {
+    // Restore an original guarded submit record, rather than expecting a NEW
+    // SDK payment to create the retired Arket journal. Stop before transport.
+    if(mode==="SDK pending payment")f.loseArkSubmitReply();
+    else await first.route("**/v1/tx/submit",async route=>{
+      const request=route.request().postDataJSON(),tx=Transaction.fromPSBT(Uint8Array.from(Buffer.from(request.signedArkTx,"base64"))),owner=deriveKeys(phrase);
+      try{
+        const bundle=recoveryBundle(owner.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${tx.id}:submit`,revision:1,parent:null,payload:{stage:"submit",request}});
+        for(const event of [bundle.event,...bundle.parts??[]])a.publish(event);
+      }finally{owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);}
+      await route.abort();
+    });
+    await navigate(page,"Home");await page.getByRole("button",{name:"Send",exact:false}).click();await page.getByLabel("Recipient").fill(address);
+    await page.getByLabel("Amount in sats").fill("10000");await page.getByRole("button",{name:"Review payment",exact:true}).click();
+    await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
+   }
+   await expect(page.getByRole("status").filter({hasText:"Submission outcome is not confirmed"}).first()).toBeVisible();
+   const owner=deriveKeys(phrase);
+   const saved=()=>[...a.records.values()].flatMap(event=>{try{return [decodeRecovery(owner.recovery,event,[...a.records.values()]).payload];}catch{return [];}});
+   try{
+    if(mode!=="SDK pending payment")expect(saved().filter(value=>value.stage==="submit")).toHaveLength(1);
+   }finally{owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);}
+   // Restore the guarded record with a fresh signer and preserve its original
+   // input exclusion; a missing submit response cannot authorize a Bitcoin exit.
+   if(mode!=="SDK pending payment")await first.close();
+   b.rejectWrites=false;
+  }
+  if(mode==="phrase restore"||mode==="unpublished root restore"||mode==="stale writer"||mode==="pending Ark spend"){
+   const owner=deriveKeys(phrase);await f.expireWriter(owner.coordinationPublicKey);owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);
+   other=await browser.newContext({viewport});await routes(other);const restored=await other.newPage();await restored.goto(f.url);await restoreWallet(restored,phrase,true);
+   if(mode!=="stale writer"){
+    await first.close();page=restored;
+    // No SDK restore/audit/coordination: self-authenticated packages suffice.
+    await navigate(page,"Settings");
+    await openDisclosure(page,"Advanced recovery service addresses");
+    await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
+   }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"recovery");await restored.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
+  }
+  if(mode!=="stale writer"){
+   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
+  }
+  await navigate(page,"Settings");
+  await navigate(page,"Settings");const recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
+  if(mode==="review navigation")await page.evaluate(()=>(window as typeof window&{armReview:()=>void}).armReview());
+  await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+  if(mode==="review navigation"){
+    await expect.poll(()=>page.evaluate(()=>(window as typeof window&{reviewHeld:boolean}).reviewHeld)).toBe(true);
+    const bitcoin=f.calls.bitcoin;
+    await navigate(page,"Market");const main=page.getByRole("main",{name:"Market",exact:true});await expect(main).toBeFocused();const scroll=await page.evaluate(()=>scrollY);
+    await page.evaluate(()=>(window as typeof window&{releaseReview:()=>void}).releaseReview());
+    const hidden=page.locator('[aria-label="Independent Bitcoin recovery"]');await expect(hidden.getByRole("button",{name:"Review Bitcoin recovery files",exact:true,includeHidden:true})).toBeEnabled();
+    await expect(main).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);expect(f.calls.bitcoin).toBe(bitcoin);
+    expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk+f.calls.bitcoinBroadcast).toBe(0);return;
+  }
+  await expect(recovery.getByLabel("Saved Bitcoin output")).toBeVisible();
+  await expect(recovery.getByLabel("Saved Bitcoin output")).toBeFocused();
+  await expect(recovery.getByLabel("Saved Bitcoin output")).toBeInViewport();
+  await uiCapture(page,"bitcoin-recovery/"+mode,"review");
+  if(mode==="already spent")f.spendBitcoin(point);
+  if(mode==="provider outage")f.bitcoinOutage(true);
+  if(mode==="lost broadcast reply"||mode==="unpublished root reply")f.loseBitcoinReply();
+  if(mode==="unpublished root backup")b.rejectWrites=true;
+  if(mode!=="maturity"&&mode!=="already spent")f.maturity(Math.floor(Date.now()/1000)+4096);
+  await recovery.getByRole("checkbox").check();const started=performance.now(),bitcoinRequests=f.calls.bitcoin;
+  const relayReads=a.reads.length+b.reads.length,publications=[a.writes.length,b.writes.length];
+  await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  if(mode==="unpublished root backup"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
+   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  }
+  if(mode==="maturity"){
+   await expect(recovery.getByText("Waiting for Bitcoin CSV maturity",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.maturity(Math.floor(Date.now()/1000)+4096);
+  }
+  if(mode==="provider outage"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.bitcoinOutage(false);
+   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  }
+  if(mode==="lost broadcast reply"||mode==="unpublished root reply"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);
+   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  }
+  if(mode==="already spent"||mode==="stale writer"||mode==="pending Ark spend"||mode==="SDK pending payment"||mode==="SDK pending renewal"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);
+   if(mode==="SDK pending payment")await expect(recovery.getByRole("alert")).toContainText("pending SDK payment");
+  }else{
+   await expect(recovery.getByText("Bitcoin recovery sweep confirmed",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(unpublished?2:1);
+  }
+  await uiCapture(page,"bitcoin-recovery/"+mode,"outcome");
+  expect(f.calls.submitArk).toBe(mode==="SDK pending payment"?1:0);expect(f.calls.finalizeArk).toBe(0);expect(f.calls.register).toBe(mode==="SDK pending renewal"?1:0);expect(f.calls.unexpected).toEqual([]);
+  console.info(JSON.stringify({fixture:"saved Bitcoin recovery",mode,ms:+(performance.now()-started).toFixed(2),bitcoinBroadcast:f.calls.bitcoinBroadcast,
+   bitcoinRequests:f.calls.bitcoin-bitcoinRequests,relayRequests:a.reads.length+b.reads.length-relayReads,
+   replicaPublications:a.writes.length+b.writes.length-publications[0]-publications[1],
+   publicationBytes:[a,b].reduce((sum,relay,i)=>sum+relay.writes.slice(publications[i]).reduce((bytes,id)=>bytes+Buffer.byteLength(JSON.stringify(relay.records.get(id))),0),0),
+   arkEffects:0,liveNetwork:false}));
+ }finally{await first.close();await other?.close();await f.close();await a.close();await b.close();}
+});
+
+for(const mode of ["success","backup failure","phrase restore","lost package reply","stale writer"] as const)
+test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
+ test.setTimeout(120000);
+ const f=await boardingFixture(),a=await relayFixture(),b=await relayFixture(),first=await browser.newContext({viewport});let other:Awaited<ReturnType<typeof browser.newContext>>|undefined,peer:Page|undefined;
+ const routes=async(context:typeof first)=>{
+  await context.route("https://**",route=>route.abort());
+  await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{
+   const response=await fetch(f.bitcoinURL+new URL(route.request().url()).pathname.replace(/^\/api/,""),{method:route.request().method(),body:route.request().postData()??undefined});
+   await route.fulfill({status:response.status,body:await response.text(),contentType:response.headers.get("content-type")??"text/plain"});
+  });
+ };
+ try{
+  await routes(first);
+  let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
+  await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  const root=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,true,true);
+  await waitForExitCoverage(page,1);
+  if(mode==="stale writer"){
+   // Restore signed root material before its provider copy disappears.
+   other=await browser.newContext({viewport});await routes(other);peer=await other.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase,true);await configureRecovery(peer,[a.url,b.url]);
+  }
+  const restoreRoot=f.unpublishBitcoin(root);
+  await navigate(page,"Settings");let recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
+  await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+  await expect(recovery.getByLabel("Bitcoin parent to sponsor")).toHaveValue(root);
+  const feeAddress=(await recovery.locator("code").first().textContent())!;await f.deposit(feeAddress,10000);
+  await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");
+  if(mode==="backup failure")b.rejectWrites=true;
+  const prepared=performance.now();await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
+  if(mode==="backup failure"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
+   await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
+  }
+  await expect(recovery.getByText("Fee sponsorship saved on both replicas. Review its exact inputs, fee and wallet destination before execution.",{exact:true})).toBeVisible();
+  const prepareMs=performance.now()-prepared,preview=recovery.locator('[aria-label="Saved fee sponsorships"]');
+  const child=(await preview.locator("code").first().textContent())!;expect(child).toMatch(/^[a-f0-9]{64}$/);
+  expect(f.calls.bitcoinBroadcast).toBe(0);await expect(recovery.getByRole("checkbox")).not.toBeChecked();
+  if(mode==="phrase restore"||mode==="stale writer"){
+   const owner=deriveKeys(phrase);await f.expireWriter(owner.coordinationPublicKey);owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);
+   if(mode==="stale writer"){
+    // A new record invalidates the peer's audit. Its authority check still
+    // requires root existence; simulate provider recovery before handover.
+    // Independent execution below remains provider-root independent.
+    restoreRoot();
+    await configureRecovery(peer!,[a.url,b.url]);
+    await openSettingsSection(peer!,"recovery");
+    await writerAction(peer!,"Check device status");
+    await peer!.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    f.unpublishBitcoin(root);
+   }else{
+    other=await browser.newContext({viewport});await routes(other);const restored=await other.newPage();await restored.goto(f.url);await restoreWallet(restored,phrase,true);
+    await first.close();page=restored;await navigate(page,"Settings");
+    await openDisclosure(page,"Advanced recovery service addresses");
+    await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
+    recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+    await expect(recovery.locator('[aria-label="Saved fee sponsorships"] code').first()).toHaveText(child);
+    await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");
+   }
+  }
+  if(mode!=="stale writer"){
+   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
+  }
+  if(mode==="lost package reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+4096);
+  await recovery.getByRole("checkbox").check();const executed=performance.now();await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  if(mode==="stale writer"){
+   await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);
+  }else{
+   if(mode==="lost package reply"){
+    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(2);
+    await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   }
+   await expect(recovery.getByText("Bitcoin recovery sweep confirmed",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(3);
+  }
+  expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk).toBe(0);expect(f.calls.unexpected).toEqual([]);
+  console.info(JSON.stringify({fixture:"exact SDK fee sponsorship",mode,prepareMs:+prepareMs.toFixed(2),executeMs:+(performance.now()-executed).toFixed(2),bitcoinTransactions:f.calls.bitcoinBroadcast,arkEffects:0,liveNetwork:false}));
+ }finally{await first.close();await other?.close();await f.close();await a.close();await b.close();}
+});

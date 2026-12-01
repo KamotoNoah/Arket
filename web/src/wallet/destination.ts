@@ -1,0 +1,82 @@
+import {ArkAddress,BIP21,Transaction,getNetwork,isValidArkAddress,isLightningInvoice,isBtcAddress} from "@arkade-os/sdk";
+import {hex} from "../protocol";
+import {lightningInvoice} from "./invoice";
+
+export type PaymentDestination={rail:"ark"|"bitcoin"|"lightning";address:string;amount?:string};
+// Parsing grants no spending authority. Each rail still verifies its exact
+// consent, network, expiry and current inputs in the existing worker adapter.
+export function paymentDestinations(raw:string,ownAddress:string):PaymentDestination[]{
+  if(typeof raw!=="string")throw new Error("Paste a complete payment address or Lightning invoice.");
+  const value=raw.trim();
+  if(!value||value.length>12000)throw new Error("Paste a complete payment address or Lightning invoice.");
+  let own:ArkAddress;
+  try{own=ArkAddress.decode(ownAddress);}catch{throw new Error("Your wallet is still opening. Try again when its address is ready.");}
+  const validate=(address:string,amount?:string):PaymentDestination=>{
+    if(isValidArkAddress(address)){
+      paymentAddress(address,hex(own.serverPubKey),own.hrp);
+      return {rail:"ark",address,amount};
+    }
+    const invoice=address.replace(/^lightning:/i,"");
+    if(isLightningInvoice(invoice)){
+      let facts:ReturnType<typeof lightningInvoice>;
+      try{facts=lightningInvoice(invoice);}catch{throw new Error("Check the Lightning invoice. Arket needs a signet invoice with a whole-sat amount.");}
+      if(facts.expiresAt*1000<=Date.now())throw new Error("This Lightning invoice has expired. Ask for a new invoice.");
+      if(amount&&amount!==String(facts.amountSats))throw new Error("The invoice and payment request amounts differ.");
+      return {rail:"lightning",address:invoice,amount:String(facts.amountSats)};
+    }
+    if(isBtcAddress(address)){
+      withdrawalScript(address);
+      return {rail:"bitcoin",address,amount};
+    }
+    throw new Error("Use a Mutinynet Ark address, Bitcoin address or signet Lightning invoice.");
+  };
+  if(!/^bitcoin:/i.test(value))return [validate(value)];
+  const {params}=BIP21.parse(value);
+  if(params.address){
+    const original=value.slice(8).split("?")[0];
+    // SDK BIP21.parse lowercases the address. Consent must still bind the
+    // original script (including case-sensitive base58), never a rewritten one.
+    if(withdrawalScript(original)!==withdrawalScript(params.address))
+      throw new Error("This payment link changes its address. Ask for a plain Bitcoin address.");
+  }
+  // SDK BIP21.parse is intentionally permissive: it drops malformed amounts
+  // and overwrites duplicates. Reject these rather than silently changing consent.
+  const query=new URLSearchParams(value.split("?")[1]??"");
+  const keys=[...query.keys()];
+  if(new Set(keys).size!==keys.length||keys.some(key=>!["amount","label","message","ark","lightning"].includes(key)))
+    throw new Error("This payment request has unsupported or repeated options. Ask for a plain address or invoice.");
+  for(const key of ["ark","lightning"]){
+    if(query.has(key)&&!params[key])throw new Error("This payment request has an incomplete alternative. Ask for a plain address or invoice.");
+  }
+  let amount:string|undefined;
+  if(query.has("amount")){
+    if(!/^(?:[0-9]+(?:\.[0-9]{0,8})?|\.[0-9]{1,8})$/.test(query.get("amount")??""))
+      throw new Error("The payment request needs a positive whole-sat amount.");
+    const btc=params.amount,sats=typeof btc==="number"?Math.round(btc*100000000):NaN;
+    if(!Number.isSafeInteger(sats)||sats<=0||sats>2100000000000000||sats/100000000!==btc)
+      throw new Error("The payment request needs a positive whole-sat amount.");
+    amount=String(sats);
+  }
+  const choices:PaymentDestination[]=[];
+  for(const candidate of [params.address,params.ark,params.lightning]){
+    if(typeof candidate!=="string"||!candidate)continue;
+    const parsed=validate(candidate,amount);
+    if(!choices.some(choice=>choice.rail===parsed.rail&&choice.address===parsed.address))choices.push(parsed);
+  }
+  if(!choices.length)throw new Error("This payment request has no supported destination.");
+  return choices;
+}
+
+export function paymentAddress(address: string, operator: string, hrp: string) {
+  const decoded = ArkAddress.decode(address);
+  if (decoded.hrp !== hrp || decoded.version !== 0 || hex(decoded.serverPubKey) !== operator)
+    throw new Error("Use an Ark address for this platform on Mutinynet.");
+  return decoded;
+}
+
+export function withdrawalScript(address:string){
+  try{
+    const tx=new Transaction();tx.addOutputAddress(address,1n,getNetwork("mutinynet"));
+    return hex(tx.getOutput(0).script!);
+  }catch{throw new Error("Financial withdrawal needs a valid Mutinynet Bitcoin address.");}
+}

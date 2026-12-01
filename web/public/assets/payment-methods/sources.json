@@ -1,0 +1,83 @@
+{
+  "purpose": "Original brand artwork identifies payment methods. All brand names and marks belong to their respective owners; their inclusion does not imply endorsement. Generic bank/cash icons do not represent a brand.",
+  "sources": [
+    {
+      "id": "wechatpay",
+      "asset": "wechatpay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/wechatpay.png",
+      "sha256": "4ef4ce505e915528d1b739b851c914a54ee96d97d2de1ba02dc6d9110a1a59f1"
+    },
+    {
+      "id": "mercadopago",
+      "asset": "mercadopago.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mercadopago.png",
+      "sha256": "cd03411778ea8198fd9191cc9a62910b43d02ea6fcbefc351946a2e01afa167a"
+    },
+    {
+      "id": "linepay",
+      "asset": "linepay.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/linepay.png",
+      "sha256": "fc680c248bf96bc37f909409ae996d634156d3454758e993d8824aa508bfa590"
+    },
+    {
+      "id": "pouch",
+      "asset": "pouch.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pouch.jpg",
+      "sha256": "fa899c6f4051fef68949561c781a5bd5ff447298fa54bba8b0dd4dccbca1ebf5"
+    },
+    {
+      "id": "tinkoff",
+      "asset": "tinkoff.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/tinkoff.png",
+      "sha256": "87533060a1bab50db2174b73e500c9d072b88c00d69e32906f09c8e185aa7f69"
+    },
+    {
+      "id": "sberbank",
+      "asset": "sberbank.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sberbank.png",
+      "sha256": "ec4b5a3035665be15f5237b3439f7fb8c70756f0fddca6d982e7f5493e980943"
+    },
+    {
+      "id": "sbp",
+      "asset": "sbp.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sbp.png",
+      "sha256": "3ddd60dbf35075eb310f063acfe5cabd19ff43da42aae65eeb0c8a44a07677a2"
+    },
+    {
+      "id": "gopay",
+      "asset": "gopay.jpg",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/gopay.jpg",
+      "sha256": "adda08bf30fe5414b8db8c96d830a2051629326b7f2b6d78eed5de6da33ee84e"
+    },
+    {
+      "id": "codi",
+      "asset": "codi.png",
+      "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/codi.png",
+      "sha256": "d744a23f40868a31c493ca65db850dd9011bc9141bd8af3b56605993a716ba8e"
+    },
+    {
+      "id": "swish",
+      "asset": "swish.png",
+      "source": "https://www.swish.nu/apple-touch-icon.png",
+      "sha256": "70b88d080e1930589e13e118be5e2c4fd554342754e555589b9ef2f38c033911"
+    },
+    {
+      "id": "moneygram",
+      "asset": "moneygram.svg",
+      "source": "https://images.ctfassets.net/toryt1tt0roy/4aB0enlewq5jCf8lvwg8Bi/84c92b9b8bbf2701a2d97265b934430b/logo_mobile.svg",
+      "sha256": "8c8f5f1f11f0e3ac41722bb74fcfe74f3fb40f0ddb4d4dce58fb095f1f9d5f17"
+    },
+    {
+      "id": "westernunion",
+      "asset": "westernunion.svg",
+      "source": "https://www.westernunion.com/us/en/home.html",
+      "sha256": "635be145e536635dece0a9ae4fcbce647a4ac7e13caad5a447941c84afbf1069"
+    },
+    {
+      "id": "perfectmoney",
+      "asset": "perfectmoney.png",
+      "source": "https://upload.wikimedia.org/wikipedia/commons/f/ff/Perfect_Money.png",
+      "sha256": "55da3e5af61df02937bbb804a766eab4d74f1b487f199a8f2c543ab5b186eaab"
+    }
+  ]
+}

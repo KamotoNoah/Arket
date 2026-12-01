@@ -1,0 +1,60 @@
+{
+  "name": "arket",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config web/vite.config.ts --host 127.0.0.1 --port 5186 --strictPort",
+    "build": "node scripts/prepare-satora.mjs && npm run check:boundaries && bash scripts/build-exit.sh && tsc --noEmit -p web/tsconfig.json && vite build --config web/vite.config.ts && node scripts/compress-web.mjs",
+    "package": "bash scripts/package.sh",
+    "generate": "openapi-typescript api/openapi.yaml -o web/src/api.gen.ts && cd server && go generate ./internal/httpapi",
+    "test": "npm run check:boundaries && bash scripts/build-exit.sh && tsx --test --test-concurrency=2 web/src/**/*.test.ts",
+    "test:fast": "node --test scripts/native-bootstrap.test.mjs && tsx --test --test-concurrency=2 web/src/trade/market-reads.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",
+    "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
+    "typecheck": "npm run check:boundaries && tsc --noEmit -p web/tsconfig.json",
+    "test:browser": "bash scripts/test-browser.sh",
+    "sdk:build": "bash scripts/build-sdk-patch.sh",
+    "sdk:verify": "node scripts/prepare-satora.mjs && node scripts/verify-sdk-patch.mjs",
+    "postinstall": "node scripts/prepare-satora.mjs && node scripts/verify-sdk-patch.mjs && node scripts/prepare-nostr.mjs"
+  },
+  "dependencies": {
+    "@arkade-os/sdk": "file:patches/arkade-os-sdk-0.5.15-arket.1.tgz",
+    "@arkade-os/swap": "file:patches/arkade-os-swap-0.1.17-arket.1.tgz",
+    "@cloudflare/blindrsa-ts": "0.4.6",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@satora/swap": "1.11.1",
+    "@scure/bip39": "2.4.0",
+    "fflate": "0.8.3",
+    "light-bolt11-decoder": "3.2.0",
+    "lucide-react": "1.61.0",
+    "nostr-tools": "2.24.1",
+    "qrcode.react": "4.2.0",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@scure/base": "2.4.0",
+    "@types/node": "26.0.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.1",
+    "@vitejs/plugin-react": "6.1.2",
+    "fake-indexeddb": "6.2.6",
+    "openapi-typescript": "7.13.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "8.3.4",
+    "ws": "8.22.0"
+  },
+  "engines": {
+    "node": ">=24.22.1 <27"
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.22.0"
+    }
+  }
+}

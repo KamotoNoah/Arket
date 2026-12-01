@@ -1,0 +1,71 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDisputeAcceptanceIsExplicitlyIsolated(t *testing.T) {
+	for _, c := range []struct {
+		addr, origin, key, relays string
+		fixture, valid            bool
+	}{
+		{"127.0.0.1:8295", "http://127.0.0.1:8295", "isolated.key", "ws://127.0.0.1:8296,ws://127.0.0.1:8297", false, true},
+		{"[::1]:8295", "http://[::1]:8295", "isolated.key", "ws://[::1]:8296,ws://[::1]:8297", false, true},
+		{"0.0.0.0:8295", "http://127.0.0.1:8295", "isolated.key", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:8195", "http://127.0.0.1:8195", "isolated.key", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:08195", "http://127.0.0.1:08195", "isolated.key", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:8295", "https://example.org", "isolated.key", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:8295", "", "isolated.key", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:8295", "http://127.0.0.1:8295", "", "ws://127.0.0.1:8296", false, false},
+		{"127.0.0.1:8295", "http://127.0.0.1:8295", "isolated.key", "wss://public.example", false, false},
+		{"127.0.0.1:8295", "http://127.0.0.1:8295", "isolated.key", "", false, false},
+		{"127.0.0.1:8295", "http://127.0.0.1:8295", "isolated.key", "ws://127.0.0.1:8296", true, false},
+	} {
+		if err := validateIsolatedAcceptance(c.addr, c.origin, c.key, c.relays, c.fixture); (err == nil) != c.valid {
+			t.Fatalf("acceptance %q / %q: %v", c.addr, c.origin, err)
+		}
+	}
+}
+
+func TestListenerAndBrowserOriginRemainSeparate(t *testing.T) {
+	web := t.TempDir()
+	for _, name := range []string{"index.html", "exit-verify.wasm", "wasm_exec.js"} {
+		if err := os.WriteFile(filepath.Join(web, name), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		addr, origin string
+		valid        bool
+	}{
+		{"127.0.0.1:8086", "http://127.0.0.1:8086", true},
+		{"[::1]:8086", "http://[::1]:8086", true},
+		{"127.0.0.1:8086", "http://localhost:5186", true},
+		{"0.0.0.0:8195", "http://127.0.0.1:8195", true},
+		{"0.0.0.0:8195", "http://0.0.0.0:8195", true},
+		{"127.0.0.1:0", "http://127.0.0.1:8086", false},
+		{"127.0.0.1:8086", "https://example.com", true},
+		{"0.0.0.0:8195", "", true},
+		{"0.0.0.0:8195", "https://wallet.example.com:8443", true},
+		{"127.0.0.1:8086", "file:///wallet", false},
+		{"127.0.0.1:8086", "http://user@localhost", false},
+		{"127.0.0.1:8086", "http://localhost/path", false},
+		{"127.0.0.1:8086", "http://localhost?origin=test", false},
+		{"127.0.0.1:8086", "http://localhost#fragment", false},
+		{"127.0.0.1:8086", "http://localhost:65536", false},
+		{"127.0.0.1:8086", "http://localhost:", false},
+		{"127.0.0.1:8086", "http://localhost?", false},
+	} {
+		if err := validateLocal(c.addr, c.origin, web); (err == nil) != c.valid {
+			t.Fatalf("configuration %q / %q: %v", c.addr, c.origin, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(web, "exit-verify.wasm")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateLocal("127.0.0.1:8086", "http://localhost:5186", web); err == nil {
+		t.Fatal("missing recovery verifier was accepted")
+	}
+}

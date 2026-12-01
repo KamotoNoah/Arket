@@ -1,0 +1,232 @@
+# System map and responsibilities
+
+Start with the [reading guide](README.md). This document explains the current
+implementation. [Architecture](../ARCHITECTURE.md) describes project policy.
+
+## 1. Where each part runs
+
+```text
+Trader's browser
+  React screens
+       |
+  unlocked wallet worker
+       |-- Arkade SDK --------> Ark provider / indexer
+       |-- swap SDK ----------> Lightning solver services
+       |-- Bitcoin adapters --> Bitcoin data / transaction services
+       |
+       |-- Nostr channel -----> relay(s) -----> Arket Go service
+       |                                      |-- PostgreSQL
+       |                                      |-- arbitrator authority
+       |                                      |-- checked trade dispatch
+       |                                               |
+       |                                               v
+       |                                          Ark provider
+       |
+       |-- recovery outbox ---> recovery relay(s)
+
+Arbitrator's browser
+  case review / signed decisions
+       |-- Nostr channel -----> Arket Go service
+       |-- saved packages ----> recovery relay(s) ---> recipient's worker
+```
+
+The ordinary wallet and marketplace share the user's SDK wallet. They do not
+have identical dispatch requirements. Ordinary payments use SDK-owned
+execution. Marketplace contributions and payouts also pass through Arket's
+trade-scoped authority and durable command path.
+
+On a cold welcome or locked screen, the client checks for an encrypted vault envelope
+without starting the financial worker. The network label is display-only metadata from
+`/service.json`; the worker still validates coordinator configuration before provider use.
+After a reload, eviction or reopen within the idle deadline, the saved-session module
+checks the device ticket before the wallet client sends the sealed capsule to the worker
+and again before it publishes the unlocked state. The worker opens the capsule and
+reacquires the local writer lock. A second tab can ask an idle unlocked tab to yield
+that lock. It reopens any saved trade destination through an
+authenticated read. The lock timeout applies to both the live and continued session.
+The last validated network configuration, balance snapshot, public listings, and
+encrypted recent activity and owned trades can render before the route answers; live
+reads replace those display projections. [Wallet client](../web/src/wallet/client.ts) ·
+[Saved session](../web/src/wallet/reload-session.ts)
+
+| Component | Owns | Why it exists |
+| --- | --- | --- |
+| React UI | Reviews, input, progress and receipts | Lets the user understand and approve an exact action. It is not the financial state owner. |
+| Browser worker | Unlocked session, key use, SDK instances and command routing | Keeps signing and background work under one session owner across screens. |
+| Arkade SDK | Ordinary wallet selection, transaction construction, signing interfaces, protocol storage, settlement and resumption | Avoids a second wallet engine inside Arket. |
+| Arket trade runtime and financial journal | Market consent, exact trade attempts, recovery records and scoped execution | Binds SDK operations to this trade's agreed terms. |
+| Shared input exclusions | Reservations for trades and uncertain operations | Prevents wallet sends, swaps and maintenance from selecting conflicting inputs. |
+| Go coordinator | Market rules, actor authorization, revisions, receipts and exact trade dispatch | Gives concurrent clients one accepted marketplace state. |
+| Arbitrator role | Evidence review, rulings and its own escrow signatures | Allows a dispute outcome with one cooperating trader under the agreed script. |
+| PostgreSQL | Durable market state, command receipts, scoped authority and encrypted recovery archives | Commits related market changes atomically and answers exact retries. |
+| Ark provider / indexer | Ark protocol participation and output observations | Supplies protocol execution and evidence independent of a UI status label. |
+| Nostr relays | Encrypted event delivery and retrieval | Connects participants without making a relay the market database. |
+| Bitcoin services | Transaction, spend and chain observations; broadcasting where enabled | Supports actual Bitcoin receiving, withdrawal and recovery. Routine Ark trades do not wait for Bitcoin root scans. |
+| Fiat payment method | Money transfer outside Arket | The buyer pays there and the seller checks receipt there. Current rehearsals simulate this step. |
+
+The coordinator and arbitrator are combined operationally. They remain distinct
+responsibilities in the code. The Ark provider is not that coordinator.
+
+## 2. What happens when a user clicks
+
+### An ordinary Ark send
+
+1. The UI gathers destination and amount for review.
+2. The worker checks current session and known reservations.
+3. The SDK selects eligible funds and constructs the payment. Dispatch checks
+   also cover the exact selected inputs.
+4. SDK persistence and execution retain the attempt and returned operation ID.
+5. Observation updates that operation's receipt. A display refresh can follow
+   without holding the financial execution queue.
+
+This does not acquire an Arket trade writer lease or wait for backup relay
+readback. A failed observation cannot turn "unknown" into "not sent" and start
+a second payment automatically.
+
+Lightning, renewal and Bitcoin conversion have their own SDK lifecycles and
+fee/deadline rules. They share exclusions, not a new account-wide trade lock.
+
+Set `VITE_ARKET_LIGHTNING_PROVIDER` in the Vite build environment
+and rebuild to change the provider for new Lightning swaps. The default is `satora`.
+Use `registry` for a deployment with an eligible Lightning solver. Other values fail
+the build. Satora can swap between ordinary Ark balances and Lightning invoices.
+The registry wallet can still check and resume its own saved operations after a
+provider-selection change. Bitcoin boarding and withdrawals use the Arkade SDK
+through Wallet under either setting. Neither wallet rail runs in a marketplace trade.
+
+### A marketplace action
+
+1. The UI displays the exact terms or requested action.
+2. The worker validates them and signs a domain-specific command. Financial
+   work retains the exact attempt before disclosure.
+3. The Nostr channel encrypts and routes that request to the pinned service.
+4. The coordinator authenticates it, checks current terms and revision, and
+   commits the accepted transition and receipt through the existing SQL owner.
+5. If it is a financial phase, scoped authority and the recovery record must
+   match. The coordinator forwards the exact SDK payload to the provider.
+6. The browser checks the authenticated result. Required Ark observations
+   establish funding or payout; a market receipt alone cannot do so.
+7. Encrypted change hints notify the other session. It consumes a complete
+   result or reads the committed update and verifies the relevant terms.
+
+Wallet-funded takes use this writer before the winning market transition. The
+coordinator retains the payer's exact consent and return before dispatch, commits
+one observed funding attempt, and independently authorizes returns for losing
+attempts. A losing payer can resume from authenticated account recovery without
+visibility into the winning trade.
+
+Full matched-trade updates also reach the unlocked worker while the trade room
+is closed. The worker resumes approved contributions, pairs the offer deposit
+and sends the buyer's payout authorization through the usual trade execution
+path. Wallet completion wakes every waiting trade. The seller-maker still
+reviews and explicitly approves locking the sale Bitcoin.
+
+The market read owner checks listing, full-trade and recipient-check revisions
+within the current account. The worker keeps its own retry progress for durable
+recovery when a full trade is already displayed. Archive summaries locate
+candidate operations. Once the worker has a full payout plan, it checks the
+known operation directly against the same authenticated journal phases.
+The saved trade room can open from its account's cached projection. Take
+discovery scans saved commands independently. Resuming a contribution or
+return goes through the worker's financial queue.
+
+A market command and a financial phase are separate records. For example,
+"seller approved release" and "provider finalized this exact transaction"
+answer different questions. There can be a pending interval between them.
+
+For all signatures and stages, see [the escrow walkthrough](../CONTRACTS.md#5-a-normal-trade-step-by-step).
+
+Offer pause/resume uses that same signed command and SQL receipt owner. The unlocked
+worker routes these availability commands before SDK connection and financial queue
+gates. Pause changes metadata only, and resume checks the original deposit.
+A definitive refusal retires the pending attempt, including a refused draft deletion. Your offers
+shows drafts, open and paused offers, while In progress and Activity retain their
+existing active-trade and completed-history roles. The isolated component lab shares
+these list and receipt views with an in-memory dataset and no wallet or network owners.
+
+## 3. Who acts during the trade
+
+| Stage | Buyer | Seller | Coordinator/arbitrator | SDK/provider |
+| --- | --- | --- | --- | --- |
+| Offer and acceptance | Reviews terms and standing admission as maker or taker | Same responsibility for their role | Validates signed terms and atomically publishes/matches | Funds the maker deposit when publishing |
+| Take approval and funding | Supplies their deposit as a taker | Supplies deposit and sale principal as a taker, or locks the principal separately as a maker | Retains each maker-signed pairing privately. Commits an observed take under the offer lock and co-signs only the winner’s pairing | Verifies the maker’s retained authorization before charging the taker. The winner submits the exact pairing and observes its replacement deposit |
+| Ready for payment | Saves and signs the exact normal payout | Waits for verified readiness | Checks buyer authorization and signs the payment-start proof | Supplies the observed escrow outputs |
+| Fiat payment | Sends externally and signs "paid" | Checks external receipt | Records the buyer's statement without treating it as bank proof | No new Ark payout just because the buyer reported payment |
+| Normal release | Saves returned payout recovery material in the background | Approves release and adds the required Bitcoin signature | Checks exact consent, scoped dispatch and receipts | Co-signs/finalizes the exact transaction |
+| Completion | Observes their resulting funds | Observes their result | Records verified completion and applies standing outcome policy | Supplies payout observations |
+| Dispute | May submit evidence and, if permitted, approve/sign the ruling | Same rights and responsibility | Freezes chat, reviews evidence and signs the exact award | Executes the eligible online award with the first accepted permitted peer |
+
+Maker/taker fees and buyer/seller payouts are different concepts. The
+[amount example](../CONTRACTS.md#4-where-the-money-goes) shows both role arrangements.
+
+Standing is mandatory marketplace admission for both roles. A pending outcome
+claim retries through its existing owner; it does not pause ordinary wallet
+payments or unrelated durable backup publication.
+
+## 4. Why there are several kinds of stored data
+
+| Store | What belongs there | What it cannot prove alone |
+| --- | --- | --- |
+| Local encrypted vault and recovery store | Keys or key locators, exact authorizations, pending attempts, signed recovery material | Whether an external service executed a request after losing its reply |
+| SDK repositories | Protocol intents, wallet history, swap and maintenance state | Fiat receipt or the coordinator's current trade policy |
+| Coordinator PostgreSQL | Accepted trades, command receipts, revisions, authority and encrypted recovery archives | Bitcoin settlement without the corresponding verified observation |
+| Nostr recovery replicas | Encrypted copies of required recovery material | That all history exists, that an input is unspent, or that a payment settled |
+| UI projections | Balance display, progress, loaded trade and activity rows | Permission to sign or release a reservation |
+
+These are not competing balances. Each answers a different question.
+
+The [Activity reader](../web/src/wallet/activity.ts) returns available payments while
+exact trade observations run in the background. Failed metadata reads or display commits
+retain their own backoff without stopping other trades in the same bulk pass. Encrypted
+offer-template reads and writes are ordered by the account's [settings owner](../web/src/wallet/storage.ts),
+so creating a draft and remounting its wizard cannot reorder an earlier save. Session
+guards still run after asynchronous waits and before write admission.
+
+A recovery record retains essentials that cannot safely be inferred after a
+crash. Re-fetchable chat history and display caches do not belong in every
+financial checkpoint. The recovery phrase derives keys; it cannot recreate
+arbitrary transaction signatures, unknown trade terms or missing random swap
+and signing-session material.
+
+A restored balance can appear before reservation restoration completes.
+Showing recovered data does not grant spending permission. The existing
+admission owner must establish which inputs are already committed before
+new selection can proceed.
+
+## 5. What an outage means
+
+| Failure | Expected behavior |
+| --- | --- |
+| A backup relay is unavailable | Background replication retries. Ordinary payments and new trades do not add a backup-acknowledgement wait. |
+| One coordinator-channel relay fails | Another configured route can carry the same authenticated work. No route reaching the service means market requests cannot complete. |
+| Coordinator is unavailable | New market transitions wait. Already loaded information and independently recoverable signed material can remain available. This does not automatically disable unrelated SDK wallet spending. |
+| Ark provider or indexer is unavailable | Required protocol execution or observation waits. Nostr cannot manufacture an Ark result. |
+| Reply is lost after an effect | Retain the original operation and reconcile it through its owner. Do not infer failure from silence. |
+| Recipient closes during payout | Executor uses the immutable accepted preparation; recipient later restores their original authorization and final phase without signing or submitting. Coordinator retention is required until that copy is saved. |
+| An exact input is uncertain or already spent | Keep its exclusion or reject the conflicting path. Unrelated eligible funds remain separate. |
+| Recovery history is incomplete | Report incompleteness in the relevant recovery/case view. An empty relay response is not proof that no saved work exists. |
+
+The scoped writer prevents competing devices from executing conflicting trade
+work. Its fence is an ownership version checked at dispatch. A lease expiring
+does not cancel a transaction already disclosed to a provider.
+
+## 6. Where to read the code
+
+Paths in the browser column are relative to `web/src`.
+
+| Question | Main source |
+| --- | --- |
+| How does the UI reach the worker? | [wallet/client.ts](../web/src/wallet/client.ts), [wallet/worker.ts](../web/src/wallet/worker.ts) |
+| Where do explicit wallet commands run? | [Worker command admission](../web/src/wallet/command-admission.ts), [SDK connection](../web/src/wallet/ark.ts), [conversion and renewal](../web/src/wallet/sdk-maintenance.ts), [withdrawal](../web/src/wallet/withdrawal.ts) |
+| What happens after a trade hint or observation? | [Marketplace reads](../web/src/trade/market-reads.ts) coalesce reads and track revision completeness; [trade follow-up and retention](../web/src/wallet/trade-follow-up.ts) owns unfinished recovery/standing work, deferred sync, and matched-trade follow-up on the financial queue. |
+| How are conflicting inputs excluded? | [wallet/input-exclusions.ts](../web/src/wallet/input-exclusions.ts) |
+| Who proposes and advances a trade? | [Wallet trade runtime](../web/src/wallet/trade-runtime.ts), [Go command orchestration](../server/internal/httpapi/trade.go), [market transitions](../server/internal/market/transition.go) |
+| Who constructs and verifies payouts? | [wallet/trade.ts](../web/src/wallet/trade.ts), [Go funded policy](../server/internal/market/funded.go) |
+| Where are exact financial phases saved? | [wallet/financial.ts](../web/src/wallet/financial.ts), [wallet/recovery-store.ts](../web/src/wallet/recovery-store.ts) |
+| Who forwards trade transactions? | [wallet/writer.ts](../web/src/wallet/writer.ts), [Go writer execution](../server/internal/httpapi/writer_execution.go) |
+| Who commits the accepted trade? | The [SQL trade owner](../server/internal/store/trade.go) rechecks [market transition policy](../server/internal/market/transition.go) under the row lock and commits the receipt; [scoped writer authority](../server/internal/store/writer.go) remains separate. |
+| What controls communication? | [service.ts](../web/src/service.ts), [Go typed service](../server/internal/httpapi/channel.go), [Go Nostr transport](../server/internal/httpapi/channel_transport.go) |
+
+The directory name `httpapi` reflects the server's history. It does not mean
+the retired marketplace HTTP routes or SSE channel still execute. Current
+market calls use the typed service over Nostr.

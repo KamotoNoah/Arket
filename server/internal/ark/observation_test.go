@@ -1,0 +1,643 @@
+package ark
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/arkade-os/arkd/pkg/ark-lib/arkfee"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
+	"github.com/arkade-os/arkd/pkg/ark-lib/script"
+	"github.com/arkade-os/arkd/pkg/ark-lib/tree"
+	"github.com/arkade-os/arkd/pkg/client-lib/client"
+	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/txscript"
+	"github.com/btcsuite/btcd/wire"
+)
+
+type fixtureIndexer struct {
+	result *indexer.VtxosResponse
+	calls  int
+	txs    []string
+}
+
+func (f *fixtureIndexer) GetVtxos(context.Context, ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error) {
+	f.calls++
+	return f.result, nil
+}
+
+func (f *fixtureIndexer) GetVirtualTxs(context.Context, []string, ...indexer.PageOption) (*indexer.VirtualTxsResponse, error) {
+	return &indexer.VirtualTxsResponse{Txs: f.txs}, nil
+}
+
+func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
+	script, _ := hex.DecodeString("5120" + "0101010101010101010101010101010101010101010101010101010101010101")
+	tx := wire.NewMsgTx(3)
+	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	tx.AddTxOut(wire.NewTxOut(12000, script))
+	tx.AddTxOut(wire.NewTxOut(24000, script))
+	tx.AddTxOut(wire.NewTxOut(277, append([]byte{0x6a, 0x20}, script[2:]...))) // SDK-parked change
+	tx.AddTxOut(wire.NewTxOut(0, []byte{0x51, 0x02, 0x4e, 0x73}))
+	packet, _ := psbt.NewFromUnsignedTx(tx)
+	encoded, _ := packet.B64Encode()
+	id := tx.TxHash().String()
+	coin := func(vout uint32, amount uint64) types.Vtxo {
+		return types.Vtxo{Outpoint: types.Outpoint{Txid: id, VOut: vout}, Amount: amount, Script: hex.EncodeToString(script)}
+	}
+	f := &fixtureIndexer{result: &indexer.VtxosResponse{}, txs: []string{encoded}}
+	o := &Observer{Indexer: f}
+	check := func(want bool) {
+		t.Helper()
+		got, err := o.Completed(context.Background(), id)
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	check(false)
+	f.result.Vtxos = []types.Vtxo{coin(0, 12000)}
+	check(false)
+	f.result.Vtxos = append(f.result.Vtxos, coin(1, 24000))
+	check(true)
+	// PSBT metadata grows after provider signing without changing the txid.
+	packet.Unknowns = []*psbt.Unknown{{Key: []byte{0xce}, Value: make([]byte, 49_000)}}
+	large, err := packet.B64Encode()
+	if err != nil || len(large) <= 60_000 || len(large) > MaxFinancialPSBTChars {
+		t.Fatalf("large observation fixture is invalid: %d bytes, %v", len(large), err)
+	}
+	f.txs[0] = large
+	check(true)
+	f.result.Vtxos[0].Spent = true
+	check(true) // Terminal evidence survives a later spend.
+	f.result.Vtxos[1].Amount--
+	if _, err := o.Completed(context.Background(), id); err == nil {
+		t.Fatal("altered amount accepted")
+	}
+	f.result.Vtxos[1] = coin(0, 12000)
+	if _, err := o.Completed(context.Background(), id); err == nil {
+		t.Fatal("duplicate output accepted")
+	}
+	f.result.Vtxos[1] = coin(1, 24000)
+	f.result.Page = &indexer.PageResponse{Current: 1, Total: 2}
+	if _, err := o.Completed(context.Background(), id); err == nil {
+		t.Fatal("partial page accepted")
+	}
+	before := f.calls
+	if _, err := o.Completed(context.Background(), "00"); err == nil || f.calls != before {
+		t.Fatal("wrong transaction identity reached reader")
+	}
+}
+
+func TestCompletionRejectsUnsupportedPositiveOpReturn(t *testing.T) {
+	for _, output := range []*wire.TxOut{
+		wire.NewTxOut(330, append([]byte{0x6a, 0x20}, make([]byte, 32)...)),
+		wire.NewTxOut(277, append([]byte{0x6a, 0x1f}, make([]byte, 31)...)),
+		wire.NewTxOut(277, append([]byte{0x6a, 0x20}, make([]byte, 33)...)),
+	} {
+		tx := wire.NewMsgTx(3)
+		tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+		tx.AddTxOut(wire.NewTxOut(12000, append([]byte{0x51, 0x20}, make([]byte, 32)...)))
+		tx.AddTxOut(output)
+		packet, _ := psbt.NewFromUnsignedTx(tx)
+		encoded, _ := packet.B64Encode()
+		f := &fixtureIndexer{txs: []string{encoded}}
+		o := &Observer{Indexer: f}
+		if got, err := o.Completed(context.Background(), tx.TxHash().String()); got || err == nil || f.calls != 0 {
+			t.Fatal("unsupported output reached the indexer", got, err, f.calls)
+		}
+	}
+}
+
+func TestNativeWithdrawalRequiresExactInputRetirement(t *testing.T) {
+	script := append([]byte{0x51, 0x20}, make([]byte, 32)...)
+	tx := wire.NewMsgTx(2)
+	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	point := wire.OutPoint{Index: 1}
+	point.Hash[0] = 1
+	tx.AddTxIn(wire.NewTxIn(&point, nil, nil))
+	tx.AddTxOut(wire.NewTxOut(20000, script))
+	proof, _ := psbt.NewFromUnsignedTx(tx)
+	proof.Inputs[1].WitnessUtxo = wire.NewTxOut(42000, script)
+	f := &fixtureIndexer{result: &indexer.VtxosResponse{}}
+	o := &Observer{Indexer: f}
+	id := strings.Repeat("02", 32)
+	// No Ark change does not trigger a broad script query. The caller must
+	// separately observe the native transaction and every input's retirement.
+	if got, err := o.BoardingCompleted(context.Background(), id, proof, 0); err != nil || !got || f.calls != 0 {
+		t.Fatal("native-only output observation", got, err, f.calls)
+	}
+	check := func(want bool) {
+		t.Helper()
+		got, err := o.BatchInputsRetired(context.Background(), id, proof)
+		if err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+	check(false)
+	coin := types.Vtxo{Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: 1}, Amount: 42000, Script: hex.EncodeToString(script)}
+	f.result.Vtxos = []types.Vtxo{coin}
+	check(false)
+	f.result.Vtxos[0].SettledBy = "another batch"
+	check(false)
+	f.result.Vtxos[0].SettledBy = id
+	check(true)
+	f.result.Vtxos[0].Amount--
+	if _, err := o.BatchInputsRetired(context.Background(), id, proof); err == nil {
+		t.Fatal("altered amount accepted")
+	}
+	f.result.Vtxos = []types.Vtxo{coin, coin}
+	if _, err := o.BatchInputsRetired(context.Background(), id, proof); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	f.result.Vtxos = []types.Vtxo{coin}
+	f.result.Page = &indexer.PageResponse{Current: 1, Total: 2}
+	if _, err := o.BatchInputsRetired(context.Background(), id, proof); err == nil {
+		t.Fatal("partial page accepted")
+	}
+}
+
+type mockBatchClient struct {
+	client.Client
+	info             *client.Info
+	forfeitPub       *btcec.PublicKey
+	eventsCapPub     string
+	serverKey        *btcec.PrivateKey
+	serverSigner     tree.SignerSession
+	coordinator      tree.CoordinatorSession
+	commitment       *psbt.Packet
+	vtxoTree         *tree.TxTree
+	connectorTree    *tree.TxTree
+	events           chan client.BatchEventChannel
+	submittedForf    []string
+	swept            []bool
+	wrongOutput      bool
+	nonceSubmissions int
+	confirmations    int
+	registrations    int
+	dropOnConfirm    bool
+}
+
+func (m *mockBatchClient) GetInfo(context.Context) (*client.Info, error) {
+	return m.info, nil
+}
+func (m *mockBatchClient) GetEventStream(context.Context, []string) (<-chan client.BatchEventChannel, func(), error) {
+	return m.events, func() {}, nil
+}
+func (m *mockBatchClient) RegisterIntent(_ context.Context, proof, _ string) (string, error) {
+	m.registrations++
+	ptx, err := psbt.NewFromRawBytes(strings.NewReader(proof), true)
+	if err != nil {
+		return "", err
+	}
+	cosignerPub := m.eventsCapPub
+	var leafOutputs []tree.LeafOutput
+	for _, out := range ptx.UnsignedTx.TxOut {
+		leafOutputs = append(leafOutputs, tree.LeafOutput{Amount: uint64(out.Value), Script: hex.EncodeToString(out.PkScript)})
+	}
+	if m.wrongOutput {
+		leafOutputs[len(leafOutputs)-1].Amount++
+	}
+	m.serverKey, _ = btcec.NewPrivateKey()
+	m.serverSigner = tree.NewTreeSignerSession(m.serverKey)
+	receivers := []tree.Leaf{{Outputs: leafOutputs, CosignersPublicKeys: []string{cosignerPub, m.serverSigner.GetPublicKey()}}}
+	sweepClosure := script.CSVMultisigClosure{
+		MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{m.forfeitPub}},
+		Locktime:        arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: 604672},
+	}
+	sweepScript, _ := sweepClosure.Script()
+	tapHash := txscript.NewBaseTapLeaf(sweepScript).TapHash()
+	batchScript, batchAmount, err := tree.BuildBatchOutput(receivers, tapHash[:])
+	if err != nil {
+		return "", err
+	}
+	var connLeaves []tree.Leaf
+	for _, s := range m.swept {
+		if !s {
+			connLeaves = append(connLeaves, tree.Leaf{Outputs: []tree.LeafOutput{{Amount: 330, Script: hex.EncodeToString(batchScript)}}, CosignersPublicKeys: []string{m.serverSigner.GetPublicKey()}})
+		}
+	}
+	tx := wire.NewMsgTx(2)
+	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{Index: 1}, nil, nil))
+	tx.AddTxOut(wire.NewTxOut(batchAmount, batchScript))
+	var connAmount int64
+	if len(connLeaves) > 0 {
+		connScript, cAmt, e := tree.BuildConnectorOutput(connLeaves)
+		if e != nil {
+			return "", e
+		}
+		connAmount = cAmt
+		tx.AddTxOut(wire.NewTxOut(connAmount, connScript))
+	}
+	m.commitment, _ = psbt.NewFromUnsignedTx(tx)
+	m.commitment.Inputs[0] = psbt.PInput{WitnessUtxo: wire.NewTxOut(batchAmount+connAmount, batchScript)}
+	hash := tx.TxHash()
+	m.vtxoTree, err = tree.BuildVtxoTree(wire.NewOutPoint(&hash, 0), receivers, tapHash[:], arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: 604672})
+	if err != nil {
+		return "", err
+	}
+	if len(connLeaves) > 0 {
+		m.connectorTree, err = tree.BuildConnectorTree(wire.NewOutPoint(&hash, 1), connLeaves)
+		if err != nil {
+			return "", err
+		}
+		cSigner := tree.NewTreeSignerSession(m.serverKey)
+		_ = cSigner.Init(nil, connAmount, m.connectorTree)
+		cCoord, _ := tree.NewTreeCoordinatorSession(nil, connAmount, m.connectorTree)
+		cNonces, _ := cSigner.GetNonces()
+		cCoord.AddNonce(m.serverKey.PubKey(), cNonces)
+		cAgg, _ := cCoord.AggregateNonces()
+		cSigner.SetAggregatedNonces(cAgg)
+		cSigs, _ := cSigner.Sign()
+		_, _ = cCoord.AddSignatures(m.serverKey.PubKey(), cSigs)
+		m.connectorTree, _ = cCoord.SignTree()
+	}
+	m.coordinator, err = tree.NewTreeCoordinatorSession(tapHash[:], batchAmount, m.vtxoTree)
+	if err != nil {
+		return "", err
+	}
+	_ = m.serverSigner.Init(tapHash[:], batchAmount, m.vtxoTree)
+	sNonces, _ := m.serverSigner.GetNonces()
+	m.coordinator.AddNonce(m.serverKey.PubKey(), sNonces)
+	id := ptx.UnsignedTx.TxHash().String()
+	m.announceRegistration(id)
+	return id, nil
+}
+func (m *mockBatchClient) announceRegistration(id string) {
+	h := sha256.Sum256([]byte(id))
+	m.events <- client.BatchEventChannel{Event: client.BatchStartedEvent{Id: "batch-1", HashedIntentIds: []string{hex.EncodeToString(h[:])}, BatchExpiry: 604672}}
+}
+func (m *mockBatchClient) ConfirmRegistration(_ context.Context, _ string) error {
+	m.confirmations++
+	if m.dropOnConfirm {
+		close(m.events)
+		return nil
+	}
+	nodes, _ := m.vtxoTree.Serialize()
+	for _, n := range nodes {
+		m.events <- client.BatchEventChannel{Event: client.TreeTxEvent{Id: "batch-1", BatchIndex: 0, Node: n}}
+	}
+	if m.connectorTree != nil {
+		cNodes, _ := m.connectorTree.Serialize()
+		for _, n := range cNodes {
+			m.events <- client.BatchEventChannel{Event: client.TreeTxEvent{Id: "batch-1", BatchIndex: 1, Node: n}}
+		}
+	}
+	b64, _ := m.commitment.B64Encode()
+	m.events <- client.BatchEventChannel{Event: client.TreeSigningStartedEvent{Id: "batch-1", CosignersPubkeys: []string{m.eventsCapPub, m.serverSigner.GetPublicKey()}, UnsignedCommitmentTx: b64}}
+	return nil
+}
+func (m *mockBatchClient) SubmitTreeNonces(_ context.Context, _, pubkey string, nonces tree.TreeNonces) error {
+	keyBytes, _ := hex.DecodeString(pubkey)
+	pub, _ := btcec.ParsePubKey(keyBytes)
+	m.nonceSubmissions++
+	m.coordinator.AddNonce(pub, nonces)
+	_, _ = m.coordinator.AggregateNonces()
+	for txid := range nonces {
+		byKey := map[string]*tree.Musig2Nonce{}
+		for k, all := range m.coordinator.GetPublicNonces() {
+			byKey[k] = all[txid]
+		}
+		_, _ = m.serverSigner.AggregateNonces(txid, byKey)
+		m.events <- client.BatchEventChannel{Event: client.TreeNoncesEvent{Id: "batch-1", Txid: txid, Nonces: byKey}}
+	}
+	return nil
+}
+func (m *mockBatchClient) SubmitTreeSignatures(_ context.Context, _, pubkey string, sigs tree.TreePartialSigs) error {
+	keyBytes, _ := hex.DecodeString(pubkey)
+	pub, _ := btcec.ParsePubKey(keyBytes)
+	_, _ = m.coordinator.AddSignatures(pub, sigs)
+	sSigs, _ := m.serverSigner.Sign()
+	_, _ = m.coordinator.AddSignatures(m.serverKey.PubKey(), sSigs)
+	signedTree, err := m.coordinator.SignTree()
+	if err != nil {
+		return err
+	}
+	nodes, _ := signedTree.Serialize()
+	for _, n := range nodes {
+		ptx, _ := psbt.NewFromRawBytes(strings.NewReader(n.Tx), true)
+		m.events <- client.BatchEventChannel{Event: client.TreeSignatureEvent{Id: "batch-1", BatchIndex: 0, Txid: n.Txid, Signature: hex.EncodeToString(ptx.Inputs[0].TaprootKeySpendSig)}}
+	}
+	b64, _ := m.commitment.B64Encode()
+	m.events <- client.BatchEventChannel{Event: client.BatchFinalizationEvent{Id: "batch-1", Tx: b64}}
+	if m.connectorTree == nil {
+		m.events <- client.BatchEventChannel{Event: client.BatchFinalizedEvent{Id: "batch-1", Txid: m.commitment.UnsignedTx.TxHash().String()}}
+	}
+	return nil
+}
+func (m *mockBatchClient) SubmitSignedForfeitTxs(_ context.Context, signedForfeitTxs []string, _ string) error {
+	m.submittedForf = signedForfeitTxs
+	m.events <- client.BatchEventChannel{Event: client.BatchFinalizedEvent{Id: "batch-1", Txid: m.commitment.UnsignedTx.TxHash().String()}}
+	return nil
+}
+
+func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
+	cosigner, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cosigner.PubKey().SerializeCompressed()[0] == 0x03 {
+		var neg btcec.ModNScalar
+		neg.Set(&cosigner.Key).Negate()
+		cosigner = btcec.PrivKeyFromScalar(&neg)
+	}
+	arbiterXOnly := hex.EncodeToString(cosigner.PubKey().SerializeCompressed()[1:])
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture,withdrawalCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture('buyer',process.argv[1]);try{const refresh=await signDisputeRefresh(f.buyer,f.buyerMember,f.trade);const w=await withdrawalCryptoFixture("seller",process.argv[1]);try{const withdrawal=await signDisputeRefresh(w.maker,w.member,w.trade);process.stdout.write(JSON.stringify({refresh,withdrawal,operator:f.data.operator}));}finally{w.close();}}finally{f.close();}`, arbiterXOnly)
+	cmd.Dir = "../../.."
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("TS refresh fixture failed: %v", err)
+	}
+	type batchAuthorization struct {
+		Proof    string   `json:"proof"`
+		Message  string   `json:"message"`
+		Forfeits []string `json:"forfeits"`
+	}
+	var fixture struct {
+		Refresh    batchAuthorization
+		Withdrawal batchAuthorization
+		Operator   string `json:"operator"`
+	}
+	if json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid fixture JSON")
+	}
+	forfeitPriv, _ := btcec.NewPrivateKey()
+	checkpoints := RefreshCheckpoints{Registered: func(context.Context, string) error { return nil }, BeforeRegistration: func(context.Context) error { return nil }, BeforeSigning: func(context.Context, string, string) error { return nil }}
+	for index, swept := range [][]bool{{false, false, false}, {true, true, true}, {false, true, false}, {true, true, true}, {false, false, false}, {true}, {false, false, false}, {false, false, false}} {
+		mock := &mockBatchClient{
+
+			info:         &client.Info{Network: "mutinynet", SignerPubKey: "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a", ForfeitPubKey: hex.EncodeToString(forfeitPriv.PubKey().SerializeCompressed())},
+			forfeitPub:   forfeitPriv.PubKey(),
+			eventsCapPub: hex.EncodeToString(cosigner.PubKey().SerializeCompressed()),
+			events:       make(chan client.BatchEventChannel, 32),
+			swept:        swept, wrongOutput: index == 3,
+		}
+		coins := make([]types.Vtxo, len(swept))
+		for i, recoverable := range swept {
+			coins[i] = types.Vtxo{Amount: 5000, ExpiresAt: time.Now().Add(time.Hour), Swept: recoverable}
+		}
+		if index == 4 {
+			coins[1].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+		}
+		mock.info.Fees.IntentFees = arkfee.Config{IntentOffchainInputProgram: "inputType == 'vtxo' && expiry - now() > 518656.0 ? amount * 0.002 : 0.0"}
+		transport := &Transport{client: mock}
+		authorization := fixture.Refresh
+		if len(swept) == 1 {
+			authorization = fixture.Withdrawal
+		}
+		if index == 6 {
+			// The provider accepted the registration. A failed durable handoff
+			// must stop the original coordinator before it confirms or signs.
+			handoff := errors.New("registration receipt was not saved")
+			interrupted := checkpoints
+			var reply string
+			interrupted.Registered = func(_ context.Context, id string) error {
+				reply = id
+				return handoff
+			}
+			_, _, err = transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, interrupted)
+			if !errors.Is(err, handoff) || reply == "" || mock.confirmations != 0 || mock.nonceSubmissions != 0 {
+				t.Fatal("interrupted registration reached confirmation or signing")
+			}
+			// A fresh subscription sees a new announcement for the queued
+			// registration. It never consumes the original stream's buffer.
+			mock.events = make(chan client.BatchEventChannel, 32)
+			unrelated := client.BatchEventChannel{Event: client.BatchFailedEvent{
+				Id: "unrelated-batch", Reason: "nonce collection timed out",
+			}}
+			mock.events <- unrelated
+			mock.announceRegistration(reply)
+			// Ignore another batch's failure even after selecting our batch.
+			mock.events <- unrelated
+			resumed := RefreshCheckpoints{IntentID: reply, BeforeSigning: checkpoints.BeforeSigning}
+			mock.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			commitment, leaf, err := transport.RefreshDispute(ctx, cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, resumed)
+			cancel()
+			if err != nil || commitment == "" || leaf == "" || mock.registrations != 1 || mock.confirmations != 1 || mock.nonceSubmissions != 1 {
+				t.Fatalf("original registration did not settle exactly once after unrelated failures: %v", err)
+			}
+			continue
+		}
+		if index == 7 {
+			// The provider accepts confirmation, then the first coordinator
+			// loses its stream before binding the commitment.
+			mock.dropOnConfirm = true
+			var receipt string
+			binds := 0
+			interrupted := checkpoints
+			interrupted.Registered = func(_ context.Context, id string) error {
+				receipt = id
+				return nil
+			}
+			interrupted.BeforeSigning = func(context.Context, string, string) error {
+				binds++
+				return nil
+			}
+			_, _, err = transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, interrupted)
+			if err == nil || receipt == "" || mock.confirmations != 1 || binds != 0 {
+				t.Fatalf("interruption did not happen after confirmation and before the checkpoint: %v", err)
+			}
+
+			// A fresh stream can see the live failure when the stock
+			// provider times out collecting nonces, but has no BatchStarted
+			// history and no new announcement of the confirmed registration.
+			mock.events = make(chan client.BatchEventChannel, 1)
+			mock.events <- client.BatchEventChannel{Event: client.BatchFailedEvent{Id: "batch-1", Reason: "nonce collection timed out"}}
+			close(mock.events)
+			resumed := RefreshCheckpoints{IntentID: receipt, BeforeSigning: interrupted.BeforeSigning}
+			commitment, leaf, err := transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, resumed)
+			if err == nil || err.Error() != "batch event stream closed" || commitment != "" || leaf != "" ||
+				mock.registrations != 1 || mock.confirmations != 1 || binds != 0 || mock.nonceSubmissions != 0 {
+				t.Fatalf("reconnected worker advanced a confirmed batch without a fresh announcement: %v", err)
+			}
+			continue
+		}
+		commitTxid, leafTxid, err := transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, checkpoints)
+		if index == 4 {
+			var fee *RefreshFeeRequired
+			if !errors.As(err, &fee) || fee.Sats != 10 || mock.registrations != 0 || mock.commitment != nil {
+				t.Fatalf("expected a 10-sat estimate without registration, got %v, %d registrations", err, mock.registrations)
+			}
+			continue
+		}
+		if mock.wrongOutput {
+			if err == nil || mock.nonceSubmissions != 0 {
+				t.Fatal("changed output reached signing")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("RefreshEscrowBatch(swept=%v) failed: %v", swept, err)
+		}
+		if commitTxid == "" || leafTxid == "" || commitTxid == leafTxid {
+			t.Fatalf("unexpected txids commit=%s leaf=%s", commitTxid, leafTxid)
+		}
+		if !swept[0] {
+			want := 0
+			for _, recoverable := range swept {
+				if !recoverable {
+					want++
+				}
+			}
+			if len(mock.submittedForf) != want {
+				t.Fatalf("submitted forfeits = %d, want %d", len(mock.submittedForf), want)
+			}
+			for _, f := range mock.submittedForf {
+				ptx, err := psbt.NewFromRawBytes(strings.NewReader(f), true)
+				if err != nil || len(ptx.Inputs) != 2 || len(ptx.UnsignedTx.TxIn) != 2 {
+					t.Fatal("completed forfeit missing attached connector input")
+				}
+				// Verify the original ANYONECANPAY signature on input 0 remains valid after attaching input 1.
+				fetcher := txscript.NewMultiPrevOutFetcher(map[wire.OutPoint]*wire.TxOut{
+					ptx.UnsignedTx.TxIn[0].PreviousOutPoint: ptx.Inputs[0].WitnessUtxo,
+					ptx.UnsignedTx.TxIn[1].PreviousOutPoint: ptx.Inputs[1].WitnessUtxo,
+				})
+				opBytes, _ := hex.DecodeString("02" + fixture.Operator)
+				opPub, _ := btcec.ParsePubKey(opBytes)
+				if _, err := script.VerifyTapscriptSigs(ptx, fetcher, script.WithSkipPublicKeys(opPub, cosigner.PubKey())); err != nil {
+					t.Fatalf("ANYONECANPAY signature invalid after attaching connector input: %v", err)
+				}
+			}
+		} else if len(mock.submittedForf) != 0 {
+			t.Fatalf("swept refresh submitted %d forfeits, want 0", len(mock.submittedForf))
+		}
+	}
+}
+
+func TestSponsoredEscrowBatch(t *testing.T) {
+	cosigner, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forfeitKey, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fee = 12
+	for _, scenario := range []string{"exact", "resume", "fee_unapproved", "fee_changed", "only_change_costs", "change_redirected", "tree_altered"} {
+		t.Run(scenario, func(t *testing.T) {
+			proofTx := wire.NewMsgTx(2)
+			proofTx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+			var coins []types.Vtxo
+			var prevouts []*wire.TxOut
+			var forfeits []string
+			for i := range 4 {
+				key, err := btcec.NewPrivateKey()
+				if err != nil {
+					t.Fatal(err)
+				}
+				pkScript, err := txscript.PayToTaprootScript(key.PubKey())
+				if err != nil {
+					t.Fatal(err)
+				}
+				point := wire.OutPoint{Index: uint32(i) + 1}
+				const value = 5000
+				proofTx.AddTxIn(wire.NewTxIn(&point, nil, nil))
+				prevouts = append(prevouts, wire.NewTxOut(value, pkScript))
+				amount := int64(value)
+				destination := pkScript
+				if i == 3 {
+					amount -= fee
+					if scenario == "change_redirected" {
+						destination = prevouts[0].PkScript
+					}
+				}
+				proofTx.AddTxOut(wire.NewTxOut(amount, destination))
+				coins = append(coins, types.Vtxo{
+					Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
+					Amount:   value, Script: hex.EncodeToString(pkScript), ExpiresAt: time.Now().Add(time.Hour),
+				})
+				forfeit := wire.NewMsgTx(3)
+				forfeit.AddTxIn(wire.NewTxIn(&point, nil, nil))
+				forfeit.AddTxOut(wire.NewTxOut(value+330, pkScript))
+				forfeits = append(forfeits, batchTestProof(t, forfeit, nil))
+			}
+			proof := batchTestProof(t, proofTx, append([]*wire.TxOut{prevouts[0]}, prevouts...))
+			mock := &mockBatchClient{
+				info:       &client.Info{ForfeitPubKey: hex.EncodeToString(forfeitKey.PubKey().SerializeCompressed())},
+				forfeitPub: forfeitKey.PubKey(), eventsCapPub: hex.EncodeToString(cosigner.PubKey().SerializeCompressed()),
+				events: make(chan client.BatchEventChannel, 32), swept: make([]bool, len(coins)),
+				wrongOutput: scenario == "tree_altered",
+			}
+			mock.info.Fees.IntentFees.IntentOffchainInputProgram = "3.0"
+			if scenario == "only_change_costs" {
+				mock.info.Fees.IntentFees.IntentOffchainInputProgram = "0.0"
+				mock.info.Fees.IntentFees.IntentOffchainOutputProgram = "amount < 5000.0 ? 12.0 : 0.0"
+			}
+			if scenario == "fee_changed" {
+				mock.info.Fees.IntentFees.IntentOffchainInputProgram = "0.0"
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			approved := int64(fee)
+			if scenario == "fee_unapproved" {
+				approved = 0
+			}
+			checkpoints := RefreshCheckpoints{
+				FeeSats: approved, BeforeRegistration: func(context.Context) error { return nil },
+				Registered:    func(context.Context, string) error { return nil },
+				BeforeSigning: func(context.Context, string, string) error { return nil },
+			}
+			if scenario == "resume" {
+				stopped := errors.New("interrupted after registration")
+				initial := checkpoints
+				initial.Registered = func(_ context.Context, id string) error {
+					checkpoints.IntentID = id
+					return stopped
+				}
+				_, _, err := RefreshEscrowBatch(ctx, mock, cosigner, proof, "", forfeits, coins, initial)
+				if !errors.Is(err, stopped) || checkpoints.IntentID == "" || mock.confirmations != 0 {
+					t.Fatalf("expected the original saved registration before confirmation: %v", err)
+				}
+				mock.events = make(chan client.BatchEventChannel, 32)
+				mock.announceRegistration(checkpoints.IntentID)
+				mock.info.Fees.IntentFees.IntentOffchainInputProgram = "0.0"
+			}
+			commitment, leaf, err := RefreshEscrowBatch(ctx, mock, cosigner, proof, "", forfeits, coins, checkpoints)
+			switch scenario {
+			case "exact", "resume":
+				if err != nil || commitment == "" || leaf == "" || mock.registrations != 1 ||
+					mock.nonceSubmissions != 1 || len(mock.submittedForf) != 4 {
+					t.Fatalf("sponsored batch did not finish exactly once with four forfeits: %v", err)
+				}
+			case "fee_changed", "only_change_costs":
+				var estimate *RefreshFeeRequired
+				if !errors.As(err, &estimate) || estimate.Sats != 0 || mock.registrations != 0 {
+					t.Fatalf("changed fee reached registration: %v", err)
+				}
+			case "fee_unapproved", "change_redirected":
+				if err == nil || mock.registrations != 0 {
+					t.Fatal("invalid sponsorship reached registration")
+				}
+			case "tree_altered":
+				if err == nil || mock.registrations != 1 || mock.nonceSubmissions != 0 {
+					t.Fatal("altered batch reached tree signing")
+				}
+			}
+		})
+	}
+}
+
+func batchTestProof(t *testing.T, tx *wire.MsgTx, prevouts []*wire.TxOut) string {
+	t.Helper()
+	packet, err := psbt.NewFromUnsignedTx(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, prevout := range prevouts {
+		packet.Inputs[i].WitnessUtxo = prevout
+	}
+	encoded, err := packet.B64Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}

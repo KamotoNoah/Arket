@@ -1,0 +1,630 @@
+import {timings} from "./wallet/timings";
+import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
+import {generateSecretKey,getPublicKey,verifyEvent,type Event} from "nostr-tools/pure";
+import {createRumor,createSeal,createWrap} from "nostr-tools/nip59";
+import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
+import {SimplePool} from "nostr-tools/pool";
+import {normalizeURL} from "nostr-tools/utils";
+import {sha256} from "@noble/hashes/sha2.js";
+import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
+import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
+import type { components } from "./api.gen";
+export type ServiceConnection = components["schemas"]["ServiceConnection"];
+export type ServiceRequest = components["schemas"]["ServiceRequest"];
+export type ServiceResponse = components["schemas"]["ServiceResponse"];
+export type ServiceOperation = ServiceRequest["operation"];
+
+const PART_CHARS = 16000;
+const MAX_MESSAGE_CHARS = 12 * 1024 * 1024;
+const MAX_EVENT_BYTES = 128 * 1024;
+// Receivers reject expiries more than 120s ahead of their own clock.
+// Leave room for skew when preparing new attempts, without touching saved seals.
+const NEW_REQUEST_LIFETIME_SECONDS = 110;
+const KIND = 24133;
+
+export const digest = (value: string) => hex(sha256(new TextEncoder().encode(value)));
+export const serviceRequestDigest = (
+  request: ServiceRequest,
+  sessionBinding = digest(request.session ?? ""),
+) =>
+  digest(
+    JSON.stringify([
+      request.protocol,
+      request.network,
+      request.service,
+      request.id,
+      request.operation,
+      request.digest,
+      request.reply,
+      request.expires,
+      sessionBinding,
+    ]),
+  );
+export const channelSessionBytes = (nonce: string, actor: string, channel: string) =>
+  new TextEncoder().encode(
+    JSON.stringify([
+      "arket.session-channel.v1",
+      NETWORK,
+      "arket-local-v1",
+      nonce,
+      actor,
+      channel,
+    ]),
+  );
+
+type Part = { g: string; i: number; n: number; t: string; e: number; r?: string };
+
+function* serviceSeals(
+  value: unknown,
+  secret: Uint8Array,
+  recipient: string,
+  expires = (value as Partial<ServiceRequest>)?.expires ?? Math.floor(Date.now() / 1000) + 120,
+): Generator<Event> {
+  const text = toBase64(new TextEncoder().encode(JSON.stringify(value)));
+  if (text.length > MAX_MESSAGE_CHARS)
+    throw new Error("This service request exceeds the supported size.");
+  const g = digest(text);
+  const n = Math.ceil(text.length / PART_CHARS);
+  const e = expires;
+  const replyID =
+    typeof (value as ServiceResponse)?.status === "number" && (value as ServiceResponse).id
+      ? { r: (value as ServiceResponse).id }
+      : {};
+  for (let i = 0; i < n; i++) {
+    const part: Part = {
+      g,
+      i,
+      n,
+      t: text.slice(i * PART_CHARS, (i + 1) * PART_CHARS),
+      e,
+      ...replyID,
+    };
+    const rumor = createRumor({ kind: KIND, tags: [], content: JSON.stringify(part) }, secret);
+    yield createSeal(rumor, secret, recipient);
+  }
+}
+
+export function wrapService(
+  value: unknown,
+  secret: Uint8Array,
+  recipient: string,
+  expires?: number,
+): Event[] {
+  return Array.from(serviceSeals(value, secret, recipient, expires), (seal) =>
+    createWrap(seal, recipient),
+  );
+}
+
+// The saved attempt exposes neither the sealed author nor the session. Its
+// channel key is memory-only; a different channel reconciles the command first.
+export function protectedServiceSeals(
+  value: unknown,
+  secret: Uint8Array,
+  recipient: string,
+): string[] {
+  const key = getConversationKey(secret, getPublicKey(secret));
+  return Array.from(serviceSeals(value, secret, recipient), (seal) =>
+    encrypt(JSON.stringify(seal), key),
+  );
+}
+
+export function* serviceAttemptEvents(
+  attempt: ServiceAttempt,
+  secret: Uint8Array,
+): Generator<Event> {
+  const key = getConversationKey(secret, getPublicKey(secret));
+  for (const cipher of attempt.seals) {
+    const started = performance.now();
+    let seal: Event;
+    try {
+      seal = JSON.parse(decrypt(cipher, key)) as Event;
+      if (seal.kind !== 13 || seal.pubkey !== attempt.request.reply || !verifyEvent({ ...seal }))
+        throw new Error("Invalid seal.");
+    } catch {
+      throw new ServiceError(
+        400,
+        "saved_attempt",
+        "The saved service attempt could not be opened. Reconcile the original command.",
+      );
+    }
+    const event = createWrap(seal, attempt.route.service);
+    const elapsed=performance.now()-started;timings.serviceWrapMs+=elapsed;
+    if(elapsed>=50)diagnosticStage("service.wrap",started,{bytes:event.content.length});
+    yield event;
+  }
+}
+
+export function openService(
+  event: Event,
+  secret: Uint8Array,
+  author?: string,
+): { author: string; part: Part } | undefined {
+  if (
+    new TextEncoder().encode(JSON.stringify(event)).length > MAX_EVENT_BYTES ||
+    event.kind !== 1059 ||
+    !verifyEvent({ ...event })
+  )
+    return;
+  const p = event.tags.filter((tag) => tag[0] === "p");
+  if (p.length !== 1 || p[0]!.length !== 2 || p[0]![1] !== getPublicKey(secret)) return;
+  try {
+    const seal: Event = JSON.parse(
+      decrypt(event.content, getConversationKey(secret, event.pubkey)),
+    );
+    if (
+      seal.kind !== 13 ||
+      seal.tags.length ||
+      (author && seal.pubkey !== author) ||
+      !verifyEvent({ ...seal })
+    )
+      return;
+    const rumor = JSON.parse(decrypt(seal.content, getConversationKey(secret, seal.pubkey)));
+    if (rumor.kind !== KIND) return;
+    const part: Part = JSON.parse(rumor.content);
+    const now = Math.floor(Date.now() / 1000);
+    const maxParts = Math.ceil(MAX_MESSAGE_CHARS / PART_CHARS);
+    if (
+      !/^[0-9a-f]{64}$/.test(part.g) ||
+      !Number.isSafeInteger(part.n) ||
+      part.n < 1 ||
+      part.n > maxParts ||
+      !Number.isSafeInteger(part.i) ||
+      part.i < 0 ||
+      part.i >= part.n ||
+      typeof part.t !== "string" ||
+      !part.t.length ||
+      part.t.length > PART_CHARS ||
+      (part.i < part.n - 1 && part.t.length !== PART_CHARS) ||
+      !Number.isSafeInteger(part.e) ||
+      part.e < now ||
+      part.e > now + 120 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(part.t)
+    )
+      return;
+    const positions = event.tags.filter((tag) => tag[0] === "x");
+    const replies = event.tags.filter((tag) => tag[0] === "e");
+    if (
+      positions.length > 1 ||
+      (positions.length === 1 && positions[0]![1] !== digest(`${part.r}:${part.i}`)) ||
+      replies.length > 1 ||
+      (replies.length === 1 && replies[0]![1] !== digest(part.r ?? ""))
+    )
+      return;
+    return { author: seal.pubkey, part };
+  } catch {
+    return;
+  }
+}
+
+export class ServiceBackpressure extends Error {}
+export class ServiceAssembly {
+  private groups = new Map<string, { parts: Map<number, string>; n: number; e: number; r?: string }>();
+  private reserved = 0;
+  constructor(private bound = 64 * 1024 * 1024) {}
+  add(author: string, p: Part): unknown {
+    const now = Math.floor(Date.now() / 1000);
+    for (const [id, g] of this.groups)
+      if (g.e < now) {
+        this.reserved -= g.n * PART_CHARS;
+        this.groups.delete(id);
+      }
+    const id = author + p.g;
+    let g = this.groups.get(id);
+    if (!g) {
+      if (this.groups.size >= 64 || this.reserved + p.n * PART_CHARS > this.bound)
+        throw new ServiceBackpressure("Service buffer busy. Retry the saved request.");
+      g = { parts: new Map(), n: p.n, e: p.e, r: p.r };
+      this.groups.set(id, g);
+      this.reserved += p.n * PART_CHARS;
+    }
+    if (g.n !== p.n || g.e !== p.e || g.r !== p.r || (g.parts.has(p.i) && g.parts.get(p.i) !== p.t))
+      throw new Error("Conflicting service response.");
+    g.parts.set(p.i, p.t);
+    if (g.parts.size !== g.n) return;
+    const text = Array.from({ length: g.n }, (_, i) => g.parts.get(i)!).join("");
+    this.groups.delete(id);
+    this.reserved -= g.n * PART_CHARS;
+    if (text.length > MAX_MESSAGE_CHARS || digest(text) !== p.g)
+      throw new Error("Service response failed verification.");
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64(text)));
+  }
+  missing(author: string, reply: string) {
+    for (const [id, g] of this.groups)
+      if (id.startsWith(author) && g.r === reply)
+        return Array.from({ length: g.n }, (_, i) => i).filter((i) => !g.parts.has(i));
+    return [];
+  }
+  clear() {
+    this.groups.clear();
+    this.reserved = 0;
+  }
+}
+export class ServiceError extends Error{constructor(public status:number,public code:string,message:string){super(message);}}
+type ServiceRelay=Awaited<ReturnType<SimplePool["ensureRelay"]>>;
+type ServiceRoute={connection?:ServiceRelay;frames:number;gap:boolean;ready?:boolean};
+export type ServiceAttempt={request:ServiceRequest;seals:string[];route:ServiceConnection;sessionBinding?:string;retry?:true};
+type RequestProbe={t0:number;op:string;retry:boolean;firstWriteAt?:number;firstChunkAt?:number;lastChunkAt?:number;reqBytes:number;replyBytes:number;frames:number;chunks:number;deferred:number;verifyMs:number;routes:number;writeFailures:number};
+// One connection and request owner per unlocked worker (or memory-only operator).
+// Its pool may be shared with background replicas; results require pinned seals.
+export class CoordinatorChannel{
+ readonly secret=generateSecretKey();readonly publicKey=getPublicKey(this.secret);
+ private hints=new Map<()=>void,()=>void>();
+ private pending=new Map<string,{request:ServiceRequest;binding:string;resolve:(r:ServiceResponse)=>void;reject:(e:Error)=>void;abort:AbortController;deferred?:boolean;reading?:boolean;again?:boolean;publish:()=>void;probe?:RequestProbe}>();
+ private routes=new Map<string,ServiceRoute>();
+ // Time since each route lost or sought its connection, for the recorder only.
+ private routeSince=new Map<string,number>();
+ private reported=new WeakSet<RequestProbe>();
+ // One in-memory record per service attempt: phases and sizes, never content.
+ // It reaches the opt-in recorder and is dropped when nothing is recording.
+ private finish(probe:RequestProbe|undefined,outcome:string,status?:number){
+  if(!probe||this.reported.has(probe))return;this.reported.add(probe);
+  diagnosticStage("service.request",probe.t0,{op:probe.op,outcome,...(status===undefined?{}:{status}),
+    ...(probe.firstWriteAt===undefined?{}:{publishMs:probe.firstWriteAt-probe.t0}),
+    ...(probe.firstChunkAt===undefined?{}:{firstChunkMs:probe.firstChunkAt-probe.t0,lastChunkMs:probe.lastChunkAt!-probe.t0}),
+    verifyMs:probe.verifyMs,reqBytes:probe.reqBytes,replyBytes:probe.replyBytes,frames:probe.frames,chunks:probe.chunks,routes:probe.routes,deferred:probe.deferred,retry:probe.retry?1:0,writeFailures:probe.writeFailures});
+ }
+ private writeBytes=0;
+ private pendingBytes=0;
+ private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
+ constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
+  if(connection.network!==NETWORK||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
+  for(const url of connection.relays){this.routes.set(url,{frames:0,gap:true});this.routeSince.set(url,performance.now());}
+  const wake=(url:string)=>{const route=this.routes.get(url)!;if(!route.ready)diagnosticStage("relay.ready",this.routeSince.get(url)??performance.now(),{route:this.connection.relays.indexOf(url)});route.ready=true;torRoute?.(true);for(const id of this.pending.keys())this.readReply(id);if(route.gap)for(const hint of this.hints.keys())hint();};
+  // Each pending request owns indexed reply recovery. Replaying all wrappers
+  // at connection startup can fill the socket before that read gets its turn.
+  this.stop=relayHints(pool,connection.relays,()=>this.closed,()=>({kinds:[1059],"#p":[this.publicKey],limit:0}),event=>this.receive(event),undefined,url=>{const route=this.routes.get(url)!;route.connection=undefined;if(route.ready)route.gap=true;route.ready=false;if(![...this.routes.values()].some(route=>route.ready))torRoute?.(false);this.routeSince.set(url,performance.now());diagnosticStage("relay.lost",performance.now(),{route:this.connection.relays.indexOf(url)});},wake,(url,relay)=>{
+   this.routes.get(url)!.connection=relay;
+   for(const pending of this.pending.values())pending.publish();
+  },undefined,torRoute?30000:undefined);
+ }
+ private identity?:{actor:string;sign:(nonce:string)=>string;guard:()=>void};
+ private authentication?:Promise<ServiceResponse>;
+ private sessionReceipt?:ServiceResponse;
+ private grants?:Map<string,{token:string|undefined;work:Promise<void>;sign:(nonce:string)=>string;guard:()=>void}>;
+ bindSession(actor:string,sign:(nonce:string)=>string,guard:()=>void){
+  if(this.identity&&this.identity.actor!==actor)throw new Error("Service account changed.");
+  guard();this.identity={actor,sign,guard};
+ }
+ invalidateSession(){this.session=undefined;this.sessionReceipt=undefined;}
+ authenticateSession():Promise<ServiceResponse>{
+  const identity=this.identity;
+  if(!identity)throw new Error("Service session is not bound to this wallet.");
+  if(this.closed)throw new Error("Service session closed.");identity.guard();
+  if(this.session&&this.sessionReceipt)return Promise.resolve(this.sessionReceipt);
+  if(this.authentication)return this.authentication;
+  const work=(async()=>{
+   const challenge=await this.call<{nonce:string;network:string;coordinator:string}>("challenge");identity.guard();
+   if(challenge.network!==NETWORK||challenge.coordinator!==COORDINATOR)throw new Error("Unexpected platform.");
+   const response=await this.send(this.prepare("authenticate",{nonce:challenge.nonce,public_key:identity.actor,signature:identity.sign(challenge.nonce)}));identity.guard();
+   if(response.status!==200)throw new ServiceError(response.status,"session_required","Reconnect to renew trade access.");
+   const result=JSON.parse(response.payload);if(typeof result.token!=="string"||!result.session)throw new Error("Invalid service session.");
+   this.session=result.token;this.sessionReceipt={...response,payload:JSON.stringify(result.session)};
+   return this.sessionReceipt;
+  })().finally(()=>{if(this.authentication===work)this.authentication=undefined;});
+  this.authentication=work;return work;
+ }
+ async grant(actor:string,sign:(nonce:string)=>string,guard:()=>void=()=>{}){
+  for(let retry=0;retry<2;retry++){
+   guard();this.identity?.guard();if(this.identity)await this.authenticateSession();guard();
+   const token=this.session,map=this.grants??=new Map();let entry=map.get(actor);
+   if(!entry||entry.token!==token){
+    const work=(async()=>{
+     const challenge=await this.call<{nonce:string}>("challenge");guard();this.identity?.guard();
+     if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
+     await this.call("authorize",{nonce:challenge.nonce,public_key:actor,signature:sign(challenge.nonce)});guard();this.identity?.guard();
+     if(this.session!==token)throw new ServiceError(409,"session_changed","Service session changed.");
+    })();
+    entry={token,work,sign,guard};map.set(actor,entry);
+   }
+   try{await entry.work;guard();if(this.session===token)return;}
+   catch(error){if(map.get(actor)===entry)map.delete(actor);if(!(error instanceof ServiceError)||error.code!=="session_changed"&&error.status!==401)throw error;
+    if(error.status===401&&this.identity&&this.session===token)this.invalidateSession();if(retry)throw error;
+   }
+  }
+  throw new Error("Service session changed. Retry this saved action.");
+ }
+ // Observation may repeat after an actual token replacement. Business effects
+ // retain their signed-command/receipt owner and never use this read retry.
+ async read(operation:"trade"|"snapshot"|"chat",payload:unknown,authorize:()=>Promise<unknown>,guard:()=>void=()=>{}){
+  for(let retry=0;retry<2;retry++){
+   guard();if(this.identity)await this.authenticateSession();await authorize();guard();this.identity?.guard();const token=this.session;
+   const response=await this.send(this.prepare(operation,payload));guard();this.identity?.guard();
+   if(this.session===token&&response.status!==401)return response;
+   if(retry){if(this.session!==token)throw new Error("Service session changed. Retry the read.");return response;}
+   if(response.status===401&&this.session===token&&this.identity)this.invalidateSession();
+   if(operation==="snapshot")for(const [actor,entry]of this.grants??[])await this.grant(actor,entry.sign,this.identity?.guard??entry.guard);
+  }
+  throw new Error("Service session changed. Retry the read.");
+ }
+ resume(){if(this.closed)return;this.stop?.resume();for(const hint of this.hints.keys())hint();if(this.pending.size)this.stop?.check();}
+ // Foreground return: restart relay backoff, redial waiting routes now and
+ // probe every idle socket so a connection lost while suspended is replaced.
+ wake(){if(this.closed)return;this.stop?.wake();for(const hint of this.hints.keys())hint();if(this.pending.size)this.stop?.check();}
+ private receive(event:Event){
+  if(this.closed)return;
+  const routed=event.tags.filter(tag=>tag[0]==="e");if(routed.length>1||routed.length===1&&![...this.pending.keys()].some(id=>digest(id)===routed[0]![1]))return;
+  const started=performance.now();
+  const opened=openService(event,this.secret,this.connection.service);
+  const verifiedAt=performance.now(),verifyMs=verifiedAt-started;
+  timings.serviceVerifyMs+=verifyMs;
+  // A slow device shows up here before any network wait: unwrap and seal checks.
+  if(verifyMs>=50)diagnosticStage("service.verify",started,{kind:opened?"accepted":"other",bytes:event.content.length});
+  if(!opened)return;
+  const replyID=opened.part.r;
+  if(replyID&&!this.pending.has(replyID)||!replyID&&opened.part.n!==1)return;
+  const probe=replyID?this.pending.get(replyID)?.probe:undefined;
+  if(probe){probe.verifyMs+=verifyMs;probe.firstChunkAt??=verifiedAt;probe.lastChunkAt=verifiedAt;probe.replyBytes+=event.content.length;probe.chunks++;}
+  let value:ServiceResponse|undefined;
+  try{value=this.assembly.add(opened.author,opened.part) as ServiceResponse|undefined;}catch(error){if(error instanceof ServiceBackpressure&&replyID){const pending=this.pending.get(replyID);if(pending){pending.deferred=true;if(pending.probe)pending.probe.deferred++;}}return;}
+  if(!value)return;
+  for(const [id,pending]of this.pending)if(pending.deferred){pending.deferred=false;this.readReply(id);}
+  if(value.protocol!=="arket.service.v1"||value.network!==NETWORK||value.service!==this.connection.service)return;
+  if(value.operation==="hint"){for(const hint of this.hints.keys())hint();return;}
+  const pending=this.pending.get(value.id);if(!pending||value.digest!==pending.binding||value.operation!==pending.request.operation)return;
+  pending.resolve(value);
+ }
+ private readReply(id:string){
+  const pending=this.pending.get(id);if(!pending||this.closed)return;if(pending.reading){pending.again=true;return;}pending.reading=true;
+  const started=performance.now();let events=0;
+  const owned=()=>!this.closed&&this.pending.get(id)===pending&&!pending.abort.signal.aborted;
+  void Promise.all(this.connection.relays.map(async url=>{
+   const relay=this.routes.get(url)?.connection;if(!relay?.connected||!owned())return;
+   const read=async(filters:Parameters<ServiceRelay["subscribe"]>[0],limit:number)=>await new Promise<void>(resolve=>{
+    timings.serviceReplyReads++;
+    let sub:{close:()=>void}|undefined,count=0,finished=false;
+    const finish=()=>{if(finished)return;finished=true;pending.abort.signal.removeEventListener("abort",finish);sub?.close();resolve();};
+    pending.abort.signal.addEventListener("abort",finish,{once:true});
+    try{sub=relay.subscribe(filters,{eoseTimeout:6000,oneose:finish,onclose:finish,onevent:event=>{if(owned()&&++count<=limit){timings.serviceReplyEvents++;events++;this.receive(event);}else finish();}});if(!owned())finish();}
+    catch{finish();}
+   });
+   await read([{kinds:[1059],"#p":[this.publicKey],"#e":[digest(id)],limit:1}],1);
+   // Fresh wrappers may fill a page with the same logical chunks. Query only
+   // missing positions: one result per indexed position, in bounded batches.
+   const missing=this.assembly.missing(this.connection.service,id);
+   for(let i=0;i<missing.length&&owned();i+=32){
+    const positions=missing.slice(i,i+32);
+    await read(positions.map(index=>({kinds:[1059],"#p":[this.publicKey],"#e":[digest(id)],"#x":[digest(`${id}:${index}`)],limit:1})),positions.length);
+   }
+  })).catch(()=>{}).finally(()=>{pending.reading=false;diagnosticStage("service.replyRead",started,{op:pending.request.operation,events});if(pending.again&&owned()){pending.again=false;this.readReply(id);}});
+ }
+ prepare(operation:ServiceOperation,payload:unknown):ServiceAttempt{
+  const started=performance.now();
+  const encoded=JSON.stringify(payload),request:ServiceRequest={protocol:"arket.service.v1",network:NETWORK,service:this.connection.service,id:crypto.randomUUID(),operation,payload:encoded,digest:digest(encoded),reply:this.publicKey,expires:Math.floor(Date.now()/1000)+NEW_REQUEST_LIFETIME_SECONDS,...(this.session?{session:this.session}:{})};
+  const seals=protectedServiceSeals(request,this.secret,this.connection.service);
+  diagnosticStage("service.prepare",started,{op:operation,chunks:seals.length});
+  return {request,seals,route:this.connection};
+ }
+ // Retain only the current frame if a library write outlives its caller.
+ // Whole attempts belong to pending requests; a blocked route has its own cap.
+ private async writeFrame(route:ServiceRoute,relay:ServiceRelay,encoded:string,signal:AbortSignal){
+  const bytes=new TextEncoder().encode(encoded).length;
+  if(bytes>MAX_EVENT_BYTES+16)throw new Error("This service frame exceeds the supported size.");
+  if(route.frames>=16||this.writeBytes+bytes>64*1024*1024)throw new ServiceBackpressure("Service route busy.");
+  route.frames++;this.writeBytes+=bytes;
+  const started=performance.now();
+  let submitted:Promise<void>;
+  try{signal.throwIfAborted();submitted=relay.send(encoded);}catch(error){submitted=Promise.reject(error);}
+  const write=submitted.finally(()=>{
+   timings.serviceWriteMs+=performance.now()-started;
+   route.frames--;this.writeBytes-=bytes;
+   if(!this.closed)for(const pending of this.pending.values())pending.publish();
+  });
+  let abort!:()=>void;
+  const stopped=new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason);signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();});
+  try{await Promise.race([write,stopped]);}finally{signal.removeEventListener("abort",abort);}
+ }
+ async send(attempt:ServiceAttempt,lifetime?:AbortSignal,beforeSend?:()=>void):Promise<ServiceResponse>{
+  const deadline=AbortSignal.timeout(20000);
+  const signal=lifetime?AbortSignal.any([lifetime,deadline]):deadline;
+  if(this.closed||attempt.request.reply!==this.publicKey||attempt.route.service!==this.connection.service||attempt.request.expires<=Date.now()/1000||attempt.sessionBinding!==undefined&&attempt.sessionBinding!==digest(this.session??""))throw new Error("Service session changed. Resume the original command.");
+  if(this.pending.has(attempt.request.id))throw new ServiceError(409,"channel_busy","This exact request is already awaiting its reply.");
+  const pendingBytes=attempt.seals.reduce((sum,seal)=>sum+Math.ceil(seal.length*4/3)+1024,0);
+  if(this.pending.size>=16||this.pendingBytes+pendingBytes>64*1024*1024)throw new Error("Service is busy. Retry shortly.");
+  const probe:RequestProbe|undefined=diagnosticTap.stage?{t0:performance.now(),op:attempt.request.operation,retry:attempt.retry===true,reqBytes:0,replyBytes:0,frames:0,chunks:0,deferred:0,verifyMs:0,routes:0,writeFailures:0}:undefined;
+  this.pendingBytes+=pendingBytes;
+  const abortPublication=new AbortController(),published=new Map<string,ServiceRelay>();
+  const publicationSignal=AbortSignal.any([signal,abortPublication.signal]);
+  let resolve!:(reply:ServiceResponse)=>void,reject!:(error:Error)=>void;
+  const response=new Promise<ServiceResponse>((yes,no)=>{resolve=yes;reject=no;});
+  const owned=()=>!this.closed&&!publicationSignal.aborted&&this.pending.get(attempt.request.id)?.abort===abortPublication;
+  const publish=()=>{
+   if(!owned())return;
+   let connected=0;
+   for(const url of attempt.route.relays){
+    const route=this.routes.get(url),relay=route?.connection;
+    if(!route||!relay?.connected)continue;
+    connected++;
+    if(route.frames>=16||published.get(url)===relay)continue;
+    published.set(url,relay);
+    void(async()=>{
+     let index=0;
+     for(const event of serviceAttemptEvents(attempt,this.secret)){
+      if(!owned()||route.connection!==relay||!relay.connected)return;
+      try{beforeSend?.();}catch(error){this.finish(probe,"aborted");reject(error instanceof Error?error:new Error("Service request interrupted."));abortPublication.abort();return;}
+      const frame=JSON.stringify(["EVENT",event]);
+      if(probe){probe.firstWriteAt??=performance.now();probe.frames++;probe.reqBytes+=frame.length;}
+      await this.writeFrame(route,relay,frame,publicationSignal);
+      if(++index%4===0)await new Promise<void>(resolve=>setTimeout(resolve,0));
+     }
+    })().catch(error=>{if(probe&&!publicationSignal.aborted)probe.writeFailures++;if(error instanceof ServiceError){reject(error);abortPublication.abort();}});
+   }
+   if(probe)probe.routes=connected;
+  };
+  this.pending.set(attempt.request.id,{request:attempt.request,binding:serviceRequestDigest(attempt.request,attempt.sessionBinding),resolve,reject,abort:abortPublication,publish,probe});
+  noteServiceRelayActivity(attempt.route.relays,Date.now()+(attempt.request.operation==="execute"?300:1200));
+  const abort=()=>{this.finish(probe,deadline.aborted?"deadline":"aborted");if(deadline.aborted)this.stop?.check();reject(signal.reason instanceof Error?signal.reason:new Error("Service request interrupted."));};
+  signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
+  const retry=attempt.retry;attempt.retry=true;
+  // Native relays acknowledge stored duplicate requests without broadcasting
+  // them again. A resumed attempt needs its retained reply, not another effect.
+  try{if(retry)this.readReply(attempt.request.id);publish();const result=await response;this.finish(probe,result.status>=400?"refused":"ok",result.status);if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();return result;}
+  finally{this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(attempt.request.id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
+ }
+ async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
+  const response=await this.send(this.prepare(operation,payload),signal);
+  let result;try{result=JSON.parse(response.payload);}catch{throw new Error("The authenticated service reply was unreadable. Saved work is retained.");}
+  if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
+  return (response.status===204?undefined:result) as T;
+ }
+ observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void){
+  let stopped=false,cursor=after,running=false,again=false,attempt=0;
+  let retry:ReturnType<typeof setTimeout>|undefined;
+  const abort=new AbortController();
+  const owned=()=>!stopped&&!this.closed;
+  const refresh=async()=>{
+   if(!owned())return;
+   clearTimeout(retry);
+   if(running){again=true;return;}
+   running=true;
+   let passAt=performance.now();
+   try{
+    do{
+     again=false;passAt=performance.now();
+     // A cursor read covers every route's earlier gap. Reconnect EOSE is
+     // only a hint; it need not repeat a read already admitted elsewhere.
+     for(const route of this.routes.values())route.gap=false;
+     timings.serviceCursorReads++;
+     const callAt=performance.now();
+     const page=await this.call<{events:{seq:string;change:import("./protocol").Change}[];cursor:string;more:boolean}>("changes",{after:cursor},abort.signal);
+     diagnosticStage("service.cursor",callAt,{events:page.events.length,more:page.more?1:0});
+     if(!owned())return;
+     if(!/^[0-9]+$/.test(page.cursor)||BigInt(page.cursor)<BigInt(cursor))throw new ServiceError(400,"invalid_cursor","Invalid market cursor.");
+     for(const event of page.events){
+      if(BigInt(event.seq)<=BigInt(cursor))continue;
+      onChange(event.change);
+      cursor=event.seq;
+     }
+     cursor=page.cursor;
+     again||=page.more;
+     attempt=0;
+     onState();
+    }while(again&&owned());
+   }catch(error){
+    if(!owned())return;
+    onState(error instanceof Error?error:new Error("Market updates unavailable."));
+    const transient=!(error instanceof ServiceError)||error.status===408||error.status===429||error.status>=500;
+    diagnosticStage("service.cursor",passAt,{outcome:transient?"retry":"failed"});
+    if(transient&&!again)retry=setTimeout(()=>void refresh(),retryDelay(attempt++));
+    if(!transient)again=false;
+   }finally{
+    running=false;
+    if(again&&owned())void refresh();
+   }
+  };
+  const wake=()=>{void refresh();};
+  const stop=()=>{stopped=true;clearTimeout(retry);abort.abort();this.hints.delete(wake);};
+  this.hints.set(wake,stop);
+  wake();
+  return stop;
+ }
+ // The command owner has already checked its authoritative receipt, if any.
+ // Only a new attempt needs a commit before its first disclosure.
+ async sendSaved(operation:ServiceOperation,payload:unknown,saved:SavedServiceAttempt|undefined,
+  persist:(attempt:SavedServiceAttempt)=>Promise<void>,guard:()=>void){
+  guard();
+  if(saved&&saved.replyBinding===digest(this.publicKey)&&saved.sessionBinding===digest(this.session??"")&&
+    saved.request.operation===operation&&saved.request.expires>Date.now()/1000&&saved.request.digest===digest(JSON.stringify(payload))){
+   return this.send(restoreServiceAttempt(saved,payload,this.publicKey),undefined,guard);
+  }
+  const attempt=this.prepare(operation,payload),retained=savedServiceAttempt(attempt);
+  await persist(retained);guard();
+  if(retained.sessionBinding!==digest(this.session??""))throw new Error("Service session changed. Resume the original command.");
+  return this.send(attempt,undefined,guard);
+ }
+
+ close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,0);for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
+}
+let connection:Promise<ServiceConnection>|undefined;
+const onionHost=(host:string)=>/^[a-z2-7]{56}\.onion$/.test(host);
+let defaultServiceRelay:string|undefined;
+export const defaultCoordinatorRelay=()=>defaultServiceRelay;
+export async function fetchServiceConnection(base:string,proxiedTor=false):Promise<ServiceConnection>{
+ const descriptor=new URL("/service.json",base);
+ const response=await fetch(descriptor,{cache:"no-store"});if(!response.ok)throw new Error("The app's service connection is unavailable.");
+ const {torRelays,...config}=await response.json() as ServiceConnection&{torRelays?:string[]};
+ const onionOrigin=onionHost(descriptor.hostname);
+ const tor=proxiedTor||onionOrigin;
+ const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;
+ const routes=config.relays.map(relay=>{
+   if(!relay.startsWith("/"))return relay;
+   if(relay!=="/relay"||!localRelay)throw new Error("Invalid same-origin service relay route.");
+   return new URL(relay,localRelay).href;
+ });
+ if(proxiedTor&&torRelays?.length){
+   if(torRelays.length>3)throw new Error("Too many installed Tor relays.");
+   config.relays=torRelays.map(value=>{
+     const route=new URL(value);
+     if(route.protocol!=="wss:"||route.username||route.password||route.search||route.hash)
+       throw new Error("The configured Tor relays must be absolute WSS URLs.");
+     return route.href;
+   });
+   return config;
+ }
+ const isOnion=(route:string)=>onionHost(new URL(route).hostname);
+ if(tor){
+   // An onion origin does not prove that the browser proxies clearnet too.
+   // Only a shell that has committed its proxy can mix both route types.
+   const priority=(route:string)=>onionOrigin&&route===localRelay?0:isOnion(route)?1:2;
+   config.relays=[...new Set(routes.filter(route=>proxiedTor||isOnion(route)))].sort((a,b)=>priority(a)-priority(b));
+ }else{
+   config.relays=routes.filter(route=>!isOnion(route));
+ }
+ if(!config.relays.length)throw new Error("No coordinator relay is configured for this connection.");
+ return config;
+}
+// Use the document/worker URL as the base. A bundled WebView may report a
+// serialized "null" origin for its custom protocol even though assets have URLs.
+function serviceConnection(tor:boolean){
+ return connection??=fetchServiceConnection(globalThis.location.href,tor).then(config=>{
+   defaultServiceRelay=config.relays[0];
+   return config;
+ }).catch(e=>{connection=undefined;throw e;});
+}
+
+// nostr-tools 2.24.1 drops the relay from its pool when connect times out
+// without closing the WebSocket. Retire that exact relay before owner retry.
+class ServicePool extends SimplePool {
+ private retired=new WeakSet<object>();
+ override async ensureRelay(url:string,options?:Parameters<SimplePool["ensureRelay"]>[1]){
+  const attempt=super.ensureRelay(url,options), relay=this.relays.get(normalizeURL(url));
+  try{return await attempt;}catch(error){
+   if(relay&&!this.retired.has(relay)){
+    this.retired.add(relay);
+    relay.onclose=null; // A newer connection owns the pool entry now.
+    relay.close();
+   }
+   throw error;
+  }
+ }
+}
+
+let currentChannel:Promise<CoordinatorChannel>|undefined;
+let currentPool:SimplePool|undefined;
+// The worker session owns the public pool. Consumers close subscriptions only;
+// authenticated trade routes keep their separate recipient connections.
+// Locking ends the authenticated channel and its subscriptions; the relay
+// sockets stay open for the next unlock and close with the worker.
+export function coordinatorPool(){return currentPool??=new ServicePool({enablePing:false,enableReconnect:false});}
+export function coordinator(torRoute?:(ready:boolean)=>void):Promise<CoordinatorChannel>{
+ if(!currentChannel){const pool=coordinatorPool();const pending=serviceConnection(!!torRoute).then(c=>{if(currentPool!==pool)throw new Error("Service session closed.");return new CoordinatorChannel(c,pool,false,torRoute&&((ready)=>{if(currentChannel===pending)torRoute(ready);}));}).catch(e=>{if(currentChannel===pending)currentChannel=undefined;throw e;});currentChannel=pending;}
+ return currentChannel;
+}
+export function resumeCoordinator(){const previous=currentChannel;void previous?.then(c=>{if(currentChannel===previous)c.resume();},()=>{});}
+export function wakeCoordinator(){const previous=currentChannel;void previous?.then(c=>{if(currentChannel===previous)c.wake();},()=>{});}
+export function closeCoordinator(){const previous=currentChannel;currentChannel=undefined;void previous?.then(c=>c.close(),()=>{});}
+
+export type ServiceAccess=Pick<CoordinatorChannel,"prepare"|"send"|"publicKey"|"grant"|"read"|"sendSaved">;
+
+// Persist ciphertext and routing only. The existing owner already retains the
+// inner command; session tokens and a second plaintext copy do not belong here.
+export type SavedServiceAttempt=Pick<ServiceAttempt,"seals"|"route">&{replyBinding:string;sessionBinding:string;request:Omit<ServiceRequest,"payload"|"session"|"reply">};
+export function savedServiceAttempt(attempt:ServiceAttempt):SavedServiceAttempt{
+ const {payload,session,reply,...request}=attempt.request;
+ return {seals:attempt.seals,route:attempt.route,request,replyBinding:digest(reply),sessionBinding:attempt.sessionBinding??digest(session??"")};
+}
+export function restoreServiceAttempt(attempt:SavedServiceAttempt,payload:unknown,reply:string):ServiceAttempt{
+ const encoded=JSON.stringify(payload);
+ if(digest(encoded)!==attempt.request.digest)throw new Error("The saved service attempt belongs to different command bytes.");
+ if(digest(reply)!==attempt.replyBinding)throw new Error("Service session changed. Resume the original command.");
+ return {seals:attempt.seals,route:attempt.route,sessionBinding:attempt.sessionBinding,retry:true,request:{...attempt.request,payload:encoded,reply}};
+}

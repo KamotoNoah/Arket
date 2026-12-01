@@ -1,0 +1,6 @@
+package: wire
+generate:
+  models: true
+output: ../wire/api.gen.go
+output-options:
+  skip-prune: true

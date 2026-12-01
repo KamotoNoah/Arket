@@ -1,0 +1,45 @@
+name: Release checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.1'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Install dependencies
+        run: |
+          export ARKET_ARTIFACTS="$RUNNER_TEMP/arket-artifacts"
+          mkdir -p "$ARKET_ARTIFACTS/tmp"
+          printf 'ARKET_ARTIFACTS=%s\n' "$ARKET_ARTIFACTS" >> "$GITHUB_ENV"
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Check production Node dependencies
+        run: npm audit --omit=dev
+      - name: Vet Go code
+        working-directory: server
+        run: go vet ./...
+      - name: Check Go dependencies
+        working-directory: server
+        run: |
+          GOBIN="$RUNNER_TEMP/arket-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$RUNNER_TEMP/arket-tools/govulncheck" ./...
+      - name: Run isolated acceptance
+        run: ./scripts/check.sh

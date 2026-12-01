@@ -1,0 +1,88 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+)
+
+func TestStandingWindowCloseReceipt(t *testing.T) {
+	dsn := os.Getenv("ARKET_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Pool.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.Migrate(ctx))
+	const trade, actor = "standing-close-fixture", "standing-close-persona"
+	key := strings.Repeat("c", 64)
+	tx, err := s.Pool.Begin(ctx)
+	must(err)
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES ($1,'completed','buyer',$2,$3,'EUR',1000,'fixture',true,'{}')`, trade, actor, market.MinPrincipal)
+	must(err)
+	first := wire.TradeCommand{TradeId: trade, Actor: actor, ExpectedRevision: "1", CommandId: "open", Action: "funding", Payload: `{"operation":"` + strings.Repeat("d", 64) + `","standing":{"new":true}}`}
+	proofOpen := market.StandingWindowProof{Key: key, Purpose: "open", Initial: &market.StandingPresentation{New: true}}
+	match := first
+	match.Action = "match"
+	if _, err := reserveStandingWindow(ctx, tx, match, proofOpen, false); !errors.Is(err, errStandingWindow) {
+		t.Fatalf("funded match without preparation was not refused: %v", err)
+	}
+	_, err = reserveStandingWindow(ctx, tx, first, proofOpen, false)
+	must(err)
+	must(finishStandingWindowTrade(ctx, tx, key, trade, actor, standingEarn))
+	must(tx.Commit(ctx))
+	defer s.Pool.Exec(ctx, `DELETE FROM arket_v1.commands WHERE actor='standing-close-persona'; DELETE FROM arket_v1.standing_window_trades WHERE trade_id='standing-close-fixture'; DELETE FROM arket_v1.trades WHERE id='standing-close-fixture'; DELETE FROM arket_v1.standing_windows WHERE window_key=repeat('c',64)`)
+
+	claim := wire.TradeCommand{TradeId: trade, Actor: actor, ExpectedRevision: "1", CommandId: "close", Action: "standing", Payload: `{"count":1,"blinded":"ab"}`}
+	proof := StandingCloseAuthorization{Proof: market.StandingWindowProof{Key: key, Purpose: "close"}}
+	calls := 0
+	sign := func(count int, blind []byte) ([]byte, error) {
+		calls++
+		if count != 1 || len(blind) != 1 || blind[0] != 0xab {
+			t.Fatal("different blinded request reached issuer")
+		}
+		if calls == 1 {
+			return nil, errors.New("issuer unavailable")
+		}
+		return []byte{0xcd}, nil
+	}
+	failed, err := s.Standing(ctx, claim, sign, proof)
+	must(err)
+	if failed.Status != 409 {
+		t.Fatalf("failed signing returned %d", failed.Status)
+	}
+	closed, err := s.Standing(ctx, claim, sign, proof)
+	must(err)
+	// A second device can generate a different blind after observing the
+	// same count. It cannot obtain an extra pass, or overwrite the receipt
+	// the first device needs to recover after its response was lost.
+	second := claim
+	second.CommandId = "competing-device"
+	second.Payload = `{"count":1,"blinded":"ef"}`
+	competing, err := s.Standing(ctx, second, sign, proof)
+	must(err)
+	if competing.Status != 409 {
+		t.Fatalf("competing blind returned %d", competing.Status)
+	}
+	replay, err := s.Standing(ctx, claim, sign, proof)
+	must(err)
+	if closed.Status != 200 || replay.Status != 200 || string(closed.Body) != string(replay.Body) || calls != 2 {
+		t.Fatalf("closure did not replay exactly: statuses %d %d, signer calls %d", closed.Status, replay.Status, calls)
+	}
+}

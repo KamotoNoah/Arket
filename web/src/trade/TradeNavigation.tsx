@@ -1,0 +1,56 @@
+import {ArrowLeft} from "lucide-react";
+import type {Trade} from "../protocol";
+import {Button} from "../ui/controls";
+import {tradeTitle,closedTrade,tradeStatus} from "./view";
+import type {TradeDetails} from "./model";
+import {readTradeDetails} from "./lifecycle";
+import {paymentMethod,premiumPercent} from "./catalog";
+import {fiat} from "../protocol";
+
+export function TradeWorking({label="Trade action in progress"}:{label?:string}){
+  return <div className="trade-working" role="progressbar" aria-label={label}/>;
+}
+
+export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"window"|"publicUntil"|"draftExpiresAt">;now:number}) {
+  if(["draft","listed","paused"].includes(state)){
+    const end=state==="draft"?terms.draftExpiresAt:terms.publicUntil;
+    if(!end)return null;
+    const minutes=Math.max(0,Math.ceil((end*1000-now)/60000));
+    return <span className="trade-deadline" role="timer">{state==="draft"?"Draft":"Public timer"}: {minutes?minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`:"ended"}</span>;
+  }
+  const deadline=terms.deadline??0,window=terms.window??0;
+  // The one shared clock: absent until the trade is funded, then the agreed
+  // payment and confirmation time. Elapsed time is reported, never used to
+  // forbid a valid payment report or release. The exact local deadline date/time
+  // is visible — not hover-only — for any duration.
+  if(!deadline||!["funded","payment_sent"].includes(state))return null;
+  const remaining=deadline*1000-now;
+  const at=new Date(deadline*1000);
+  const stamped=at.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
+  if(Math.floor(now/1000)>deadline)return <span className="trade-deadline is-expired" role="timer">
+    Agreed time has passed <small>(until {stamped})</small>
+  </span>;
+  const minutes=Math.max(1,Math.ceil(remaining/60000));
+  const text=minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`;
+  const urgency=minutes<=10?"is-urgent":window>0&&remaining<=window*500?"is-warn":"";
+  return <span className={`trade-deadline ${urgency}`} role="timer">
+    {text} <small>(until {stamped})</small>
+  </span>;
+}
+
+export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;actor?:string;onBack:()=>void;backLabel:string}) {
+  const terms=trade?.details?readTradeDetails(trade):undefined;
+  return <header className="detail-navigation">
+    <div className="detail-heading">
+      <Button variant="quiet" onClick={onBack} aria-label={backLabel} title={backLabel}><ArrowLeft aria-hidden="true"/></Button>
+      <div className="detail-title">
+        <h2>{tradeTitle(trade,actor).replace("Bitcoin","BTC")}{trade&&<span className="detail-amount">{terms?.minimumFiat && terms.minimumFiat!==trade.maximum_fiat_minor ? `${fiat(terms.minimumFiat,trade.fiat_currency)}–` : ""}{fiat(trade.maximum_fiat_minor??trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}</span>}</h2>
+        {terms&&<p className="detail-payment-context">{(terms.taker?[terms.paymentMethod]:terms.paymentMethods??[]).map(id=>paymentMethod(id)?.name).join(" / ")} · {premiumPercent(terms.premiumBps)}</p>}
+      </div>
+    </div>
+    <div className="detail-context">
+      {trade&&<span className="trade-number" title={trade.id}>Trade ID: {trade.id.slice(-6)}</span>}
+      {!trade?.details&&(!trade||!closedTrade(trade))&&<span className="status-label">{trade?tradeStatus(trade):"Review first"}</span>}
+    </div>
+  </header>;
+}

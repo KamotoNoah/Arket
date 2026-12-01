@@ -1,0 +1,68 @@
+import { readFileSync, writeFileSync } from "node:fs";
+
+const onion = host => /^[a-z2-7]{56}\.onion$/.test(host);
+const loopback = host => /(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(host);
+const readDescriptor = path => JSON.parse(readFileSync(path, "utf8"));
+const mutinynet = ({ network, service }) => network === "mutinynet" && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
+
+function nativeRoute(value) {
+  if (typeof value !== "string" || value.length > 512) throw new Error("Invalid native relay URL.");
+  const route = new URL(value);
+  // A loopback relay is the coordinator's own machine: no TLS is needed there.
+  // Everything else must be an absolute WSS URL, as the wallet itself requires.
+  const localWS = route.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(route.hostname);
+  if (!(localWS || route.protocol === "wss:") || !route.hostname || route.username || route.password || route.search || route.hash)
+    throw new Error("Native relays must use absolute WSS URLs, or loopback WS, without credentials, queries or fragments.");
+  return route;
+}
+
+function nativeDescriptor(descriptor, torOverride) {
+  const { network, service, relays, torRelays: configuredTor = [] } = descriptor;
+  if (!mutinynet(descriptor) || !Array.isArray(relays) || relays.length > 3) {
+    throw new Error("Expected a public Mutinynet service key and at most three Direct relay URLs.");
+  }
+  const routes = relays.map(value => nativeRoute(value).href);
+  if (new Set(routes).size !== routes.length) throw new Error("Duplicate native relay URL.");
+  const torRoutes = torOverride ?? configuredTor;
+  if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
+  const torRelays = torRoutes.map(value => {
+    const route = nativeRoute(value);
+    if (route.protocol !== "wss:") {
+      throw new Error("Tor routes must use absolute WSS URLs.");
+    }
+    return route.href;
+  });
+  if (torRelays.length > 3 || new Set(torRelays).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
+  if (!routes.length && !torRelays.length) throw new Error("At least one coordinator route is required.");
+  return { network, service, relays: routes, ...(torRelays.length ? {torRelays} : {}) };
+}
+
+function checkAlignment(web, linux, android) {
+  if (!mutinynet(web) || !Array.isArray(web.relays) || !web.relays.length)
+    throw new Error("Web service.json must advertise a Mutinynet coordinator and relay routes.");
+  for (const [platform, descriptor] of [["Linux", linux], ["Android", android]]) {
+    const { network, service, relays, torRelays } = nativeDescriptor(descriptor);
+    if (network !== web.network || service !== web.service)
+      throw new Error(`${platform} must use the same network and coordinator as the web deployment.`);
+    const direct = relays.map(value => new URL(value));
+    if (!direct.length || direct.some(route => onion(route.hostname.replace(/\.$/, ""))))
+      throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);
+    if (platform === "Android" && direct.some(route => route.protocol !== "wss:" || loopback(route.hostname)))
+      throw new Error("Android Direct routes must use non-loopback WSS addresses.");
+    if (!torRelays?.length)
+      throw new Error(`${platform} requires Tor relay routes for a coordinated build.`);
+  }
+}
+
+const args = process.argv.slice(2);
+if (args[0] === "--check-alignment" && args.length === 4) {
+  checkAlignment(...args.slice(1).map(readDescriptor));
+} else if (args.length === 2 && args[0] !== "--check-alignment") {
+  // Only public, build-trusted routing data enters the installed app.
+  const [source, destination] = args;
+  const override = process.env.ARKET_NATIVE_TOR_RELAY?.split(",").filter(Boolean);
+  const descriptor = nativeDescriptor(readDescriptor(source), override);
+  writeFileSync(destination, JSON.stringify(descriptor) + "\n");
+} else {
+  throw new Error("Usage: native-bootstrap.mjs SOURCE DESTINATION | --check-alignment WEB LINUX ANDROID");
+}

@@ -1,0 +1,30 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
+import {paymentDestinations} from "./destination";
+import {arkOnly} from "./ark";
+import {fixtureInvoice} from "../../test/lightning-fixture";
+const owner=SingleKey.fromRandomBytes(),operator=SingleKey.fromRandomBytes();
+const own=new ArkAddress(await operator.xOnlyPublicKey(),await owner.xOnlyPublicKey(),"tark").encode();
+const bitcoin=(await OnchainWallet.create(owner,"mutinynet",arkOnly)).address;
+
+test("one payment destination uses public parsers without effects",()=>{
+  assert.deepEqual(paymentDestinations(own,own),[{rail:"ark",address:own,amount:undefined}]);
+  assert.deepEqual(paymentDestinations(bitcoin,own),[{rail:"bitcoin",address:bitcoin,amount:undefined}]);
+  const invoice=fixtureInvoice("33".repeat(32),1000);
+  assert.deepEqual(paymentDestinations("lightning:"+invoice,own),[{rail:"lightning",address:invoice,amount:"1000"}]);
+  assert.deepEqual(paymentDestinations(`bitcoin:${bitcoin}?amount=0.00020000`,own),[{rail:"bitcoin",address:bitcoin,amount:"20000"}]);
+});
+test("multi-method requests retain an explicit choice and exact amount",()=>{
+  const invoice=fixtureInvoice("34".repeat(32),1000);
+  const choices=paymentDestinations(`bitcoin:${bitcoin}?amount=0.00001&ark=${own}&lightning=${invoice}`,own);
+  assert.deepEqual(choices.map(choice=>choice.rail),["bitcoin","ark","lightning"]);
+  assert.deepEqual(choices.map(choice=>choice.amount),["1000","1000","1000"]);
+});
+test("unsupported networks, expired invoices, ambiguous amounts and required options fail closed",async()=>{
+  const mainnet=(await OnchainWallet.create(owner,"bitcoin",arkOnly)).address;
+  for(const value of [mainnet,"tark1malformed","lnurl1example",fixtureInvoice("35".repeat(32),1000,1),
+    `bitcoin:${bitcoin}?req-private=1`,`bitcoin:${bitcoin}?amount=oops`,`bitcoin:${bitcoin}?amount=0.000000001`,`bitcoin:${bitcoin}?amount=0.000000010000000001`,`bitcoin:${bitcoin}?ark=invalid`,`bitcoin:${bitcoin}?lightning=`,
+    `bitcoin:${bitcoin}?amount=0.1&amount=0.2`,`bitcoin:${bitcoin}?amount=0.00001&lightning=${fixtureInvoice("36".repeat(32),2000)}`])
+    assert.throws(()=>paymentDestinations(value,own));
+});

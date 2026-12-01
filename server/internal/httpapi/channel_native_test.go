@@ -1,0 +1,205 @@
+package httpapi
+
+import (
+	"arket/server/internal/wire"
+	"bufio"
+	"context"
+	"encoding/json"
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip44"
+	"fiatjaf.com/nostr/nip59"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestNativeStoredMultipartRequestResumesAfterServiceReconnect(t *testing.T) {
+	relay := os.Getenv("ARKET_SERVICE_RELAYS")
+	if relay == "" {
+		t.Skip("native relay required")
+	}
+	db, _ := setup(t)
+	api := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	key := nostr.Generate()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	script := `const input=JSON.parse((await import('node:fs')).readFileSync(process.argv[1],'utf8'));const {CoordinatorChannel,serviceAttemptEvents}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input);try{const started=performance.now();const relay=await c.pool.ensureRelay(input.relays[0]);const attempt=c.prepare('configuration',{padding:'x'.repeat(7*1024*1024)});attempt.retry=true;const prepared=performance.now();await Promise.all(Array.from(serviceAttemptEvents(attempt,c.secret)).map(event=>c.pool.publish(input.relays,event,{maxWait:20000})[0]));console.log(JSON.stringify({stored:attempt.seals.length,prepareMs:prepared-started,wrapAndStoreMs:performance.now()-prepared}));await new Promise(resolve=>process.stdin.once('data',resolve));const resumed=performance.now();const result=await c.send(attempt);if(result.status!==200)throw Error('no admitted result');console.log(JSON.stringify({restored:result.status,resumeMs:performance.now()-resumed}));}finally{c.close();}`
+	config := []byte(`{}`)
+	config, _ = json.Marshal(map[string]any{"network": "mutinynet", "service": key.Public().Hex(), "relays": strings.Split(relay, ",")})
+	path := t.TempDir() + "/connection.json"
+	_ = os.WriteFile(path, config, 0600)
+	cmd := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", script, path)
+	cmd.Dir = "../../.."
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	stderr, _ := os.Create(t.TempDir() + "/stderr")
+	defer stderr.Close()
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	scanner := bufio.NewScanner(out)
+	if !scanner.Scan() {
+		t.Fatal("request did not store", func() string { raw, _ := os.ReadFile(stderr.Name()); return string(raw) }())
+	}
+	t.Log(scanner.Text())
+	channel := api.startServiceChannel(ctx, key, strings.Split(relay, ","))
+	// Finish the existing bounded catch-up before replay. The missing request
+	// chunks must then arrive live, rather than through a larger history page.
+	limit := time.Now().Add(20 * time.Second)
+	for channel.metrics.verified.Load() < 512 && time.Now().Before(limit) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if channel.metrics.verified.Load() != 512 {
+		t.Fatal("native bounded catch-up did not complete", channel.metrics.verified.Load())
+	}
+	_, _ = in.Write([]byte("go\n"))
+	_ = in.Close()
+	for scanner.Scan() {
+		t.Log(scanner.Text())
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Logf("verified=%d executions=%d", channel.metrics.verified.Load(), channel.metrics.executions.Load())
+		t.Fatal(err, func() string { raw, _ := os.ReadFile(stderr.Name()); return string(raw) }())
+	}
+	if channel.metrics.executions.Load() != 1 {
+		t.Fatal("request executed more than once", channel.metrics.executions.Load())
+	}
+}
+
+// New wrappers can crowd an entire stored page with one logical position.
+// Missing positions must be retrieved through the bounded indexed read owner.
+func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
+	url := os.Getenv("ARKET_SERVICE_RELAYS")
+	if url == "" {
+		t.Skip("native relay required")
+	}
+	url = strings.Split(url, ",")[0]
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	secret := nostr.Generate()
+	config, _ := json.Marshal(map[string]any{"network": "mutinynet", "service": secret.Public().Hex(), "relays": []string{url}})
+	path := t.TempDir() + "/connection.json"
+	_ = os.WriteFile(path, config, 0600)
+	cmd := exec.CommandContext(ctx, "node", "web/test/native-reply-recovery.mjs", path)
+	cmd.Dir = "../../.."
+	in, _ := cmd.StdinPipe()
+	defer in.Close()
+	out, _ := cmd.StdoutPipe()
+	stderr, _ := os.Create(t.TempDir() + "/stderr")
+	defer stderr.Close()
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	scanner := bufio.NewScanner(out)
+	if !scanner.Scan() {
+		raw, _ := os.ReadFile(stderr.Name())
+		t.Fatal("missing Chromium reply owner", string(raw))
+	}
+	var request wire.ServiceRequest
+	if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+		raw, _ := os.ReadFile(stderr.Name())
+		t.Fatal("invalid Chromium reply owner", err, string(raw))
+	}
+	recipient, err := nostr.PubKeyFromHex(request.Reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{"text": strings.Repeat("x", 1<<20)})
+	message, err := newServiceMessage(wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: secret.Public().Hex(), Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: 200, Payload: string(payload)}, request.Expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := nip44.GenerateConversationKey(recipient, secret)
+	writer, err := nostr.RelayConnect(ctx, url, nostr.RelayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	var work sync.WaitGroup
+	capacity := make(chan struct{}, 32)
+	started := time.Now()
+	for i := 0; i < message.count()+1050; i++ {
+		index, created := i, nostr.Now()-100
+		if i >= message.count() {
+			index = 0
+			created = nostr.Now() - 1
+		}
+		part, _ := json.Marshal(servicePart{message.group, index, message.count(), message.text[index*servicePartChars : min((index+1)*servicePartChars, len(message.text))], message.expires, message.reply})
+		rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{}, Content: string(part)}
+		rumor.ID = rumor.GetID()
+		event, e := nip59.GiftWrap(rumor, recipient, func(text string) (string, error) { return nip44.Encrypt(text, key) }, func(event *nostr.Event) error { return event.Sign(secret) }, func(event *nostr.Event) {
+			event.CreatedAt = created
+			event.Tags = append(event.Tags, nostr.Tag{"e", serviceDigest(request.Id)}, nostr.Tag{"x", serviceDigest(request.Id + ":" + strconv.Itoa(index))})
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		capacity <- struct{}{}
+		work.Go(func() {
+			defer func() { <-capacity }()
+			if e := writer.Publish(ctx, event); e != nil {
+				t.Error(e)
+			}
+		})
+	}
+	work.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
+	sub, err := writer.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{1059}, Tags: nostr.TagMap{"e": {serviceDigest(request.Id)}}, Limit: 1024}, nostr.SubscriptionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	localTimeout := false
+page:
+	for {
+		select {
+		case event := <-sub.Events:
+			rows++
+			if event.Tags.Find("x")[1] != serviceDigest(request.Id+":0") {
+				t.Fatal("fixture did not crowd unique positions")
+			}
+		case eose := <-sub.EndOfStoredEvents:
+			if eose.TimedOut {
+				localTimeout = true
+				t.Logf("local history wait elapsed with %d Go deliveries", rows)
+				continue
+			}
+			break page
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	sub.Unsub()
+	if rows != 1024 {
+		t.Fatal("expected one full duplicate page", rows)
+	}
+	if _, err := in.Write([]byte("go\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() || scanner.Text() != "restored unique reply" {
+		raw, _ := os.ReadFile(stderr.Name())
+		t.Fatalf("Chromium did not recover the unique reply: stdout=%q scan=%v context=%v stderr=%s", scanner.Text(), scanner.Err(), ctx.Err(), raw)
+	}
+	if !scanner.Scan() {
+		t.Fatal("Chromium did not report the recovered reply bounds")
+	}
+	t.Log(scanner.Text())
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(fmt.Sprintf("native reply parts=%d wrappers=%d crowded_page=%d local_timeout=%t relay_eose=true elapsed_ms=%d", message.count(), message.count()+1050, rows, localTimeout, time.Since(started).Milliseconds()))
+}

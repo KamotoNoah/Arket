@@ -1,0 +1,421 @@
+package httpapi
+
+import (
+	"context"
+
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"arket/server/internal/market"
+	"arket/server/internal/store"
+	"arket/server/internal/wire"
+
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+)
+
+func earlyProposal(t *testing.T, f cancellationFixture, trade wire.Trade, actor string) market.Submission {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"trade": trade, "actor": actor, "checkpoint": f.authority.CheckpointScript})
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import fs from 'node:fs';import {CSVMultisigTapscript} from '@arkade-os/sdk';import {earlyReturnTrade} from './web/src/trade/model.ts';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';const f=JSON.parse(fs.readFileSync(0,'utf8'));const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Buffer.from(f.checkpoint,'hex'))};const x=payoutTemplate(wallet,earlyReturnTrade(f.trade,f.actor));process.stdout.write(JSON.stringify({signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}));`)
+	cmd.Dir = "../../.."
+	cmd.Stdin = strings.NewReader(string(raw))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("SDK template: %v %s", err, out)
+	}
+	var payout market.Submission
+	if err = json.Unmarshal(out, &payout); err != nil {
+		t.Fatal(err)
+	}
+	return payout
+}
+
+func TestEarlyCancellationExactPenaltyAndIndependentReturn(t *testing.T) {
+	for _, maker := range []string{"buyer", "seller"} {
+		for _, side := range []string{"buyer", "seller"} {
+			t.Run(maker+"/"+side, func(t *testing.T) {
+				// Both roles use only their own contribution under the paired scripts.
+				f := fundedCancellation(t, maker, "matched", "maker_bond", "taker_bond", "principal")
+				actor, peer := f.buyer, f.seller
+				if side == "seller" {
+					actor, peer = peer, actor
+				}
+				d, _ := market.ReadDetails(f.trade)
+				allCoins := slices.Clone(f.reader.coins)
+				selectCoins := func(owner string) {
+					f.reader.coins = nil
+					for i, l := range d.Locks {
+						if market.LockOwner(f.trade, l.Role) == owner {
+							f.reader.coins = append(f.reader.coins, allCoins[i])
+						}
+					}
+				}
+				payout := earlyProposal(t, f, f.trade, actor.actor)
+				payload := market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout}
+				command := tradeSigned(actor, f.trade, "cancel_early", payload)
+				selectCoins(side)
+				var receipt wire.Receipt
+				actor.call(t, "command", command, 200, &receipt)
+				accepted := receipt.Trade
+				got, _ := market.ReadDetails(accepted)
+				leg := got.EarlyCancellation.Returns[actor.actor]
+				plan, err := market.EarlyReturnPlan(accepted, got, actor.actor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = market.ValidatePayout(accepted, plan, leg.Payout, f.authority.CheckpointScript, d.Arbiter); err != nil {
+					t.Fatal(err)
+				}
+				outputs, err := market.PayoutOutputs(accepted, plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []int64{2500, 2500}
+				if side == "seller" {
+					want = []int64{2500, 100000, 2500}
+				}
+				for i, out := range outputs {
+					if out.Value != want[i] {
+						t.Fatal("wrong penalty or principal", outputs)
+					}
+				}
+				reads := f.reader.reads
+				actor.call(t, "command", command, 200, &receipt)
+				if receipt.Trade.Revision != accepted.Revision || f.reader.reads != reads {
+					t.Fatal("exact replay changed receipt or repeated observation")
+				}
+				actor.call(t, "command", tradeSigned(actor, f.trade, "cancel_early", payload), 409, nil)
+				if f.reader.reads != reads {
+					t.Fatal("stale cancellation repeated an input observation")
+				}
+				actor.call(t, "command", tradeSigned(actor, accepted, "cancel_early", payload), 409, nil)
+				peer.call(t, "command", tradeSigned(peer, accepted, "funding", market.TradePayload{Generation: d.Generation, Operation: strings.Repeat("1", 64), Locks: d.Locks}), 409, nil)
+				peerRole := market.Role(accepted, peer.actor)
+				selectCoins(peerRole)
+				own := earlyProposal(t, f, accepted, peer.actor)
+				peer.call(t, "command", tradeSigned(peer, accepted, "return_cancelled", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &own}), 200, &receipt)
+				got, _ = market.ReadDetails(receipt.Trade)
+				plan, err = market.EarlyReturnPlan(receipt.Trade, got, peer.actor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = market.ValidatePayout(receipt.Trade, plan, got.EarlyCancellation.Returns[peer.actor].Payout, f.authority.CheckpointScript, d.Arbiter); err != nil {
+					t.Fatal(err)
+				}
+				outputs, _ = market.PayoutOutputs(receipt.Trade, plan)
+				amount := int64(5000)
+				if peerRole == "seller" {
+					amount += 100000
+				}
+				if len(outputs) != 1 || outputs[0].Value != amount || len(got.Locks) != 3 || len(got.EarlyCancellation.Returns) != 2 {
+					t.Fatal("peer return lost funds or original locks")
+				}
+				// Completion is never inferred from an accepted cancellation command.
+				actor.call(t, "command", tradeSigned(actor, receipt.Trade, "complete", market.TradePayload{Operation: strings.Repeat("2", 64)}), 409, nil)
+			})
+		}
+	}
+}
+
+func TestOnTimePrincipalReservationReconcilesAfterDeadline(t *testing.T) {
+	f := fundedCancellation(t, "seller", "matched", "maker_bond", "taker_bond")
+	f.reader.filterPoints = true
+	ctx := t.Context()
+	d, err := market.ReadDetails(f.trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.DirectFunding = &wire.DirectFundingTerms{FundingWindow: market.MinFundingWindow}
+	d.MatchedAt = time.Now().Unix() - market.MinFundingWindow - 30
+	d.FundingDeadline = d.MatchedAt + market.MinFundingWindow
+	match, err := f.authority.SignMatch(ctx, f.trade.Id, d.Window, d.MatchedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MatchProof = &match
+	script, err := market.ContractScript(f.trade, d, "principal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := market.Lock{Role: "principal", Txid: strings.Repeat("ac", 32), Script: hex.EncodeToString(script), Value: 100000}
+	save := func() {
+		t.Helper()
+		market.PutDetails(&f.trade, d)
+		if _, err := f.db.Pool.Exec(ctx, "UPDATE arket_v1.trades SET details=$1 WHERE id=$2", *f.trade.Details, f.trade.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "funding",
+		market.TradePayload{Operation: lock.Txid, Locks: []market.Lock{lock}}), 409, nil)
+
+	d.Funding = map[string]market.Funding{
+		f.seller.actor: {Operation: lock.Txid, Locks: []market.Lock{lock}, AdmittedAt: d.FundingDeadline - 1},
+	}
+	save()
+	report := tradeSigned(f.seller, f.trade, "lock", market.TradePayload{Locks: []market.Lock{lock}})
+	f.seller.call(t, "command", report, 409, nil)
+	f.reader.coins = append(f.reader.coins, types.Vtxo{Outpoint: types.Outpoint{Txid: lock.Txid},
+		Script: lock.Script, Amount: uint64(lock.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)})
+	var receipt wire.Receipt
+	f.seller.call(t, "command", report, 200, &receipt)
+	observed, err := market.ReadDetails(receipt.Trade)
+	if err != nil || len(observed.Funding) != 0 || !slices.Contains(observed.Locks, lock) || receipt.Trade.State != "matched" {
+		t.Fatalf("the original observation did not settle its reservation: %+v %v", observed.Funding, err)
+	}
+	var replay wire.Receipt
+	f.seller.call(t, "receipt", report, 200, &replay)
+	if replay.Trade.Revision != receipt.Trade.Revision {
+		t.Fatal("reconciled principal changed on receipt replay")
+	}
+	// A closure prepared against the original two deposits cannot race a
+	// payment-ready transition into a second disposition. The signed principal
+	// receipt above has already changed that exact input set and revision.
+	stale := market.TradePayload{SellerDefault: true, Generation: d.Generation, PreviousState: "matched",
+		Locks: d.Locks, Payout: &f.release}
+	closing := tradeSigned(f.buyer, f.trade, "cancel_early", stale)
+	draft := f.trade
+	draft.State = "refunding"
+	ready := receipt.Trade
+	ready.State = "funded"
+	observed.Payout = &f.release
+	timing, err := f.authority.SignTiming(ctx, ready.Id, d.Generation, d.Window, time.Now().Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed.PaymentReadyAt, observed.Deadline, observed.TimingProof = timing.ReadyAt, timing.Deadline, &timing
+	market.PutDetails(&ready, observed)
+	approval := tradeSigned(f.buyer, receipt.Trade, "payout", market.TradePayload{Payout: &f.release})
+	start := make(chan struct{})
+	closeResult := make(chan error, 1)
+	go func() {
+		<-start
+		refused, err := f.db.ApplyTrade(ctx, closing.Command, draft, nil, time.Time{}, nil)
+		if err == nil && refused.Status != 409 {
+			err = fmt.Errorf("stale closure returned %d", refused.Status)
+		}
+		closeResult <- err
+	}()
+	close(start)
+	committed, err := f.db.ApplyTrade(ctx, approval.Command, ready, nil, time.Time{}, nil)
+	closeErr := <-closeResult
+	if err != nil || closeErr != nil || committed.Status != 200 || f.current().State != "funded" {
+		t.Fatalf("funding and stale closure produced the wrong outcome: %v %v %d", err, closeErr, committed.Status)
+	}
+}
+
+func TestEarlyCancellationCompetingActorsSignOnlyOneOutcome(t *testing.T) {
+	f := fundedCancellation(t, "seller", "matched", "maker_bond", "taker_bond", "principal")
+	d, _ := market.ReadDetails(f.trade)
+	type attempt struct {
+		command wire.TradeCommand
+		next    wire.Trade
+		plan    market.TradeDetails
+		payout  market.Submission
+		actor   string
+	}
+	attempts := []attempt{}
+	for _, person := range []*browser{f.buyer, f.seller} {
+		payout := earlyProposal(t, f, f.trade, person.actor)
+		consent := tradeSigned(person, f.trade, "cancel_early", market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout})
+		next, copy := f.trade, d
+		next.State = "refunding"
+		copy.Outcome = "early_refund"
+		copy.EarlyCancellation = &market.EarlyCancellation{Consent: consent, Returns: map[string]market.EarlyReturn{person.actor: {Consent: consent, Payout: payout}}}
+		plan, err := market.EarlyReturnPlan(next, copy, person.actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		market.PutDetails(&next, copy)
+		attempts = append(attempts, attempt{consent.Command, next, plan, payout, person.actor})
+	}
+	var wg sync.WaitGroup
+	var shares atomic.Int32
+	start := make(chan struct{})
+	codes := make(chan int, 2)
+	failures := make(chan error, 2)
+	for _, job := range attempts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			out, err := f.db.ApplyTrade(context.Background(), job.command, job.next, nil, time.Time{}, nil, func(next *market.TradeDetails) error {
+				payout, err := f.authority.ReturnEarly(context.Background(), job.next, job.plan, job.payout)
+				if err == nil {
+					shares.Add(1)
+					leg := next.EarlyCancellation.Returns[job.actor]
+					leg.Payout = payout
+					next.EarlyCancellation.Returns[job.actor] = leg
+				}
+				return err
+			})
+			codes <- out.Status
+			failures <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(codes)
+	close(failures)
+	for err := range failures {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := []int{}
+	for code := range codes {
+		got = append(got, code)
+	}
+	sort.Ints(got)
+	if !slices.Equal(got, []int{200, 409}) || shares.Load() != 1 {
+		t.Fatal("competing cancellation authority", got, shares.Load())
+	}
+}
+
+func TestIndependentReturnStandingDoesNotWaitForOfflinePeer(t *testing.T) {
+	for _, maker := range []string{"buyer", "seller"} {
+		t.Run(maker, func(t *testing.T) {
+			f := fundedCancellation(t, maker, "matched", "maker_bond", "taker_bond", "principal")
+			actor, peer := f.buyer, f.seller
+			if maker == "buyer" {
+				actor, peer = peer, actor
+			}
+			d, _ := market.ReadDetails(f.trade)
+			payout := earlyProposal(t, f, f.trade, actor.actor)
+			coins := slices.Clone(f.reader.coins)
+			f.reader.coins = nil
+			for i, lock := range d.Locks {
+				if market.LockOwner(f.trade, lock.Role) == market.Role(f.trade, actor.actor) {
+					f.reader.coins = append(f.reader.coins, coins[i])
+				}
+			}
+			var receipt wire.Receipt
+			for _, person := range []*browser{actor, peer} {
+				person.seedStandingParticipation(t, f.trade, 1)
+			}
+			actor.call(t, "command", tradeSigned(actor, f.trade, "cancel_early", market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout}), 200, &receipt)
+			current := receipt.Trade
+			ctx := context.Background()
+			var signs atomic.Int32
+			sign := func(count int, blinded []byte) ([]byte, error) {
+				if count != 1 || len(blinded) != 1 {
+					t.Error("independent return changed the replacement count or request")
+				}
+				signs.Add(1)
+				return []byte{1}, nil
+			}
+			command := func(person *browser) wire.SignedTradeCommand {
+				return tradeSigned(person, current, "standing", map[string]any{"count": 1, "blinded": "01", "standing": person.standingPresentation(current.Id, "close", nil)})
+			}
+			claim := func(signed wire.SignedTradeCommand) (store.Result, error) {
+				presentation := market.ReadStanding(signed.Command.Payload)
+				proof, err := market.OpenStandingWindowProof(*presentation.Window, actor.api.Service.secret, signed.Command.TradeId, signed.Command.Actor)
+				if err != nil {
+					return store.Result{}, err
+				}
+				return f.db.Standing(ctx, signed.Command, sign, store.StandingCloseAuthorization{Proof: proof, Archive: signed.Recovery})
+			}
+			if result, err := claim(command(actor)); err != nil || result.Status != 409 || signs.Load() != 0 {
+				t.Fatalf("an accepted but unobserved return cannot restore standing: %v %+v", err, result)
+			}
+			// Model the committed result of complete's independent Ark observation.
+			// The browser regression exercises the actual SDK/indexer completion.
+			d, _ = market.ReadDetails(current)
+			leg := d.EarlyCancellation.Returns[actor.actor]
+			tx, _ := market.ParsePSBT(leg.Payout.SignedArkTx)
+			leg.Observed = tx.UnsignedTx.TxHash().String()
+			d.EarlyCancellation.Returns[actor.actor] = leg
+			market.PutDetails(&current, d)
+			observed := tradeSigned(actor, current, "complete", market.TradePayload{Operation: leg.Observed})
+			applied, err := f.db.ApplyTrade(ctx, observed.Command, current, nil, time.Time{}, nil)
+			if err != nil || applied.Status != 200 || json.Unmarshal(applied.Body, &receipt) != nil {
+				t.Fatalf("commit independent return observation: %v, status %d", err, applied.Status)
+			}
+			current = receipt.Trade
+			if result, err := claim(command(peer)); err != nil || result.Status != 409 || signs.Load() != 0 {
+				t.Fatalf("the offline peer still owes its own return: %v %+v", err, result)
+			}
+			approved := command(actor)
+			result, err := claim(approved)
+			if err != nil || result.Status != 200 || signs.Load() != 1 {
+				t.Fatalf("confirmed return must restore its owner's standing: %v %+v", err, result)
+			}
+			if duplicate, err := claim(command(actor)); err != nil || duplicate.Status != 409 || signs.Load() != 1 {
+				t.Fatalf("a second command must not issue another pass: %v %+v", err, duplicate)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET revision=revision+1 WHERE id=$1`, current.Id); err != nil {
+				t.Fatal(err)
+			}
+			if replay, err := claim(approved); err != nil || replay.Status != 200 || string(replay.Body) != string(result.Body) || signs.Load() != 1 {
+				t.Fatalf("lost reply must recover the exact receipt after later peer updates: %v %+v", err, replay)
+			}
+			unchanged := f.current()
+			got, _ := market.ReadDetails(unchanged)
+			if unchanged.State != "refunding" || len(got.Locks) != 3 || len(got.EarlyCancellation.Returns) != 1 {
+				t.Fatal("standing must preserve the original contributions and pending peer return")
+			}
+			for _, person := range []*browser{actor, peer} {
+				for _, history := range []bool{false, true} {
+					page, err := f.db.Snapshot(ctx, []string{person.actor}, false, "", history, "")
+					want := 0
+					if (person == actor) == history {
+						want = 1
+					}
+					if err != nil || len(page.Trades) != want {
+						t.Fatalf("participant history=%t confirmed=%t: %v; got %d rows, want %d", history, person == actor, err, len(page.Trades), want)
+					}
+					if want == 1 && page.Trades[0].Details == nil {
+						t.Fatal("unfinished independent returns must retain their exact details")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestEarlyCancellationRejectsReadinessAndPendingContributions(t *testing.T) {
+	f := fundedCancellation(t, "seller", "matched", "maker_bond")
+	d, _ := market.ReadDetails(f.trade)
+	payout := earlyProposal(t, f, f.trade, f.seller.actor)
+	payload := market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout}
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "cancel_early", payload), 409, nil)
+	for _, kind := range []string{"funding", "pairing", "payout", "funded"} {
+		changed := d
+		state := f.trade.State
+		switch kind {
+		case "funding":
+			changed.Funding = map[string]market.Funding{f.buyer.actor: {Operation: strings.Repeat("3", 64)}}
+		case "pairing":
+			changed.Outcome = "pairing"
+		case "payout":
+			changed.Payout = &payout
+		case "funded":
+			state = "funded"
+			changed.PaymentReadyAt = 1
+		}
+		trade := f.trade
+		trade.State = state
+		market.PutDetails(&trade, changed)
+		if _, err := f.db.Pool.Exec(context.Background(), `UPDATE arket_v1.trades SET state=$2,details=$3 WHERE id=$1`, trade.Id, state, trade.Details); err != nil {
+			t.Fatal(err)
+		}
+		f.seller.call(t, "command", tradeSigned(f.seller, trade, "cancel_early", payload), 409, nil)
+	}
+	// Commit rechecks eligibility under the row lock, before creating a share.
+	called := false
+	next := f.trade
+	next.State = "refunding"
+	out, err := f.db.ApplyTrade(context.Background(), tradeSigned(f.seller, f.trade, "cancel_early", payload).Command, next, nil, time.Time{}, nil, func(*market.TradeDetails) error { called = true; return nil })
+	if err != nil || out.Status != 409 || called {
+		t.Fatal("locked cancellation guard failed", out.Status, err, called)
+	}
+}

@@ -1,0 +1,6 @@
+.diagnostics { margin: 8px 16px; background: var(--surface, #19191c); color: var(--text, #eee); border: 1px solid var(--border, #38383b); border-radius: 8px; }
+.diagnostics-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; }
+.diagnostics-bar .button { font-size: 12px; min-height: 44px; white-space: normal; }
+.diagnostics-detail { max-width: 720px; padding: 0 16px 12px; font-size: 13px; line-height: 1.5; }
+.diagnostics-detail p { margin: 8px 0; }
+.diagnostics-actions { display: flex; flex-wrap: wrap; gap: 8px; }

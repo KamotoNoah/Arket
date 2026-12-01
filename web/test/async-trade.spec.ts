@@ -1,0 +1,290 @@
+import {reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
+import {test,expect,type Page,type BrowserContext} from "@playwright/test";
+import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
+import {arkOnly} from "../src/wallet/ark";
+import {withdrawalScript} from "../src/wallet/destination";
+import {hex} from "../src/protocol";
+import {boardingFixture} from "./boarding-fixture";
+import {createWallet,connectWallet,restoreWallet,unlockWallet,navigate,openSavedTrade,prepareOfferReview,confirmOffer,confirmTradeAction,observeMarketMessages} from "./helpers";
+import {details} from "../src/trade/model";
+import {financialPSBT} from "../src/wallet/financial";
+import {deriveKeys} from "../src/wallet/keys";
+import {decodeRecovery} from "../src/wallet/recovery";
+import {sameRecoveryValue,type SavedRecord} from "../src/wallet/recovery-store";
+import {reviewRuling} from "../../scripts/live-browser";
+import {uiCapture} from "./ui-review";
+
+async function recipientRecovered(page:Page,phrase:string,operation:string){
+ const keys=deriveKeys(phrase);
+ try{
+  await expect.poll(()=>page.evaluate(async({account,operation})=>{
+   const name=`arket.v2.recovery.${account}`;
+   if(!(await indexedDB.databases()).some(db=>db.name===name))return [];
+   const req=indexedDB.open(name,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+   try{
+    if(!db.objectStoreNames.contains("records"))return [];
+    const store=db.transaction("records").objectStore("records");
+    return await Promise.all(["submit","finalize","observed"].map(stage=>new Promise<string>((resolve,reject)=>{const q=store.get(`financial:${operation}:${stage}`);q.onsuccess=()=>resolve(q.result?.entity??"");q.onerror=()=>reject(q.error);})));
+   }finally{db.close();}
+  },{account:keys.accountID,operation}),{timeout:30000}).toEqual([`financial:${operation}:submit`,`financial:${operation}:finalize`,`financial:${operation}:observed`]);
+  const saved=await page.evaluate(async({account,operation})=>{
+   const open=indexedDB.open(`arket.v2.recovery.${account}`,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   try{return await new Promise<SavedRecord>((resolve,reject)=>{const read=db.transaction("records").objectStore("records").get(`financial:${operation}:finalize`);read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
+  },{account:keys.accountID,operation});
+  return {event:saved.event.id,payload:decodeRecovery(keys.recovery,saved.event,saved.parts).payload};
+ }finally{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
+}
+
+// Real browser/SDK/SQL/command owners. Closing a page removes its worker;
+// retaining a context models reopening, a new context models fresh storage.
+for(const makerRole of ["buyer","seller"] as const)for(const outcome of ["release","refund"] as const)
+test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient fresh restore`,async({browser})=>{
+ test.setTimeout(180000);
+ const f=await boardingFixture({extraServiceRelays:["ws://127.0.0.1:1"]});
+ const contexts=[await browser.newContext(),await browser.newContext()];
+ const pages=new Map<BrowserContext,Page>(),phrases=new Map<BrowserContext,string>(),errors:string[]=[];
+ let fresh:BrowserContext|undefined,stop=()=>{};
+ const track=(page:Page)=>{page.on("pageerror",error=>errors.push(error.message));return page;};
+ const close=async(context:BrowserContext)=>{await pages.get(context)!.close();pages.delete(context);};
+ const reopen=async(context:BrowserContext,id:string)=>{
+  const page=track(await context.newPage());pages.set(context,page);await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);return page;
+ };
+ const parkedChange=makerRole==="buyer"&&outcome==="release";
+ const walletOnly=makerRole==="seller"&&outcome==="release";
+ try{
+  for(const [index,context] of contexts.entries()){
+   const board=walletOnly&&index===1;
+   const value=board?5000:parkedChange&&index===0?5277:300000;
+   const page=track(await context.newPage());pages.set(context,page);await page.goto(f.url);phrases.set(context,await createWallet(page));await connectWallet(page);
+   await page.getByRole("button",{name:"Receive",exact:true}).click();
+   const code=page.locator("[data-receive-code]");
+   if(board){
+    await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+    await expect(code).toHaveText(/^bitcoin:tb1p/);
+    await f.deposit((await code.textContent())!.split("?")[0],value);
+    await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(1);
+   }else await f.fundVirtual(ArkAddress.decode((await code.textContent())!).pkScript,value);
+   await page.keyboard.press("Escape");
+   await expect(page.locator("[data-wallet-balance]")).toContainText(value.toLocaleString("en-US"));await navigate(page,"Market");
+  }
+  const [makerContext,takerContext]=contexts,buyerContext=makerRole==="buyer"?makerContext:takerContext,sellerContext=makerRole==="seller"?makerContext:takerContext;
+  let maker=pages.get(makerContext)!,taker=pages.get(takerContext)!;
+  await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+  const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
+  const published=details(await f.trade(id)).locks[0];
+  if(parkedChange)expect(f.coins.some(coin=>coin.outpoint.txid===published.txid&&coin.amount==="277"&&coin.script.startsWith("6a20"))).toBe(true);
+  await taker.locator(`[data-offer-id="${id}"]`).click();
+  await reviewFundedTake(taker);
+  const beforePairing={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
+  await close(makerContext);
+  await confirmFundedTake(taker);
+  await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(makerRole==="seller"?2:3);
+  expect(details(await f.trade(id)).makerBondPaired).toBeFalsy();
+  await uiCapture(taker,`async-trades/${makerRole}-${outcome}`,"maker-offline",true);
+  await close(takerContext);
+  maker=await reopen(makerContext,id);
+  if(makerRole==="seller")await confirmTradeAction(maker,"Secure trade");
+  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired).toBe(true);
+  if(parkedChange){
+   const paired=details(await f.trade(id)).locks.find(lock=>lock.role==="maker_bond")!;
+   expect(paired.txid).not.toBe(published.txid);expect(paired.value).toBe(published.value);
+   expect(f.coins.find(coin=>coin.outpoint.txid===published.txid&&coin.outpoint.vout===published.vout)?.isSpent).toBe(true);
+   expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk}).toEqual({submit:beforePairing.submit+2,finalize:beforePairing.finalize+2});
+  }
+  if(makerRole==="seller"){
+   await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(3);
+   await close(makerContext);
+   taker=await reopen(takerContext,id);
+  }
+  let buyer=pages.get(buyerContext)!;
+  await expect(buyer.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
+  // Chat and payment reporting also catch up without a simultaneous peer.
+  await buyer.getByLabel("Message",{exact:true}).fill("Already agreed.\nThe peer can read this after reopening.");
+  await buyer.getByRole("button",{name:"Send",exact:true}).click();
+  await buyer.getByRole("button",{name:/^I've sent /}).click();
+    await buyer.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("payment_sent");
+  await close(buyerContext);
+  let seller:Page;
+  if(parkedChange){
+   seller=track(await sellerContext.newPage());pages.set(sellerContext,seller);
+   await seller.goto(f.url);await unlockWallet(seller);
+   await seller.getByRole("button",{name:"Trade updates, unread",exact:true}).click();
+   const updates=seller.getByRole("dialog",{name:"Trade updates"});
+   await expect(updates.getByRole("button",{name:/New message in your trade/})).toBeVisible();
+   await updates.getByRole("button",{name:/The buyer reported payment/}).click();
+   await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","payment_sent");
+  }else seller=await reopen(sellerContext,id);
+  await expect(seller.locator(".chat-message > p").filter({hasText:"Already agreed."})).toHaveText("Already agreed.\nThe peer can read this after reopening.");
+  if(outcome==="refund"){
+   // Both requester orderings: buyer request carries its signature; seller
+   // request gets that signature with the buyer's later independent consent.
+   if(makerRole==="buyer"){
+    await close(sellerContext);buyer=await reopen(buyerContext,id);
+    await confirmTradeAction(buyer,"Ask to cancel");await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
+    await close(buyerContext);seller=await reopen(sellerContext,id);
+    await confirmTradeAction(seller,"Agree to cancel and return funds");
+   }else{
+    await confirmTradeAction(seller,"Ask to cancel");await expect.poll(async()=>(await f.trade(id)).state).toBe("cancelling");
+    await close(sellerContext);buyer=await reopen(buyerContext,id);
+    await confirmTradeAction(buyer,"Agree to cancel and return funds");
+    await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
+    await close(buyerContext);seller=await reopen(sellerContext,id);
+   }
+  }else{
+   // Drop an accepted preparation receipt or finalized payout reply. Restart
+   // the coordinator and reopen the executor; retain the exact business IDs.
+   const interruption=makerRole==="buyer"?"prepared":"finalize";
+   let dropped=false,operation="";const attempts=new Set<string>();
+   stop=f.serviceHook(async(request,phase)=>{
+    if(makerRole==="buyer"&&request.operation==="chat"&&phase==="request"){
+     await f.fulfillService(request,503,{code:"unavailable",message:"Fixture conversation unavailable."});
+     return false;
+    }
+    if(request.operation==="command"||request.operation==="receipt"){
+     const signed=JSON.parse(request.payload);
+     if(signed.command.action==="prepared"){
+      attempts.add(signed.command.command_id);operation=JSON.parse(signed.command.payload).operation;
+      if(interruption==="prepared"&&phase==="reply"){dropped=true;return false;}
+     }
+    }
+    if(request.operation==="execute"){
+     const c=JSON.parse(request.payload).authorization.command;
+     if(c.phase==="finalize"&&operation&&c.operation_id===operation&&phase==="reply"&&interruption==="finalize"){dropped=true;return false;}
+    }
+   });
+   if(makerRole==="buyer"){
+    await close(sellerContext);seller=await reopen(sellerContext,id);
+    await expect(seller.getByText("Could not refresh the conversation. Retrying automatically.")).toBeVisible();
+   }
+   const before=f.calls.finalizeArk;
+   await confirmTradeAction(seller,"Release Bitcoin");
+   await expect.poll(()=>dropped).toBe(true);
+   const pending=details(await f.trade(id));expect(pending.preparation).toBeTruthy();
+   await expect(seller.locator(".trade-status-milestone")).toHaveText("Release approved");
+   await expect(seller.getByText("Bitcoin received.",{exact:true})).toHaveCount(0);
+   expect(f.calls.finalizeArk).toBe(before+(interruption==="finalize"?1:0));
+   await close(sellerContext);await f.pauseService();stop();await f.resumeService();
+   seller=await reopen(sellerContext,id);
+   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("completed");
+   expect(attempts.size).toBe(1);expect(f.calls.finalizeArk).toBe(before+1);
+  }
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe(outcome==="refund"?"refunded":"completed");
+  const final=await f.trade(id),d=details(final),operation=financialPSBT(d.released!.signedArkTx).id;
+  expect(d.preparation!.response.arkTxid).toBe(operation);
+  await uiCapture(seller,`async-trades/${makerRole}-${outcome}`,"executor-completed",true);
+  await close(sellerContext);
+  const before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
+  // Reopening recovers in the worker before a historical receipt is selected.
+  buyer=track(await buyerContext.newPage());pages.set(buyerContext,buyer);await buyer.goto(f.url);await unlockWallet(buyer);
+  await recipientRecovered(buyer,phrases.get(buyerContext)!,operation);await close(buyerContext);
+  fresh=await browser.newContext();
+  const recipient=track(await fresh.newPage());await recipient.goto(f.url);
+  await restoreWallet(recipient,phrases.get(buyerContext)!);
+  await recipientRecovered(recipient,phrases.get(buyerContext)!,operation);await openSavedTrade(recipient,id,true);
+  await expect(recipient.locator(".trade-actions .receipt")).toBeVisible();
+  if(outcome==="release")await expect(recipient.locator(".receipt h3")).toHaveText("Bitcoin received.");
+  expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk}).toEqual(before);
+  await expect(recipient.getByRole("button",{name:/Send to (Bitcoin|Lightning)/})).toHaveCount(0);
+  if(walletOnly){
+   const allocation=f.coins.find(coin=>coin.outpoint.txid===operation&&coin.outpoint.vout===0)!;
+   expect(allocation.isSpent).toBe(false);
+   await recipient.setViewportSize({width:390,height:844});
+   await recipient.getByRole("button",{name:"Open wallet",exact:true}).click();
+   await expect(recipient.locator("[data-wallet-balance]")).toContainText(Number(allocation.amount).toLocaleString("en-US"));
+   const destination=(await OnchainWallet.create(SingleKey.fromRandomBytes(),"mutinynet",arkOnly)).address;
+   await recipient.getByRole("button",{name:"Send",exact:true}).click();
+   await recipient.getByLabel("Recipient",{exact:true}).fill(destination);
+   const panel=recipient.getByRole("region",{name:"Bitcoin withdrawal",exact:true});
+   await panel.getByLabel("Send all available Ark funds").check();
+   f.info.fees.intentFee.offchainInput="100.0";
+   await panel.getByRole("button",{name:"Review Bitcoin withdrawal",exact:true}).click();
+   const review=panel.getByLabel("Bitcoin withdrawal review");
+   await expect(review).toContainText(destination);
+   await expect(review).toContainText("100 sats");
+   expect(f.calls.register).toBe(1);
+   await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
+   await expect(panel.getByText("Bitcoin withdrawal confirmed",{exact:true})).toBeVisible({timeout:30000});
+   const request=f.requests.filter(request=>request.kind==="boarding-register").at(-1)!;
+   const proof=financialPSBT(request.intent!.proof);
+   expect(proof.inputsLength).toBe(2);
+   expect(hex(proof.getInput(1).txid!)).toBe(operation);
+   expect(proof.getInput(1).index).toBe(0);
+   expect(hex(proof.getOutput(0).script!)).toBe(withdrawalScript(destination));
+   expect(proof.getOutput(0).amount).toBe(BigInt(allocation.amount)-100n);
+   expect({register:f.calls.register,finalize:f.calls.finalize,abort:f.calls.abort}).toEqual({register:2,finalize:2,abort:0});
+  }
+  await uiCapture(recipient,`async-trades/${makerRole}-${outcome}`,"fresh-recipient",true);expect(errors).toEqual([]);
+ }finally{stop();await fresh?.close();for(const context of contexts)await context.close();await f.close();}
+});
+
+for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses with its other recipient absent${executor==="buyer"?" outside recent history":""}`,async({browser})=>{
+ test.setTimeout(300000);
+ const f=await boardingFixture(),contexts=[await browser.newContext(),await browser.newContext(),await browser.newContext()];
+ const trace=await observeMarketMessages(contexts[1]);
+ let fresh:BrowserContext|undefined;
+ try{
+  const [maker,taker,arbiter]=await Promise.all(contexts.map(context=>context.newPage())),phrases:string[]=[];
+  for(const page of [maker,taker]){
+   await page.goto(f.url);phrases.push(await createWallet(page));await connectWallet(page);await page.getByRole("button",{name:"Receive",exact:true}).click();
+   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+   await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");await navigate(page,"Market");
+  }
+  const newer:string[]=[];
+  if(executor==="buyer")for(let i=0;i<10;i++){
+   await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+   await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");newer.push((await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!);
+   await confirmTradeAction(maker,"Close offer");await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","withdrawn");
+  }
+  await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
+  await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
+  await confirmTradeAction(maker,"Secure trade");
+  try{await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});}
+  catch(error){await test.info().attach("ruling-readiness",{body:JSON.stringify({state:(await f.trade(id)).state,calls:f.calls,trace:await trace(taker)}),contentType:"application/json"});throw error;}
+  await confirmTradeAction(taker,"Open dispute");
+  await expect.poll(async()=>(await f.trade(id)).state).toBe("disputed");
+  await taker.getByLabel("Statement for the platform").fill("Please review the agreed simulated payment and return each exact award.");
+  await taker.getByRole("button",{name:"Send my statement",exact:true}).click();
+  await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();await (executor==="seller"?taker:maker).close();
+  await arbiter.goto(f.url+"/#arbiter");await arbiter.getByLabel("Platform key file").setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.from(f.arbiterKey)});
+  await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
+  await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+  const executing=executor==="seller"?maker:taker;
+  await expect(executing.getByRole("button",{name:"Approve dispute payment",exact:true})).toBeEnabled();await executing.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await executing.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("resolved");await executing.close();
+  const final=await f.trade(id),operation=financialPSBT(details(final).released!.signedArkTx).id,before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
+  const phrase=phrases[executor==="buyer"?0:1],keys=deriveKeys(phrase);
+  try{if(newer.length){const recent=await f.recentTrades(newer,keys.coordinationPublicKey);expect(recent.trades.map(row=>row.id).sort()).toEqual(newer.sort());}}finally{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
+  let fullReads=0,summaryReads=0,standingReads=0,effects=0;
+  f.serviceHook(async(request,phase)=>{
+   if(phase!=="request")return;
+   const input=JSON.parse(request.payload);
+   if(request.operation==="execute"||request.operation==="command"&&["payout","release","prepared","accept_ruling","cancel","refund","cancel_early","return_cancelled"].includes(input.command.action))effects++;
+   if(request.operation==="trade"&&input.id===id){
+    if(input.standing_actor)standingReads++;
+    else if(input.summary)summaryReads++;
+    else fullReads++;
+   }
+  });
+  fresh=await browser.newContext();
+  const recipient=await fresh.newPage();await recipient.goto(f.url);await restoreWallet(recipient,phrase);
+  const retained=await recipientRecovered(recipient,phrase,operation),preparation=details(final).preparation!;
+  expect(sameRecoveryValue(retained.payload.request,{arkTxid:operation,finalCheckpointTxs:preparation.checkpoints})&&sameRecoveryValue(retained.payload.response,preparation.response)).toBe(true);
+  if(newer.length){
+   expect(fullReads,`recipient restore read counts ${JSON.stringify({fullReads,summaryReads,standingReads})}`).toBe(1);
+   // An authenticated full reply can win the race against summary discovery.
+   // The read-owner fixture forces summary discovery without pending work.
+   expect(summaryReads).toBeLessThanOrEqual(1);
+  }
+  const summariesBeforeReopen=summaryReads;
+  await recipient.reload();await unlockWallet(recipient);const reopened=await recipientRecovered(recipient,phrase,operation);expect(reopened.event).toBe(retained.event);
+  if(newer.length){await expect.poll(()=>summaryReads).toBe(summariesBeforeReopen+1);expect(fullReads).toBe(1);}
+  expect(effects).toBe(0);await openSavedTrade(recipient,id,true);
+  await expect(recipient.locator(".trade-actions .receipt")).toContainText(executor==="buyer"?"55,000 sats":"49,500 sats");
+  expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk}).toEqual(before);await uiCapture(recipient,"async-trades/ruling","fresh-recipient",true);
+ }finally{await fresh?.close();for(const context of contexts)await context.close();await f.close();}
+});

@@ -1,0 +1,153 @@
+import {ed25519} from "@noble/curves/ed25519.js";
+import {encrypt,getConversationKey} from "nostr-tools/nip44";
+import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
+import {COORDINATOR,NETWORK,hex} from "../protocol";
+import {blindStanding,finalizeStanding,standingTier,verifyStanding,type StandingPass,type StandingKeys,type StandingBlind} from "../trade/standing";
+import type {Receipt} from "../protocol";
+
+type StandingWindowIntent={purpose:"open";initial:{new:true}|StandingPass}|{purpose:"join"|"close"};
+export type StandingWindowEnvelope={sender:string;box:string};
+export type WindowDeclaration={window:StandingWindowEnvelope};
+export type WindowClaim={count:number;blinded:string;standing:WindowDeclaration};
+export type WindowStatus={count:number;revision:string;ready:boolean;closed:boolean;closure?:{
+  archive:import("./coordinator-recovery").StoredCoordinatorRecovery;command:string;count:number;signature?:string;
+}};
+export type StandingWindowState={pass?:StandingPass;window?:{
+  secret:number[];count:number;opened:boolean;revision?:string;
+  closing?:{trade:string;payload:WindowClaim;blind?:StandingBlind};
+}};
+
+// The signed offer or take may be shown to the other trader. Use a fresh
+// outer sender per proof so that consent does not reveal the standing key.
+export function sealStandingWindow(secret:Uint8Array,service:string,intent:StandingWindowIntent,
+    trade:string,actor:string):StandingWindowEnvelope {
+  const {purpose}=intent;
+  const key=hex(ed25519.getPublicKey(secret));
+  const initial=intent.purpose==="open"?intent.initial:undefined;
+  const credential=!initial?null:"new" in initial?[true,0,"",""]:[false,initial.count,initial.serial,initial.signature];
+  const message=new TextEncoder().encode(JSON.stringify(["arket.standing-window.v1",NETWORK,COORDINATOR,key,purpose,trade,actor,credential]));
+  const signature=hex(ed25519.sign(message,secret));
+  const sender=generateSecretKey();
+  try{
+    return {sender:getPublicKey(sender),box:encrypt(JSON.stringify({key,...intent,signature}),getConversationKey(sender,service))};
+  }finally{sender.fill(0);}
+}
+
+// Read/replace is implemented by the account's authenticated record owner.
+// Serialize its short mutations, not the trade lifetime or a network request.
+export function standingWindowState(options:{
+  issuer:StandingKeys;
+  service:()=>Promise<string>;
+  read:()=>Promise<StandingWindowState|undefined>;
+  write:(state:StandingWindowState)=>Promise<void>;
+}){
+  let tail=Promise.resolve();
+  const ordered=<T>(work:()=>Promise<T>)=>{
+    const next=tail.then(work);tail=next.then(()=>{},()=>{});return next;
+  };
+  const envelope=(secret:number[],service:string,intent:StandingWindowIntent,trade:string,actor:string)=>{
+    const bytes=Uint8Array.from(secret);
+    try{return {window:sealStandingWindow(bytes,service,intent,trade,actor)};}
+    finally{bytes.fill(0);}
+  };
+  async function saveReplacement(closing:NonNullable<NonNullable<StandingWindowState["window"]>["closing"]>,grant:Receipt["standing"]){
+    const count=closing.payload.count;
+    if(count===0){
+      if(grant)throw new Error("Unexpected replacement reputation pass.");
+      await options.write({});return;
+    }
+    if(!closing.blind||!grant||grant.count!==count)throw new Error("The saved reputation receipt has no matching replacement pass.");
+    const pass=await finalizeStanding(options.issuer,count,closing.blind,grant.signature);
+    await options.write({pass});
+  }
+  return {
+    async admit(trade:string,actor:string){
+      const service=await options.service();
+      return ordered(async()=>{
+        const state=await options.read()??{};
+        if(!state.window){
+          if(state.pass&&!await verifyStanding(options.issuer,state.pass))throw new Error("The saved reputation pass does not verify.");
+          state.window={secret:Array.from(crypto.getRandomValues(new Uint8Array(32))),count:state.pass?.count??0,opened:false};
+          await options.write(state);
+        }
+        const w=state.window;
+        if(w.closing)throw new Error("Reputation is recovering a saved update. Check again shortly.");
+        return envelope(w.secret,service,w.opened?{purpose:"join"}:{purpose:"open",initial:state.pass??{new:true}},trade,actor);
+      });
+    },
+    async statusProof(trade:string,actor:string){
+      const service=await options.service(),state=await options.read();
+      if(!state?.window)return;
+      const window=state.window;
+      return {proof:envelope(window.secret,service,{purpose:"join"},trade,actor),generation:hex(ed25519.getPublicKey(Uint8Array.from(window.secret)))};
+    },
+    async observe(trade:string,actor:string,status:WindowStatus,generation:string){
+      const service=await options.service();
+      return ordered(async()=>{
+        const state=await options.read(),w=state?.window;
+        if(!w||!state||hex(ed25519.getPublicKey(Uint8Array.from(w.secret)))!==generation)return;
+        if(w.closing)return w.closing;
+        if(status.closed)throw new Error("The saved reputation receipt must be recovered.");
+        if(!/^\d{1,19}$/.test(status.revision)||!Number.isInteger(status.count)||status.count<0||status.count>options.issuer.length)
+          throw new Error("Invalid reputation observation.");
+        if(w.revision!==undefined&&BigInt(status.revision)<BigInt(w.revision))return;
+        if(!status.ready&&w.opened&&w.revision===status.revision&&w.count===status.count)return;
+        // A delayed reply must not overwrite a later committed outcome.
+        w.opened=true;w.count=status.count;w.revision=status.revision;
+        state.pass=undefined;
+        if(status.ready){
+          const blind=status.count?await blindStanding(options.issuer,status.count):undefined;
+          w.closing={trade,payload:{count:status.count,blinded:blind?.blinded??"",standing:envelope(w.secret,service,{purpose:"close"},trade,actor)},blind};
+        }
+        await options.write(state);
+        return w.closing;
+      });
+    },
+    failClosure(trade:string,payload:WindowClaim){return ordered(async()=>{
+      const state=await options.read(),closing=state?.window?.closing;
+      if(!state?.window||!closing||closing.trade!==trade||closing.payload.standing.window.box!==payload.standing.window.box)return;
+      // Call only after a definitive refusal of these exact signed bytes.
+      state.window.closing=undefined;
+      await options.write(state);
+    });},
+    complete(trade:string,receipt:Receipt){return ordered(async()=>{
+      const w=(await options.read())?.window,closing=w?.closing;
+      if(!closing||closing.trade!==trade||receipt.trade.id!==trade)throw new Error("The saved reputation receipt belongs to another trade.");
+      await saveReplacement(closing,receipt.standing);
+    });},
+    recoverClosure(generation:string,checkpoint:StandingWindowState,grant:Receipt["standing"]){return ordered(async()=>{
+      const w=(await options.read())?.window,archived=checkpoint.window;
+      if(!w||hex(ed25519.getPublicKey(Uint8Array.from(w.secret)))!==generation)return;
+      if(!archived?.closing||hex(ed25519.getPublicKey(Uint8Array.from(archived.secret)))!==generation)
+        throw new Error("The replacement belongs to a different reputation record.");
+      await saveReplacement(archived.closing,grant);
+    });},
+    async checkpoint(){
+      return ordered(async()=>{
+        const state=await options.read();
+        if(!state?.window)throw new Error("The exact reputation state is missing.");
+        return state;
+      });
+    },
+    restore(checkpoint:StandingWindowState){return ordered(async()=>{
+      const incoming=checkpoint.window;
+      if(!incoming||!Array.isArray(incoming.secret)||incoming.secret.length!==32||incoming.secret.some(n=>!Number.isInteger(n)||n<0||n>255)||
+          !Number.isInteger(incoming.count)||incoming.count<0||incoming.count>options.issuer.length)
+        throw new Error("Saved reputation recovery is invalid.");
+      if(checkpoint.pass&&!await verifyStanding(options.issuer,checkpoint.pass))throw new Error("Saved reputation pass does not verify.");
+      const current=await options.read();
+      if(current?.window&&hex(Uint8Array.from(current.window.secret))===hex(Uint8Array.from(incoming.secret))&&current.window.closing&&!incoming.closing)return;
+      // Caller supplies ordered authenticated archive records; the operation
+      // guard still owns whether the target account is current.
+      await options.write(checkpoint);
+    });},
+    async pendingTrades(){
+      const closing=(await options.read())?.window?.closing;
+      return closing?[closing.trade]:[];
+    },
+    async projection(){
+      const state=await options.read(),count=state?.window?.count??state?.pass?.count??0;
+      return {count,tier:standingTier(count)};
+    },
+  };
+}

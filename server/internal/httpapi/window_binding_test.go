@@ -1,0 +1,322 @@
+package httpapi
+
+import (
+	"arket/server/internal/ark"
+	"arket/server/internal/market"
+	"arket/server/internal/store"
+	"arket/server/internal/wire"
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"github.com/jackc/pgx/v5/pgtype"
+	"net/http/httptest"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+// Current-format trades execute only on their exact signed window and its one
+// authenticated readiness clock. A draft without a concrete four-hour-or-longer
+// window inside the advertised ceiling has no execution meaning; a match must
+// consent to the offer's row value and fixes the amount and duration without
+// starting the clock. The first verified payout commit that funds the trade
+// stamps paymentReadyAt and deadline = paymentReadyAt + window with a
+// coordinator signature. Paid and release re-verify that proof inside the
+// locked store transition, after exact command replay, so an accepted receipt
+// stays replayable while a zero, missing or forged proof never executes.
+// The agreed time having passed is not a rejection: expiry proves neither
+// payment nor nonpayment. Tampering with either stored copy is a conflict.
+
+func TestTradeWindowConsentAndStamping(t *testing.T) {
+	db, _ := setup(t)
+	authority, err := market.NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd.Dir = "../../.."
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal("public SDK fixture failed")
+	}
+	var fixture struct {
+		Trade      wire.Trade
+		Checkpoint string
+	}
+	if json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid fixture")
+	}
+	d, _ := market.ReadDetails(fixture.Trade)
+	authority.CheckpointScript = fixture.Checkpoint
+	reader := &tradeIndexer{}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	server := httptest.NewServer(api.testHandler(nil))
+	defer server.Close()
+	maker, taker := newBrowser(t, server), newBrowser(t, server)
+	d.Maker.Actor = maker.actor
+	d.Taker.Actor = taker.actor
+	var receipt wire.Receipt
+	draft := tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
+		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation,
+		Person: &d.Maker, Window: 14400,
+	})
+	maker.call(t, "command", draft, 200, &receipt)
+	listed0 := receipt.Trade
+	if listed0.TradeWindow == nil || *listed0.TradeWindow != 14400 {
+		t.Fatalf("listed offer row window = %#v, want the signed 14400", listed0.TradeWindow)
+	}
+
+	// A draft without a concrete window (the pre-binding client shape) has no
+	// execution meaning and is refused at consent, never stored.
+	blocked := draft.Command
+	blocked.Payload = windowPayload(t, blocked.Payload, func(p *market.TradePayload) { p.Window = 0 })
+	blocked.CommandId = randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12]
+	blockedSignature := hex.EncodeToString(ed25519.Sign(maker.key, market.TradeCommandBytes(blocked)))
+	maker.call(t, "command", wire.SignedTradeCommand{Command: blocked, Signature: blockedSignature}, 400, nil)
+
+	locked := d.Locks[0]
+	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: locked.Vout}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
+	receipt = publishFixtureOffer(t, maker, listed0, locked)
+	listed := receipt.Trade
+	payload := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+	for _, window := range []int64{0, 3600} {
+		wrong := payload
+		wrong.Window = window
+		taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signFixtureTrade(taker, listed, "match", wrong)}, 409, nil)
+	}
+	exact := taker.prepareFixtureTake(t, listed, payload)
+	// The row window and signed terms must agree.
+	setTradeWindow(t, db, listed.Id, 0)
+	taker.call(t, "command", exact, 409, nil)
+	setTradeWindow(t, db, listed.Id, 14400)
+
+	before := time.Now().Unix()
+	taker.call(t, "command", exact, 200, &receipt)
+	matched := receipt.Trade
+	m, err := market.ReadDetails(matched)
+	if err != nil {
+		t.Fatal("invalid matched details")
+	}
+	if m.MatchedAt < before || m.Window != 14400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
+		t.Fatalf("matched terms %#v, want match history only and no payment clock", m)
+	}
+	// The stamp arrives authenticated: without the coordinator's proof the
+	// same arithmetic would be nothing but a guess.
+	if err := market.VerifyMatch(matched.Id, m, m.Arbiter); err != nil {
+		t.Fatalf("honest match proof rejected: %v", err)
+	}
+	// Funding starts the clock once and signs it; a funded trade without that
+	// proof is invalid state, never permission to execute.
+	if err := market.VerifyTiming(matched.Id, m, m.Arbiter); err == nil {
+		t.Fatal("a merely matched trade must not carry a payment window")
+	}
+}
+
+func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
+	// A paired, funded trade with the maker's early payout and the taker's
+	// exact release authorization: settlement could legally execute the whole
+	// time. Paid and release share one locked-transition guard, so the release
+	// side exercises both the exact-terms and the readiness-proof checks.
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	setTradeWindow(t, f.db, f.trade.Id, 86400)
+	current := f.current()
+	open, err := market.ReadDetails(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open.TimingProof == nil || open.PaymentReadyAt <= 0 || open.Deadline != open.PaymentReadyAt+open.Window {
+		t.Fatalf("funded fixture must carry its readiness clock: %#v", open)
+	}
+	release := func(expected int) {
+		t.Helper()
+		f.seller.call(t, "command", tradeSigned(f.seller, f.current(), "release", market.TradePayload{Payout: &f.release}), expected, nil)
+	}
+
+	// While the trade could still legally release, tampering either stored
+	// copy of the terms conflicts inside the same locked transition.
+	setTradeWindow(t, f.db, f.trade.Id, 0)
+	release(409)
+	setTradeWindow(t, f.db, f.trade.Id, 86400)
+	short := open
+	short.Window = 43200
+	settleDetails(t, f.db, f.trade.Id, &short)
+	release(409)
+
+	// The clock itself: arithmetic alone is not authentication. Moving the
+	// readiness time and deadline together keeps deadline == readyAt + window,
+	// yet only the coordinator's signature tells the true clock from a forged
+	// one; a stripped proof and a proof re-signed by another key are equally
+	// non-executable.
+	shifted := open
+	shifted.PaymentReadyAt += 3600
+	shifted.Deadline += 3600
+	settleDetails(t, f.db, f.trade.Id, &shifted)
+	release(409)
+	stripped := open
+	stripped.TimingProof = nil
+	settleDetails(t, f.db, f.trade.Id, &stripped)
+	release(409)
+	impostor, err := market.NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := impostor.SignTiming(context.Background(), f.trade.Id, open.Generation, open.Window, open.PaymentReadyAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reSigned := open
+	reSigned.TimingProof = &forged
+	reSigned.Deadline = forged.Deadline
+	settleDetails(t, f.db, f.trade.Id, &reSigned)
+	release(409)
+	// A window below the product floor is never a valid clock.
+	undercut := open
+	undercut.Window = 3600
+	settleDetails(t, f.db, f.trade.Id, &undercut)
+	release(409)
+
+	// The tampered trade never executed: restoring the accepted terms returns
+	// it to its normal lifecycle.
+	settleDetails(t, f.db, f.trade.Id, &open)
+	release(200)
+	if state := f.current().State; state != "releasing" && state != "completed" {
+		t.Fatalf("state after restored-term release = %s", state)
+	}
+}
+
+func TestReleaseAndPaymentReportingSurviveTheAgreedTimePassing(t *testing.T) {
+	// The agreed time passing records that the window elapsed; it proves
+	// neither payment nor nonpayment. Both the buyer's payment report and the
+	// seller's exact normal release stay available, under every other state,
+	// signature and conflict check.
+	f := fundedCancellation(t, "buyer", "funded")
+	setTradeWindow(t, f.db, f.trade.Id, 86400)
+	open, err := market.ReadDetails(f.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed := open
+	passed.PaymentReadyAt = time.Now().Unix() - 86400
+	timing, err := f.authority.SignTiming(context.Background(), f.trade.Id, passed.Generation, passed.Window, passed.PaymentReadyAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passed.TimingProof, passed.Deadline = &timing, timing.Deadline
+	if passed.Deadline > time.Now().Unix() {
+		t.Fatalf("elapsed fixture deadline %d is not in the past", passed.Deadline)
+	}
+	settleDetails(t, f.db, f.trade.Id, &passed)
+	// The buyer can still report a payment already sent.
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.current(), "paid", struct{}{}), 200, nil)
+	if state := f.current().State; state != "payment_sent" {
+		t.Fatalf("state after late payment report = %s", state)
+	}
+	// The seller can still approve the exact normal payout after verifying
+	// receipt, and the accepted receipt stays replayable afterwards.
+	release := tradeSigned(f.seller, f.current(), "release", market.TradePayload{Payout: &f.release})
+	f.seller.call(t, "command", release, 200, nil)
+	if state := f.current().State; state != "releasing" && state != "completed" {
+		t.Fatalf("state after release past the agreed time = %s", state)
+	}
+	f.seller.call(t, "command", release, 200, nil)
+}
+
+func settleDetails(t *testing.T, db *store.Store, id string, d *market.TradeDetails) {
+	t.Helper()
+	encoded, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Pool.Exec(context.Background(), `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, tradeUUID(id), encoded); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setTradeWindow(t *testing.T, db *store.Store, id string, window int) {
+	t.Helper()
+	if _, err := db.Pool.Exec(context.Background(), `UPDATE arket_v1.trades SET trade_window=$2 WHERE id=$1`, tradeUUID(id), window); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func tradeUUID(id string) pgtype.UUID {
+	var u pgtype.UUID
+	if u.Scan(id) != nil {
+		panic("invalid trade id " + id)
+	}
+	return u
+}
+
+func windowPayload(t *testing.T, raw string, edit func(*market.TradePayload)) string {
+	t.Helper()
+	var p market.TradePayload
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		t.Fatal("invalid command payload")
+	}
+	edit(&p)
+	encoded, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func TestReadinessAfterGenuineCancellationUndoAlwaysGetsANewProof(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
+			t.Run(role+"/"+string(action), func(t *testing.T) {
+				f := fundedCancellation(t, role, "matched")
+				cancelled := tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
+				var receipt wire.Receipt
+				f.seller.call(t, "command", cancelled, 200, &receipt)
+				actor := f.buyer
+				if action == "retract" {
+					actor = f.seller
+				}
+				actor.call(t, "command", tradeSigned(actor, receipt.Trade, action, market.TradePayload{}), 200, &receipt)
+				before, _ := market.ReadDetails(receipt.Trade)
+				if receipt.Trade.State != "matched" || before.Cancellation != nil || before.TimingProof != nil {
+					t.Fatal("cancellation did not return to pre-readiness state")
+				}
+				f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "payout", market.TradePayload{Payout: &f.release}), 200, &receipt)
+				ready, _ := market.ReadDetails(receipt.Trade)
+				if receipt.Trade.State != "funded" || ready.TimingProof == nil || ready.PaymentReadyAt == 0 || ready.Deadline != ready.PaymentReadyAt+ready.Window {
+					t.Fatal("funding after cancellation lost its timing proof")
+				}
+				if market.VerifyTiming(receipt.Trade.Id, ready, f.authority.PublicKey) != nil {
+					t.Fatal("new proof is not signed by the current coordinator")
+				}
+			})
+		}
+	}
+}
+
+func TestPaymentReadinessRequiresLifetimeOnEveryContribution(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "matched")
+	d, err := market.ReadDetails(f.trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release})
+	for i := range f.reader.coins {
+		for _, expiry := range []time.Time{{}, time.Now().Add(time.Duration(d.Window) * time.Second)} {
+			f.reader.mu.Lock()
+			f.reader.coins[i].ExpiresAt = expiry
+			f.reader.mu.Unlock()
+			f.buyer.call(t, "command", command, 409, nil)
+			if trade := f.current(); trade.State != "matched" || trade.Revision != f.trade.Revision {
+				t.Fatal("short lifetime changed trade readiness")
+			}
+		}
+		f.reader.mu.Lock()
+		f.reader.coins[i].ExpiresAt = time.Now().Add(30 * 24 * time.Hour)
+		f.reader.mu.Unlock()
+	}
+	var receipt wire.Receipt
+	f.buyer.call(t, "command", command, 200, &receipt)
+	if receipt.Trade.State != "funded" {
+		t.Fatal("verified lifetime did not enable payment")
+	}
+}

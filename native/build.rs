@@ -1,0 +1,15 @@
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+    }
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(&[
+            "connection_choice",
+            "set_connection",
+            "device_vault",
+            "tor_progress",
+            "leave_wallet",
+        ]),
+    ))
+    .expect("failed to build Arket shell configuration");
+}

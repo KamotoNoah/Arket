@@ -1,0 +1,36 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {checkBoundaries} from "./check-boundaries.mjs";
+const sources=entries=>Object.entries(entries).map(([path,text])=>({path,text}));
+test("production rejects static, dynamic, re-exported and type-only fixture imports",()=>{
+ for(const statement of ['import "../../test/fixture"','export * from "../dev/fixture"','void import("../dev/fixture")','type Fixture=import("../../test/fixture").Fixture']){
+  const failures=checkBoundaries(sources({"web/src/trade/room.ts":statement,"web/test/fixture.ts":"export type Fixture={};","web/src/dev/fixture.ts":"export type Fixture={};"}));assert.equal(failures.length,1);assert.match(failures[0],/production imports fixture/);
+ }
+ assert.deepEqual(checkBoundaries(sources({"web/src/trade/room.test.ts":'import "../../test/fixture"',"web/src/dev/lab.tsx":'import "../../test/fixture"'})),[]);
+});
+test("worker checks indirect runtime UI while type-only contracts remain allowed",()=>{
+ const common={"web/src/wallet/worker.ts":'import "./owner"',"web/src/wallet/owner.ts":'import {type WalletState} from "./WalletPanel"',"web/src/wallet/WalletPanel.tsx":'import "react"'};
+ assert.deepEqual(checkBoundaries(sources(common)),[]);
+ assert.match(checkBoundaries(sources({...common,"web/src/wallet/owner.ts":'export {WalletPanel} from "./WalletPanel"'}))[0],/Wallet worker imports UI/);
+});
+test("pure presentation rejects indirect runtime owners without rejecting model types",()=>{
+ const common={"web/src/trade/view.ts":'import type {TradeDetails} from "./model"',"web/src/trade/model.ts":'import "../wallet/contracts"',"web/src/wallet/contracts.ts":""};
+ assert.deepEqual(checkBoundaries(sources(common)),[]);
+ assert.match(checkBoundaries(sources({...common,"web/src/trade/view.ts":'import "./model"'}))[0],/Pure trade presentation imports a runtime owner/);
+});
+test("TypeScript extension substitution and directory resolution preserve runtime boundaries",()=>{
+ for(const [specifier,target] of [["./adapter.js","adapter.ts"],["./adapter.mjs","adapter.mts"],["./adapter.cjs","adapter.cts"],["./adapter","adapter/index.ts"]]){
+  const common={"web/src/wallet/worker.ts":`import '${specifier}'`,["web/src/wallet/"+target]:"import 'react'"};
+  assert.match(checkBoundaries(sources(common))[0],/Wallet worker imports UI/,specifier);
+  assert.deepEqual(checkBoundaries(sources({...common,"web/src/wallet/worker.ts":`import type {} from '${specifier}'`})),[]);
+ }
+ assert.match(checkBoundaries(sources({"web/src/trade/view.ts":"import '../wallet/adapter.js'","web/src/wallet/adapter.ts":""}))[0],/Pure trade presentation/);
+ assert.match(checkBoundaries(sources({"web/src/trade/owner.ts":"export * from '../../test/fixture.mjs'","web/test/fixture.mts":""}))[0],/production imports fixture/);
+});
+test("visual lab rejects transitive live loaders and transports, but shares type contracts",()=>{
+ for(const target of ["web/src/wallet/client.ts","web/src/trade/storage.ts","web/src/service.ts"]){
+  const paths={"web/src/dev/trade-lab.tsx":"import '../wallet/ActivityView'","web/src/wallet/ActivityView.tsx":`import '${target==='web/src/service.ts'?'../service':target==='web/src/trade/storage.ts'?'../trade/storage':'./client'}'`,[target]:""};
+  assert.match(checkBoundaries(sources(paths)).join("\n"),/Visual lab imports a live owner/);
+  assert.deepEqual(checkBoundaries(sources({...paths,"web/src/wallet/ActivityView.tsx":`import type {} from './client'`})),[]);
+ }
+});

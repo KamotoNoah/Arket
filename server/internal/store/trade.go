@@ -1,0 +1,903 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"time"
+
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Store) SavedTradeCommand(ctx context.Context, c wire.TradeCommand) (*Result, error) {
+	var digest string
+	var out Result
+	e := s.Pool.QueryRow(ctx, `SELECT digest,status,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`, c.Actor, c.CommandId).Scan(&digest, &out.Status, &out.Body)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	if digest != market.TradeDigest(c) {
+		out = result(409, wire.Failure{Code: "command_reused", Message: "This command belongs to different exact bytes."})
+	}
+	return &out, nil
+}
+
+// All network observations occur before entry; the expected revision binds them
+// to this locked row. No database transaction spans Ark or relay work.
+func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, release ...func(*market.TradeDetails) error) (Result, error) {
+	tx, e := s.Pool.Begin(ctx)
+	if e != nil {
+		return Result{}, e
+	}
+	defer tx.Rollback(ctx)
+	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, c.Actor+":"+c.CommandId); e != nil {
+		return Result{}, e
+	}
+	var oldDigest string
+	var cached Result
+	e = tx.QueryRow(ctx, `SELECT digest,status,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`, c.Actor, c.CommandId).Scan(&oldDigest, &cached.Status, &cached.Body)
+	if e == nil {
+		if oldDigest != market.TradeDigest(c) {
+			return result(409, wire.Failure{Code: "command_reused", Message: "This command belongs to different bytes."}), nil
+		}
+		return cached, nil
+	}
+	if !errors.Is(e, pgx.ErrNoRows) {
+		return Result{}, e
+	}
+	e = nil
+	var out Result
+	if c.Action == "draft" {
+		d, err := market.ReadDetails(next)
+		if err != nil {
+			return Result{}, err
+		}
+		d.DraftExpiresAt = time.Now().Unix() + 1800
+		market.PutDetails(&next, d)
+		var windowValue *int64
+		if next.TradeWindow != nil {
+			window := int64(*next.TradeWindow)
+			windowValue = &window
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details,minimum_sats,maximum_sats,maximum_fiat_minor,trade_window)
+   VALUES ($1,'draft',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`, c.TradeId, next.MakerRole, c.Actor, next.PrincipalSats, next.FiatCurrency, next.FiatMinor, market.PolicyID, next.Fixture, next.Details, next.MinimumSats, next.MaximumSats, next.MaximumFiatMinor, windowValue)
+		if err != nil {
+			return Result{}, err
+		}
+		if tag.RowsAffected() != 1 {
+			out = result(409, wire.Failure{Code: "trade_exists", Message: "Trade already exists."})
+		}
+	}
+	if out.Status == 0 {
+		current, err := scanTrade(tx.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 FOR UPDATE`, c.TradeId))
+		if err != nil {
+			return Result{}, err
+		}
+		currentDetails, err := market.ReadDetails(current)
+		if err != nil && c.Action != "draft" {
+			return Result{}, err
+		}
+		lockedAt := time.Now().Unix()
+		var chatBytes, incomingBytes int
+		if chat != nil {
+			encoded, _ := json.Marshal(chat)
+			incomingBytes = len(encoded)
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(message::text)),0) FROM arket_v1.trade_chat WHERE trade_id=$1`, c.TradeId).Scan(&chatBytes); err != nil {
+				return Result{}, err
+			}
+		}
+		if chat != nil && chatBytes+incomingBytes > 524288 {
+			out = result(409, wire.Failure{Code: "chat_full", Message: "This conversation has reached its size limit. Existing messages remain available; use your dispute statement if you need help."})
+		} else if c.Action != "draft" && current.Revision != c.ExpectedRevision && chat == nil {
+			out = result(409, wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."})
+		} else if refusal := market.CheckLockedTrade(current, next, currentDetails, c, chat != nil, lockedAt); refusal.Code != "" {
+			out = result(409, refusal)
+		} else {
+			if c.Action == "cancel_early" {
+				var p market.TradePayload
+				if err := json.Unmarshal([]byte(c.Payload), &p); err != nil {
+					return Result{}, err
+				}
+				if !market.CanCommitFundingClosure(current, currentDetails, c.Actor, p, lockedAt) {
+					return result(409, wire.Failure{Code: "funding_pending", Message: "The exact contributions must be reconciled before seller-default closure."}), nil
+				}
+			}
+			if c.Action == "match" {
+				d, err := market.ReadDetails(next)
+				if err != nil {
+					return Result{}, err
+				}
+				var payload market.TradePayload
+				if err := json.Unmarshal([]byte(c.Payload), &payload); err != nil {
+					return Result{}, err
+				}
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "take-operation:"+payload.Operation); err != nil {
+					return Result{}, err
+				}
+				var returning bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id IN ($2,$3))`,
+					currentDetails.Arbiter, "take-return:"+payload.Operation, "take-winner:"+payload.Operation).Scan(&returning); err != nil {
+					return Result{}, err
+				}
+				if !market.CanCommitDirectTake(currentDetails, d, observedExpiry, returning, time.Now().Unix()) {
+					return result(409, wire.Failure{Code: "take_expired", Message: "The funded take no longer covers the exact review. Keep its recovery record."}), nil
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+					currentDetails.Arbiter, "take-winner:"+payload.Operation, market.TradeDigest(c), []byte(`{}`)); err != nil {
+					return Result{}, err
+				}
+			}
+			if c.Action == "renew_escrow" && current.State == "adjudicating" {
+				retired, err := retireUndispatchedRuling(ctx, tx, current, currentDetails, c)
+				if err != nil {
+					return Result{}, err
+				}
+				if !retired {
+					return result(409, wire.Failure{Code: "writer_uncertain", Message: "Check the exact payout before renewing escrow."}), nil
+				}
+			}
+			if c.Action == "ruling" || c.Action == "renew_escrow" || c.Action == "accept_ruling" {
+				var pending bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=202)`, currentDetails.Arbiter, escrowRenewalID(current, currentDetails)).Scan(&pending); err != nil {
+					return Result{}, err
+				}
+				_, approvedRenewal := market.CurrentEscrowRenewal(currentDetails)
+				if pending || c.Action == "accept_ruling" && currentDetails.Renewal != nil && approvedRenewal {
+					return result(409, wire.Failure{Code: "refresh_pending", Message: "Escrow renewal is awaiting confirmation."}), nil
+				}
+			}
+			// A pass presented with publish or match spends its serial here,
+			// exactly once, inside the same transaction as the join. A New
+			// declaration admits under the same rules and spends no serial.
+			if window != nil {
+				count, err := reserveStandingWindow(ctx, tx, c, *window, false)
+				if errors.Is(err, errStandingWindow) {
+					return result(409, wire.Failure{Code: "standing_admission", Message: "Recheck your reputation before continuing this offer."}), nil
+				}
+				if err != nil {
+					return Result{}, err
+				}
+				if c.Action == "publish" || c.Action == "match" {
+					d, err := market.ReadDetails(next)
+					if err != nil {
+						return Result{}, err
+					}
+					if c.Action == "publish" {
+						d.MakerStanding = market.StandingTier(count)
+					} else {
+						d.TakerStanding = market.StandingTier(count)
+					}
+					market.PutDetails(&next, d)
+				}
+			}
+			var frozenChat []wire.SignedTradeCommand
+			if c.Action == "dispute" {
+				// The trade row serializes chat with dispute opening. A racing
+				// message is therefore either committed into this exact boundary or
+				// rejected after it; a participant cannot choose a convenient subset.
+				rows, queryErr := tx.Query(ctx, `SELECT message FROM arket_v1.trade_chat WHERE trade_id=$1 ORDER BY created_at,command_id`, c.TradeId)
+				var err error
+				frozenChat, err = chatRows(rows, queryErr)
+				if err != nil {
+					return Result{}, err
+				}
+			}
+			if len(release) > 0 && release[0] != nil && c.Action == "bitcoin" {
+				d, err := market.ReadDetails(next)
+				if err != nil {
+					return Result{}, err
+				}
+				if err := reserveBitcoin(ctx, tx, c.TradeId, d); err != nil {
+					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "Bitcoin inputs overlap retained work. Keep the original recovery records; unrelated funds remain available."}), nil
+				}
+			}
+			failure, err := market.CommitLockedTrade(current, currentDetails, c, &next, observedExpiry, frozenChat, lockedAt, release...)
+			if err != nil {
+				return Result{}, err
+			}
+			if failure.Code != "" {
+				return result(409, failure), nil
+			}
+			if chat != nil {
+				encoded, _ := json.Marshal(chat)
+				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded)
+				next = current
+			} else if c.Action != "draft" {
+				next, e = scanTrade(tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$2,taker=$3,details=$4,principal_sats=$5,fiat_minor=$6,revision=revision+1 WHERE id=$1 RETURNING `+tradeColumns, c.TradeId, next.State, next.Taker, next.Details, next.PrincipalSats, next.FiatMinor))
+			} else {
+				next = current
+			}
+			if e != nil {
+				return Result{}, e
+			}
+			if chat == nil {
+				if e = applyStandingWindowOutcomes(ctx, tx, next); e != nil {
+					return Result{}, e
+				}
+			}
+			if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); e != nil {
+				return Result{}, e
+			}
+			audience := []string{next.Maker}
+			if next.Taker != nil {
+				audience = append(audience, *next.Taker)
+			}
+			if chat != nil {
+				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('chat_changed',$1,nextval('arket_v1.events_seq_seq'),$2,clock_timestamp(),$3,$4,$5,$6)`, next.Id, audience, c.Actor, c.Action, c.CommandId, next.State)
+			} else {
+				var sequence string
+				var at time.Time
+				e = tx.QueryRow(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,$5,$6,$7) RETURNING seq::text,occurred_at`, next.Id, next.Revision, audience, c.Actor, c.Action, c.CommandId, next.State).Scan(&sequence, &at)
+				if e == nil {
+					stamp := at.UTC().Format(time.RFC3339Nano)
+					next.EventAt = &stamp
+					next.EventSeq = &sequence
+				}
+				if e == nil && (current.State == "listed" || next.State == "listed") {
+					_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience) VALUES ('listing_changed',$1,$2,NULL)`, next.Id, next.Revision)
+				}
+			}
+			if e != nil {
+				return Result{}, e
+			}
+			if _, e = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); e != nil {
+				return Result{}, e
+			}
+			out = result(200, wire.Receipt{CommandId: c.CommandId, Trade: next})
+		}
+	}
+	if _, e = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body); e != nil {
+		return Result{}, e
+	}
+	return out, tx.Commit(ctx)
+}
+
+// A return receipt fences its exact contribution against every subsequent match
+// command. Keep signature issuance and match under the same offer row lock.
+func (s *Store) SavedTakeReturn(ctx context.Context, c wire.TradeCommand, operation, authority string) (*market.Submission, error) {
+	return savedTakeReturn(ctx, s.Pool, c, operation, authority)
+}
+
+func savedTakeReturn(ctx context.Context, reader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, c wire.TradeCommand, operation, authority string) (*market.Submission, error) {
+	var previous string
+	var raw []byte
+	err := reader.QueryRow(ctx, `SELECT digest,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`,
+		authority, "take-return:"+operation).Scan(&previous, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if previous != market.TradeDigest(c) {
+		return nil, errors.New("take return belongs to different signed bytes")
+	}
+	var payout market.Submission
+	return &payout, json.Unmarshal(raw, &payout)
+}
+
+func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation string, observedExpiry time.Time, authority *market.Authority) (market.Submission, error) {
+	var payout market.Submission
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return payout, err
+	}
+	defer tx.Rollback(ctx)
+	c := signed.Command
+	current, err := scanTrade(tx.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 FOR UPDATE`, c.TradeId))
+	if err != nil {
+		return payout, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "take-operation:"+operation); err != nil {
+		return payout, err
+	}
+	previous, err := savedTakeReturn(ctx, tx, c, operation, authority.PublicKey)
+	if err != nil {
+		return payout, err
+	}
+	if previous != nil {
+		return *previous, nil
+	}
+	var accepted bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2)`,
+		authority.PublicKey, "take-winner:"+operation).Scan(&accepted); err != nil {
+		return payout, err
+	}
+	if accepted {
+		return payout, errors.New("the exact contribution already won")
+	}
+	payout, err = authority.SignLosingTakeReturn(ctx, current, signed, observedExpiry, time.Now())
+	if err != nil {
+		return payout, err
+	}
+	raw, err := json.Marshal(payout)
+	if err != nil {
+		return payout, err
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+		authority.PublicKey, "take-return:"+operation, market.TradeDigest(c), raw); err != nil {
+		return payout, err
+	}
+	// The exact return authorization permanently excludes this take from
+	// matching. Settle its standing reservation without an earned point;
+	// the separate financial return still uses its original journal.
+	var key string
+	err = tx.QueryRow(ctx, `SELECT window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND operation=$3 AND outcome IS NULL`, c.TradeId, c.Actor, operation).Scan(&key)
+	if err == nil {
+		if err := finishStandingWindowTrade(ctx, tx, key, c.TradeId, c.Actor, standingPreserve); err != nil {
+			return payout, err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return payout, err
+	}
+	return payout, tx.Commit(ctx)
+}
+
+// Dispatch holds these same input locks from admission through transport.
+func retireUndispatchedRuling(ctx context.Context, tx pgx.Tx, trade wire.Trade, d market.TradeDetails, c wire.TradeCommand) (bool, error) {
+	if !market.AcceptedRulingRenewal(trade, d, c.Actor) {
+		return false, nil
+	}
+	payout, err := market.ParsePSBT(d.Released.SignedArkTx)
+	if err != nil {
+		return false, err
+	}
+	operation := payout.UnsignedTx.TxID()
+	var acquired bool
+	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,4))`, operation).Scan(&acquired); err != nil || !acquired {
+		return false, err
+	}
+	// The Ark transaction spends its checkpoint outputs. The writer locks the
+	// escrow outpoints spent by those checkpoints.
+	points := make([]string, 0, len(d.Locks))
+	for _, lock := range d.Locks {
+		points = append(points, lock.Txid+":"+strconv.FormatUint(uint64(lock.Vout), 10))
+	}
+	slices.Sort(points)
+	for _, point := range slices.Compact(points) {
+		if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,2))`, point).Scan(&acquired); err != nil || !acquired {
+			return false, err
+		}
+	}
+	var unavailable bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations
+		WHERE operation_id=$1 OR NOT completed AND input_points && $2::text[])
+		OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($2::text[]))`, operation, points).Scan(&unavailable); err != nil || unavailable {
+		return false, err
+	}
+	if d.Renewal != nil && d.Renewal.Command.Actor == c.Actor {
+		tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET digest=$1
+			WHERE actor=$2 AND command_id=$3 AND digest=$4 AND status=200
+			AND NOT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$5 AND command_id=$6 AND status=202)`,
+			market.TradeDigest(c), retiredRulingOwner, retiredRulingCommand(operation), market.TradeDigest(d.Renewal.Command),
+			d.Arbiter, escrowRenewalID(trade, d))
+		if err != nil || tag.RowsAffected() == 1 {
+			return err == nil, err
+		}
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+		SELECT $1,entry,$3,200,$4 FROM unnest($2::text[]) entry
+		ON CONFLICT DO NOTHING`, retiredRulingOwner, rulingRetirementReceipts(operation, points), market.TradeDigest(c), []byte(`{}`))
+	return err == nil && tag.RowsAffected() == int64(1+len(points)), err
+}
+
+const retiredRulingOwner = "escrow-renewal"
+
+func rulingRetirementReceipts(operation string, points []string) []string {
+	receipts := []string{retiredRulingCommand(operation)}
+	for _, point := range points {
+		receipts = append(receipts, "retired-ruling-input:"+point)
+	}
+	return receipts
+}
+
+func retiredRulingCommand(operation string) string { return "retired-ruling:" + operation }
+
+func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, d market.TradeDetails) error {
+	if d.Bitcoin == nil {
+		return errors.New("missing Bitcoin authorization")
+	}
+	parent, err := market.ParsePSBT(d.Bitcoin.Parent)
+	if err != nil {
+		return err
+	}
+	child, err := market.BitcoinTransaction(d.Bitcoin.Child)
+	if err != nil {
+		return err
+	}
+	points := make([]string, 0, len(parent.UnsignedTx.TxIn)+len(child.TxIn)-1)
+	for _, input := range parent.UnsignedTx.TxIn {
+		points = append(points, input.PreviousOutPoint.Hash.String()+":"+strconv.FormatUint(uint64(input.PreviousOutPoint.Index), 10))
+	}
+	for _, input := range child.TxIn[1:] {
+		points = append(points, input.PreviousOutPoint.Hash.String()+":"+strconv.FormatUint(uint64(input.PreviousOutPoint.Index), 10))
+	}
+	slices.Sort(points)
+	points = slices.Compact(points)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(point,2)) FROM unnest($1::text[]) point ORDER BY point`, points); err != nil {
+		return err
+	}
+	var blocked bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE NOT completed AND
+  (input_points && $1::text[] OR (account_key=$2 OR key=$2) AND dispatched AND cardinality(input_points)=0))
+  OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($1::text[]))
+  OR EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$3 AND command_id IN
+    (SELECT 'renewal-sponsor-input:'||point FROM unnest($1::text[]) point))`, points, d.Bitcoin.Wallet, retiredRulingOwner).Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return errors.New("unresolved input authority")
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id) SELECT point,$2,$3,$4 FROM unnest($1::text[]) point`, points, trade, d.Generation, d.Bitcoin.Operation)
+	return err
+}
+
+func (s *Store) PublicTrade(ctx context.Context, id string) (wire.Trade, error) {
+	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1`, id))
+}
+
+// Serialize a definitive refusal with admission of the same signed command.
+// A paid review can release its sponsor only after this receipt exists.
+func (s *Store) RejectRenewalFee(ctx context.Context, c wire.TradeCommand) (Result, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, c.Actor+":"+c.CommandId); err != nil {
+		return Result{}, err
+	}
+	refusal := result(409, wire.Failure{Code: "renewal_fee_changed", Message: "The approved Ark fee or wallet input is unavailable. Review the renewal again."})
+	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+		VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, c.Actor, c.CommandId, market.TradeDigest(c), refusal.Status, refusal.Body); err != nil {
+		return Result{}, err
+	}
+	var saved Result
+	var digest string
+	if err = tx.QueryRow(ctx, `SELECT digest,status,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`, c.Actor, c.CommandId).Scan(&digest, &saved.Status, &saved.Body); err != nil {
+		return Result{}, err
+	}
+	if digest != market.TradeDigest(c) {
+		return result(409, wire.Failure{Code: "command_reused", Message: "This command belongs to different bytes."}), nil
+	}
+	return saved, tx.Commit(ctx)
+}
+func (s *Store) Chat(ctx context.Context, id string) ([]wire.SignedTradeCommand, error) {
+	rows, e := s.Pool.Query(ctx, `SELECT message FROM (SELECT message,created_at,command_id FROM arket_v1.trade_chat WHERE trade_id=$1 ORDER BY created_at DESC,command_id DESC LIMIT 100) recent ORDER BY created_at,command_id`, id)
+	return chatRows(rows, e)
+}
+func (s *Store) ChatAll(ctx context.Context, id string) ([]wire.SignedTradeCommand, error) {
+	rows, e := s.Pool.Query(ctx, `SELECT message FROM arket_v1.trade_chat WHERE trade_id=$1 ORDER BY created_at,command_id`, id)
+	return chatRows(rows, e)
+}
+func chatRows(rows pgx.Rows, e error) ([]wire.SignedTradeCommand, error) {
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []wire.SignedTradeCommand{}
+	for rows.Next() {
+		var raw []byte
+		var c wire.SignedTradeCommand
+		if e = rows.Scan(&raw); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal(raw, &c); e != nil {
+			return nil, e
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Standing issues the one replacement pass a terminal trade role earns.
+// The count is decided from the trade's own outcome and the pass redeemed at
+// its join; the blind signature is produced inside the transaction so a
+// crash can never strand an issuance without its audit row, and the exact
+// command receipt makes retries replays rather than re-issuance.
+func (s *Store) Standing(ctx context.Context, c wire.TradeCommand,
+	sign func(count int, blinded []byte) ([]byte, error), window ...StandingCloseAuthorization) (Result, error) {
+	var p struct {
+		Blinded string `json:"blinded"`
+		Count   int    `json:"count"`
+	}
+	if json.Unmarshal([]byte(c.Payload), &p) != nil || len(p.Blinded) > 2048 || p.Count < 0 || p.Count > market.StandingKeyCount ||
+		(p.Count == 0 && (len(window) == 0 || p.Blinded != "")) || (p.Count > 0 && p.Blinded == "") {
+		return result(400, wire.Failure{Code: "standing_request", Message: "A blinded standing request bound to its count is required."}), nil
+	}
+	blinded, e := hex.DecodeString(p.Blinded)
+	if e != nil || len(blinded) > 1024 {
+		return result(400, wire.Failure{Code: "standing_request", Message: "A blinded standing request is required."}), nil
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, c.Actor+":"+c.CommandId); err != nil {
+		return Result{}, err
+	}
+	var out Result
+	var oldDigest string
+	e = tx.QueryRow(ctx, `SELECT digest,status,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`, c.Actor, c.CommandId).Scan(&oldDigest, &out.Status, &out.Body)
+	if e == nil {
+		if oldDigest != market.TradeDigest(c) {
+			return result(409, wire.Failure{Code: "command_reused", Message: "This command belongs to different exact bytes."}), nil
+		}
+		return out, tx.Commit(ctx)
+	}
+	if !errors.Is(e, pgx.ErrNoRows) {
+		return Result{}, e
+	}
+	current, err := scanTrade(tx.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 FOR UPDATE`, c.TradeId))
+	if err != nil {
+		return result(404, wire.Failure{Code: "trade_missing", Message: "Financial trade was not found."}), nil
+	}
+	d, err := market.ReadDetails(current)
+	if err != nil {
+		return Result{}, err
+	}
+	if current.Revision != c.ExpectedRevision {
+		return result(409, wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."}), nil
+	}
+	if !slices.Contains([]string{"completed", "withdrawn", "refunded", "resolved"}, string(current.State)) &&
+		!(current.State == "refunding" && d.Outcome == "early_refund" && d.EarlyCancellation != nil && d.EarlyCancellation.Returns[c.Actor].Observed != "") {
+		return result(409, wire.Failure{Code: "standing_state", Message: "Standing is issued only when the trade has ended."}), nil
+	}
+	if market.Role(current, c.Actor) == "" {
+		return result(403, wire.Failure{Code: "trade_participant", Message: "This persona is not a trade participant."}), nil
+	}
+	if len(window) != 0 {
+		var belongs bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND window_key=$3)`, c.TradeId, c.Actor, window[0].Proof.Key).Scan(&belongs); err != nil {
+			return Result{}, err
+		}
+		if !belongs || window[0].Proof.Purpose != "close" {
+			return result(403, wire.Failure{Code: "standing_participant", Message: "This trade cannot close the shared reputation update."}), nil
+		}
+		if err := closeStandingWindow(ctx, tx, window[0].Proof.Key, p.Count); err != nil {
+			if errors.Is(err, errStandingWindow) {
+				return result(409, wire.Failure{Code: "standing_changed", Message: "The reputation update is not ready or its score changed."}), nil
+			}
+			return Result{}, err
+		}
+		receipt := wire.Receipt{CommandId: c.CommandId, Trade: current}
+		if p.Count != 0 {
+			signature, err := sign(p.Count, blinded)
+			if err != nil {
+				return result(409, wire.Failure{Code: "standing_request", Message: "The replacement pass could not be signed."}), nil
+			}
+			receipt.Standing = &struct {
+				Count     int    `json:"count"`
+				Signature string `json:"signature"`
+			}{p.Count, hex.EncodeToString(signature)}
+		}
+		if r := window[0].Archive; r != nil {
+			if _, err := tx.Exec(ctx, `UPDATE arket_v1.standing_windows SET close_actor=$2,close_command=$3,close_account=$4,close_archive=$5 WHERE window_key=$1`, window[0].Proof.Key, c.Actor, c.CommandId, r.Account, market.RecoveryID(*r)); err != nil {
+				return Result{}, err
+			}
+		}
+		out = result(200, receipt)
+		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, []byte(out.Body)); err != nil {
+			return Result{}, err
+		}
+		return out, tx.Commit(ctx)
+	}
+	return result(409, wire.Failure{Code: "standing_admission", Message: "The private reputation update is required."}), nil
+}
+
+// The internal receipt is scoped to one signed renewal authorization. Its
+// namespaced command ID cannot be requested as a signed trade command UUID.
+func escrowRenewalConsent(d market.TradeDetails) *wire.SignedTradeCommand {
+	if d.Outcome == "withdrawal" {
+		return d.ReleaseConsent
+	}
+	if d.Renewal != nil {
+		return d.Renewal
+	}
+	return d.Dispute
+}
+
+func escrowRenewalID(t wire.Trade, d market.TradeDetails) string {
+	if d.Renewal == nil && d.Outcome != "withdrawal" {
+		return "refresh:" + t.Id
+	}
+	return "refresh:" + t.Id + ":" + escrowRenewalConsent(d).Command.CommandId
+}
+
+type RefreshAttempt struct {
+	Signed     market.DisputeRefresh
+	IntentID   string
+	Commitment string
+	Leaf       string
+	Stopped    bool `json:",omitempty"`
+}
+
+func (s *Store) DisputeRefreshAttempt(ctx context.Context, t wire.Trade, d market.TradeDetails) (*RefreshAttempt, error) {
+	var raw []byte
+	var digest string
+	err := s.Pool.QueryRow(ctx, `SELECT digest,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status IN (202,410)`, d.Arbiter, escrowRenewalID(t, d)).Scan(&digest, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if digest != market.RulingDigest(*escrowRenewalConsent(d)) {
+		return nil, errors.New("dispute refresh authorization changed")
+	}
+	var attempt RefreshAttempt
+	err = json.Unmarshal(raw, &attempt)
+	return &attempt, err
+}
+
+// A definitive fee change found before registration can release this sponsor.
+// Lock the trade and insert a tombstone against the exact batch receipt key.
+// A started attempt wins this race and stays recoverable.
+func (s *Store) StopSponsoredRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh) (bool, error) {
+	if signed.FeeSats <= 0 || d.Renewal == nil {
+		return false, errors.New("missing exact sponsored renewal")
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	command := d.Renewal.Command
+	raw, err := json.Marshal(RefreshAttempt{Signed: signed, Stopped: true})
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+		SELECT $1,$2,$3,410,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
+		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*d.Renewal), raw, t.Id, t.Revision, t.State)
+	if err != nil || tag.RowsAffected() != 1 {
+		return false, err
+	}
+	refusal := result(409, wire.Failure{Code: "renewal_fee_changed", Message: "The Ark fee changed before registration. Review the renewal again."})
+	tag, err = tx.Exec(ctx, `UPDATE arket_v1.commands SET status=$4,result=$5 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=200`,
+		command.Actor, command.CommandId, market.TradeDigest(command), refusal.Status, refusal.Body)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, errors.New("missing paid renewal command receipt")
+	}
+	return true, tx.Commit(ctx)
+}
+
+func (s *Store) StartDisputeRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh) error {
+	raw, err := json.Marshal(RefreshAttempt{Signed: signed})
+	if err != nil {
+		return err
+	}
+	if signed.FeeSats > 0 {
+		return s.startSponsoredRefresh(ctx, t, d, signed, raw)
+	}
+	// Row lock orders registration against ruling admission. The command row
+	// independently fences simultaneous reviews without holding SQL across Ark.
+	tag, err := s.Pool.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+        SELECT $1,$2,$3,202,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
+        ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), raw, t.Id, t.Revision, t.State)
+	if err == nil && tag.RowsAffected() != 1 {
+		return errors.New("escrow changed or batch already started")
+	}
+	return err
+}
+
+func (s *Store) startSponsoredRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, raw []byte) error {
+	proof, err := market.ParsePSBT(signed.Proof)
+	if err != nil || len(proof.Inputs) != 5 {
+		return errors.New("missing exact sponsor input")
+	}
+	point := proof.UnsignedTx.TxIn[4].PreviousOutPoint.String()
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+		SELECT $1,$2,$3,202,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
+		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), raw, t.Id, t.Revision, t.State)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("escrow changed or batch already started")
+	}
+	var acquired, reserved bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,2))`, point).Scan(&acquired); err != nil {
+		return err
+	}
+	if !acquired {
+		return errors.New("renewal sponsor is in use")
+	}
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE NOT completed AND input_points && ARRAY[$1]::text[])
+		OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=$1)
+		OR EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$2 AND command_id=$3)`, point, retiredRulingOwner, "retired-ruling-input:"+point).Scan(&reserved); err != nil {
+		return err
+	}
+	if reserved {
+		return errors.New("renewal sponsor belongs to another operation")
+	}
+	tag, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor, command_id, digest, status, result)
+		VALUES($1,$2,$3,202,$4) ON CONFLICT DO NOTHING`, retiredRulingOwner, "renewal-sponsor-input:"+point, market.RulingDigest(*escrowRenewalConsent(d)), []byte(`{}`))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("renewal sponsor already reserved")
+	}
+	return tx.Commit(ctx)
+}
+
+// SaveDisputeRefreshRegistration holds the returned ID until SQL records it or
+// the batch deadline expires. An unsuccessful write may have committed.
+func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, intentID string) error {
+	previous := RefreshAttempt{Signed: signed}
+	next := RefreshAttempt{Signed: signed, IntentID: intentID}
+	before, err := json.Marshal(previous)
+	if err != nil {
+		return err
+	}
+	after, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	digest := market.RulingDigest(*escrowRenewalConsent(d))
+	write := true
+	for ctx.Err() == nil {
+		if write {
+			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err := s.advanceDisputeRefresh(attempt, t, d, previous, next)
+			cancel()
+			if err == nil {
+				return nil
+			}
+		}
+
+		var raw []byte
+		read, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := s.Pool.QueryRow(read, `SELECT result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202`,
+			d.Arbiter, escrowRenewalID(t, d), digest).Scan(&raw)
+		cancel()
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return errors.New("escrow renewal checkpoint changed")
+		case err != nil:
+			write = false // Reconcile the receipt before issuing another write.
+		case bytes.Equal(raw, after):
+			return nil
+		case bytes.Equal(raw, before):
+			write = true
+		default:
+			return errors.New("escrow renewal checkpoint changed")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Store) BindDisputeRefreshBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, intentID, commitment, leaf string) error {
+	if intentID == "" {
+		return errors.New("missing escrow registration receipt")
+	}
+	registered := RefreshAttempt{Signed: signed, IntentID: intentID}
+	batch := registered
+	batch.Commitment, batch.Leaf = commitment, leaf
+	return s.advanceDisputeRefresh(ctx, t, d, registered, batch)
+}
+
+func (s *Store) advanceDisputeRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, previous, next RefreshAttempt) error {
+	before, err := json.Marshal(previous)
+	if err != nil {
+		return err
+	}
+	after, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	tag, err := s.Pool.Exec(ctx, `UPDATE arket_v1.commands SET result=$4 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND result=$5`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), after, before)
+	if err == nil && tag.RowsAffected() != 1 {
+		return errors.New("escrow renewal checkpoint changed")
+	}
+	return err
+}
+
+func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source market.TradeDetails, commitment, leaf string, locks []market.Lock, proof *market.DisputeRefreshProof) (wire.Trade, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	defer tx.Rollback(ctx)
+	current, err := scanTrade(tx.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 FOR UPDATE`, tradeID))
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	d, err := market.ReadDetails(current)
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	withdrawal := source.Outcome == "withdrawal"
+	if withdrawal && current.State == "withdrawn" || proof != nil && d.RefreshProof != nil && d.RefreshProof.CommitmentTxid == commitment && slices.Equal(d.Locks, locks) {
+		return current, nil
+	}
+	accepted := !withdrawal && d.Renewal != nil && market.AcceptedRulingRenewal(current, d, d.Renewal.Command.Actor)
+	validState := !withdrawal && (current.State == "disputed" && d.Executor == "" || accepted) && proof != nil ||
+		withdrawal && current.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
+	consent := escrowRenewalConsent(d)
+	if !validState || consent == nil || d.Generation != source.Generation || !slices.Equal(d.Locks, source.Locks) ||
+		market.RulingDigest(*consent) != market.RulingDigest(*escrowRenewalConsent(source)) {
+		return wire.Trade{}, errors.New("escrow changed before batch completion")
+	}
+	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET status=200 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND convert_from(result,'UTF8')::jsonb->>'Commitment'=$4 AND convert_from(result,'UTF8')::jsonb->>'Leaf'=$5`, d.Arbiter, escrowRenewalID(current, d), market.RulingDigest(*consent), commitment, leaf)
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	if tag.RowsAffected() != 1 {
+		return wire.Trade{}, errors.New("observed batch differs from saved renewal")
+	}
+	if withdrawal {
+		current.State = "withdrawn"
+	} else {
+		if accepted {
+			prior := d.RulingConsents[consent.Command.Actor]
+			d.PriorRulingConsent, d.PriorRulingSelection = &prior, d.RulingSelection
+			d.RulingConsents, d.RulingSelection, d.Released = nil, nil, nil
+			d.Executor = ""
+			current.State = "disputed"
+		}
+		if d.Ruling != nil {
+			if accepted || d.PriorRulingConsent == nil {
+				d.PriorRuling = d.Ruling
+			}
+			d.Ruling = nil
+		}
+		d.Locks = locks
+		d.RefreshProof = proof
+	}
+	market.PutDetails(&current, d)
+	updated, err := scanTrade(tx.QueryRow(ctx, `UPDATE arket_v1.trades SET details=$2,state=$3,revision=revision+1 WHERE id=$1 RETURNING `+tradeColumns, tradeID, current.Details, current.State))
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	if withdrawal {
+		if err = applyStandingWindowOutcomes(ctx, tx, updated); err != nil {
+			return wire.Trade{}, err
+		}
+	}
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
+		return wire.Trade{}, err
+	}
+	audience := []string{updated.Maker}
+	if updated.Taker != nil {
+		audience = append(audience, *updated.Taker)
+	}
+	var sequence string
+	var at time.Time
+	if err = tx.QueryRow(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,'review',$5,$6) RETURNING seq::text,occurred_at`, updated.Id, updated.Revision, audience, d.Arbiter, commitment, updated.State).Scan(&sequence, &at); err != nil {
+		return wire.Trade{}, err
+	}
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	updated.EventAt = &stamp
+	updated.EventSeq = &sequence
+	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
+		return wire.Trade{}, err
+	}
+	return updated, tx.Commit(ctx)
+}

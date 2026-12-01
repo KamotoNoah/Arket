@@ -1,0 +1,94 @@
+package market
+
+import (
+	"arket/server/internal/wire"
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestContributionAllocations(t *testing.T) {
+	locks := []Lock{{Role: "principal", Value: 100001}, {Role: "maker_bond", Value: 10000}, {Role: "taker_bond", Value: 5001}}
+	rows := Allocation{{"principal", Shares{6000, 3500, 500}}, {"maker_bond", Shares{6000, 3500, 500}}, {"taker_bond", Shares{6000, 3500, 500}}}
+	amounts, err := AllocateContributions(locks, rows)
+	if err != nil || amounts != ([3]int64{69002, 40250, 5750}) {
+		t.Fatalf("row rounding: %v %v", amounts, err)
+	}
+	for _, invalid := range []Allocation{rows[:2], {rows[0], rows[0], rows[2]}, {{"principal", Shares{6001, 3500, 500}}, rows[1], rows[2]}} {
+		if _, err := AllocateContributions(locks, invalid); err == nil {
+			t.Fatal("invalid matrix accepted")
+		}
+	}
+	locks = []Lock{{Role: "principal", Value: 100000}, {Role: "maker_bond", Value: 5000}, {Role: "taker_bond", Value: 5000}}
+	for i := range rows {
+		rows[i].Shares = Shares{30, 9970, 0}
+	}
+	amounts, err = AllocateContributions(locks, rows)
+	if err != nil || amounts[0] != 330 {
+		t.Fatalf("partial dust was rejected: %v %v", amounts, err)
+	}
+	for i := range rows {
+		rows[i].Shares = Shares{29, 9971, 0}
+	}
+	if _, err = AllocateContributions(locks, rows); err == nil {
+		t.Fatal("combined dust accepted")
+	}
+	for i := range rows {
+		rows[i].Shares = Shares{0, 0, 10000}
+	}
+	amounts, err = AllocateContributions(locks, rows)
+	if err != nil || amounts != ([3]int64{0, 0, 110000}) {
+		t.Fatal("full arbitration award changed")
+	}
+}
+
+func TestCurrencyRangeFixesRateAtAcceptanceAndRetainsPublicationBond(t *testing.T) {
+	authority, err := NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, _ := authority.SignRate(context.Background(), RateQuote{Currency: "EUR", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339Nano), Source: "Yadio"})
+	accepted, _ := authority.SignRate(context.Background(), RateQuote{Currency: "EUR", Rate: "80000", AsOf: published.AsOf, Source: "Yadio"})
+	if err = VerifyRate(accepted, authority.PublicKey, true); err != nil {
+		t.Fatal(err)
+	}
+	changed := accepted
+	changed.Rate = "90000"
+	if VerifyRate(changed, authority.PublicKey, true) == nil {
+		t.Fatal("changed rate acquired valid consent")
+	}
+	minimum, maximum, fiat := "100000", "5000000", "400001"
+	d := TradeDetails{MinimumFiat: "10000", PaymentMethods: []string{"wise"}, PublicDuration: 86400, PaymentMethod: "wise", Rate: published, AcceptedRate: &accepted}
+	encoded, _ := json.Marshal(d)
+	raw := string(encoded)
+	offer := wire.Trade{FiatCurrency: "EUR", Details: &raw, MinimumSats: &minimum, MaximumSats: &maximum, MaximumFiatMinor: &fiat}
+	selected, err := SelectAmount(offer, "12000")
+	if err != nil || selected.FiatMinor != "12000" || selected.PrincipalSats != "150000" || selected.MakerBondSats != "250000" || selected.TakerBondSats != "7500" {
+		t.Fatalf("acceptance changed terms: %#v %v", selected, err)
+	}
+	if _, err = SelectAmount(offer, "400001"); err == nil {
+		t.Fatal("selection escaped the beta satoshi limit")
+	}
+	old := accepted
+	old.AsOf = "2020-01-01T00:00:00Z"
+	old, _ = authority.SignRate(context.Background(), old)
+	if VerifyRate(old, authority.PublicKey, true) == nil || VerifyRate(old, authority.PublicKey, false) != nil {
+		t.Fatal("freshness changed exact retained consent")
+	}
+}
+func TestRangeSelectionRetainsMakerMaximumDeposit(t *testing.T) {
+	minimum, maximum, fiat := "100000", "200000", "20000"
+	raw, _ := json.Marshal(TradeDetails{MinimumFiat: "10000", Rate: RateQuote{Currency: "USD", Rate: "100000"}})
+	details := string(raw)
+	template := wire.Trade{FiatCurrency: "USD", Details: &details, PolicyId: PolicyID, PrincipalSats: maximum, MinimumSats: &minimum, MaximumSats: &maximum, MaximumFiatMinor: &fiat}
+	selected, err := SelectAmount(template, "12346")
+	if err != nil || selected.MakerBondSats != "10000" || selected.TakerBondSats != "6173" || selected.FiatMinor != "12346" || selected.MakerFeeSats != "618" || selected.TakerFeeSats != "1235" {
+		t.Fatalf("changed range terms: %#v %v", selected, err)
+	}
+	for _, amount := range []string{"9999", "20001", "1.5"} {
+		if _, e := SelectAmount(template, amount); e == nil {
+			t.Fatal("out-of-range selection accepted")
+		}
+	}
+}

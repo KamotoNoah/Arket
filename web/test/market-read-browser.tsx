@@ -1,0 +1,361 @@
+import {createRoot} from "react-dom/client";
+import {act} from "react";
+import {useMarket} from "../src/trade/useMarket";
+import {wallet} from "../src/wallet/client";
+import {all,rememberTrades} from "../src/trade/storage";
+import {NETWORK,COORDINATOR,type Trade,type Change} from "../src/protocol";
+import {TradeRoom,type TradeRoomActions} from "../src/trade/TradeRoom";
+import {OfferAvailabilityControls,useOfferAvailability,type OfferAction} from "../src/trade/TradeLists";
+import type {WalletReply} from "../src/wallet/types";
+import {labCommand,labFixture,labRate,LAB_TIME} from "../src/dev/trade-scenes";
+import {details} from "../src/trade/model";
+
+const wait=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
+const until=async(check:()=>boolean)=>{for(let i=0;i<200;i++){if(check())return;await act(wait);}throw new Error("Market read fixture did not converge.");};
+const deferred=()=>{let resolve!:(trade:Trade)=>void;const promise=new Promise<Trade>(done=>resolve=done);return {promise,resolve};};
+
+export async function tradeFailureProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+ const {state,actor}=fixture;
+ const terms=details(fixture.trade);
+ terms.directFunding={fundingWindow:5400};
+ terms.fundingDeadline=terms.matchedAt!+5400;
+ const trade={...fixture.trade,details:JSON.stringify(terms)};
+ const calls:string[]=[];
+ const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},
+  tradeAction:async(_trade,action)=>{calls.push(action);throw new Error("Financial trade: fixture refusal");},
+  tradeChat:async()=>({messages:[]}),
+ };
+ const availability={state:()=>undefined,change:async()=>{}};
+ const button=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(node=>node.textContent?.trim()===label);
+ const click=async(label:string)=>{
+  const target=button(label);if(!target||target.disabled)throw new Error("Cannot click "+label);
+  await act(async()=>target.click());
+ };
+ const show=(value:Trade,next=state,connectionProblem=false)=>act(async()=>root.render(
+  <TradeRoom trade={value} ownActor={actor} state={next} wallet={actions} readRate={async()=>labRate()}
+   onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} chatRevision={0} receivedAt={0} at={LAB_TIME}
+   availability={availability} connectionProblem={connectionProblem}/>));
+ try{
+  wallet.lock();await show(trade);
+  await click("Cancel trade");await click("Cancel and pay 5,000 sats");
+  const cancellationRetry=!!button("Review cancellation again");
+  const wrongRetry=!!button("Review funding again")||!!button("Retry funding");
+  await click("Lock 100,000 sats");await click("Lock 100,000 sats to escrow");
+  await click("Review funding again");
+  const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Lock 100,000 sats");
+  const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
+  const approved={...trade,details:JSON.stringify({...terms,pairingConsent:approval})};
+  await act(async()=>root.render(null));
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Locking your Bitcoin",funding:true,pending:true}});
+  const busyStatus=host.querySelector("#trade-next-action")?.textContent;
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Locking your Bitcoin",funding:true,pending:false,
+   blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}},true);
+  const blockedStatus=host.querySelector("#trade-next-action")?.textContent;
+  return {cancellationRetry,wrongRetry,reviewOpen,calls,busyStatus,blockedStatus,
+   walletAction:!!button("Check wallet payment"),
+   exactError:host.textContent?.includes("Check the earlier wallet payment before locking more funds."),
+   genericError:host.textContent?.includes("Arket couldn’t check this trade’s progress.")};
+ }finally{await act(async()=>root.unmount());host.remove();}
+}
+
+export async function offerAvailabilityProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const fixture=labFixture({scene:"paused",maker:"seller",viewer:"seller"});
+ const trade=fixture.trade,calls:OfferAction[]=[];
+ const pendingAvailability=[{id:trade.id,action:"pause" as const,revision:String(BigInt(trade.revision)-1n)}];
+ const actions={tradeAction:async(_trade:Trade,action:OfferAction):Promise<WalletReply>=>{
+   calls.push(action);
+   return action==="resume"?{pendingAvailability}:{trade};
+ }};
+ function Offer({retained}:{retained?:WalletReply["pendingAvailability"]}){
+   const availability=useOfferAvailability(actions,()=>{},fixture.actor,retained);
+   return <OfferAvailabilityControls trade={trade} availability={availability} at={LAB_TIME}/>;
+ }
+ const button=()=>host.querySelector("button")!;
+ try{
+   await act(async()=>root.render(<Offer/>));
+   const before=button().textContent;
+   await act(async()=>button().click());
+   const after={label:button().textContent,status:host.querySelector('[role="status"]')?.textContent};
+   await act(async()=>root.render(<Offer retained={pendingAvailability}/>));
+   await act(async()=>button().click());
+   return {before,after,reconciled:button().textContent,calls};
+ }finally{await act(async()=>root.unmount());host.remove();}
+}
+
+// This drives the real React read owner at its authenticated worker boundary.
+// No wallet, signer, provider, coordinator effect or alternate display store.
+export async function marketReadProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void;
+ const watches:{hint:(change:Change)=>void;state:(error?:Error)=>void}[]=[];
+ const calls:{operation:string;bytes:number;id?:string;summary?:boolean}[]=[];
+ let current:Trade,held:ReturnType<typeof deferred>|undefined,decodes=0,matchedNotices=0,account="",readFailure=false;
+ let marketPage:Promise<unknown>|undefined,marketRows:Trade[]=[];
+ let recipientRows:Trade[]|undefined;
+ const nativeParse=JSON.parse;
+ JSON.parse=((text:string,...args:unknown[])=>{if(text.startsWith('{"marketReadFixture":'))decodes++;return nativeParse(text,...args as []);}) as typeof JSON.parse;
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,tradeObserved:wallet.tradeObserved,tradeIdentity:wallet.tradeIdentity,authorizeTrade:wallet.authorizeTrade};
+ wallet.tradeIDs=async()=>({tradeIDs:[]});wallet.tradeObserved=async trade=>{if(trade.state==="matched")matchedNotices++;return {};};
+ wallet.tradeIdentity=async()=>({actor:"participant",chatPublicKey:"fixture"});wallet.authorizeTrade=async()=>"fixture";
+ wallet.watchMarket=(_after,onChange,onState)=>{hint=onChange;watches.push({hint:onChange,state:onState});onState();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+  let result:unknown;
+  if(operation==="challenge")result={nonce:"fixture",network:NETWORK,coordinator:COORDINATOR};
+  else if(operation==="authenticate"){account=(payload as {public_key:string}).public_key;result={actor:account};}
+  else if(operation==="snapshot"){const {details,...summary}=current??{};result=recipientRows?{trades:(payload as {recent?:boolean}).recent?recipientRows.slice(1):[],cursor:"0"}:(payload as {listed:boolean}).listed?marketPage?await marketPage:{trades:marketRows,cursor:"0"}:{trades:account==="worker-retry"?[current]:["third","receipt"].includes(account)?[summary]:[],cursor:"0"};}
+  else if(operation==="trade"||operation==="listing"){if(readFailure)throw Error("Fixture refresh unavailable.");result=recipientRows?recipientRows.find(row=>row.id===(payload as {id:string}).id):held?await held.promise:current;if(recipientRows&&(payload as {summary?:boolean}).summary){const {details,...summary}=result as Trade;result=summary;}}
+  else if(operation==="authorize")result={};
+  else throw Error("Unexpected market read fixture operation: "+operation);
+  const encoded=JSON.stringify(result);calls.push({operation,bytes:new TextEncoder().encode(encoded).length,...(operation==="trade"?payload as {id:string;summary?:boolean}:{})});
+  return {protocol:"arket.service.v1",network:NETWORK,service:"f".repeat(64),id:crypto.randomUUID(),operation,digest:"",status:200,payload:encoded};
+ };
+ function Screen({actor}:{actor?:string}){market=useMarket(actor);return <p>{market.trades.map(t=>t.revision+":"+t.state).join(",")}</p>;}
+ const show=async(actor:string)=>{await act(async()=>root.render(<Screen actor={actor}/>));await until(()=>market.ownReady&&!market.checking&&market.session?.actor===actor);};
+ const trade=(maker_role:"buyer"|"seller",revision:string):Trade=>({id:"71000000-0000-4000-8000-000000000001",revision,state:"matched",maker_role,maker:"a".repeat(64),taker:"b".repeat(64),principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:"arket-market-v4",maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify({marketReadFixture:true,locks:[],payload:"x".repeat(32000)})});
+ const emit=async(revision:string,n=1)=>{await act(async()=>{for(let i=0;i<n;i++)hint({kind:"trade_changed",trade_id:current.id,revision});});};
+ const flush=async()=>{for(let i=0;i<8;i++)await act(wait);};
+ const reads=()=>calls.filter(call=>call.operation==="trade");
+ const samples:unknown[]=[];
+ try{
+  // This fixture owns only the read hook: stop the client's eager inspection
+  // and finish opening the real display store before driving React ticks.
+  wallet.lock();await all("views");
+  await show("first");
+  for(const role of ["buyer","seller"] as const){
+   current=trade(role,role==="buyer"?"3":"4");await act(async()=>market.upsert(current));
+   const before=reads().length,parsed=decodes,notified=matchedNotices;await emit(current.revision,20);await flush();
+   samples.push({fixture:"action before unchanged hints",makerRole:role,hints:20,detailReads:reads().length-before,returnedBytes:reads().slice(before).reduce((n,c)=>n+c.bytes,0),detailDecodes:decodes-parsed,workerMessages:matchedNotices-notified});
+  }
+  current=trade("seller","5");held=deferred();const entered=reads().length;
+  await emit("5");await flush();
+  // Count invocation separately: the service result is deliberately held.
+  const old=trade("seller","5");current=trade("seller","6");await emit("6",20);
+  const gate=held;held=undefined;gate.resolve(old);await until(()=>market.trades[0]?.revision==="6");
+  samples.push({fixture:"newer hint during read",detailReads:reads().length-entered,finalRevision:market.trades[0]?.revision});
+  current=trade("seller","7");held=deferred();const repeated=reads().length;
+  await emit("7");await flush();await emit("7",20);
+  const repeatedGate=held;held=undefined;repeatedGate.resolve(current);await flush();
+  samples.push({fixture:"same hints during read",detailReads:reads().length-repeated,finalRevision:market.trades[0]?.revision});
+  current=trade("seller","8");held=deferred();const actionRead=reads().length;
+  await emit("8");await flush();current=trade("seller","9");await act(async()=>market.upsert(current));await emit("9",20);
+  const actionGate=held;held=undefined;actionGate.resolve(trade("seller","8"));await flush();
+  samples.push({fixture:"action supersedes held hint read",detailReads:reads().length-actionRead,finalRevision:market.trades[0]?.revision});
+  const oldUpsert=market.upsert,oldSelect=market.select,oldRemember=market.rememberActor,oldWatch=watches.at(-1)!;
+  await show("second");current=trade("buyer","1");await act(async()=>{oldUpsert(trade("seller","99"));oldSelect(trade("seller","99"));oldRemember(current.id,"old-account-persona");oldWatch.hint({kind:"trade_changed",trade_id:current.id,revision:"99"});});
+  const accountRead=reads().length;await emit("1");await until(()=>market.trades[0]?.revision==="1");
+  samples.push({fixture:"account replacement",detailReads:reads().length-accountRead,finalRevision:market.trades[0]?.revision,staleSelection:market.selected?.revision==="99",stalePersona:market.ownActor(current)==="old-account-persona"});
+  // A summary at the same revision cannot fulfill a full-detail hint.
+  current=trade("buyer","1");await show("third");const summaryRead=reads().length;await emit("1");await flush();
+  samples.push({fixture:"summary requires detail",detailReads:reads().length-summaryRead,hasDetails:!!market.trades[0]?.details});
+  const reconnectBefore=reads().length;
+  await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();await emit("1",20);await flush();
+  samples.push({fixture:"same account reconnect",detailReads:reads().length-reconnectBefore,finalRevision:market.trades[0]?.revision});
+  current={...trade("buyer","2"),state:"listed"};await act(async()=>market.upsert(current));
+  const listingBefore=calls.filter(call=>call.operation==="listing").length;
+  await act(async()=>{for(let i=0;i<20;i++)hint({kind:"listing_changed",trade_id:current.id,revision:"2"});});await flush();
+  samples.push({fixture:"publication reply before listing hints",listingReads:calls.filter(call=>call.operation==="listing").length-listingBefore,listed:market.listings.some(t=>t.id===current.id)});
+  // A pending old-account read cannot publish after replacement, even if its
+  // revision is greater than the new account's complete result for the same ID.
+  current=trade("seller","3");held=deferred();await emit("3");await flush();const late=held;held=undefined;
+  await show("fourth");current=trade("buyer","1");await act(async()=>market.upsert(current));late.resolve(trade("seller","99"));await flush();
+  samples.push({fixture:"old account read completes late",finalRevision:market.trades[0]?.revision});
+  current={...trade("buyer","1"),state:"completed"};await show("receipt");held=deferred();
+  await act(async()=>market.select(market.history[0]!));await until(()=>market.openingTrade===current.id);
+  const complete={...current,revision:"2"};await act(async()=>market.upsert(complete));
+  samples.push({fixture:"action completes while receipt read is held",opening:!!market.openingTrade,revision:market.selected?.revision,hasDetails:!!market.selected?.details});
+  const receiptGate=held;held=undefined;receiptGate.resolve(current);await flush();
+  const lockedUpsert=market.upsert;
+  await act(async()=>root.render(<Screen/>));await show("receipt");
+  await act(async()=>lockedUpsert({...current,revision:"99"}));await flush();
+  samples.push({fixture:"lock and reopen same account",revision:market.history[0]?.revision});
+  readFailure=true;await emit("2");await until(()=>!!market.error);readFailure=false;
+  const afterFailure=reads().length;await act(async()=>market.upsert({...current,revision:"2"}));await emit("2");await flush();
+  samples.push({fixture:"complete reply supersedes failed refresh",errorCleared:!market.error,detailReads:reads().length-afterFailure});
+  let notices=0,retained=false;
+  wallet.tradeObserved=async()=>{if(++notices===1)throw Error("Fixture notification rejected.");retained=true;return {};};
+  current={...trade("buyer","40"),state:"resolved"};await show("worker-retry");
+  const beforeRetry=reads().length;
+  await emit("40",20);await act(async()=>market.upsert(current));
+  await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();
+  const retired=market.upsert,beforeRetired=notices;await show("other-worker");
+  await act(async()=>retired({...current,revision:"41"}));await flush();
+  samples.push({fixture:"rejected worker notification",retried:notices>1,retained,detailReads:reads().length-beforeRetry,staleNotifications:notices-beforeRetired});
+  let completedNotices=0,notificationBytes=0;
+  wallet.tradeObserved=async value=>{completedNotices++;notificationBytes+=new TextEncoder().encode(JSON.stringify(value)).length;return {};};
+  current={...trade("buyer","50"),state:"completed"};await show("completed-cost");await act(async()=>market.upsert(current));await flush();
+  completedNotices=0;notificationBytes=0;const completedReads=reads().length;
+  for(let i=0;i<20;i++){await emit("50");await flush();}
+  await act(async()=>market.upsert(current));await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();
+  samples.push({fixture:"accepted completed hints",hints:20,workerMessages:completedNotices,workerJSONBytes:notificationBytes,detailReads:reads().length-completedReads});
+  current={...current,revision:"51"};await act(async()=>market.upsert(current));await flush();
+  samples.push({fixture:"newer completed observation",workerMessages:completedNotices});
+  let rejectOld!:(error:Error)=>void,pendingNotices=0;
+  wallet.tradeObserved=value=>{pendingNotices++;return value.revision==="52"?new Promise((_,reject)=>{rejectOld=reject;}):Promise.resolve({});};
+  current={...current,revision:"52"};await act(async()=>market.upsert(current));await emit("52",20);await flush();
+  current={...current,revision:"53"};await act(async()=>market.upsert(current));await flush();
+  await show("accepted-replacement");await act(async()=>market.upsert(current));await flush();
+  rejectOld(Error("Fixture old account notification rejected."));await flush();await emit("53",20);await flush();
+  samples.push({fixture:"pending notifications and account replacement",workerMessages:pendingNotices,latestRevision:market.history[0]?.revision});
+  current={...trade("buyer","60"),state:"listed"};marketRows=[current];await show("availability");await act(async()=>market.upsert(current));
+  const listed=current;
+  let pageReply!:(value:unknown)=>void;marketPage=new Promise(resolve=>{pageReply=resolve;});
+  await act(async()=>market.reconnect());await flush();
+  current={...listed,state:"paused",revision:"61"};await act(async()=>market.upsert(current));
+  pageReply({trades:[listed],cursor:"0",next:listed.id});marketPage=undefined;await until(()=>market.ownReady);await flush();
+  // The old action receipt, a delayed page and replayed hints all carry less
+  // authority than the current tombstone. Reconnection retains it too.
+  await act(async()=>market.upsert(listed));await act(async()=>hint({kind:"listing_changed",trade_id:listed.id,revision:"60"}));await flush();
+  await act(async()=>market.more("market"));await flush();
+  const afterPage=market.listings.some(value=>value.id===listed.id);
+  await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();
+  samples.push({fixture:"paused listing resists delayed pages and receipts",afterPage,afterReconnect:market.listings.some(value=>value.id===listed.id),available:market.listingAvailable(listed.id),revision:market.trades[0]?.revision});
+  current={...listed,revision:"62"};await act(async()=>market.upsert(current));await flush();
+  samples.push({fixture:"resume restores the same listing",listed:market.listings.some(value=>value.id===listed.id),revision:market.listings[0]?.revision});
+  const offerPage=Array.from({length:50},(_,index)=>({...current,id:`page-offer-${String(index).padStart(2,"0")}`}));
+  const compare=String.prototype.localeCompare;let comparisons=0;
+  marketRows=[];marketPage=Promise.resolve({trades:[],cursor:"0",next:undefined});
+  await show("offer-page");
+  marketPage=Promise.resolve({trades:offerPage,cursor:"0",next:undefined});
+  String.prototype.localeCompare=function(this:string,...args:Parameters<typeof compare>){
+   if(this.startsWith("page-offer-")&&args[0].startsWith("page-offer-"))comparisons++;
+   return compare.apply(this,args);
+  };
+  const readMembership=wallet.tradeIDs;
+  let releaseMembership!:()=>void;
+  const membershipHeld=new Promise<void>(resolve=>{releaseMembership=resolve;});
+  wallet.tradeIDs=async()=>{await membershipHeld;return readMembership();};
+  try{
+   await act(async()=>market.reconnect());
+   await until(()=>market.listings.length===50);
+   samples.push({fixture:"offer results while private membership is held",loaded:market.pages.market.loaded,privateReady:market.ownReady});
+   releaseMembership();await until(()=>market.ownReady&&!market.checking);await flush();
+  }finally{releaseMembership();wallet.tradeIDs=readMembership;String.prototype.localeCompare=compare;}
+  samples.push({fixture:"50 row offer snapshot",comparisons,offers:market.listings.length});
+  marketPage=undefined;
+  await act(async()=>market.select(offerPage[0]));
+  let replacePage!:(value:unknown)=>void;
+  marketPage=new Promise(resolve=>{replacePage=resolve;});
+  await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();
+  samples.push({fixture:"private trades ready while public refresh is held",loaded:market.pages.market.loaded,offers:market.listings.length,privateReady:market.ownReady});
+  const newer={...offerPage[1],revision:"63"},fresh={...newer,id:"published-during-snapshot"};
+  await act(async()=>{market.upsert(newer);market.upsert(fresh);});
+  const redacted={...offerPage[0],details:"{\"minimumFiat\":\"10000\"}"};
+  replacePage({trades:[redacted,offerPage[1]],cursor:"0"});marketPage=undefined;
+  await until(()=>market.ownReady&&!market.checking);await flush();
+  samples.push({fixture:"initial listing page preserves newer rows and selected details",
+   updated:market.listings.find(row=>row.id===newer.id)?.revision,
+   fresh:market.listings.some(row=>row.id===fresh.id),full:market.selected?.details===offerPage[0].details});
+  current={...trade("seller","70"),id:crypto.randomUUID(),state:"resolved",recipient_recovery:{generation:"fixture-generation",recipients:{participant:["c".repeat(64)]}}};
+  recipientRows=[current,...Array.from({length:10},()=>({...current,id:crypto.randomUUID(),recipient_recovery:{generation:"fixture-generation",recipients:{}}}))];
+  await rememberTrades(recipientRows.map(({id,revision,state})=>({id,revision,state})));
+  let pendingOwned=false;
+  wallet.tradeIDs=async()=>({tradeIDs:recipientRows!.map(row=>row.id),pendingTradeIDs:pendingOwned?[current.id]:[]});
+  let saved=false,recipientNotices=0;
+  wallet.tradeObserved=async row=>{
+   if(row.id!==current.id)return {};
+   if(!row.details)return {recipientRecoveryRequired:!saved};
+   recipientNotices++;saved=true;return {};
+  };
+  const oldReads=()=>calls.filter(row=>row.operation==="trade"&&row.id===current.id);
+  let offset=oldReads().length;
+  await show("older-recipient");await until(()=>!market.checking);await flush();
+  samples.push({fixture:"older recipient outside recent and outgoing work",summaryReads:oldReads().slice(offset).filter(row=>row.summary).length,detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices,saved});
+  offset=oldReads().length;recipientNotices=0;await emit("70",20);await flush();
+  samples.push({fixture:"unchanged older recipient hints",reads:oldReads().length-offset,workerMessages:recipientNotices});
+  await act(async()=>root.render(null));await show("older-recipient");await until(()=>!market.checking);await flush();
+  samples.push({fixture:"older recipient remount uses durable admission",summaryReads:oldReads().slice(offset).filter(row=>row.summary).length,detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices});
+  pendingOwned=true;offset=oldReads().length;recipientNotices=0;
+  await act(async()=>market.reconnect());await until(()=>market.ownReady&&!market.checking);await flush();
+  samples.push({fixture:"recipient summary cannot hide other pending work",detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices});
+  pendingOwned=false;let missingReply=true;
+  wallet.tradeObserved=async row=>row.id===current.id&&!row.details?(missingReply?(missingReply=false,{}):{recipientRecoveryRequired:false}):{};
+  await act(async()=>root.render(null));offset=oldReads().length;
+  await show("older-missing-reply");await until(()=>!!market.error);
+  await emit("70");await until(()=>!market.error);await flush();
+  samples.push({fixture:"missing recipient check remains retryable",summaryReads:oldReads().slice(offset).filter(row=>row.summary).length,detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,errorCleared:!market.error});
+  await act(async()=>root.render(null));offset=oldReads().length;recipientNotices=0;
+  let checkingRecipient=false,releaseRecipient!:()=>void;
+  const recipientGate=new Promise<void>(resolve=>{releaseRecipient=resolve;});
+  wallet.tradeObserved=async row=>{
+   if(row.id!==current.id)return {recipientRecoveryRequired:false};
+   if(row.details){recipientNotices++;return {};}
+   checkingRecipient=true;
+   await recipientGate;
+   return {recipientRecoveryRequired:true};
+  };
+  try{
+   await act(async()=>root.render(<Screen actor="older-overlapping-details"/>));
+   await until(()=>checkingRecipient);
+   await act(async()=>market.upsert(current));
+   releaseRecipient();await until(()=>!market.checking);await flush();
+   samples.push({fixture:"full reply during recipient recovery check",detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices});
+  }finally{releaseRecipient();}
+  return samples;
+ }catch(error){throw new Error(String(error)+JSON.stringify({samples,screen:host.textContent,error:market.error,account,calls:calls.slice(-5)}));}
+ finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}
+}
+
+// Cursor callbacks arrive separately from worker transcript replies. Render
+// the actual room and retain its component when hiding it, as the app does.
+export async function chatReadProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const {trade,state,actor}=labFixture({scene:"funded",maker:"buyer",viewer:"seller"});
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,tradeObserved:wallet.tradeObserved,authorizeTrade:wallet.authorizeTrade};
+ let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void,status!:(error?:Error)=>void;
+ let reads=0;const messages=[{id:"first",actor:trade.maker,text:"First message",pending:false}];
+ let hold:Promise<void>|undefined;
+ let resume=()=>{};
+ wallet.tradeIDs=async()=>({tradeIDs:[trade.id]});wallet.tradeObserved=async()=>({});wallet.authorizeTrade=async()=>actor;
+ wallet.watchMarket=(_after,onChange,onState)=>{hint=onChange;status=onState;onState();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+  const result=operation==="authenticate"?{actor}:operation==="snapshot"?{trades:(payload as {listed?:boolean;recent?:boolean}).listed||(payload as {recent?:boolean}).recent?[]:[trade],cursor:"0"}:trade;
+  return {protocol:"arket.service.v1",network:NETWORK,service:"f".repeat(64),id:crypto.randomUUID(),operation,digest:"",status:200,payload:JSON.stringify(result)};
+ };
+ const actions:TradeRoomActions={
+  ...wallet,tradeAction:async()=>({}),
+  tradeChat:async()=>{
+   reads++;const snapshot=[...messages];await hold;return {messages:snapshot};
+  },
+ };
+ function Screen({visible}:{visible:boolean}){
+  market=useMarket(actor,undefined,visible);
+  return market.selected&&<div hidden={!visible}><TradeRoom trade={market.selected} ownActor={actor} state={state}
+   wallet={actions} readRate={async()=>labRate()} onTrade={market.upsert} onActor={()=>{}} onWallet={()=>{}}
+   chatRevision={market.chatRevision} visible={visible} receivedAt={0} at={LAB_TIME}
+   availability={{state:()=>undefined,change:async()=>{}}}/></div>;
+ }
+ const screen=(visible:boolean)=>act(async()=>root.render(<Screen visible={visible}/>));
+ const flush=async()=>{for(let i=0;i<6;i++)await act(wait);};
+ const event=async(id:string)=>{await act(async()=>hint({kind:"chat_changed",trade_id:id,revision:trade.revision}));await act(async()=>status());await flush();};
+ try{
+  wallet.lock();await all("views");await screen(true);await until(()=>market.ownReady&&host.textContent!.includes("First message"));await flush();
+  let before=reads;
+  for(let i=0;i<4;i++){await event("other-trade");await act(async()=>status());await flush();}
+  const unrelated=reads-before;
+  await screen(false);await flush();before=reads;
+  messages.push({id:"second",actor:trade.maker,text:"Arrived while hidden",pending:false});
+  await event(trade.id);
+  const hidden=reads-before;before=reads;
+  await screen(true);await flush();
+  const reopened={reads:reads-before,latest:host.textContent!.includes("Arrived while hidden")};
+  before=reads;
+  await act(async()=>status(new Error("Fixture cursor gap.")));await flush();
+  messages.push({id:"third",actor:trade.maker,text:"Arrived during the gap",pending:false});
+  await act(async()=>status());await flush();await act(async()=>status());await flush();
+  const gap={reads:reads-before,latest:host.textContent!.includes("Arrived during the gap")};
+  before=reads;hold=new Promise(resolve=>{resume=resolve;});
+  await event(trade.id);await until(()=>reads>before);
+  messages.push({id:"fourth",actor:trade.maker,text:"Arrived during the held read",pending:false});
+  await event(trade.id);await event(trade.id);
+  const whileHeld=reads-before;
+  hold=undefined;resume();await until(()=>host.textContent!.includes("Arrived during the held read"));await flush();
+  return {unrelated,hidden,reopened,gap,whileHeld,afterHeld:reads-before};
+ }finally{resume();await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
+}

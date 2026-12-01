@@ -1,0 +1,905 @@
+import "fake-indexeddb/auto";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generateSecretKey } from "nostr-tools/pure";
+import { Intent, P2A, signAndSubmitOffchainTx, type VirtualCoin } from "@arkade-os/sdk";
+import { hex } from "../protocol";
+import {timings} from "./timings";
+import { relayFixture } from "../../test/relay-fixture";
+import { offchainFixture, encodePSBT, decodePSBT } from "../../test/offchain-fixture";
+import {
+  FinancialJournal, financialOperations,localFinancialReservations, journaledOffchainProvider,
+  finalizationObserved,
+  resumeFinancial,
+  type PendingTx,
+  type FinancialOperation,
+} from "./financial";
+import { RecoveryOutbox } from "./recovery-outbox";
+import { RecoveryReplicas, recoveryEvent } from "./recovery";
+import { FinancialPending, ProviderConfirmationRequired } from "./types";
+import { localRecovery, recoveryRecord, saveRecovery, recoveryDigest,recordedTimings,measured,watchRecoveryRecords,retainRecoveryReplica } from "./recovery-store";
+
+test("unlock authenticates reservations and terminal receipts; unrelated and completed history stays lazy",async t=>{
+  const f=await fixture();
+  try{
+    const provider=journaledOffchainProvider(f.sdk.transport,f.journal,async()=>{},f.reconcile,f.observe);
+    const response=await f.submit(provider);
+    assert.equal((await localFinancialReservations(f.account,f.key))[0].status,"uncertain");
+    await provider.finalizeTx(f.id,await f.finalCheckpoints(response));
+    const final=(await recoveryRecord(f.account,`financial:${f.id}:finalize`))!;
+    // Large unrelated packages must not be cloned or decrypted on unlock.
+    for(let i=0;i<100;i++)await saveRecovery(f.account,{...final,entity:`exit:history-${i}`,
+      event:{...final.event,content:"x".repeat(65536)}});
+    const baseline=await localRecovery(f.account);
+    let rows=0,bytes=0,fullReads=0;
+    const get=IDBObjectStore.prototype.get,getAll=IDBObjectStore.prototype.getAll;
+    const note=(request:IDBRequest)=>{
+      request.addEventListener("success",()=>{
+        const found=request.result===undefined?[]:Array.isArray(request.result)?request.result:[request.result];
+        rows+=found.length;bytes+=JSON.stringify(found).length;
+      });return request;
+    };
+    t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,...args:Parameters<typeof get>){return note(get.apply(this,args));});
+    t.mock.method(IDBObjectStore.prototype,"getAll",function(this:IDBObjectStore,...args:Parameters<typeof getAll>){fullReads++;return note(getAll.apply(this,args));});
+    const started=performance.now();
+    assert.deepEqual(await localFinancialReservations(f.account,f.key),[]);
+    const elapsedMs=performance.now()-started;
+    assert.equal(rows,1);assert.equal(fullReads,0);
+    console.info(JSON.stringify({fixture:"local unlock with completed operation and 100 unrelated 64KiB packages",samples:1,
+      baselinePayloadRows:baseline.length,baselineBytes:JSON.stringify(baseline).length,unlockPayloadRows:rows,unlockBytes:bytes,elapsedMs,
+      note:"key enumeration is retained; no live latency or peak-memory claim"}));
+    t.mock.restoreAll();
+    // Old history is validated when requested. Forged terminal receipts must
+    // still fail closed before any ordinary input selection.
+    const corrupt={...final,event:{...final.event,content:"fixture corrupt historical ciphertext"}};
+    await saveRecovery(f.account,corrupt);
+    await saveRecovery(f.account,{...corrupt,entity:"exit:unrelated"});
+    assert.deepEqual(await localFinancialReservations(f.account,f.key),[]);
+    const opened=new FinancialJournal(f.account,f.key,f.replicas,[]);
+    await assert.rejects(opened.loadHistory(()=>true),/signature|decrypt|invalid/i);
+    const observed=(await recoveryRecord(f.account,`financial:${f.id}:observed`))!;
+    await saveRecovery(f.account,{...observed,event:{...observed.event,content:"invalid terminal"}});
+    await assert.rejects(localFinancialReservations(f.account,f.key),/signature|invalid/i);
+  }finally{await f.close();}
+});
+
+async function fixture(delegatedInput=false,zeroFee=false) {
+  const a = await relayFixture();
+  const b = await relayFixture();
+  const replicas = new RecoveryReplicas([a.url, b.url]);
+  const key = generateSecretKey();
+  const account = crypto.randomUUID();
+  const journal = new FinancialJournal(account, key, replicas);
+  const outbox = new RecoveryOutbox(account, replicas, () => { void journal.replicationChanged(); });
+  const sdk = await offchainFixture(undefined,false,delegatedInput,undefined,zeroFee);
+  const id = sdk.built.arkTx.id;
+  const reconcile = async (id: string) => {
+    const message = { type: "get-pending-tx" as const, expire_at: Math.floor(Date.now() / 1000) + 60 };
+    const intent = Intent.create(message, sdk.inputs.map(input => ({
+      ...input, status: { confirmed: true, isLeaf: true },
+      proofTapLeafScript: input.tapLeafScript, forfeitTapLeafScript: input.tapLeafScript,
+    })), []);
+    const proof = await sdk.identity.sign(intent);
+    return (await sdk.transport.getPendingTxs({ proof: encodePSBT(proof), message }))
+      .find(tx => tx.arkTxid === id);
+  };
+  const coins: VirtualCoin[] = Array.from({ length: sdk.built.arkTx.outputsLength }, (_, vout) => {
+    const out = sdk.built.arkTx.getOutput(vout);
+    return { txid: id, vout, value: Number(out.amount), script: hex(out.script!),
+      status: { confirmed: false }, createdAt: new Date(), isUnrolled: false,
+      virtualStatus: { state: "preconfirmed" as const } };
+  }).filter(coin => coin.script !== hex(P2A.script));
+  const observations = { count: 0, available: true, coins };
+  const indexer = { async getVtxos(options: unknown) {
+    observations.count++;
+    assert.deepEqual(options, { outpoints: coins.map(({ txid, vout }) => ({ txid, vout })) });
+    return { vtxos: sdk.finalized.has(id) && observations.available ? observations.coins : [] };
+  } };
+  const observe = (request: typeof sdk.request, response: Awaited<ReturnType<typeof sdk.transport.submitTx>>) =>
+    finalizationObserved(indexer, request, response, hex(sdk.operatorKey));
+  const audit = async (target = account) => {
+    const heads = await replicas.restore(key,
+      (await localRecovery(target)).map(record => record.event), financialOperations);
+    for (const [entity, { event, record }] of heads)
+      await saveRecovery(target, { entity, event, digest: recoveryDigest(record.payload), pending: 0 });
+    return financialOperations(heads);
+  };
+  const finalCheckpoints = (response: Awaited<ReturnType<typeof sdk.transport.submitTx>>) =>
+    Promise.all(response.signedCheckpointTxs.map(async cp =>
+      encodePSBT(await sdk.identity.sign(decodePSBT(cp)))));
+  const submit = (provider: ReturnType<typeof journaledOffchainProvider>) =>
+    provider.submitTx(sdk.request.signedArkTx, sdk.request.checkpointTxs);
+  return { a, b, replicas, key, account, journal, sdk, id, reconcile, observe,
+    indexer, observations, audit, finalCheckpoints, submit, outbox,
+    async close() { outbox.close(); replicas.close(); key.fill(0); await a.close(); await b.close(); },
+  };
+}
+
+for(const mode of ["ready","coalesced hints","replica failure","writer changed during authorization","reconnect during authorization","reconnect at transport","session replaced","changed bytes","altered saved event","changed outcome","lost reply","phrase restore"] as const)
+test(`finalize requires a fresh exact durable preparation and authority: ${mode}`,async()=>{
+ const f=await fixture();let ready=false,scope="writer:1",lose=mode==="lost reply",invalidateTransport=mode==="reconnect at transport";
+ const authorize=async(_id:string,phase:string)=>{if(phase==="finalize"&&!ready)throw new Error("Exact preparation has not committed.");};
+ const transport={...f.sdk.transport,async finalizeTx(id:string,cps:string[]){
+  if(invalidateTransport){invalidateTransport=false;f.journal.invalidateFinalize();}
+  f.journal.checkFinalize(id);await f.sdk.transport.finalizeTx(id,cps);
+  if(lose){lose=false;throw new Error("fixture lost finalize reply");}
+ }};
+ const provider=(journal=f.journal,recover=false)=>journaledOffchainProvider(transport,journal,authorize,f.reconcile,f.observe,recover?transport:undefined,undefined,()=>scope);
+ try{
+  const p=provider(),response=await f.submit(p),cps=await f.finalCheckpoints(response);
+  if(mode==="replica failure")f.b.rejectWrites=true;
+  await assert.rejects(p.finalizeTx(f.id,cps),mode==="replica failure"?/acknowledge/:/preparation has not committed/);
+  assert.equal(f.sdk.calls.finalize.length,0);
+  assert.equal(await f.journal.run(async()=>"responsive"),"responsive");
+  const final=(await recoveryRecord(f.account,`financial:${f.id}:finalize`))!,exact=JSON.stringify(final.event);
+  let next=p;
+  if(mode==="session replaced")next=provider(new FinancialJournal(f.account,f.key,f.replicas,await f.audit()));
+  if(mode==="phrase restore"){
+   const account=crypto.randomUUID(),recovered=await f.audit(account);
+   assert.equal((await recoveryRecord(account,final.entity))?.dispatch,undefined);
+   next=provider(new FinancialJournal(account,f.key,f.replicas,recovered),true);
+  }
+  if(mode==="changed bytes")await assert.rejects(p.finalizeTx(f.id,[cps[0]+"changed"]));
+  if(mode==="altered saved event"){
+   await saveRecovery(f.account,{...final,event:{...final.event,content:"altered fixture ciphertext"}});
+   await assert.rejects(p.finalizeTx(f.id,cps));assert.equal(f.sdk.calls.finalize.length,0);
+   await saveRecovery(f.account,final);
+  }
+  ready=true;
+  if(mode==="changed outcome"||mode==="writer changed during authorization"||mode==="reconnect during authorization"){
+   const changed=journaledOffchainProvider(transport,f.journal,async()=>{
+    if(mode==="changed outcome")throw new Error("Financial payout authority changed");
+    if(mode==="writer changed during authorization")scope="writer:2";else f.journal.invalidateFinalize();
+   },f.reconcile,f.observe,undefined,undefined,()=>scope);
+   await assert.rejects(changed.finalizeTx(f.id,cps),/authority changed/);assert.equal(f.sdk.calls.finalize.length,0);
+  }
+  f.b.rejectWrites=false;
+  if(mode==="reconnect at transport"){
+   await assert.rejects(next.finalizeTx(f.id,cps),/authority changed/);assert.equal(f.sdk.calls.finalize.length,0);next=provider(f.journal,true);
+  }
+  if(mode==="lost reply"){
+   await assert.rejects(next.finalizeTx(f.id,cps),/lost finalize reply/);await f.journal.reconcile(f.observe);
+  }else await Promise.all(Array.from({length:mode==="coalesced hints"?12:1},()=>next.finalizeTx(f.id,cps)));
+  assert.equal(f.sdk.calls.finalize.length,1);assert.equal(JSON.stringify((await recoveryRecord(f.account,final.entity))!.event),exact);
+ }finally{await f.close();}
+});
+
+for (const delegated of [false,true]) test(`real SDK uses two pre-effect backup barriers, no fresh pending lookup, and observes normal completion (${delegated ? "delegated" : "ordinary"} input)`, async t => {
+  const f = await fixture(delegated,true);
+  try {
+    const waits: number[] = [];
+    const checkpoint = f.journal.checkpoint.bind(f.journal);
+    t.mock.method(f.journal, "checkpoint", async (record: Awaited<ReturnType<FinancialJournal["prepare"]>>) => {
+      const started = performance.now();
+      await checkpoint(record);
+      waits.push(performance.now() - started);
+    });
+    const transport = { ...f.sdk.transport,
+      async submitTx(tx: string, cps: string[]) {
+        assert.equal(f.a.writes.length, 1);
+        assert.equal(f.b.writes.length, 1);
+        return f.sdk.transport.submitTx(tx, cps);
+      },
+      async finalizeTx(id: string, cps: string[]) {
+        assert.equal(f.a.writes.length, 2);
+        assert.equal(f.b.writes.length, 2);
+        await f.sdk.transport.finalizeTx(id, cps);
+      },
+    };
+    const provider = journaledOffchainProvider(transport, f.journal, async (id, stage) => {
+      const local = await recoveryRecord(f.account, `financial:${id}:${stage}`);
+      assert.ok(local && !local.pending);
+      assert.ok(f.a.records.has(local.event.id) && f.b.records.has(local.event.id));
+    }, f.reconcile, f.observe);
+    const started = performance.now();
+    const id = await signAndSubmitOffchainTx({ ...f.sdk, provider,
+      verifyServerSignatures: { serverPubkey: f.sdk.operatorKey }, oneShot: false });
+    t.diagnostic(JSON.stringify({ fixture: "SDK flow to observed completion", samples: 1,
+      elapsedMs: +(performance.now() - started).toFixed(2),
+      checkpointWaitsMs: waits.map(ms => +ms.toFixed(2)), completionBackupWaitMs: 0,
+      criticalPathPublications: 4, criticalPathExactReadbacks: 4, pendingLookups: 0,
+    }));
+    assert.equal(f.sdk.calls.pending, 0);
+    assert.equal(f.sdk.calls.submit.length, 1);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal(f.a.writes.length, 2); // Completion replication is outside the financial critical path.
+    await f.outbox.flush();
+    assert.equal(f.a.writes.length, 3);
+    assert.equal(f.b.writes.length, 3);
+    const [restored] = await f.audit();
+    assert.equal(restored.id, id);
+    assert.equal(restored.status, "observed");
+    assert.equal(restored.exitTargets.length, f.sdk.built.arkTx.outputsLength);
+    assert.ok(!JSON.stringify([...f.a.records.values()]).includes(f.sdk.request.signedArkTx));
+  } finally { await f.close(); }
+});
+
+for (const delegated of [false,true]) test(`exact saved submit resumes through public SDK signing after a lost response and phrase restore (${delegated ? "delegated" : "ordinary"} input)`, async () => {
+  const f=await fixture(delegated);
+  try {
+    const interrupted={...f.sdk.transport,async submitTx(tx:string,cps:string[]) {
+      await f.sdk.transport.submitTx(tx,cps);throw new Error("fixture lost submit response");
+    }};
+    const first=journaledOffchainProvider(interrupted,f.journal,async()=>{},f.reconcile,f.observe);
+    await assert.rejects(f.submit(first),/lost submit/);
+    const account=crypto.randomUUID();const restored=await f.audit(account);
+    const journal=new FinancialJournal(account,f.key,f.replicas,restored);
+    const provider=journaledOffchainProvider(f.sdk.transport,journal,async()=>{},f.reconcile,f.observe);
+    await resumeFinancial(journal,provider,f.id,hex(f.sdk.operatorKey),async(tx,script)=>{
+      assert.equal(script,hex(f.sdk.script.pkScript));
+      return f.sdk.identity.sign(tx,[0]);
+    });
+    assert.equal(f.sdk.calls.submit.length,1);
+    assert.deepEqual(f.sdk.calls.submit[0],f.sdk.request);
+    assert.equal(f.sdk.calls.pending,1);assert.equal(f.sdk.calls.finalize.length,1);
+    assert.equal(journal.operations.get(f.id)?.status,"observed");
+  } finally {await f.close();}
+});
+
+test("a missing reply at each guarded phase recovers the original payment in the approving call", async () => {
+  const f=await fixture(false,true);
+  try {
+    const provider=journaledOffchainProvider({
+      async submitTx(tx, cps) {
+        await f.sdk.transport.submitTx(tx,cps);
+        throw new ProviderConfirmationRequired();
+      },
+      async finalizeTx(id, cps) {
+        await f.sdk.transport.finalizeTx(id,cps);
+        throw new ProviderConfirmationRequired();
+      },
+    },f.journal,async()=>{},f.reconcile,f.observe);
+    await signAndSubmitOffchainTx({...f.sdk,provider,verifyServerSignatures:{serverPubkey:f.sdk.operatorKey},oneShot:false});
+    assert.equal(f.sdk.calls.pending,1);
+    assert.equal(f.sdk.calls.submit.length,1);
+    assert.equal(f.sdk.calls.finalize.length,1);
+    assert.equal(f.observations.count,1);
+    assert.equal(f.journal.operations.get(f.id)?.status,"observed");
+  } finally {await f.close();}
+});
+
+test("explicit recovery uses a durable saved submit reply when pending has disappeared; missing evidence stays uncertain", async()=>{
+  const f=await fixture();
+  try {
+    let response:PendingTx|undefined;
+    const interrupted={...f.sdk.transport,async submitTx(tx:string,cps:string[]) {
+      response=await f.sdk.transport.submitTx(tx,cps);throw new Error("fixture lost reply");
+    }};
+    await assert.rejects(f.submit(journaledOffchainProvider(interrupted,f.journal,async()=>{},f.reconcile,f.observe)));
+    f.sdk.pending.clear();
+    const restored=crypto.randomUUID();await f.audit(restored);
+    const journal=new FinancialJournal(restored,f.key,f.replicas);
+    const ordinary=journaledOffchainProvider(f.sdk.transport,journal,async()=>{},f.reconcile,f.observe);
+    await assert.rejects(resumeFinancial(journal,ordinary,f.id,hex(f.sdk.operatorKey),tx=>f.sdk.identity.sign(tx)),ProviderConfirmationRequired);
+    const uncertain={
+      ...f.sdk.transport,
+      async submitTx(){
+        throw new ProviderConfirmationRequired();
+      }
+    };
+    for(const lookupFailed of [false,true]){
+      const provider=journaledOffchainProvider(f.sdk.transport,journal,async()=>{},async()=>{
+        if(lookupFailed)throw new Error("private upstream details");
+        return undefined;
+      },f.observe,uncertain);
+      await assert.rejects(f.submit(provider),error=>error instanceof FinancialPending&&
+        (lookupFailed?/Confirmation is unavailable/:/Waiting for payment confirmation/).test(error.message)&&
+        !error.message.includes("private upstream details"));
+      assert.equal(journal.operations.get(f.id)?.status,"uncertain");
+      assert.equal(f.sdk.calls.submit.length,1);assert.equal(f.sdk.calls.finalize.length,0);
+    }
+    let recoveries=0;
+    const recovery={...f.sdk.transport,async submitTx(tx:string,cps:string[]) {
+      recoveries++;assert.deepEqual({signedArkTx:tx,checkpointTxs:cps},f.sdk.request);
+      return response!; // Fixture of the coordinator's durable exact receipt, not another SDK submit.
+    }};
+    const provider=journaledOffchainProvider(f.sdk.transport,journal,async()=>{},async()=>{throw new Error("fixture operator pending unavailable");},f.observe,recovery);
+    await resumeFinancial(journal,provider,f.id,hex(f.sdk.operatorKey),tx=>f.sdk.identity.sign(tx));
+    assert.equal(recoveries,1);assert.equal(f.sdk.calls.submit.length,1);assert.equal(f.sdk.calls.finalize.length,1);
+  } finally {await f.close();}
+});
+
+for(const interrupted of [false,true]) test(`saved finalize bytes resume without re-signing after ${interrupted?"a lost acknowledgement":"an unsent restored checkpoint"}`,async()=>{
+  const f=await fixture();
+  try {
+    const first=journaledOffchainProvider(f.sdk.transport,f.journal,async()=>{},f.reconcile,f.observe);
+    const response=await f.submit(first);
+    const final=await f.finalCheckpoints(response);
+    await f.journal.prepare(f.id,{stage:"finalize",request:{arkTxid:f.id,finalCheckpointTxs:final},response});
+    const record=await recoveryRecord(f.account,`financial:${f.id}:finalize`);
+    await f.journal.checkpoint(record!);
+    if(interrupted) {await f.journal.attempt(record!);await f.sdk.transport.finalizeTx(f.id,final);f.observations.available=false;}
+    const account=crypto.randomUUID();const restored=await f.audit(account);
+    const journal=new FinancialJournal(account,f.key,f.replicas,restored);
+    const guarded={...f.sdk.transport,async finalizeTx(id:string,cps:string[]) {
+      assert.deepEqual(cps,final);
+      if(!interrupted) await f.sdk.transport.finalizeTx(id,cps);
+      f.observations.available=true; // Saved coordinator acknowledgement; never repeat an attempted call.
+    }};
+    const provider=journaledOffchainProvider(f.sdk.transport,journal,async()=>{},f.reconcile,f.observe,guarded);
+    const sign=async()=>{throw new Error("Saved final checkpoints must not be re-signed");};
+    await resumeFinancial(journal,provider,f.id,hex(f.sdk.operatorKey),sign);
+    await resumeFinancial(journal,provider,f.id,hex(f.sdk.operatorKey),sign);
+    assert.equal(f.sdk.calls.submit.length,1);assert.equal(f.sdk.calls.finalize.length,1);
+    assert.equal((await recoveryRecord(account,`financial:${f.id}:finalize`))!.event.id,record!.event.id);
+    assert.equal(journal.operations.get(f.id)?.status,"observed");
+  } finally {await f.close();}
+});
+
+for (const phase of ["submit", "finalize"] as const) {
+  for (const failure of ["backup", "authority"] as const) {
+    test(`${phase} stays known unsent after ${failure} failure, a complete audit and journal reopen`, async () => {
+      const f = await fixture();
+      try {
+        let failing = false;
+        const authorize = async (_id: string, current: string) => {
+          if (failing && phase === current && failure === "authority")
+            throw new Error("fixture authority unavailable");
+        };
+        const makeProvider = () => journaledOffchainProvider(f.sdk.transport,
+          new FinancialJournal(f.account, f.key, f.replicas), authorize, f.reconcile, f.observe);
+        let provider = makeProvider();
+        let effect: () => Promise<unknown>;
+        if (phase === "submit") effect = () => f.submit(provider);
+        else {
+          const response = await f.submit(provider);
+          const final = await f.finalCheckpoints(response);
+          effect = () => provider.finalizeTx(f.id, final);
+        }
+        failing = true;
+        f.b.hideRecords = failure === "backup";
+        await assert.rejects(effect(), /readback|authority/);
+        assert.equal(f.sdk.calls[phase].length, 0);
+        const entity = `financial:${f.id}:${phase}`;
+        const before = await recoveryRecord(f.account, entity);
+        assert.equal(before?.dispatch?.state, "prepared");
+        failing = false;
+        f.b.hideRecords = false;
+        await f.audit(); // Same install path as the worker: every replica pending flag becomes zero.
+        const after = await recoveryRecord(f.account, entity);
+        assert.equal(after?.pending, 0);
+        assert.equal(after?.dispatch?.state, "prepared");
+        assert.equal(after?.event.id, before?.event.id);
+        provider = makeProvider();
+        await effect();
+        await effect();
+        assert.equal(f.sdk.calls[phase].length, 1);
+        assert.equal(f.sdk.calls.pending, 0);
+      } finally { await f.close(); }
+    });
+  }
+}
+
+for (const phase of ["submit", "finalize"] as const) {
+test(`phrase-only restore cannot invent unsent ${phase} evidence, even when no transport ran`, async () => {
+  const f = await fixture();
+  try {
+    let provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    let effect: () => Promise<unknown>;
+    if (phase === "submit") effect = () => f.submit(provider);
+    else {
+      const response = await f.submit(provider);
+      const final = await f.finalCheckpoints(response);
+      effect = () => provider.finalizeTx(f.id, final);
+    }
+    f.b.hideRecords = true;
+    await assert.rejects(effect(), /readback/);
+    f.b.hideRecords = false;
+    const restored = crypto.randomUUID();
+    await f.audit(restored);
+    assert.equal((await recoveryRecord(restored, `financial:${f.id}:${phase}`))?.dispatch, undefined);
+    provider = journaledOffchainProvider(f.sdk.transport,
+      new FinancialJournal(restored, f.key, f.replicas), async () => {}, f.reconcile, f.observe);
+    await assert.rejects(effect(), ProviderConfirmationRequired);
+    assert.equal(f.sdk.calls[phase].length, 0);
+    assert.equal(f.sdk.calls.pending, phase === "submit" ? 1 : 0);
+  } finally { await f.close(); }
+});
+}
+
+test("an audit using a stale snapshot cannot erase an attempted dispatch or its encrypted response", async () => {
+  const f = await fixture();
+  try {
+    const record = await f.journal.prepare(f.id, { stage: "submit", request: f.sdk.request });
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    await saveRecovery(f.account, { ...record, pending: 0 });
+    const saved = await recoveryRecord(f.account, record.entity);
+    assert.equal(saved?.dispatch?.state, "attempted");
+    assert.deepEqual(await f.journal.response(f.id), response);
+    assert.ok(!JSON.stringify(saved).includes(response.finalArkTx));
+    assert.equal(f.sdk.calls.submit.length, 1);
+  } finally { await f.close(); }
+});
+
+for (const delegated of [false,true]) test(`lost submit response restores exact bytes and queries pending only on the uncertain retry (${delegated ? "delegated" : "ordinary"} input)`, async () => {
+  const f = await fixture(delegated,true);
+  try {
+    const transport = { ...f.sdk.transport, async submitTx(tx: string, cps: string[]) {
+      await f.sdk.transport.submitTx(tx, cps);
+      throw new Error("fixture submit response interrupted");
+    } };
+    let provider = journaledOffchainProvider(transport, f.journal, async () => {}, f.reconcile, f.observe);
+    await assert.rejects(f.submit(provider), /interrupted/);
+    assert.equal(f.sdk.calls.pending, 0);
+    const restored = crypto.randomUUID();
+    await f.audit(restored);
+    provider = journaledOffchainProvider(transport,
+      new FinancialJournal(restored, f.key, f.replicas), async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    assert.equal(f.sdk.calls.pending, 1);
+    assert.equal(f.sdk.calls.submit.length, 1);
+    await provider.finalizeTx(f.id, await f.finalCheckpoints(response));
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal((await f.audit(restored))[0].status, "observed");
+  } finally { await f.close(); }
+});
+
+test("normal acknowledged work completes through worker reconciliation without another finalize", async () => {
+  const f = await fixture();
+  try {
+    f.observations.available = false;
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    const final = await f.finalCheckpoints(response);
+    await assert.rejects(provider.finalizeTx(f.id, final), ProviderConfirmationRequired);
+    assert.equal((await recoveryRecord(f.account, `financial:${f.id}:finalize`))?.dispatch?.state, "acknowledged");
+    assert.equal(f.journal.operations.get(f.id)?.status, "uncertain");
+    await f.journal.reconcile(f.observe);
+    assert.equal(f.journal.operations.get(f.id)?.status, "uncertain");
+    f.observations.available = true;
+    await f.journal.reconcile(f.observe);
+    assert.equal(f.journal.operations.get(f.id)?.status, "observed");
+    const reads = f.observations.count;
+    await f.journal.reconcile(f.observe);
+    await provider.finalizeTx(f.id, final);
+    assert.equal(f.observations.count, reads);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal(f.sdk.calls.pending, 0);
+  } finally { await f.close(); }
+});
+
+for (const delegated of [false,true]) test(`lost finalization response completes from exact outputs after phrase-only restore (${delegated ? "delegated" : "ordinary"} input)`, async () => {
+  const f = await fixture(delegated,true);
+  try {
+    const transport = { ...f.sdk.transport, async finalizeTx(id: string, cps: string[]) {
+      await f.sdk.transport.finalizeTx(id, cps);
+      throw new Error("fixture acknowledgement interrupted");
+    } };
+    let provider = journaledOffchainProvider(transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    const final = await f.finalCheckpoints(response);
+    await assert.rejects(provider.finalizeTx(f.id, final), /interrupted/);
+    const restored = crypto.randomUUID();
+    await f.audit(restored);
+    provider = journaledOffchainProvider(transport,
+      new FinancialJournal(restored, f.key, f.replicas), async () => {}, f.reconcile, f.observe);
+    await provider.finalizeTx(f.id, final);
+    await provider.finalizeTx(f.id, final);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal((await f.audit(restored))[0].status, "observed");
+    f.observations.coins = f.observations.coins.map(c => ({ ...c, value: c.value + 1 }));
+    await assert.rejects(f.observe(f.sdk.request, response), /differs/);
+    await assert.rejects(finalizationObserved(f.indexer, f.sdk.request, response, "00".repeat(32)));
+  } finally { await f.close(); }
+});
+
+test("session release timings survive journal reopen without changing exact retry bytes",async()=>{
+  const f=await fixture();try{
+    const transport={...f.sdk.transport,async finalizeTx(id:string,cps:string[]){
+      await f.sdk.transport.finalizeTx(id,cps);throw new Error("fixture lost final reply");
+    }};
+    let provider=journaledOffchainProvider(transport,f.journal,async()=>{},f.reconcile,f.observe);
+    const response=await f.submit(provider),final=await f.finalCheckpoints(response);
+    await assert.rejects(provider.finalizeTx(f.id,final),/lost final reply/);
+    const before=await recordedTimings(f.account,f.id);
+    assert.ok(before.some(span=>span.step==="finalize SDK/coordinator"&&span.outcome==="failed"));
+    assert.ok(before.some(span=>span.step==="finalize replica barrier"&&span.outcome==="completed"));
+    const original=JSON.stringify((await recoveryRecord(f.account,`financial:${f.id}:finalize`))!.event);
+    const reopened=new FinancialJournal(f.account,f.key,f.replicas,await f.audit());
+    provider=journaledOffchainProvider(transport,reopened,async()=>{},f.reconcile,f.observe);
+    await provider.finalizeTx(f.id,final);
+    const after=await recordedTimings(f.account,f.id);
+    for(const span of before)assert.deepEqual(after.find(saved=>saved.id===span.id),span);
+    assert.equal(JSON.stringify((await recoveryRecord(f.account,`financial:${f.id}:finalize`))!.event),original);
+    assert.equal(f.sdk.calls.finalize.length,1);
+    assert.ok(after.every(span=>span.elapsedMs!>=0&&Object.values(span.counters!).every(Number.isFinite)));
+    assert.ok((await localRecovery(f.account)).every(saved=>!saved.entity.startsWith("timing")),"diagnostics never enter replicas");
+  }finally{await f.close();}
+});
+
+test("session timing starts immediately while work is pending; failed retries append spans",async()=>{
+  const account=crypto.randomUUID(),id=crypto.randomUUID();let enter!:()=>void,finish!:()=>void;
+  const entered=new Promise<void>(resolve=>{enter=resolve;}),held=new Promise<void>(resolve=>{finish=resolve;});
+  const work=measured(account,id,"held dispatch",async()=>{enter();await held;});
+  await entered;const [pending]=await recordedTimings(account,id);
+  assert.equal(pending.outcome,"running");assert.equal(pending.elapsedMs,undefined);
+  finish();await work;
+  await assert.rejects(measured(account,id,"held dispatch",async()=>{throw new Error("interrupted");}));
+  const samples=await recordedTimings(account,id);
+  assert.equal(samples.length,2);assert.equal(samples.find(span=>span.id===pending.id)?.outcome,"completed");
+  assert.equal(samples.filter(span=>span.outcome==="failed").length,1);
+});
+
+test("readiness retry reuses the registered exact phase while repeating both-replica readback and current authority",async()=>{
+  const f=await fixture();try{
+    let ready=false,registered:FinancialOperation|undefined;
+    const provider=journaledOffchainProvider(f.sdk.transport,f.journal,async(_id,phase)=>{
+      if(phase!=="finalize")return;
+      if(!ready)throw new Error("peer recovery pending");
+      assert.equal(f.journal.operations.get(f.id),registered,"unchanged validated phase must not be registered/verified again");
+    },f.reconcile,f.observe);
+    const response=await f.submit(provider),final=await f.finalCheckpoints(response);
+    await assert.rejects(provider.finalizeTx(f.id,final),/peer recovery pending/);
+    registered=f.journal.operations.get(f.id)!;
+    const original=(await recoveryRecord(f.account,`financial:${f.id}:finalize`))!.event;
+    const reads=f.b.reads.length;ready=true;f.b.hideRecords=true;
+    await assert.rejects(provider.finalizeTx(f.id,final),/Recovery/);
+    assert.equal(f.sdk.calls.finalize.length,0);assert.equal(f.journal.operations.get(f.id),registered);
+    f.b.hideRecords=false;await provider.finalizeTx(f.id,final);
+    assert.ok(f.b.reads.length>reads);assert.equal(f.sdk.calls.finalize.length,1);
+    assert.deepEqual((await recoveryRecord(f.account,`financial:${f.id}:finalize`))!.event,original);
+    await assert.rejects(provider.finalizeTx(f.id,[...final].reverse().concat(final[0])),/checkpoint/i);
+  }finally{await f.close();}
+});
+
+test("empty pending and unobserved finalizations never authorize repeating uncertain effects", async () => {
+  const f = await fixture();
+  try {
+    const transport = { ...f.sdk.transport, async submitTx(tx: string, cps: string[]) {
+      await f.sdk.transport.submitTx(tx, cps);
+      throw new Error("fixture response interrupted");
+    } };
+    const provider = journaledOffchainProvider(transport, f.journal, async () => {}, f.reconcile, f.observe);
+    await assert.rejects(f.submit(provider), /interrupted/);
+    f.sdk.pending.clear();
+    await f.audit();
+    await assert.rejects(f.submit(provider), ProviderConfirmationRequired);
+    assert.equal(f.sdk.calls.submit.length, 1);
+  } finally { await f.close(); }
+  const g = await fixture();
+  try {
+    g.observations.available = false;
+    const provider = journaledOffchainProvider(g.sdk.transport, g.journal, async () => {}, g.reconcile, g.observe);
+    const response = await g.submit(provider);
+    const final = await g.finalCheckpoints(response);
+    await assert.rejects(provider.finalizeTx(g.id, final), ProviderConfirmationRequired);
+    await assert.rejects(provider.finalizeTx(g.id, final), ProviderConfirmationRequired);
+    assert.equal(g.sdk.calls.finalize.length, 1);
+  } finally { await g.close(); }
+});
+
+test("overlapping exact calls coalesce effects; changed bytes cannot replace a saved payment", async () => {
+  const f = await fixture();
+  try {
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const checkpoints = [...f.sdk.request.checkpointTxs];
+    const first = provider.submitTx(f.sdk.request.signedArkTx, checkpoints);
+    checkpoints.length = 0;
+    const [a, b] = await Promise.all([first, f.submit(provider)]);
+    assert.deepEqual(a, b);
+    const final = await f.finalCheckpoints(a);
+    const copy = [...final];
+    const finalizing = provider.finalizeTx(f.id, copy);
+    copy.length = 0;
+    await Promise.all([finalizing, provider.finalizeTx(f.id, final)]);
+    assert.equal(f.sdk.calls.submit.length, 1);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal(f.a.writes.length, 2);
+    assert.equal(f.b.writes.length, 2);
+    await f.outbox.flush();
+    await assert.rejects(provider.submitTx(encodePSBT(f.sdk.built.arkTx), f.sdk.request.checkpointTxs), /cannot be replaced/);
+    await assert.rejects(provider.finalizeTx(f.id, [...final, ...final]), /checkpoint|match/i);
+    const heads = await f.replicas.restore(f.key);
+    heads.delete(`financial:${f.id}:submit`);
+    assert.throws(() => financialOperations(heads), /exact submission/);
+  } finally { await f.close(); }
+});
+
+test("completion backup failure retries the exact saved observation without repeating effects", {timeout:10000},async () => {
+  const f = await fixture();
+  let stop=()=>{};
+  try {
+    const transport = { ...f.sdk.transport, async finalizeTx(id: string, cps: string[]) {
+      await f.sdk.transport.finalizeTx(id, cps);
+      f.b.hideRecords = true;
+    } };
+    const provider = journaledOffchainProvider(transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    const final = await f.finalCheckpoints(response);
+    await provider.finalizeTx(f.id, final);
+    await f.outbox.flush();
+    const saved = await recoveryRecord(f.account, `financial:${f.id}:observed`);
+    await provider.finalizeTx(f.id, final);
+    assert.equal(f.journal.operations.get(f.id)?.backupPending, true);
+    assert.equal(f.observations.count, 1);
+    const acknowledged=new Promise<void>(resolve=>{stop=watchRecoveryRecords(f.account,record=>{if(record.entity===saved?.entity&&!record.pending)resolve();});});
+    f.b.hideRecords = false;
+    await provider.finalizeTx(f.id, final);
+    await f.outbox.flush();
+    await acknowledged;
+    assert.equal((await recoveryRecord(f.account, `financial:${f.id}:observed`))?.event.id, saved?.event.id);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.ok((await localRecovery(f.account)).every(record => !record.pending));
+  } finally { stop();await f.close(); }
+});
+
+test("a cached completion must authenticate its exact operation before returning success", async () => {
+  const f = await fixture();
+  try {
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    const final = await f.finalCheckpoints(response);
+    await provider.finalizeTx(f.id, final);
+    const otherID = "02".repeat(32);
+    const payload = { stage: "observed", arkTxid: otherID };
+    const event = recoveryEvent(f.key, {
+      domain: "arket.recovery.v2", network: "mutinynet",
+      entity: `financial:${otherID}:observed`, revision: 1, parent: null, payload,
+    });
+    await saveRecovery(f.account, { entity: `financial:${f.id}:observed`, event,
+      digest: recoveryDigest(payload), pending: 0 });
+    await assert.rejects(provider.finalizeTx(f.id, final), /Invalid financial/);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+  } finally { await f.close(); }
+});
+
+test("new operations register before their barriers and concurrent update hints observe once without an audit", async t => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    f.observations.available = false;
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async (id, phase) => {
+      assert.ok(f.journal.operations.get(id)?.stages.has(phase));
+    }, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    await assert.rejects(provider.finalizeTx(f.id, await f.finalCheckpoints(response)), ProviderConfirmationRequired);
+    assert.equal(f.journal.operations.size, 1);
+    f.observations.available = true;
+    const before = f.observations.count;
+    const observer = async (...args: Parameters<typeof f.observe>) => { await gate; return f.observe(...args); };
+    const hints = Array.from({ length: 20 }, () => f.journal.reconcile(observer));
+    assert.ok(hints.every(promise => promise === hints[0]));
+    release();
+    await Promise.all(hints);
+    assert.equal(f.observations.count - before, 1);
+    assert.equal(f.journal.operations.get(f.id)?.status, "observed");
+    const reads = f.observations.count;
+    await f.journal.reconcile(f.observe);
+    assert.equal(f.observations.count, reads);
+    assert.equal(f.a.reads.filter(filter => filter.authors).length, 0);
+    t.diagnostic(JSON.stringify({ fixture: "20 concurrent financial hints", exactOutputObservations: 1,
+      completedOperationRescans: 0, archiveReads: 0 }));
+  } finally { release(); await f.close(); }
+});
+
+test("a final SDK hint during a stale empty observation requests one fresh pass without a new phase", async () => {
+  const f = await fixture();
+  let release!: () => void;
+  let started!: () => void;
+  const staleResult = new Promise<void>(resolve => { release = resolve; });
+  const emptyRead = new Promise<void>(resolve => { started = resolve; });
+  try {
+    f.observations.available = false;
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    await assert.rejects(provider.finalizeTx(f.id, await f.finalCheckpoints(response)), ProviderConfirmationRequired);
+    const before = f.observations.count;
+    let reads = 0;
+    const observer = async (...args: Parameters<typeof f.observe>) => {
+      const observed = await f.observe(...args);
+      if (++reads === 1) {
+        assert.equal(observed, false);
+        started();
+        await staleResult;
+      }
+      return observed;
+    };
+    const reconciliation = f.journal.reconcile(observer);
+    await emptyRead; // The first observation already captured an empty result.
+    f.observations.available = true;
+    // The final SDK update arrives before that older result returns. No new
+    // financial phase or later manual check may be needed to finish the flow.
+    const hints = Array.from({ length: 20 }, () => f.journal.reconcile(observer));
+    assert.ok(hints.every(hint => hint === reconciliation));
+    release();
+    await reconciliation;
+    assert.equal(reads, 2);
+    assert.equal(f.observations.count - before, 2);
+    assert.equal(f.journal.operations.get(f.id)?.status, "observed");
+    await f.journal.reconcile(observer);
+    assert.equal(reads, 2); // Completed operations are not observed again.
+    assert.equal(f.sdk.calls.submit.length, 1);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal(f.sdk.calls.pending, 0);
+  } finally { release(); await f.close(); }
+});
+
+test("observed Bitcoin is reported before a stalled completion backup finishes", async t => {
+  const f = await fixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const provider = journaledOffchainProvider(f.sdk.transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const response = await f.submit(provider);
+    const final = await f.finalCheckpoints(response);
+    // Stall only completion replication: finalize's strict checkpoint must still
+    // finish before the SDK financial call. Install the stall after that call.
+    const transport = { ...f.sdk.transport, async finalizeTx(id: string, cps: string[]) {
+      await f.sdk.transport.finalizeTx(id, cps);
+      f.b.beforeRead = () => gate;
+    } };
+    const finishing = journaledOffchainProvider(transport, f.journal, async () => {}, f.reconcile, f.observe);
+    const started = performance.now();
+    await finishing.finalizeTx(f.id, final);
+    const observedWaitMs = performance.now() - started;
+    assert.equal(f.journal.operations.get(f.id)?.status, "observed");
+    assert.equal(f.journal.operations.get(f.id)?.backupPending, true);
+    assert.equal(f.a.writes.length, 2); assert.equal(f.b.writes.length, 2);
+    const reopened = new FinancialJournal(f.account, f.key, f.replicas);
+    await reopened.loadHistory(()=>true);
+    const restored = reopened.operations.get(f.id)!;
+    assert.equal(restored.status, "observed");
+    assert.equal(restored.backupPending, true, "reopening history while the last replica is stalled");
+    const get=IDBObjectStore.prototype.get;
+    const missing=t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,key:IDBValidKey|IDBKeyRange){
+      return get.call(this,key===`financial:${f.id}:observed`?"missing-receipt":key);
+    });
+    await reopened.replicationChanged();
+    missing.mock.restore();
+    assert.equal(restored.backupPending, true, "a missing backup record cannot acknowledge a replica");
+    const replication = f.outbox.flush();
+    await finishing.finalizeTx(f.id, final); // Returns observed while background readback is held.
+    release(); await replication;
+    await f.journal.replicationChanged();
+    assert.equal(f.journal.operations.get(f.id)?.backupPending, false);
+    const checking=reopened.replicationChanged();
+    // A journal phase registration replaces the entry while IndexedDB is open.
+    reopened.operations.set(f.id,{...restored,stages:new Map(restored.stages)});
+    await checking;
+    assert.equal(reopened.operations.get(f.id)?.backupPending, false);
+    assert.equal(f.sdk.calls.finalize.length, 1);
+    assert.equal(f.observations.count, 1);
+    t.diagnostic(JSON.stringify({ fixture: "completion replica readback held", observedWaitMs: +observedWaitMs.toFixed(2),
+      waitedForCompletionBackup: false, criticalPathPublications: 4, criticalPathReadbacks: 4 }));
+  } finally { release(); await f.close(); }
+});
+
+test("reconciliation bounds observations to four and includes phases registered during the current pass", async () => {
+  const f = await fixture();
+  let release!: () => void; let ready!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  let active = 0; let maximum = 0; let reads = 0;
+  const add = async () => {
+    const sdk = await offchainFixture();
+    const id = sdk.built.arkTx.id;
+    await f.journal.prepare(id, { stage: "submit", request: sdk.request });
+    const response = await sdk.transport.submitTx(sdk.request.signedArkTx, sdk.request.checkpointTxs);
+    const finalCheckpointTxs = await Promise.all(response.signedCheckpointTxs.map(async cp =>
+      encodePSBT(await sdk.identity.sign(decodePSBT(cp)))));
+    await f.journal.prepare(id, { stage: "finalize", request: { arkTxid: id, finalCheckpointTxs }, response });
+  };
+  try {
+    for (let i = 0; i < 4; i++) await add();
+    const observing = f.journal.reconcile(async () => {
+      active++; reads++; maximum = Math.max(maximum, active);
+      if (active === 4) ready();
+      await gate;
+      active--;
+      return true;
+    });
+    await started;
+    await add(); await add(); // Same path as new financial work, without an audit.
+    const joined = f.journal.reconcile(f.observe);
+    assert.equal(joined, observing);
+    release(); await observing;
+    assert.equal(reads, 6); assert.equal(maximum, 4);
+    assert.equal([...f.journal.operations.values()].filter(o => o.status === "observed").length, 6);
+    await f.journal.reconcile(f.observe);
+    assert.equal(reads, 6);
+  } finally { release(); await f.close(); }
+});
+
+test("a superseded receipt cannot retire arbitrary or uncertain financial work",async()=>{
+  const f=await fixture();try{
+    await f.journal.prepare(f.id,{stage:"submit",request:f.sdk.request});
+    await assert.rejects(f.journal.prepare(f.id,{stage:"superseded",replacement:"ab".repeat(32)}),/exact observed cooperative refund/);
+    const invalid=recoveryEvent(f.key,{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${f.id}:superseded`,revision:1,parent:null,
+      payload:{stage:"superseded",replacement:f.id}});
+    const heads=await f.replicas.restore(f.key,(await localRecovery(f.account)).map(row=>row.event).concat(invalid));
+    assert.throws(()=>financialOperations(heads),/exact observed cooperative refund/);
+    assert.equal(f.journal.operations.get(f.id)?.status,"uncertain");
+    assert.equal(await recoveryRecord(f.account,`financial:${f.id}:superseded`),undefined);
+  }finally{await f.close();}
+});
+
+test("session timing retention performs no storage work and bounds concurrent spans",async()=>{
+  const account=crypto.randomUUID(),operation=crypto.randomUUID(),other=crypto.randomUUID();
+  const original=IDBDatabase.prototype.transaction;
+  let transactions=0;
+  IDBDatabase.prototype.transaction=function(...args:Parameters<IDBDatabase["transaction"]>){transactions++;return original.apply(this,args);};
+  try{
+    const started=performance.now();
+    for(let i=0;i<64;i++)await measured(account,operation,"fixture span",async()=>{});
+    console.info(JSON.stringify({fixture:"local timing retention",spans:64,transactions,elapsedMs:performance.now()-started,liveNetwork:false}));
+    assert.equal(transactions,0,"optional timings perform no IndexedDB transactions");
+    await measured(account,other,"unrelated",async()=>{});
+    await Promise.all(Array.from({length:80},()=>measured(account,operation,"overlapping span",async()=>{})));
+  }finally{IDBDatabase.prototype.transaction=original;}
+  const samples=await recordedTimings(account,operation);
+  assert.equal(samples.length,128);assert.ok(samples.every(x=>x.outcome==="completed"));
+  assert.equal((await recordedTimings(account,other)).length,1);
+});
+
+test("ten diagnostic spans neither open storage nor delay accepted action results",async t=>{
+ const account=crypto.randomUUID(),operation=crypto.randomUUID(),original=indexedDB.open;let opens=0,effects=0;
+ indexedDB.open=function(){opens++;throw new Error("diagnostic storage held or failed");};
+ try{
+  for(let i=0;i<10;i++)assert.equal(await measured(account,operation,"no-op measurement",async()=>++effects),i+1);
+  assert.equal(effects,10);assert.equal(opens,0);assert.equal((await recordedTimings(account,operation)).length,10);
+  t.diagnostic(JSON.stringify({fixture:"10 optional diagnostic spans",indexedDBOpens:opens,strictTransactions:0,acceptedResults:effects,liveNetwork:false}));
+ }finally{indexedDB.open=original;}
+});
+
+for(const cold of [false,true])test(`one authenticated phase read per step preserves mutable metadata: ${cold?'cold journal':'registered phase'}`,async t=>{
+ const f=await fixture();try{
+  const value={stage:'submit' as const,request:f.sdk.request};await f.journal.prepare(f.id,value);
+  const owner=cold?new FinancialJournal(f.account,f.key,f.replicas):f.journal,before={...timings};
+  const phase=await owner.phase(f.id,'submit');await owner.prepare(f.id,value,undefined,phase);
+  const reads=timings.recoveryRecordReads-before.recoveryRecordReads,decodes=timings.recoveryDecodes-before.recoveryDecodes;
+  assert.equal(reads,cold?2:1);assert.equal(decodes,1);
+  const row=(await recoveryRecord(f.account,`financial:${f.id}:submit`))!;
+  await retainRecoveryReplica(f.account,row.entity,row.event.id,[f.replicas.relays[0]],f.replicas.relays);
+  await owner.attempt(phase.record!);
+  const latest=(await recoveryRecord(f.account,row.entity))!;assert.deepEqual(latest.replicated,[f.replicas.relays[0]]);assert.equal(latest.dispatch?.state,'attempted');
+  await assert.rejects(owner.attempt(phase.record!));assert.equal(f.sdk.calls.submit.length,0);
+  t.diagnostic(JSON.stringify({fixture:'phase reuse',cold,reads,decodes,submissions:0}));
+ }finally{await f.close();}
+});
+
+test('retained phase absence cannot replace a newly committed record or cross journals',async()=>{
+ const f=await fixture();try{
+  const phase=await f.journal.phase(f.id,'submit'),value={stage:'submit' as const,request:f.sdk.request};
+  await f.journal.prepare(f.id,value);const exact=(await recoveryRecord(f.account,`financial:${f.id}:submit`))!.event.id;
+  await assert.rejects(f.journal.prepare(f.id,value,undefined,phase),/changed before commit/);
+  const other=new FinancialJournal(f.account,f.key,f.replicas);
+  await assert.rejects(other.prepare(f.id,value,undefined,await f.journal.phase(f.id,'submit')),/another operation or session/);
+  await assert.rejects(f.journal.prepare(f.id,value,()=>{throw Error('session changed');},phase),/session changed/);
+  assert.equal((await recoveryRecord(f.account,`financial:${f.id}:submit`))!.event.id,exact);assert.equal(f.sdk.calls.submit.length,0);
+ }finally{await f.close();}
+});
+
+test('changed exact event and aborted phase commit never reach the provider',async t=>{
+ const f=await fixture();try{
+  const put=IDBObjectStore.prototype.put;let fail=true;
+  const mock=t.mock.method(IDBObjectStore.prototype,'put',function(this:IDBObjectStore,...args:Parameters<typeof put>){const request=put.apply(this,args);if(this.name==='records'&&fail){fail=false;this.transaction.abort();}return request;});
+  const provider=journaledOffchainProvider(f.sdk.transport,f.journal,async()=>{},f.reconcile,f.observe);
+  await assert.rejects(f.submit(provider));assert.equal(f.sdk.calls.submit.length,0);mock.mock.restore();
+  await f.journal.prepare(f.id,{stage:'submit',request:f.sdk.request});const phase=await f.journal.phase(f.id,'submit');
+  const row=phase.record!,event=recoveryEvent(f.key,{domain:'arket.recovery.v2',network:'mutinynet',entity:row.entity,revision:1,parent:null,payload:{stage:'submit',request:f.sdk.request,protocol:'arket.market.v1'}});
+  await saveRecovery(f.account,{...row,event});await assert.rejects(f.journal.attempt(row));assert.equal(f.sdk.calls.submit.length,0);
+ }finally{t.mock.restoreAll();await f.close();}
+});
+
+test('a response committed during preparation stays visible without another provider effect',async t=>{
+ const f=await fixture();try{
+  await f.journal.prepare(f.id,{stage:'submit',request:f.sdk.request});
+  const accepted=await f.sdk.transport.submitTx(f.sdk.request.signedArkTx,f.sdk.request.checkpointTxs),prepare=f.journal.prepare.bind(f.journal);
+  t.mock.method(f.journal,'prepare',async(...args:Parameters<typeof prepare>)=>{const record=await prepare(...args);await f.journal.saveResponse(f.id,accepted);return record;});
+  const provider=journaledOffchainProvider(f.sdk.transport,f.journal,async()=>{},f.reconcile,f.observe);
+  assert.deepEqual(await f.submit(provider),accepted);assert.equal(f.sdk.calls.submit.length,1);
+ }finally{t.mock.restoreAll();await f.close();}
+});
+
+test('observed readiness authenticates its unchanged phase once without provider work',async t=>{
+ const f=await fixture();try{
+  const provider=journaledOffchainProvider(f.sdk.transport,f.journal,async()=>{},f.reconcile,f.observe),response=await f.submit(provider);await provider.finalizeTx(f.id,await f.finalCheckpoints(response));
+  const before={...timings},effects=f.sdk.calls.submit.length+f.sdk.calls.finalize.length;
+  assert.equal(await f.journal.observe(f.id,f.observe),true);
+  const reads=timings.recoveryRecordReads-before.recoveryRecordReads,decodes=timings.recoveryDecodes-before.recoveryDecodes;
+  t.diagnostic(JSON.stringify({fixture:'observed readiness',reads,decodes,newEffects:f.sdk.calls.submit.length+f.sdk.calls.finalize.length-effects}));
+  assert.equal(reads,2);assert.equal(decodes,1);assert.equal(f.sdk.calls.submit.length+f.sdk.calls.finalize.length,effects);
+ }finally{await f.close();}
+});

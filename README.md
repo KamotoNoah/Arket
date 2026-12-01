@@ -1,0 +1,54 @@
+# Arket
+
+Arket is a browser-first, noncustodial Ark wallet and Bitcoin marketplace. This development snapshot targets Mutinynet with simulated fiat. The repository also contains experimental Linux and Android clients.
+
+## Local development
+
+Use Linux amd64, Node 24.22.1–26, Go 1.26.6 or newer, and Docker with Compose. Browser tests use Chromium. Set a writable artifact directory outside the checkout before installing dependencies.
+
+```sh
+export ARKET_ARTIFACTS="$PWD/../arket-artifacts"
+mkdir -p "$ARKET_ARTIFACTS/tmp"
+npm ci
+npm run build
+```
+
+The coordinator uses PostgreSQL and a separately provisioned Nostr relay. To build and start the pinned stock relay locally, run:
+
+```sh
+docker compose -p arket-dev up -d --wait
+node scripts/prepare-strfry.mjs
+node scripts/relay.mjs --db "$ARKET_ARTIFACTS/relay-dev" --port 8196
+```
+
+In another terminal, run the coordinator from the repository root:
+
+```sh
+export ARKET_DATABASE_URL='postgres://arket@127.0.0.1:55486/arket_go?sslmode=disable'
+export ARKET_SERVICE_RELAYS='ws://127.0.0.1:8196'
+(cd server && go run ./cmd/arket -fixture)
+```
+
+Open <http://127.0.0.1:8086>. For frontend development, run `npm run dev` and open <http://127.0.0.1:5186>. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
+
+Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from an environment with `ARKET_ARTIFACTS` set. See [How Arket works](docs/README.md) for the system map, protocol, and relay configuration.
+
+See [Contributing](CONTRIBUTING.md) for development checks and [Security](SECURITY.md) for private vulnerability reporting.
+
+## Build and run the app bundle
+
+Run `npm run package` to create a checksummed Linux archive under `.local/`.
+The archive includes the coordinator, web app, verifier, and notices.
+Provision PostgreSQL and the relay separately using the commands above, or set
+`ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for your own services. The relay
+URLs must be reachable from the coordinator and browser.
+To smoke-test the extracted archive with a disposable database, run
+`./arket -fixture` from the extracted directory and open <http://127.0.0.1:8086>.
+
+## License
+
+Arket’s own code is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Third-party components and assets are covered by their respective licenses. See the [Arkade SDK and Swap attribution](web/public/licenses/arkade-typescript.txt).
+
+## Release status
+
+Use Mutinynet test sats and simulate fiat payments.

@@ -1,0 +1,2055 @@
+package httpapi
+
+import (
+	"arket/server/internal/ark"
+	"arket/server/internal/market"
+	"arket/server/internal/store"
+	"arket/server/internal/wire"
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"net/http/httptest"
+	"os/exec"
+	"reflect"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type tradeIndexer struct {
+	filterPoints bool
+	mu           sync.Mutex
+	coins        []types.Vtxo
+	reads        int
+}
+
+type deadlineIndexer struct {
+	tradeIndexer
+	read func(context.Context)
+}
+
+func (d *deadlineIndexer) GetVtxos(ctx context.Context, _ ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error) {
+	d.read(ctx)
+	return nil, context.DeadlineExceeded
+}
+
+func TestFundingObservationBoundsProviderWait(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "funded")
+	details, err := market.ReadDetails(f.trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []time.Duration{20 * time.Second, 100 * time.Millisecond} {
+		parent, cancel := context.WithTimeout(context.Background(), limit)
+		read := false
+		provider := &deadlineIndexer{read: func(ctx context.Context) {
+			read = true
+			deadline, ok := ctx.Deadline()
+			remaining := time.Until(deadline)
+			if !ok || remaining > min(limit, 5*time.Second) || remaining <= 0 {
+				t.Errorf("unexpected funding observation deadline: %v", remaining)
+			}
+		}}
+		api := &API{Ark: &ark.Observer{Indexer: provider}}
+		_, err := api.checkLocks(parent, f.trade, details, details.Locks, time.Time{}, false)
+		cancel()
+		if !read || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("provider timeout did not refuse funding: %v", err)
+		}
+	}
+}
+
+func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
+	db, _ := setup(t)
+	authority, err := market.NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd.Dir = "../../.."
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal("public SDK fixture failed")
+	}
+	var fixture struct {
+		Trade      wire.Trade
+		Payout     market.Submission
+		Checkpoint string
+	}
+	if json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid fixture")
+	}
+	d, _ := market.ReadDetails(fixture.Trade)
+	authority.CheckpointScript = fixture.Checkpoint
+	reader := &tradeIndexer{}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	server := httptest.NewServer(api.testHandler(nil))
+	defer server.Close()
+	maker, taker := newBrowser(t, server), newBrowser(t, server)
+	d.Maker.Actor = maker.actor
+	var receipt wire.Receipt
+	base := wire.Trade{Id: fixture.Trade.Id, Revision: "0"}
+	maker.call(t, "command", tradeSigned(maker, base, "draft", market.TradePayload{Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker}), 200, &receipt)
+	locked := d.Locks[0]
+	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: locked.Vout}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
+	receipt = publishFixtureOffer(t, maker, receipt.Trade, locked)
+	listed := receipt.Trade
+	taker.call(t, "command", tradeSigned(taker, listed, "withdraw", market.TradePayload{Payout: &fixture.Payout}), 403, nil)
+	altered := fixture.Payout
+	packet, _ := market.ParsePSBT(altered.SignedArkTx)
+	packet.UnsignedTx.TxOut[0].Value--
+	altered.SignedArkTx, _ = packet.B64Encode()
+	maker.call(t, "command", tradeSigned(maker, listed, "withdraw", market.TradePayload{Payout: &altered}), 409, nil)
+	withdraw := tradeSigned(maker, listed, "withdraw", market.TradePayload{Payout: &fixture.Payout})
+	match := taker.prepareFixtureTake(t, listed, taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil))
+	start := make(chan struct{})
+	statuses := make(chan int, 2)
+	var wg sync.WaitGroup
+	for _, entry := range []struct {
+		b *browser
+		c wire.SignedTradeCommand
+	}{{maker, withdraw}, {taker, match}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			response := entry.b.invoke("command", entry.c)
+
+			statuses <- response.Status
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(statuses)
+	got := []int{}
+	for code := range statuses {
+		got = append(got, code)
+	}
+	sort.Ints(got)
+	if len(got) != 2 || got[0] != 200 || got[1] != 409 {
+		t.Fatalf("match/withdraw statuses: %v", got)
+	}
+	current, err := db.PublicTrade(context.Background(), listed.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.State == "withdrawing" {
+		if current.Taker != nil {
+			t.Fatal("withdrawal retained a match")
+		}
+		reads := reader.reads
+		first := maker.call(t, "command", withdraw, 200, nil)
+		again := maker.call(t, "command", withdraw, 200, nil)
+		if string(first) != string(again) || reader.reads != reads {
+			t.Fatal("withdrawal retry changed receipt or rescanned Ark")
+		}
+	} else if current.State == "matched" {
+		if current.Taker == nil {
+			t.Fatal("match missing")
+		}
+		maker.call(t, "command", tradeSigned(maker, current, "withdraw", market.TradePayload{Payout: &fixture.Payout}), 409, nil)
+	} else {
+		t.Fatal("neither match nor withdrawal reserved the listing")
+	}
+}
+
+func (f *tradeIndexer) GetVtxos(_ context.Context, opts ...indexer.GetVtxosOption) (*indexer.VtxosResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	coins := slices.Clone(f.coins)
+	if f.filterPoints {
+		query, err := indexer.ApplyGetVtxosOptions(opts...)
+		if err != nil {
+			return nil, err
+		}
+		coins = slices.DeleteFunc(coins, func(v types.Vtxo) bool { return !slices.Contains(query.Outpoints, v.Outpoint) })
+	}
+	return &indexer.VtxosResponse{Vtxos: coins}, nil
+}
+func (f *tradeIndexer) GetVirtualTxs(context.Context, []string, ...indexer.PageOption) (*indexer.VirtualTxsResponse, error) {
+	return &indexer.VirtualTxsResponse{}, nil
+}
+func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, payload any) wire.SignedTradeCommand {
+	if p, ok := payload.(market.TradePayload); ok {
+		if action == "draft" {
+			p.Policy = market.PolicyID
+			p.Currency = "USD"
+			if len(p.PaymentMethods) == 0 {
+				p.PaymentMethods = []string{"ach"}
+			}
+			if p.PublicDuration == 0 {
+				p.PublicDuration = 86400
+			}
+			if p.PaymentMethod == "" {
+				p.PaymentMethod = p.PaymentMethods[0]
+			}
+			response := b.invoke("rates", map[string]string{"currency": "USD"})
+			var quote market.RateQuote
+			if response.Status != 200 || json.Unmarshal([]byte(response.Payload), &quote) != nil {
+				panic("fixture rate unavailable")
+			}
+			p.Rate = &quote
+			if p.DirectFunding == nil {
+				p.DirectFunding = &wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow}
+			}
+			amount, _ := strconv.ParseInt(p.Minimum, 10, 64)
+			p.MinimumFiat = strconv.FormatInt(amount/10, 10)
+			if p.Window == 0 {
+				p.Window = 86400 // the advertised standard-rail default
+			}
+		}
+		if p.Standing == nil {
+			switch {
+			case action == "funding" && t.State == "draft":
+				p.Standing = b.standingPresentation(t.Id, "open", &market.StandingPresentation{New: true})
+			case action == "publish":
+				p.Standing = b.standingPresentation(t.Id, "join", nil)
+			}
+		}
+		payload = p
+	}
+	return signFixtureTrade(b, t, action, payload)
+}
+
+func signFixtureTrade(b *browser, t wire.Trade, action wire.TradeCommandAction, payload any) wire.SignedTradeCommand {
+	raw, _ := json.Marshal(payload)
+	c := wire.TradeCommand{Network: "mutinynet", Coordinator: market.Coordinator, CommandId: randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12], TradeId: t.Id, Actor: b.actor, ExpectedRevision: t.Revision, Action: action, Payload: string(raw)}
+	signed := wire.SignedTradeCommand{Command: c, Signature: hex.EncodeToString(ed25519.Sign(b.key, market.TradeCommandBytes(c)))}
+	config := b.api.walletNetworkCall()
+	if config.Arbiter == nil {
+		return signed
+	}
+	var p market.TradePayload
+	_ = json.Unmarshal(raw, &p)
+	generation := p.Generation
+	if d, err := market.ReadDetails(t); err == nil {
+		generation = d.Generation
+	}
+	// Ciphertext storage and SQL ordering are exercised here; TypeScript tests
+	// use real encrypted bundles and genuinely discarded signers/storage.
+	encrypted := `{"event":{"content":"fixture-ciphertext"}}`
+	h := sha256.Sum256([]byte(encrypted))
+	recovery := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: *config.Arbiter,
+		Account: b.actor, Actor: b.actor, TradeId: c.TradeId, Generation: generation, OperationId: c.CommandId,
+		Phase: string(action), RequestDigest: market.TradeDigest(c), Recipient: b.actor, Payload: encrypted, Digest: hex.EncodeToString(h[:])}
+	recovery.Signature = hex.EncodeToString(ed25519.Sign(b.key, market.RecoveryBytes(recovery)))
+	recovery.ActorSignature = recovery.Signature
+	signed.Recovery = &recovery
+	return signed
+}
+func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
+	db, _ := setup(t)
+	authority, e := market.NewAuthority("")
+	if e != nil {
+		t.Fatal(e)
+	}
+	reader := &tradeIndexer{}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}}
+	server := httptest.NewServer(api.testHandler(nil))
+	defer server.Close()
+	maker, a, b := newBrowser(t, server), newBrowser(t, server), newBrowser(t, server)
+	_, fee := api.financialConfig()
+	person := func(actor string) market.Participant {
+		key, _ := btcec.NewPrivateKey()
+		chat, _ := btcec.NewPrivateKey()
+		return market.Participant{Actor: actor, Key: hex.EncodeToString(schnorr.SerializePubKey(key.PubKey())), Chat: hex.EncodeToString(schnorr.SerializePubKey(chat.PubKey())), Address: fee}
+	}
+	draft := wire.Trade{Id: "10000000-0000-4000-8000-" + randomToken()[:12], Revision: "0"}
+	p := person(maker.actor)
+	command := tradeSigned(maker, draft, "draft", market.TradePayload{Minimum: "100000", Principal: "200000", Fiat: "20000", MakerRole: "buyer", Generation: "20000000-0000-4000-8000-" + randomToken()[:12], Person: &p})
+	var receipt wire.Receipt
+	first := maker.call(t, "command", command, 200, &receipt)
+	again := maker.call(t, "command", command, 200, nil)
+	if string(first) != string(again) {
+		t.Fatal("exact draft retry changed result")
+	}
+	draft = receipt.Trade
+	reused := command
+	reused.Command.Payload = "{}"
+	reused.Signature = hex.EncodeToString(ed25519.Sign(maker.key, market.TradeCommandBytes(reused.Command)))
+	maker.call(t, "command", reused, 409, nil)
+	d, _ := market.ReadDetails(draft)
+	script, e := market.ContractScript(draft, d, "maker_bond")
+	if e != nil {
+		t.Fatal(e)
+	}
+	locked := market.Lock{Role: "maker_bond", Txid: strings.Repeat("01", 32), Value: 10000, Script: hex.EncodeToString(script)}
+	reservation := tradeSigned(maker, draft, "funding", market.TradePayload{Operation: locked.Txid, Locks: []market.Lock{locked}})
+	firstReservation := maker.call(t, "command", reservation, 200, &receipt)
+	if receipt.Trade.State != "draft" || reader.reads != 0 {
+		t.Fatal("saving an initial input reservation published or observed funding")
+	}
+	againReservation := maker.call(t, "command", reservation, 200, nil)
+	if string(firstReservation) != string(againReservation) || reader.reads != 0 {
+		t.Fatal("initial funding retry changed its exact receipt")
+	}
+	draft = receipt.Trade
+	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: 0}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
+	publish := tradeSigned(maker, draft, "publish", market.TradePayload{Locks: []market.Lock{locked}})
+	maker.call(t, "command", publish, 200, &receipt)
+	listed := receipt.Trade
+	reads := reader.reads
+	maker.call(t, "command", publish, 200, nil)
+	if reader.reads != reads {
+		t.Fatal("exact publish retry rescanned Ark")
+	}
+	checkpoint := exec.Command("node", "--import", "tsx", "--input-type=module", "-e",
+		`import {fixtureCheckpointScript} from './web/test/trade-fixture.ts'; console.log(await fixtureCheckpointScript());`)
+	checkpoint.Dir = "../../.."
+	checkpointHex, err := checkpoint.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.CheckpointScript = strings.TrimSpace(string(checkpointHex))
+	pa := a.fundFixtureTake(t, listed, reader, "12346", nil)
+	pb := b.fundFixtureTake(t, listed, reader, "18000", nil)
+	ca := a.prepareFixtureTake(t, listed, pa)
+	cb := b.prepareFixtureTake(t, listed, pb)
+	retired := listed
+	d, _ = market.ReadDetails(retired)
+	d.DirectFunding = nil
+	settleDetails(t, db, retired.Id, &d)
+	reads = reader.reads
+	beforeFunding := pa
+	beforeFunding.DirectFunding, beforeFunding.Take, beforeFunding.Payout, beforeFunding.Locks = nil, nil, nil, nil
+	refusal := a.invoke("command", signFixtureTrade(a, retired, "match", beforeFunding))
+	if refusal.Status != 409 || !strings.Contains(string(refusal.Payload), "trade_rail_retired") || reader.reads != reads {
+		t.Fatalf("offer without signed funding terms reached matching: %d %s", refusal.Status, refusal.Payload)
+	}
+	d.DirectFunding = pa.DirectFunding
+	settleDetails(t, db, listed.Id, &d)
+	wrong := pa
+	wrong.Principal = "123457"
+	bad := signFixtureTrade(a, listed, "match", wrong)
+	a.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: bad}, 409, nil)
+	statuses := make(chan int, 2)
+	var wg sync.WaitGroup
+	for _, entry := range []struct {
+		b *browser
+		c wire.SignedTradeCommand
+	}{{a, ca}, {b, cb}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			response := entry.b.invoke("command", entry.c)
+
+			statuses <- response.Status
+		}()
+	}
+	wg.Wait()
+	close(statuses)
+	var got []int
+	for code := range statuses {
+		got = append(got, code)
+	}
+	sort.Ints(got)
+	if len(got) != 2 || got[0] != 200 || got[1] != 409 {
+		t.Fatalf("match statuses: %v", got)
+	}
+	current, e := db.PublicTrade(context.Background(), listed.Id)
+	if e != nil || current.State != "matched" || current.Taker == nil {
+		t.Fatal("atomic match missing")
+	}
+	if current.MakerBondSats != "10000" || current.MinimumSats == nil || *current.MinimumSats != "100000" || current.MaximumSats == nil || *current.MaximumSats != "200000" {
+		t.Fatal("matching rewrote the maker maximum or its deposit")
+	}
+	if *current.Taker == a.actor && (current.PrincipalSats != "123460" || current.TakerBondSats != "6173" || current.FiatMinor != "12346") || *current.Taker == b.actor && (current.PrincipalSats != "180000" || current.TakerBondSats != "9000" || current.FiatMinor != "18000") {
+		t.Fatal("selected amount, deposit or price changed during concurrent matching")
+	}
+	loser := a
+	if *current.Taker == a.actor {
+		loser = b
+	}
+	loser.call(t, "command", tradeSigned(loser, current, "paid", struct{}{}), 403, nil)
+	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 409, nil)
+}
+
+type cancellationFixture struct {
+	db *store.Store
+	// The fixture's own coordinator authority, so a test can sign an honest
+	// readiness clock (for example one whose agreed time has already passed).
+	authority       *market.Authority
+	trade           wire.Trade
+	release, refund market.Submission
+	refresh         *market.DisputeRefresh
+	reader          *tradeIndexer
+	buyer, seller   *browser
+	current         func() wire.Trade
+}
+
+func fundedCancellation(t *testing.T, role string, state wire.TradeState, roles ...string) cancellationFixture {
+	t.Helper()
+	db, _ := setup(t)
+	authority, err := market.NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Public SDK templates share exact input scripts and the coordinator's arbiter.
+	selected, _ := json.Marshal(roles)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {payoutTemplate,psbtString,signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);try{const roles=JSON.parse(process.argv[3])??[];if(roles.length){f.data.locks=f.data.locks.filter(l=>roles.includes(l.role));delete f.data.payout;delete f.data.releaseConsent;f.trade.state='matched';f.trade.details=JSON.stringify(f.data);}const normal=structuredClone(f.trade);f.data.outcome='refund';f.trade.details=JSON.stringify(f.data);const x=payoutTemplate(f.wallet,f.trade);process.stdout.write(JSON.stringify({trade:normal,refresh:f.data.makerBondPaired&&f.data.locks.length===3?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined,release:f.early,refund:await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade),checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey, string(selected))
+	cmd.Dir = "../../.."
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal("SDK fixture failed")
+	}
+	var f struct {
+		Trade           wire.Trade
+		Release, Refund market.Submission
+		Refresh         *market.DisputeRefresh
+		Checkpoint      string
+	}
+	if json.Unmarshal(raw, &f) != nil {
+		t.Fatal("fixture decode")
+	}
+	d, _ := market.ReadDetails(f.Trade)
+	if state == "matched" {
+		d.PaymentReadyAt = 0
+		d.Deadline = 0
+		d.TimingProof = nil
+		d.Payout = nil
+		market.PutDetails(&f.Trade, d)
+	}
+	authority.CheckpointScript = f.Checkpoint
+	// A fixture that skips the HTTP match still carries the coordinator's
+	// authenticated stamp: the authority signs its own match time exactly as
+	// the matched transition would, so later executions verify real proofs.
+	if d.MatchProof == nil && d.Window >= market.MinWindow && d.MatchedAt > 0 {
+		proof, e := authority.SignMatch(context.Background(), f.Trade.Id, d.Window, d.MatchedAt)
+		if e != nil {
+			t.Fatal(e)
+		}
+		d.MatchProof = &proof
+		market.PutDetails(&f.Trade, d)
+	}
+	// A funded fixture has already passed its verified payout transition, so
+	// it carries the coordinator's authenticated readiness clock exactly as
+	// the real transition would have committed it.
+	if d.TimingProof == nil && d.Window >= market.MinWindow && (state == "funded" || state == "payment_sent" || state == "cancelling") {
+		readyAt := d.MatchedAt
+		if readyAt <= 0 {
+			readyAt = time.Now().Unix() - 60
+		}
+		timing, e := authority.SignTiming(context.Background(), f.Trade.Id, d.Generation, d.Window, readyAt)
+		if e != nil {
+			t.Fatal(e)
+		}
+		d.PaymentReadyAt, d.Deadline, d.TimingProof = timing.ReadyAt, timing.Deadline, &timing
+		market.PutDetails(&f.Trade, d)
+	}
+	reader := &tradeIndexer{}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	server := httptest.NewServer(api.testHandler(nil))
+	t.Cleanup(server.Close)
+	maker, taker := newBrowser(t, server), newBrowser(t, server)
+	buyer, seller := maker, taker
+	if role == "seller" {
+		buyer, seller = taker, maker
+	}
+	f.Trade.Maker = maker.actor
+	f.Trade.Taker = &taker.actor
+	d.Maker.Actor = maker.actor
+	d.Taker.Actor = taker.actor
+	f.Trade.State = state
+	market.PutDetails(&f.Trade, d)
+	_, err = db.Pool.Exec(context.Background(), `INSERT INTO arket_v1.trades(id,revision,state,maker_role,maker,taker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details,minimum_sats,maximum_sats,maximum_fiat_minor,trade_window) VALUES ($1,5,$2,$3,$4,$5,100000,'USD',10000,$6,true,$7,100000,100000,10000,$8)`, f.Trade.Id, f.Trade.State, role, maker.actor, taker.actor, market.PolicyID, f.Trade.Details, *f.Trade.TradeWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range d.Locks {
+		reader.coins = append(reader.coins, types.Vtxo{Outpoint: types.Outpoint{Txid: l.Txid, VOut: l.Vout}, Script: l.Script, Amount: uint64(l.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)})
+	}
+
+	current := func() wire.Trade {
+		t.Helper()
+		trade, err := db.PublicTrade(context.Background(), f.Trade.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return trade
+	}
+	return cancellationFixture{db, authority, f.Trade, f.Release, f.Refund, f.Refresh, reader, buyer, seller, current}
+}
+
+func TestRetiredTradeRailsRefuseSignedCommandsWithoutChangingTrade(t *testing.T) {
+	f := fundedCancellation(t, "seller", "payment_sent")
+	before := f.current()
+	cases := []struct {
+		action  wire.TradeCommandAction
+		payload map[string]any
+	}{
+		{"draft", map[string]any{"directFunding": map[string]any{"fundingWindow": 5400, "bitcoinTakes": true}}},
+		{"draft", map[string]any{"directFunding": map[string]any{"fundingWindow": 5400, "advancePairing": true}}},
+		{"pair_bond", map[string]any{"takeReview": "retired"}},
+		{"funding", map[string]any{"boarding": map[string]any{}}},
+		{"funding", map[string]any{"lightning": map[string]any{}}},
+		{"lock", map[string]any{"boardingCommitment": strings.Repeat("02", 32)}},
+		{"bitcoin_release_session", map[string]any{}},
+		{"paid", map[string]any{"bitcoinReleaseApproval": "wrapped"}},
+		{"release", map[string]any{"releaseRail": "bitcoin"}},
+		{"cancel_early", map[string]any{"sellerProtected": true}},
+	}
+	for _, c := range cases {
+		signed := tradeSigned(f.seller, before, c.action, c.payload)
+		result := f.seller.invoke("command", signed)
+		if result.Status != 409 || !strings.Contains(result.Payload, "trade_rail_retired") {
+			t.Fatalf("%s: expected retired rail refusal, got %+v", c.action, result)
+		}
+	}
+	current := f.current()
+	if current.Revision != before.Revision || *current.Details != *before.Details {
+		t.Fatal("refusal changed stored trade or signed evidence")
+	}
+	var held map[string]any
+	if err := json.Unmarshal([]byte(*before.Details), &held); err != nil {
+		t.Fatal(err)
+	}
+	for field, value := range map[string]any{
+		"bitcoinReleaseChoice": tradeSigned(f.seller, before, "release", map[string]string{"releaseRail": "bitcoin"}),
+		"directFunding":        map[string]any{"fundingWindow": 5400, "advancePairing": true},
+	} {
+		held[field] = value
+		raw, err := json.Marshal(held)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET details=$1 WHERE id=$2`, string(raw), before.Id); err != nil {
+			t.Fatal(err)
+		}
+		ordinary := tradeSigned(f.seller, before, "release", market.TradePayload{Payout: &f.release})
+		if result := f.seller.invoke("command", ordinary); result.Status != 409 || !strings.Contains(result.Payload, "trade_rail_retired") {
+			t.Fatalf("replacement against reserved inputs (%s): %+v", field, result)
+		}
+		if got := f.current(); got.Revision != before.Revision || *got.Details != string(raw) {
+			t.Fatal("replacement erased the original held evidence")
+		}
+		delete(held, field)
+	}
+}
+
+func TestCooperativeCancellationRacesPaymentAndRelease(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, other := range []string{"paid", "release"} {
+			t.Run(role+"/"+other, func(t *testing.T) {
+				state := wire.TradeState("funded")
+				if other == "release" {
+					state = "payment_sent"
+				}
+				f := fundedCancellation(t, role, state)
+				buyer, seller, reader := f.buyer, f.seller, f.reader
+				cancel := tradeSigned(seller, f.trade, "cancel", market.TradePayload{PreviousState: string(f.trade.State), Payout: &f.refund})
+				competing := tradeSigned(buyer, f.trade, "paid", market.TradePayload{})
+				competitor := buyer
+				if other == "release" {
+					competing = tradeSigned(seller, f.trade, "release", market.TradePayload{Payout: &f.release})
+					competitor = seller
+				}
+				start := make(chan struct{})
+				codes := make(chan int, 2)
+				var wg sync.WaitGroup
+				for _, job := range []struct {
+					b *browser
+					c wire.SignedTradeCommand
+				}{{seller, cancel}, {competitor, competing}} {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						response := job.b.invoke("command", job.c)
+
+						codes <- response.Status
+					}()
+				}
+				close(start)
+				wg.Wait()
+				close(codes)
+				statuses := []int{}
+				for code := range codes {
+					statuses = append(statuses, code)
+				}
+				sort.Ints(statuses)
+				if len(statuses) != 2 || statuses[0] != 200 || statuses[1] != 409 {
+					t.Fatalf("race statuses %v", statuses)
+				}
+				current := f.current()
+				if current.State == "cancelling" {
+					reads := reader.reads
+					first := seller.call(t, "command", cancel, 200, nil)
+					again := seller.call(t, "command", cancel, 200, nil)
+					if string(first) != string(again) || reader.reads != reads {
+						t.Fatal("lost response changed exact receipt or rescanned")
+					}
+					seller.call(t, "command", tradeSigned(seller, current, "refund", market.TradePayload{Payout: &f.refund}), 409, nil)
+					buyer.call(t, "command", tradeSigned(buyer, current, "paid", market.TradePayload{}), 409, nil)
+					seller.call(t, "command", tradeSigned(seller, current, "release", market.TradePayload{Payout: &f.release}), 409, nil)
+					var receipt wire.Receipt
+					buyer.call(t, "command", tradeSigned(buyer, current, "refund", market.TradePayload{Payout: &f.refund}), 200, &receipt)
+					if receipt.Trade.State != "refunding" {
+						t.Fatal("cooperative consent not reserved")
+					}
+				} else if current.State == "releasing" {
+					seller.call(t, "command", tradeSigned(seller, current, "cancel", market.TradePayload{PreviousState: string(current.State), Payout: &f.refund}), 409, nil)
+				} else if current.State != "payment_sent" {
+					t.Fatal("unexpected race outcome")
+				}
+			})
+		}
+	}
+}
+
+func TestPendingCancellationCanContinueWithExactApproval(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, state := range []wire.TradeState{"funded", "payment_sent"} {
+			for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
+				t.Run(role+"/"+string(state)+"/"+string(action), func(t *testing.T) {
+					f := fundedCancellation(t, role, state)
+					before, _ := market.ReadDetails(f.trade)
+					approval, _ := json.Marshal(before.Payout)
+					var receipt wire.Receipt
+					// A signed previous state cannot be replaced with a different funded state.
+					f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund}), 409, nil)
+					f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: string(state), Payout: &f.refund}), 200, &receipt)
+					pending := receipt.Trade
+					d, _ := market.ReadDetails(pending)
+					saved, _ := json.Marshal(d.Payout)
+					if pending.State != "cancelling" || d.Outcome != "" || string(saved) != string(approval) || d.CancellationState != string(state) {
+						t.Fatal("pending request lost the original state or exact payout approval")
+					}
+					reads := f.reader.reads
+					// Chat remains bidirectional and never invalidates the revision for consent.
+					for _, peer := range []*browser{f.buyer, f.seller} {
+						peer.call(t, "command", tradeSigned(peer, pending, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 200, &receipt)
+						if receipt.Trade.Revision != pending.Revision {
+							t.Fatal("chat changed the consent revision")
+						}
+						var messages []wire.SignedTradeCommand
+						peer.call(t, "chat", map[string]any{"all": false, "id": pending.Id}, 200, &messages)
+						if len(messages) == 0 {
+							t.Fatal("pending cancellation hid chat")
+						}
+					}
+					f.seller.call(t, "command", tradeSigned(f.seller, pending, "decline", market.TradePayload{}), 409, nil)
+					f.buyer.call(t, "command", tradeSigned(f.buyer, pending, "retract", market.TradePayload{}), 409, nil)
+					actor := f.buyer
+					if action == "retract" {
+						actor = f.seller
+					}
+					actor.call(t, "command", tradeSigned(actor, f.trade, action, market.TradePayload{}), 409, nil)
+					command := tradeSigned(actor, pending, action, market.TradePayload{})
+					first := actor.call(t, "command", command, 200, &receipt)
+					again := actor.call(t, "command", command, 200, nil)
+					d, _ = market.ReadDetails(receipt.Trade)
+					saved, _ = json.Marshal(d.Payout)
+					if string(first) != string(again) || f.reader.reads != reads {
+						t.Fatal("undo retried effects or changed its saved receipt")
+					}
+					if receipt.Trade.State != state || string(saved) != string(approval) || d.Cancellation != nil || d.CancellationState != "" || d.Outcome != "" {
+						t.Fatal("decline/retract did not restore the exact original approval and state")
+					}
+					// The prior funded/payment-sent path works with that same approval.
+					if state == "funded" {
+						f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "paid", market.TradePayload{}), 200, &receipt)
+					}
+					f.seller.call(t, "command", tradeSigned(f.seller, receipt.Trade, "release", market.TradePayload{Payout: &f.release}), 200, &receipt)
+					if receipt.Trade.State != "releasing" {
+						t.Fatal("original release cannot continue")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCancellationAcceptanceRacesUndo(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, action := range []wire.TradeCommandAction{"decline", "retract"} {
+			t.Run(role+"/"+string(action), func(t *testing.T) {
+				f := fundedCancellation(t, role, "payment_sent")
+				var receipt wire.Receipt
+				f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund}), 200, &receipt)
+				pending := receipt.Trade
+				actor := f.buyer
+				if action == "retract" {
+					actor = f.seller
+				}
+				start := make(chan struct{})
+				codes := make(chan int, 2)
+				var wg sync.WaitGroup
+				for _, job := range []struct {
+					b *browser
+					c wire.SignedTradeCommand
+				}{
+					{actor, tradeSigned(actor, pending, action, market.TradePayload{})},
+					{f.buyer, tradeSigned(f.buyer, pending, "refund", market.TradePayload{Payout: &f.refund})},
+				} {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						response := job.b.invoke("command", job.c)
+
+						codes <- response.Status
+					}()
+				}
+				close(start)
+				wg.Wait()
+				close(codes)
+				got := []int{}
+				for code := range codes {
+					got = append(got, code)
+				}
+				sort.Ints(got)
+				if len(got) != 2 || got[0] != 200 || got[1] != 409 {
+					t.Fatalf("accept/undo statuses %v", got)
+				}
+				current := f.current()
+				if current.State == "payment_sent" {
+					// Also exercise the irreversible boundary deterministically when undo won.
+					f.seller.call(t, "command", tradeSigned(f.seller, current, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund}), 200, &receipt)
+					f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "refund", market.TradePayload{Payout: &f.refund}), 200, &receipt)
+					current = receipt.Trade
+				}
+				if current.State != "refunding" {
+					t.Fatal("acceptance lost refund execution")
+				}
+				f.seller.call(t, "command", tradeSigned(f.seller, current, "retract", market.TradePayload{}), 409, nil)
+				f.buyer.call(t, "command", tradeSigned(f.buyer, current, "decline", market.TradePayload{}), 409, nil)
+				f.buyer.call(t, "command", tradeSigned(f.buyer, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 409, nil)
+			})
+		}
+	}
+}
+
+func TestMatchedCancellationReturnsOnlyObservedContributions(t *testing.T) {
+	for _, item := range []struct {
+		role  string
+		locks []string
+	}{
+		{"buyer", []string{"maker_bond"}}, {"seller", []string{"maker_bond"}},
+		{"seller", []string{"maker_bond", "taker_bond"}}, {"seller", []string{"maker_bond", "principal"}},
+		{"buyer", []string{"maker_bond", "taker_bond", "principal"}},
+	} {
+		t.Run(item.role+"/"+strings.Join(item.locks, "+"), func(t *testing.T) {
+			f := fundedCancellation(t, item.role, "matched", item.locks...)
+			var receipt wire.Receipt
+			request := tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
+			coins := f.reader.coins
+			f.reader.coins = nil
+			f.seller.call(t, "command", request, 409, nil)
+			f.reader.coins = coins
+			first := f.seller.call(t, "command", request, 200, &receipt)
+			reads := f.reader.reads
+			again := f.seller.call(t, "command", request, 200, nil)
+			if string(first) != string(again) || reads != f.reader.reads {
+				t.Fatal("duplicate request repeated observations or changed receipt")
+			}
+			pending := receipt.Trade
+			d, _ := market.ReadDetails(pending)
+			if d.Payout != nil || d.CancellationState != "matched" || len(d.Locks) != len(item.locks) {
+				t.Fatal("request invented a payout or contribution")
+			}
+			f.seller.call(t, "command", tradeSigned(f.seller, pending, "refund", market.TradePayload{Payout: &f.refund}), 409, nil)
+			f.buyer.call(t, "command", tradeSigned(f.buyer, pending, "decline", market.TradePayload{}), 200, &receipt)
+			if receipt.Trade.State != "matched" {
+				t.Fatal("decline did not restore partly funded match")
+			}
+			f.seller.call(t, "command", tradeSigned(f.seller, receipt.Trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund}), 200, &receipt)
+			f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "refund", market.TradePayload{Payout: &f.refund}), 200, &receipt)
+			if receipt.Trade.State != "refunding" {
+				t.Fatal("partial refund not reserved")
+			}
+			f.seller.call(t, "command", tradeSigned(f.seller, receipt.Trade, "retract", market.TradePayload{}), 409, nil)
+		})
+	}
+}
+
+func TestCancellationRacesFundingReservationAndWaitsForObservation(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, phase := range []string{"request", "accept"} {
+			t.Run(role+"/"+phase, func(t *testing.T) {
+				f := fundedCancellation(t, role, "matched", "maker_bond")
+				d, _ := market.ReadDetails(f.trade)
+				// Decode the public SDK's original full release proof to obtain exact
+				// missing input scripts/amounts. No fabricated spend or coin selection.
+				proof, err := market.ParsePSBT(f.release.PendingProof)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actor := f.buyer
+				names := []string{"taker_bond"}
+				if role == "buyer" {
+					actor = f.seller
+					names = append(names, "principal")
+				}
+				var locks []market.Lock
+				for _, name := range names {
+					index := 1
+					if name == "principal" {
+						index = 2
+					}
+					in := proof.Inputs[index+1]
+					// Real seller-taker deposits combine both outputs in one transaction.
+					id := proof.UnsignedTx.TxIn[2].PreviousOutPoint.Hash.String()
+					locks = append(locks, market.Lock{Role: name, Txid: id, Vout: uint32(index - 1), Value: in.WitnessUtxo.Value, Script: hex.EncodeToString(in.WitnessUtxo.PkScript)})
+				}
+				payload := market.TradePayload{Operation: locks[0].Txid, Locks: locks}
+				base := f.trade
+				consenter := f.seller
+				consent := tradeSigned(consenter, base, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund})
+				if phase == "accept" {
+					var requested wire.Receipt
+					consenter.call(t, "command", consent, 200, &requested)
+					base = requested.Trade
+					consenter = f.buyer
+					consent = tradeSigned(consenter, base, "refund", market.TradePayload{Payout: &f.refund})
+				}
+				reserve := tradeSigned(actor, base, "funding", payload)
+				start := make(chan struct{})
+				codes := make(chan int, 2)
+				var wg sync.WaitGroup
+				for _, job := range []struct {
+					b *browser
+					c wire.SignedTradeCommand
+				}{{consenter, consent}, {actor, reserve}} {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						response := job.b.invoke("command", job.c)
+
+						codes <- response.Status
+					}()
+				}
+				close(start)
+				wg.Wait()
+				close(codes)
+				got := []int{}
+				for code := range codes {
+					got = append(got, code)
+				}
+				sort.Ints(got)
+				if len(got) != 2 || got[0] != 200 || got[1] != 409 {
+					t.Fatalf("cancel/funding statuses %v", got)
+				}
+				current := f.current()
+				var receipt wire.Receipt
+				if current.State == "refunding" {
+					actor.call(t, "command", tradeSigned(actor, current, "funding", payload), 409, nil)
+					actor.call(t, "command", tradeSigned(actor, current, "lock", market.TradePayload{Locks: locks}), 409, nil)
+					return
+				}
+				if current.State == "cancelling" {
+					// A prepared deposit invalidates only an unaccepted proposal.
+					actor.call(t, "command", tradeSigned(actor, current, "funding", payload), 200, &receipt)
+					current = receipt.Trade
+				}
+				pending, _ := market.ReadDetails(current)
+				if current.State != "matched" || len(pending.Funding) != 1 || pending.Cancellation != nil {
+					t.Fatal("exact funding reservation missing")
+				}
+				reads := f.reader.reads
+				f.seller.call(t, "command", tradeSigned(f.seller, current, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund}), 409, nil)
+				if reads != f.reader.reads {
+					t.Fatal("constructed/refetched refund before reconciling deposit")
+				}
+				actor.call(t, "command", tradeSigned(actor, current, "lock", market.TradePayload{Locks: locks}), 409, nil)
+				// A reservation/response alone is insufficient. Only exact independent
+				// output observation removes it; an altered or missing output cannot.
+				for _, lock := range locks {
+					f.reader.coins = append(f.reader.coins, types.Vtxo{Outpoint: types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}, Script: lock.Script, Amount: uint64(lock.Value)})
+				}
+				// The observer fixture returns all configured coins; request just this set.
+				original := f.reader.coins
+				f.reader.coins = f.reader.coins[len(d.Locks):]
+				command := tradeSigned(actor, current, "lock", market.TradePayload{Locks: locks})
+				first := actor.call(t, "command", command, 200, &receipt)
+				reads = f.reader.reads
+				again := actor.call(t, "command", command, 200, nil)
+				if string(first) != string(again) || reads != f.reader.reads {
+					t.Fatal("lost funding response rebuilt/reobserved exact registration")
+				}
+				f.reader.coins = original
+				settled, _ := market.ReadDetails(receipt.Trade)
+				if len(settled.Funding) != 0 || len(settled.Locks) != 1+len(locks) {
+					t.Fatal("observation did not retire pending deposit")
+				}
+				f.seller.call(t, "command", tradeSigned(f.seller, receipt.Trade, "cancel", market.TradePayload{PreviousState: "matched", Payout: &f.refund}), 409, nil)
+			})
+		}
+	}
+}
+
+func arbiterSigned(t *testing.T, a *market.Authority, trade wire.Trade, action wire.TradeCommandAction, p any) wire.SignedTradeCommand {
+	t.Helper()
+	raw, _ := json.Marshal(p)
+	c := wire.TradeCommand{CommandId: randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12], Actor: a.PublicKey, TradeId: trade.Id, ExpectedRevision: trade.Revision, Action: action, Payload: string(raw), Network: market.Network, Coordinator: market.Coordinator}
+	h := sha256.Sum256(market.TradeCommandBytes(c))
+	sig, e := a.Identity.SignMessage(context.Background(), h[:])
+	if e != nil {
+		t.Fatal(e)
+	}
+	return wire.SignedTradeCommand{Command: c, Signature: sig}
+}
+
+func TestDisputeFreezesWholeChatAndAcceptsOneStatementPerParticipant(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	invalidChat := tradeSigned(f.buyer, f.trade, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100)})
+	f.buyer.call(t, "command", invalidChat, 409, nil)
+	first := tradeSigned(f.buyer, f.trade, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)})
+	second := tradeSigned(f.seller, f.trade, "chat", market.TradePayload{Cipher: strings.Repeat("b", 100), Commitment: strings.Repeat("22", 32)})
+	f.buyer.call(t, "command", first, 200, nil)
+	f.seller.call(t, "command", second, 200, nil)
+
+	d, _ := market.ReadDetails(f.trade)
+	opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{
+		Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks,
+	})
+	var opened wire.Receipt
+	f.buyer.call(t, "command", opening, 200, &opened)
+	d, _ = market.ReadDetails(opened.Trade)
+	want := []string{first.Command.CommandId, second.Command.CommandId}
+	if !slices.Equal(d.DisputeTranscript, want) {
+		t.Fatalf("frozen transcript = %v, want %v", d.DisputeTranscript, want)
+	}
+	wantDigest, err := market.DisputeTranscriptDigest([]wire.SignedTradeCommand{first, second})
+	if err != nil || d.DisputeTranscriptDigest != wantDigest {
+		t.Fatalf("frozen transcript digest = %q, want %q (err %v)", d.DisputeTranscriptDigest, wantDigest, err)
+	}
+	var transcript []wire.SignedTradeCommand
+	f.buyer.call(t, "chat", map[string]any{"all": true, "id": opened.Trade.Id}, 200, &transcript)
+	if len(transcript) != 2 || transcript[0].Command.CommandId != want[0] || transcript[1].Command.CommandId != want[1] {
+		t.Fatalf("ordered transcript differs: %+v", transcript)
+	}
+	var numericAll []wire.SignedTradeCommand
+	f.buyer.call(t, "chat", map[string]any{"all": true, "id": opened.Trade.Id}, 200, &numericAll)
+	if !reflect.DeepEqual(transcript, numericAll) {
+		t.Fatal("all=true and all=1 returned different frozen transcripts")
+	}
+
+	// Once the same row commits the boundary, a new message can be neither
+	// appended nor selected for evidence.
+	f.seller.call(t, "command", tradeSigned(f.seller, opened.Trade, "chat", market.TradePayload{Cipher: strings.Repeat("c", 100), Commitment: strings.Repeat("33", 32)}), 409, nil)
+	invalid := tradeSigned(f.buyer, opened.Trade, "evidence", market.TradePayload{
+		Generation: d.Generation, Dispute: d.Dispute.Command.CommandId,
+		ChatDisclosure: "all", ChatIDs: want[:1], Ciphers: []string{strings.Repeat("d", 100)},
+	})
+	f.buyer.call(t, "command", invalid, 409, nil)
+
+	all := tradeSigned(f.buyer, opened.Trade, "evidence", market.TradePayload{
+		Generation: d.Generation, Dispute: d.Dispute.Command.CommandId,
+		ChatDisclosure: "all", ChatIDs: want, Ciphers: []string{strings.Repeat("e", 100)},
+	})
+	firstReceipt := f.buyer.call(t, "command", all, 200, nil)
+	retryReceipt := f.buyer.call(t, "command", all, 200, nil)
+	if string(firstReceipt) != string(retryReceipt) {
+		t.Fatal("exact statement retry changed its receipt")
+	}
+	current := f.current()
+	d, _ = market.ReadDetails(current)
+	if got := d.Evidence[f.buyer.actor].Command.CommandId; got != all.Command.CommandId {
+		t.Fatalf("saved statement = %q, want %q", got, all.Command.CommandId)
+	}
+	replacement := tradeSigned(f.buyer, current, "evidence", market.TradePayload{
+		Generation: d.Generation, Dispute: d.Dispute.Command.CommandId,
+		ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("f", 100)},
+	})
+	f.buyer.call(t, "command", replacement, 409, nil)
+
+	peer := tradeSigned(f.seller, current, "evidence", market.TradePayload{
+		Generation: d.Generation, Dispute: d.Dispute.Command.CommandId,
+		ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("1", 100)},
+	})
+	f.seller.call(t, "command", peer, 200, nil)
+	d, _ = market.ReadDetails(f.current())
+	if len(d.Evidence) != 2 {
+		t.Fatalf("statements = %d, want one per participant", len(d.Evidence))
+	}
+}
+
+func TestConcurrentChatIsIncludedOrRejectedAtDisputeBoundary(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	d, _ := market.ReadDetails(f.trade)
+	chat := tradeSigned(f.seller, f.trade, "chat", market.TradePayload{
+		Cipher: strings.Repeat("c", 100), Commitment: strings.Repeat("33", 32),
+	})
+	opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{
+		Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks,
+	})
+	type result struct {
+		kind string
+		code int
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	for _, job := range []struct {
+		kind    string
+		browser *browser
+		command wire.SignedTradeCommand
+	}{{"chat", f.seller, chat}, {"dispute", f.buyer, opening}} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			response := job.browser.invoke("command", job.command)
+
+			results <- result{job.kind, response.Status}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	codes := map[string]int{}
+	for outcome := range results {
+		codes[outcome.kind] = outcome.code
+	}
+	if codes["dispute"] != 200 || codes["chat"] != 200 && codes["chat"] != 409 {
+		t.Fatalf("race status = %#v", codes)
+	}
+
+	current := f.current()
+	d, _ = market.ReadDetails(current)
+	if current.State != "disputed" {
+		t.Fatalf("race left trade in %s", current.State)
+	}
+	wantMessages := []wire.SignedTradeCommand{}
+	wantIDs := []string{}
+	if codes["chat"] == 200 {
+		chat.Recovery = nil // Private coordinator recovery never enters public chat.
+		wantMessages = append(wantMessages, chat)
+		wantIDs = append(wantIDs, chat.Command.CommandId)
+	}
+	wantDigest, err := market.DisputeTranscriptDigest(wantMessages)
+	if err != nil || !slices.Equal(d.DisputeTranscript, wantIDs) || d.DisputeTranscriptDigest != wantDigest {
+		t.Fatalf("race boundary ids=%v digest=%q, want ids=%v digest=%q (err %v)", d.DisputeTranscript, d.DisputeTranscriptDigest, wantIDs, wantDigest, err)
+	}
+	var frozen []wire.SignedTradeCommand
+	f.buyer.call(t, "chat", map[string]any{"all": true, "id": current.Id}, 200, &frozen)
+	if !reflect.DeepEqual(frozen, wantMessages) {
+		t.Fatalf("frozen records = %+v, want %+v", frozen, wantMessages)
+	}
+	// No later message can cross the already committed boundary.
+	f.seller.call(t, "command", tradeSigned(f.seller, current, "chat", market.TradePayload{
+		Cipher: strings.Repeat("d", 100), Commitment: strings.Repeat("44", 32),
+	}), 409, nil)
+}
+
+func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, recipient := range []string{"buyer", "seller"} {
+			t.Run(role+"/"+recipient, func(t *testing.T) {
+				f := fundedCancellation(t, role, "payment_sent")
+				d, _ := market.ReadDetails(f.trade)
+				opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks})
+				var receipt wire.Receipt
+				f.buyer.call(t, "command", opening, 200, &receipt)
+				original := f.buyer.call(t, "command", opening, 200, nil)
+				again := f.buyer.call(t, "command", opening, 200, nil)
+				if string(original) != string(again) {
+					t.Fatal("lost opening reply changed receipt")
+				}
+				current := f.current()
+				d, _ = market.ReadDetails(current)
+				f.seller.call(t, "command", tradeSigned(f.seller, current, "release", market.TradePayload{Payout: &f.release}), 409, nil)
+				f.seller.call(t, "command", tradeSigned(f.seller, current, "cancel", market.TradePayload{PreviousState: "disputed", Payout: &f.refund}), 409, nil)
+				evidence := tradeSigned(f.buyer, current, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("a", 100)}})
+				f.buyer.call(t, "command", evidence, 200, nil)
+				current = f.current()
+				d, _ = market.ReadDetails(current)
+				f.buyer.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, nil)
+				invalid := arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()})
+				invalid.Signature = strings.Repeat("00", 64)
+				f.buyer.call(t, "arbiter", invalid, 403, nil)
+				proposal := current
+				d.Outcome = "dispute"
+				d.Executor = recipient
+				rows := market.Allocation{}
+				for _, source := range []string{"principal", "maker_bond", "taker_bond"} {
+					shares := market.Shares{}
+					if recipient == "buyer" {
+						shares.BuyerBps = 10000
+					} else {
+						shares.SellerBps = 10000
+					}
+					rows = append(rows, market.AllocationRow{Role: source, Shares: shares})
+				}
+				d.Allocation = &rows
+				d.Approvers = "either"
+				market.PutDetails(&proposal, d)
+				encoded, _ := json.Marshal(proposal)
+				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';const t=JSON.parse(process.argv[1]),w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
+				cmd.Dir = "../../.."
+				raw, e := cmd.Output()
+				if e != nil {
+					t.Fatal("SDK ruling template failed")
+				}
+				var bundles map[string]market.Submission
+				if json.Unmarshal(raw, &bundles) != nil {
+					t.Fatal("SDK ruling template decode")
+				}
+				sign := func(raw string) string {
+					signed, e := f.authority.Identity.SignTransaction(context.Background(), raw, nil)
+					if e != nil {
+						t.Fatal(e)
+					}
+					return signed
+				}
+				for role, payout := range bundles {
+					payout.SignedArkTx = sign(payout.SignedArkTx)
+					payout.PendingProof = sign(payout.PendingProof)
+					for i, cp := range payout.CheckpointTxs {
+						payout.CheckpointTxs[i] = sign(cp)
+					}
+					bundles[role] = payout
+				}
+				payout := bundles[recipient]
+				payload := market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, Approvers: "either", Bundles: bundles, Allocation: d.Allocation, FeeSats: "0", PenaltySats: "0", Reviewed: true, EvidenceIDs: market.EvidenceIDs(d)}
+				for _, bad := range []string{"penalty", "fee", "recipient", "evidence"} {
+					changed := payload
+					switch bad {
+					case "penalty":
+						changed.PenaltySats = "1"
+					case "fee":
+						changed.FeeSats = "1"
+					case "recipient":
+						changed.Approvers = "split"
+					case "evidence":
+						changed.EvidenceIDs = []string{randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12]}
+					}
+					f.buyer.call(t, "arbiter", arbiterSigned(t, f.authority, current, "ruling", changed), 409, nil)
+				}
+				ruling := arbiterSigned(t, f.authority, current, "ruling", payload)
+				first := f.buyer.call(t, "arbiter", ruling, 200, nil)
+				retry := f.buyer.call(t, "arbiter", ruling, 200, nil)
+				if string(first) != string(retry) {
+					t.Fatal("ruling receipt changed")
+				}
+				current = f.current()
+				d, _ = market.ReadDetails(current)
+				if current.State != "disputed" || d.Released != nil {
+					t.Fatal("arbiter alone started spending")
+				}
+				peer := f.buyer
+				if recipient == "buyer" {
+					peer = f.seller
+				}
+				if market.Role(current, peer.actor) == role {
+					peer.call(t, "command", tradeSigned(peer, current, "payout", market.TradePayload{Payout: &payout}), 409, nil)
+				}
+				// The ordinary service refuses the experimental selection before any
+				// role or payout is committed. One fixture subset then races both
+				// settlement choices through the same SQL receipt owner.
+				f.buyer.call(t, "command", tradeSigned(f.buyer, current, "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: "buyer", BitcoinSelection: true}), 409, nil)
+				if rejected, _ := market.ReadDetails(f.current()); rejected.Executor != "" {
+					t.Fatal("disabled Bitcoin selection chose an executor")
+				}
+				f.buyer.api.BitcoinDisputesAcceptance = recipient == "seller"
+				claims := []wire.SignedTradeCommand{}
+				for _, person := range []*browser{f.buyer, f.seller} {
+					claims = append(claims, tradeSigned(person, current, "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: market.Role(current, person.actor), BitcoinSelection: recipient == "seller" && person == f.seller}))
+				}
+				// Keep response types in the current invoke owner; two simultaneous
+				// accepted consents must serialize to exactly one selected branch.
+				start := make(chan struct{})
+				results := make(chan struct {
+					index   int
+					status  int
+					payload string
+				}, 2)
+				for i, person := range []*browser{f.buyer, f.seller} {
+					go func(i int, person *browser) {
+						<-start
+						r := person.invoke("command", claims[i])
+						results <- struct {
+							index   int
+							status  int
+							payload string
+						}{i, r.Status, r.Payload}
+					}(i, person)
+				}
+				close(start)
+				firstClaim, secondClaim := <-results, <-results
+				if firstClaim.status != 200 && secondClaim.status != 200 || firstClaim.status != 409 && secondClaim.status != 409 {
+					t.Fatalf("claim race: %d / %d", firstClaim.status, secondClaim.status)
+				}
+				winner := firstClaim
+				if winner.status != 200 {
+					winner = secondClaim
+				}
+				winningBrowser := []*browser{f.buyer, f.seller}[winner.index]
+				approvalReceipt := winningBrowser.call(t, "command", claims[winner.index], 200, nil)
+				if string(approvalReceipt) != winner.payload {
+					t.Fatal("lost approval reply changed its exact receipt")
+				}
+				current = f.current()
+				d, _ = market.ReadDetails(current)
+				selected := market.Role(current, winningBrowser.actor)
+				bitcoin := recipient == "seller" && winner.index == 1
+				if market.RulingUsesBitcoin(current, d) != bitcoin || bitcoin && (d.Released != nil || current.State != "disputed") || !bitcoin && (d.Released == nil || d.Released.SignedArkTx != bundles[selected].SignedArkTx) {
+					t.Fatal("selection changed its settlement scope")
+				}
+				if d.Executor != selected || !market.RulingConsent(current, d, selected) || len(d.RulingConsents) != 1 {
+					t.Fatal("race lost exact branch selection")
+				}
+				loser := []*browser{f.buyer, f.seller}[1-winner.index]
+				loser.call(t, "command", tradeSigned(loser, current, "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: market.Role(current, loser.actor)}), 200, nil)
+				if recipient == "seller" {
+					winningBrowser.call(t, "command", tradeSigned(winningBrowser, f.current(), "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: selected, BitcoinSelection: !bitcoin}), 200, nil)
+				}
+				fresh := f.current()
+				freshDetails, _ := market.ReadDetails(fresh)
+				if market.RulingUsesBitcoin(fresh, freshDetails) != bitcoin || freshDetails.Executor != selected || freshDetails.RulingSelection.Signature != d.RulingSelection.Signature || market.RulingConsent(fresh, freshDetails, market.Role(current, loser.actor)) {
+					t.Fatal("reload or late loser replaced original selection")
+				}
+
+				altered := ruling
+				altered.Command.Payload = strings.Replace(altered.Command.Payload, `"feeSats":"0"`, `"feeSats":"1"`, 1)
+				f.buyer.call(t, "arbiter", altered, 403, nil)
+			})
+		}
+	}
+}
+
+func TestDisputeRacesSettlementAndPendingDeposit(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		for _, other := range []string{"paid", "release", "refund", "funding"} {
+			t.Run(role+"/"+other, func(t *testing.T) {
+				state := wire.TradeState("funded")
+				if other == "release" {
+					state = "payment_sent"
+				}
+				if other == "funding" {
+					state = "matched"
+				}
+				var f cancellationFixture
+				if other == "funding" {
+					f = fundedCancellation(t, role, state, "maker_bond")
+				} else {
+					f = fundedCancellation(t, role, state)
+				}
+				if other == "refund" {
+					request := tradeSigned(f.seller, f.current(), "cancel", market.TradePayload{PreviousState: string(state), Payout: &f.refund})
+					f.seller.call(t, "command", request, 200, nil)
+				}
+				current := f.current()
+				d, _ := market.ReadDetails(current)
+				opening := tradeSigned(f.buyer, current, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: string(current.State), Refresh: f.refresh, Locks: d.Locks})
+				competitor := f.buyer
+				payload := market.TradePayload{}
+				if other == "release" {
+					competitor = f.seller
+					payload.Payout = &f.release
+				}
+				if other == "refund" {
+					payload.Payout = &f.refund
+				}
+				if other == "funding" {
+					locks := []market.Lock{}
+					roles := []string{"taker_bond"}
+					if role == "buyer" {
+						roles = append(roles, "principal")
+						competitor = f.seller
+					}
+					for i, kind := range roles {
+						script, _ := market.ContractScript(current, d, kind)
+						amount := int64(5000)
+						if kind == "principal" {
+							amount = 100000
+						}
+						locks = append(locks, market.Lock{Role: kind, Txid: strings.Repeat("ab", 32), Vout: uint32(i), Value: amount, Script: hex.EncodeToString(script)})
+					}
+					payload.Operation = strings.Repeat("ab", 32)
+					payload.Locks = locks
+				}
+				competing := tradeSigned(competitor, current, wire.TradeCommandAction(other), payload)
+				start := make(chan struct{})
+				codes := make(chan int, 2)
+				for _, job := range []struct {
+					b *browser
+					c wire.SignedTradeCommand
+				}{{f.buyer, opening}, {competitor, competing}} {
+					go func() {
+						<-start
+						response := job.b.invoke("command", job.c)
+
+						codes <- response.Status
+					}()
+				}
+				close(start)
+				results := []int{<-codes, <-codes}
+				sort.Ints(results)
+				if !slices.Equal(results, []int{200, 409}) {
+					t.Fatalf("race: %v", results)
+				}
+				current = f.current()
+				d, _ = market.ReadDetails(current)
+				if len(d.Funding) > 0 {
+					f.buyer.call(t, "command", tradeSigned(f.buyer, current, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: string(current.State), Refresh: f.refresh, Locks: d.Locks}), 409, nil)
+				}
+			})
+		}
+	}
+}
+
+func TestFullChatBudgetComposesWithMultipartEvidenceAndExactRetry(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	accepted := 0
+	for {
+		command := tradeSigned(f.buyer, f.trade, "chat", market.TradePayload{Cipher: strings.Repeat("a", 12000), Commitment: strings.Repeat("11", 32)})
+		encoded, _ := json.Marshal(command)
+		var used int
+		if err := f.db.Pool.QueryRow(context.Background(), `SELECT COALESCE(sum(octet_length(message::text)),0) FROM arket_v1.trade_chat WHERE trade_id=$1`, f.trade.Id).Scan(&used); err != nil {
+			t.Fatal(err)
+		}
+		if used+len(encoded) > 524288 {
+			f.buyer.call(t, "command", command, 409, nil)
+			break
+		}
+		f.buyer.call(t, "command", command, 200, nil)
+		accepted++
+	}
+	if accepted < 20 {
+		t.Fatalf("only %d maximum-size messages accepted", accepted)
+	}
+	d, _ := market.ReadDetails(f.trade)
+	var receipt wire.Receipt
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks}), 200, &receipt)
+	d, _ = market.ReadDetails(receipt.Trade)
+	if len(d.DisputeTranscript) != accepted {
+		t.Fatal("frozen messages changed at size limit")
+	}
+	parts := make([]string, 26)
+	for i := range parts {
+		parts[i] = strings.Repeat("a", 60000)
+	}
+	statement := tradeSigned(f.buyer, receipt.Trade, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "all", ChatIDs: d.DisputeTranscript, Ciphers: parts})
+	original := f.buyer.call(t, "command", statement, 200, nil)
+	retry := f.buyer.call(t, "command", statement, 200, nil)
+	if string(original) != string(retry) {
+		t.Fatal("multipart statement retry changed its exact receipt")
+	}
+	current, _ := market.ReadDetails(f.current())
+	var payload market.TradePayload
+	if json.Unmarshal([]byte(current.Evidence[f.buyer.actor].Command.Payload), &payload) != nil || !slices.Equal(payload.Ciphers, parts) {
+		t.Fatal("stored evidence parts differ")
+	}
+	t.Logf("%d maximum-size chat messages retained; %d evidence bytes accepted through normal signed command", accepted, len(statement.Command.Payload))
+}
+
+type mockDisputeRefresher struct {
+	calls                 int
+	registrationLost      bool
+	stopAfterRegistration bool
+	resumes               int
+	pause                 chan struct{}
+	delayIndex            bool
+	published             []types.Vtxo
+	commitmentTxid        string
+	leafTxid              string
+	reader                *tradeIndexer
+	locks                 []market.Lock
+	check                 func(cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo)
+}
+
+func (m *mockDisputeRefresher) Ready(context.Context) error { return nil }
+func (m *mockDisputeRefresher) SubmitTx(context.Context, string, []string) (string, string, []string, error) {
+	return "", "", nil, errors.New("unused")
+}
+func (m *mockDisputeRefresher) FinalizeTx(context.Context, string, []string) error {
+	return errors.New("unused")
+}
+func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo, checkpoints ark.RefreshCheckpoints) (string, string, error) {
+	if checkpoints.IntentID == "" {
+		if err := checkpoints.BeforeRegistration(ctx); err != nil {
+			return "", "", err
+		}
+		m.calls++
+		if m.registrationLost {
+			return "", "", errors.New("lost registration reply")
+		}
+		if m.pause != nil {
+			select {
+			case <-m.pause:
+			case <-ctx.Done():
+				return "", "", ctx.Err()
+			}
+		}
+		if err := checkpoints.Registered(ctx, "opaque-provider-id"); err != nil {
+			return "", "", err
+		}
+		if m.stopAfterRegistration {
+			return "", "", errors.New("coordinator stopped before signing")
+		}
+	} else {
+		if checkpoints.IntentID != "opaque-provider-id" {
+			return "", "", errors.New("resumed a different registration")
+		}
+		m.resumes++
+	}
+	if err := checkpoints.BeforeSigning(ctx, m.commitmentTxid, m.leafTxid); err != nil {
+		return "", "", err
+	}
+	if m.check != nil {
+		m.check(cosigner, proof, message, forfeits, coins)
+	}
+	m.reader.mu.Lock()
+	for i := range m.reader.coins {
+		m.reader.coins[i].Spent = true
+		m.reader.coins[i].SettledBy = m.commitmentTxid
+	}
+	for i, l := range m.locks {
+		m.reader.coins = append(m.reader.coins, types.Vtxo{
+			CommitmentTxids: []string{m.commitmentTxid},
+			Outpoint:        types.Outpoint{Txid: m.leafTxid, VOut: uint32(i)},
+			Script:          l.Script,
+			Amount:          uint64(l.Value),
+			ExpiresAt:       time.Now().Add(7 * 24 * time.Hour),
+		})
+	}
+	if m.delayIndex {
+		m.published = m.reader.coins
+		m.reader.coins = nil
+	}
+	m.reader.mu.Unlock()
+	return "", "", errors.New("lost finalization reply")
+}
+
+func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
+	for _, openerRole := range []string{"buyer", "seller"} {
+		for _, mode := range []string{"expired", "swept", "lost-registration", "accepted", "accepted-resume-registration", "accepted-revised-expiry", "accepted-dispatched", "accepted-lost-registration"} {
+			accepted := strings.HasPrefix(mode, "accepted")
+			if accepted && openerRole != "seller" {
+				continue
+			}
+			t.Run(openerRole+"/"+mode, func(t *testing.T) {
+				f := fundedCancellation(t, "buyer", "payment_sent")
+				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const role=process.argv[1],arb=process.argv[2];const f=await tradeCryptoFixture('buyer',arb);try{const refresh=await signDisputeRefresh(f[role],f[role+'Member'],f.trade);const next={...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.map((l,i)=>({...l,txid:'e2'.repeat(32),vout:i}))})};const again=await signDisputeRefresh(f[role],f[role+'Member'],next);process.stdout.write(JSON.stringify({trade:f.trade,refresh,again,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, openerRole, f.authority.PublicKey)
+				cmd.Dir = "../../.."
+				raw, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("TS dispute refresh fixture failed: %v", err)
+				}
+				var fixture struct {
+					Trade      wire.Trade
+					Refresh    market.DisputeRefresh
+					Again      market.DisputeRefresh
+					Checkpoint string
+				}
+				if json.Unmarshal(raw, &fixture) != nil {
+					t.Fatal("invalid TS dispute refresh fixture")
+				}
+				f.authority.CheckpointScript = fixture.Checkpoint
+				d, _ := market.ReadDetails(fixture.Trade)
+				f.buyer.api.WalletNetwork.Signer = "02" + d.Operator
+				d.Maker.Actor = f.buyer.actor
+				d.Taker.Actor = f.seller.actor
+				if d.MatchProof == nil {
+					mp, _ := f.authority.SignMatch(context.Background(), fixture.Trade.Id, d.Window, d.MatchedAt)
+					d.MatchProof = &mp
+				}
+				if d.TimingProof == nil {
+					tp, _ := f.authority.SignTiming(context.Background(), fixture.Trade.Id, d.Generation, d.Window, d.PaymentReadyAt)
+					d.TimingProof = &tp
+				}
+				fixture.Trade.Maker = f.buyer.actor
+				fixture.Trade.Taker = &f.seller.actor
+				market.PutDetails(&fixture.Trade, d)
+				if _, err := f.db.Pool.Exec(context.Background(), `UPDATE arket_v1.trades SET id=$2,details=$3 WHERE id=$1`, f.trade.Id, fixture.Trade.Id, fixture.Trade.Details); err != nil {
+					t.Fatal(err)
+				}
+				f.trade = fixture.Trade
+				originalLocks := slices.Clone(d.Locks)
+
+				setCoins := func(expired, swept, spent bool) {
+					f.reader.mu.Lock()
+					defer f.reader.mu.Unlock()
+					f.reader.coins = nil
+					exp := time.Now().Add(30 * 24 * time.Hour)
+					if expired {
+						exp = time.Now().Add(-time.Minute)
+					}
+					for _, l := range originalLocks {
+						f.reader.coins = append(f.reader.coins, types.Vtxo{
+							Outpoint:  types.Outpoint{Txid: l.Txid, VOut: l.Vout},
+							Script:    l.Script,
+							Amount:    uint64(l.Value),
+							ExpiresAt: exp,
+							Swept:     swept,
+							Spent:     spent,
+						})
+					}
+				}
+				setCoins(mode != "swept", mode == "swept", false)
+
+				opener := f.buyer
+				if openerRole == "seller" {
+					opener = f.seller
+				}
+				// Off-chain release/cancel and refresh-less dispute are rejected on expired/swept locks.
+				f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "cancel", market.TradePayload{PreviousState: "payment_sent", Payout: &f.refund}), 409, nil)
+				opener.call(t, "command", tradeSigned(opener, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: "payment_sent", Locks: originalLocks}), 409, nil)
+
+				setCoins(false, false, false)
+				opener.call(t, "command", tradeSigned(opener, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: "payment_sent", Locks: originalLocks}), 409, nil)
+				// Tampered refresh is rejected.
+				badRefresh := fixture.Refresh
+				badRefresh.Message = "{}"
+				opener.call(t, "command", tradeSigned(opener, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: "payment_sent", Locks: originalLocks, Refresh: &badRefresh}), 409, nil)
+
+				// Spent escrow lock is rejected even with a valid refresh.
+				setCoins(mode != "swept", mode == "swept", true)
+				opener.call(t, "command", tradeSigned(opener, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: "payment_sent", Locks: originalLocks, Refresh: &fixture.Refresh}), 409, nil)
+
+				// Unspent expired/swept locks with a valid pre-signed refresh open the dispute.
+				setCoins(mode != "swept", mode == "swept", false)
+				var receipt wire.Receipt
+				opening := tradeSigned(opener, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: "payment_sent", Locks: originalLocks, Refresh: &fixture.Refresh})
+				opener.call(t, "command", opening, 200, &receipt)
+				current := receipt.Trade
+				if current.State != "disputed" {
+					t.Fatalf("state = %s, want disputed", current.State)
+				}
+				d, _ = market.ReadDetails(current)
+				evidence := tradeSigned(opener, current, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("a", 100)}})
+				opener.call(t, "command", evidence, 200, &receipt)
+				current = receipt.Trade
+
+				peer := f.buyer
+				if peer == opener {
+					peer = f.seller
+				}
+				f.reader.filterPoints = true
+				refresher := &mockDisputeRefresher{
+					delayIndex: true, registrationLost: mode == "lost-registration",
+					commitmentTxid: strings.Repeat("c1", 32),
+					leafTxid:       strings.Repeat("e2", 32),
+					reader:         f.reader,
+					locks:          originalLocks,
+					check: func(cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo) {
+						if hex.EncodeToString(cosigner.PubKey().SerializeCompressed()) != "02"+f.authority.PublicKey {
+							t.Fatal("cosigner pubkey differs from arbiter")
+						}
+						if err := market.ValidateDisputeRefresh(current, d, originalLocks, opener.actor, market.DisputeRefresh{Proof: proof, Message: message, Forfeits: forfeits}, d.Arbiter); err != nil {
+							t.Fatalf("co-signed dispute refresh invalid: %v", err)
+						}
+						// A second review during the first ceremony can only observe the claim.
+						pendingReview := arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()})
+						var during struct{ RenewalStatus string }
+						peer.call(t, "arbiter", pendingReview, 200, &during)
+						if during.RenewalStatus == "" {
+							t.Fatal("second review missed active renewal")
+						}
+						peer.call(t, "command", tradeSigned(peer, current, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("b", 100)}}), 200, nil)
+						for _, coin := range coins {
+							if !coin.IsRecoverable() {
+								t.Fatal("expired or swept lock incorrectly requires a forfeit")
+							}
+						}
+					},
+				}
+				f.buyer.api.Offchain = refresher
+
+				// When locks still have >= 48h left, review does not trigger a batch refresh.
+				setCoins(false, false, false)
+				var reviewOut struct {
+					Trade         wire.Trade `json:"trade"`
+					RenewalStatus string
+				}
+				opener.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, &reviewOut)
+				if refresher.calls != 0 {
+					t.Fatalf("refresh calls = %d on healthy locks, want 0", refresher.calls)
+				}
+
+				// A disconnected Ark transport keeps the case readable.
+				setCoins(mode != "swept", mode == "swept", false)
+				fresh := &API{Store: f.db, Ark: &ark.Observer{Indexer: f.reader}, TradeAuthority: f.authority}
+				review := arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()})
+				var pending struct {
+					RenewalStatus string
+					Trade         wire.Trade
+				}
+				result, failure := fresh.arbiterCall(context.Background(), review)
+				if failure != nil || json.Unmarshal(result.Body, &pending) != nil || pending.RenewalStatus == "" || pending.Trade.Id != current.Id {
+					t.Fatal("unavailable renewal hid the case or allowed a ruling")
+				}
+				// Hold the Ark reply until the first review returns and shutdown starts.
+				if mode == "expired" && openerRole == "seller" {
+					refresher.pause = make(chan struct{})
+					_, err := f.db.Pool.Exec(t.Context(), `
+						CREATE SEQUENCE arket_v1.registration_save_attempts;
+						CREATE FUNCTION arket_v1.fail_first_registration_save() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN
+							IF convert_from(OLD.result,'UTF8')::jsonb->>'IntentID' = ''
+								AND convert_from(NEW.result,'UTF8')::jsonb->>'IntentID' = 'opaque-provider-id'
+								AND nextval('arket_v1.registration_save_attempts') = 1 THEN
+								RAISE EXCEPTION 'fixture registration write failed';
+							END IF;
+							RETURN NEW;
+						END $$;
+						CREATE TRIGGER fail_first_registration_save BEFORE UPDATE ON arket_v1.commands
+						FOR EACH ROW EXECUTE FUNCTION arket_v1.fail_first_registration_save();`)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				opener.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, &reviewOut)
+				if refresher.pause != nil {
+					if reviewOut.RenewalStatus == "" {
+						t.Fatal("slow batch blocked evidence review")
+					}
+					f.buyer.api.StopDisputeRenewals()
+					close(refresher.pause)
+					if f.buyer.api.beginDisputeRenewal(current.Id) {
+						f.buyer.api.endDisputeRenewal(current.Id)
+						t.Error("shutdown admitted a new renewal")
+					}
+					drained := make(chan struct{})
+					go func() {
+						f.buyer.api.WaitDisputeRenewals()
+						close(drained)
+					}()
+					select {
+					case <-drained:
+					case <-time.After(5 * time.Second):
+						t.Fatal("active renewal did not drain")
+					}
+					attempt, err := f.db.DisputeRefreshAttempt(t.Context(), current, d)
+					if err != nil || attempt == nil || attempt.IntentID != "opaque-provider-id" || attempt.Commitment != refresher.commitmentTxid {
+						t.Fatalf("drained renewal missed its SQL checkpoints: %v", err)
+					}
+					var writes int
+					if err := f.db.Pool.QueryRow(t.Context(), `SELECT last_value FROM arket_v1.registration_save_attempts`).Scan(&writes); err != nil || writes != 2 {
+						t.Fatalf("registration receipt writes = %d, want 2: %v", writes, err)
+					}
+				}
+				f.buyer.api.WaitDisputeRenewals()
+				if refresher.calls != 1 {
+					t.Fatalf("refresh calls = %d, want 1", refresher.calls)
+				}
+				// No output was visible when the finalization reply went missing.
+				later, err := f.db.PublicTrade(context.Background(), current.Id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old, _ := market.ReadDetails(later)
+				if old.RefreshProof != nil || !slices.Equal(old.Locks, originalLocks) {
+					t.Fatal("renewal advanced without observation")
+				}
+				// Fresh application owner has only its SQL receipt and public indexer.
+				result, failure = fresh.arbiterCall(context.Background(), arbiterSigned(t, f.authority, later, "review", map[string]any{"at": time.Now().Unix()}))
+				pending.RenewalStatus = ""
+				if failure != nil || json.Unmarshal(result.Body, &pending) != nil || pending.RenewalStatus == "" {
+					t.Fatal("missing renewal evidence did not stay pending")
+				}
+				if refresher.registrationLost {
+					attempt, err := fresh.Store.DisputeRefreshAttempt(context.Background(), later, old)
+					if err != nil || attempt == nil {
+						t.Fatalf("missing saved renewal attempt: %v", err)
+					}
+					proof, err := market.ParsePSBT(attempt.Signed.Proof)
+					if err != nil || !strings.Contains(pending.RenewalStatus, proof.UnsignedTx.TxHash().String()) {
+						t.Fatalf("missing exact intent proof reference: %v", err)
+					}
+					opener.call(t, "arbiter", arbiterSigned(t, f.authority, later, "review", map[string]any{"at": time.Now().Unix()}), 200, nil)
+					if refresher.calls != 1 {
+						t.Fatal("lost registration was repeated")
+					}
+					return
+				}
+				if len(old.Evidence) != 2 {
+					t.Fatal("concurrent evidence missing")
+				}
+				f.reader.mu.Lock()
+				f.reader.coins = refresher.published
+				f.reader.mu.Unlock()
+				result, failure = fresh.arbiterCall(context.Background(), arbiterSigned(t, f.authority, later, "review", map[string]any{"at": time.Now().Unix()}))
+				if failure != nil || json.Unmarshal(result.Body, &reviewOut) != nil {
+					t.Fatal("fresh owner failed to reconcile finalized renewal")
+				}
+				opener.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, &reviewOut)
+				if refresher.calls != 1 {
+					t.Fatal("review repeated escrow registration")
+				}
+				refreshedTrade := reviewOut.Trade
+				refreshedDetails, err := market.ReadDetails(refreshedTrade)
+				if err != nil || refreshedDetails.RefreshProof == nil || len(refreshedDetails.Evidence) != 2 {
+					t.Fatal("missing refreshProof after arbiter review")
+				}
+				if err := market.VerifyDisputeRefreshProof(refreshedTrade, refreshedDetails, originalLocks, &fixture.Refresh); err != nil {
+					t.Fatalf("refresh proof verification failed: %v", err)
+				}
+				for i, l := range refreshedDetails.Locks {
+					if l.Txid != refresher.leafTxid || l.Vout != uint32(i) || l.Value != originalLocks[i].Value || l.Script != originalLocks[i].Script {
+						t.Fatalf("refreshed lock %d = %+v", i, l)
+					}
+				}
+
+				if openerRole == "buyer" && mode == "swept" {
+					f.reader.mu.Lock()
+					f.reader.coins = slices.DeleteFunc(f.reader.coins, func(coin types.Vtxo) bool { return coin.Spent })
+					f.reader.coins[0].ExpiresAt = time.Now().Add(time.Hour)
+					f.reader.mu.Unlock()
+					a := market.TradePayload{Generation: refreshedDetails.Generation, Dispute: refreshedDetails.Dispute.Command.CommandId, Locks: refreshedDetails.Locks, Refresh: &fixture.Again}
+					invalid := a
+					invalid.Refresh = &fixture.Refresh
+					opener.call(t, "command", tradeSigned(opener, refreshedTrade, "renew_escrow", invalid), 409, nil)
+					renew := tradeSigned(opener, refreshedTrade, "renew_escrow", a)
+					opener.call(t, "command", renew, 200, &receipt)
+					second := &mockDisputeRefresher{reader: f.reader, locks: slices.Clone(refreshedDetails.Locks), commitmentTxid: strings.Repeat("12", 32), leafTxid: strings.Repeat("ef", 32)}
+					// The first API owner was intentionally stopped earlier. A fresh
+					// owner uses the retained receipts, including the second approval.
+					fresh.Offchain = second
+					result, failure := fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, receipt.Trade, "review", map[string]any{"at": time.Now().Unix()}))
+					if failure != nil {
+						t.Fatalf("start second refresh: %+v", failure)
+					}
+					fresh.WaitDisputeRenewals()
+					if mode == "accepted-resume-registration" {
+						fresh.StopDisputeRenewals()
+						fresh = &API{Store: f.db, Hub: &Hub{}, TradeAuthority: f.authority, Ark: f.buyer.api.Ark, Offchain: second}
+					}
+					result, failure = fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, receipt.Trade, "review", map[string]any{"at": time.Now().Unix()}))
+					reviewOut.RenewalStatus = "" // Omitted once the batch is observed.
+					if failure != nil || json.Unmarshal(result.Body, &reviewOut) != nil || reviewOut.RenewalStatus != "" || second.calls != 1 {
+						t.Fatalf("second refresh failed: %+v %q registrations %d", failure, reviewOut.RenewalStatus, second.calls)
+					}
+					refreshedTrade = reviewOut.Trade
+					refreshedDetails, err = market.ReadDetails(refreshedTrade)
+					if err != nil || refreshedDetails.Locks[0].Txid != second.leafTxid || len(refreshedDetails.Evidence) != 2 {
+						t.Fatalf("second refresh lost its observed outputs or evidence: %v", err)
+					}
+					opener.call(t, "command", renew, 200, nil)
+					fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, refreshedTrade, "review", map[string]any{"at": time.Now().Unix()}))
+					if second.calls != 1 {
+						t.Fatal("second renewal was dispatched twice")
+					}
+				}
+
+				// Build and sign a ruling against the refreshed locks, then verify TS + Go acceptance.
+				proposal := refreshedTrade
+				refreshedDetails.Outcome = "dispute"
+				refreshedDetails.Executor = openerRole
+				rows := market.Allocation{}
+				for _, source := range []string{"principal", "maker_bond", "taker_bond"} {
+					shares := market.Shares{}
+					if openerRole == "buyer" {
+						shares.BuyerBps = 10000
+					} else {
+						shares.SellerBps = 10000
+					}
+					rows = append(rows, market.AllocationRow{Role: source, Shares: shares})
+				}
+				refreshedDetails.Allocation = &rows
+				refreshedDetails.Approvers = "either"
+				buildBundles := func(proposal wire.Trade, details market.TradeDetails) map[string]market.Submission {
+					market.PutDetails(&proposal, details)
+					encoded, _ := json.Marshal(proposal)
+					bundleCmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';import {verifyDispute} from './web/src/trade/model.ts';const t=JSON.parse(process.argv[1]);verifyDispute(t);const w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
+					bundleCmd.Dir = "../../.."
+					bundleRaw, e := bundleCmd.Output()
+					if e != nil {
+						t.Fatalf("TS verifyDispute + payoutTemplate on refreshed locks failed: %v", e)
+					}
+					var bundles map[string]market.Submission
+					if json.Unmarshal(bundleRaw, &bundles) != nil {
+						t.Fatal("bundle decode")
+					}
+					sign := func(s string) string {
+						out, err := f.authority.Identity.SignTransaction(context.Background(), s, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return out
+					}
+					for role, payout := range bundles {
+						payout.SignedArkTx = sign(payout.SignedArkTx)
+						payout.PendingProof = sign(payout.PendingProof)
+						for i, cp := range payout.CheckpointTxs {
+							payout.CheckpointTxs[i] = sign(cp)
+						}
+						bundles[role] = payout
+					}
+					return bundles
+				}
+				bundles := buildBundles(proposal, refreshedDetails)
+				rulingPayload := market.TradePayload{Generation: refreshedDetails.Generation, Dispute: refreshedDetails.Dispute.Command.CommandId, Approvers: "either", Bundles: bundles, Allocation: refreshedDetails.Allocation, FeeSats: "0", PenaltySats: "0", Reviewed: true, EvidenceIDs: market.EvidenceIDs(refreshedDetails)}
+				ruling := arbiterSigned(t, f.authority, refreshedTrade, "ruling", rulingPayload)
+				f.reader.mu.Lock()
+				last := len(f.reader.coins) - 1
+				f.reader.coins[last].ExpiresAt = time.Now().Add(time.Hour)
+				f.reader.mu.Unlock()
+				opener.call(t, "arbiter", ruling, 409, nil)
+				f.reader.mu.Lock()
+				f.reader.coins[last].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+				f.reader.mu.Unlock()
+				opener.call(t, "arbiter", ruling, 200, &receipt)
+				ruled := receipt.Trade
+				ruledDetails, _ := market.ReadDetails(ruled)
+				approval := market.TradePayload{Generation: ruledDetails.Generation, Ruling: ruledDetails.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*ruledDetails.Ruling), Executor: openerRole}
+				signedApproval := tradeSigned(opener, ruled, "accept_ruling", approval)
+				f.reader.mu.Lock()
+				f.reader.coins[last].ExpiresAt = time.Now().Add(-time.Hour)
+				f.reader.mu.Unlock()
+				opener.call(t, "command", signedApproval, 409, nil)
+				if openerRole == "seller" && (mode == "swept" || accepted) {
+					var retiredOperation, retiredPoint string
+					if accepted {
+						f.reader.mu.Lock()
+						f.reader.coins[last].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+						f.reader.mu.Unlock()
+						opener.call(t, "command", signedApproval, 200, &receipt)
+						ruled = receipt.Trade
+						ruledDetails, _ = market.ReadDetails(ruled)
+						payout, err := market.ParsePSBT(ruledDetails.Released.SignedArkTx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						checkpoint, err := market.ParsePSBT(ruledDetails.Released.CheckpointTxs[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						retiredOperation, retiredPoint = payout.UnsignedTx.TxID(), checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint.String()
+						f.reader.mu.Lock()
+						f.reader.coins[last].ExpiresAt = time.Now().Add(-time.Hour)
+						f.reader.mu.Unlock()
+					}
+					renew := market.TradePayload{Generation: ruledDetails.Generation, Dispute: ruledDetails.Dispute.Command.CommandId,
+						Locks: ruledDetails.Locks, Refresh: &fixture.Again}
+					signedRenew := tradeSigned(opener, ruled, "renew_escrow", renew)
+					if mode == "accepted-dispatched" {
+						writer := market.TradeWriterKey(opener.actor, ruled.Id, ruledDetails.Generation)
+						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.wallet_writers(key,device,fence,expires_at,active_operation)
+							VALUES($1,$2,1,clock_timestamp(),$3)`, writer, opener.actor, retiredOperation); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := f.db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence,dispatched,effect_started)
+							VALUES($1,$2,'submit',$2,$3,1,true,true)`, writer, retiredOperation, opener.actor); err != nil {
+							t.Fatal(err)
+						}
+						refused := opener.call(t, "command", signedRenew, 409, nil)
+						if !strings.Contains(string(refused), "writer_uncertain") {
+							t.Fatalf("renewal replaced a disclosed payout: %s", refused)
+						}
+						return
+					}
+					if accepted {
+						peer.call(t, "command", tradeSigned(peer, ruled, "renew_escrow", renew), 409, nil)
+						tx, err := f.db.Pool.Begin(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer tx.Rollback(t.Context())
+						if _, err = tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, retiredPoint); err != nil {
+							t.Fatal(err)
+						}
+						refused := opener.call(t, "command", signedRenew, 409, nil)
+						if !strings.Contains(string(refused), "writer_uncertain") {
+							t.Fatalf("renewal did not respect in-flight dispatch: %s", refused)
+						}
+						if err = tx.Rollback(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					opener.call(t, "command", signedRenew, 200, &receipt)
+					if accepted {
+						// A delayed writer must be rejected before it can arm the old payout.
+						command := wire.WriterCommand{OperationId: retiredOperation, Action: "dispatch", Scope: &struct {
+							Actor      string `json:"actor"`
+							Generation string `json:"generation"`
+							TradeId    string `json:"trade_id"`
+						}{Actor: opener.actor, Generation: ruledDetails.Generation, TradeId: ruled.Id}}
+						out, err := f.db.ExecuteWriter(t.Context(), command, nil, nil, func(context.Context) error {
+							t.Fatal("retired payout reached provider preflight")
+							return nil
+						}, func(context.Context) ([]byte, error) {
+							t.Fatal("retired payout reached provider transport")
+							return nil, nil
+						}, retiredPoint)
+						if err != nil || out.Status != 409 || !strings.Contains(string(out.Body), "ruling_renewed") {
+							t.Fatalf("retired payout dispatch: %d %s %v", out.Status, out.Body, err)
+						}
+						command.OperationId = strings.Repeat("88", 32)
+						out, err = f.db.ExecuteWriter(t.Context(), command, nil, nil, func(context.Context) error {
+							t.Fatal("another payout reached preflight on escrow reserved for renewal")
+							return nil
+						}, nil, retiredPoint)
+						if err != nil || out.Status != 409 || !strings.Contains(string(out.Body), "ruling_renewed") {
+							t.Fatalf("competing payout dispatch: %d %s %v", out.Status, out.Body, err)
+						}
+					}
+					if mode == "accepted-revised-expiry" {
+						// The provider revises the expiry estimate after the old payout was retired.
+						f.reader.mu.Lock()
+						f.reader.coins[last].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+						f.reader.mu.Unlock()
+					}
+					second := &mockDisputeRefresher{registrationLost: mode == "accepted-lost-registration", stopAfterRegistration: mode == "accepted-resume-registration", reader: f.reader, locks: slices.Clone(ruledDetails.Locks), commitmentTxid: strings.Repeat("34", 32), leafTxid: strings.Repeat("af", 32)}
+					fresh.Offchain = second
+					result, failure := fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, receipt.Trade, "review", map[string]any{"at": time.Now().Unix()}))
+					if failure != nil {
+						t.Fatalf("start expired ruling refresh: %+v", failure)
+					}
+					fresh.WaitDisputeRenewals()
+					if mode == "accepted-resume-registration" {
+						fresh.StopDisputeRenewals()
+						fresh = &API{Store: f.db, Hub: &Hub{}, TradeAuthority: f.authority, Ark: f.buyer.api.Ark, Offchain: second}
+					}
+					result, failure = fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, receipt.Trade, "review", map[string]any{"at": time.Now().Unix()}))
+					if mode == "accepted-lost-registration" {
+						if failure != nil || json.Unmarshal(result.Body, &reviewOut) != nil || reviewOut.RenewalStatus == "" || second.calls != 1 || reviewOut.Trade.State != "adjudicating" {
+							t.Fatalf("accepted renewal lost its pending registration: %+v, calls %d", failure, second.calls)
+						}
+						return
+					}
+					fresh.WaitDisputeRenewals()
+					if mode == "accepted-resume-registration" && second.resumes != 1 {
+						t.Fatalf("saved registration was resumed %d times", second.resumes)
+					}
+					reviewOut.RenewalStatus = ""
+					if failure != nil || json.Unmarshal(result.Body, &reviewOut) != nil || reviewOut.RenewalStatus != "" || second.calls != 1 {
+						t.Fatalf("expired ruling refresh failed: %+v %q registrations %d", failure, reviewOut.RenewalStatus, second.calls)
+					}
+					renewed, err := market.ReadDetails(reviewOut.Trade)
+					if err != nil || renewed.Ruling != nil || renewed.PriorRuling == nil ||
+						market.RulingDigest(*renewed.PriorRuling) != market.RulingDigest(*ruledDetails.Ruling) ||
+						renewed.Allocation == nil || !slices.Equal(*renewed.Allocation, rows) || renewed.Locks[0].Txid != second.leafTxid {
+						t.Fatal("refresh failed to retain the award while retiring its old transaction")
+					}
+					signatures := market.InspectTrade(reviewOut.Trade).Signatures
+					for _, signed := range []*wire.SignedTradeCommand{renewed.Renewal, renewed.PriorRuling} {
+						if signed == nil || !slices.ContainsFunc(signatures, func(record wire.AdminSignature) bool {
+							return record.CommandId == signed.Command.CommandId && record.Verified
+						}) {
+							t.Fatal("inspector omitted a verified renewal or prior ruling")
+						}
+					}
+					opener.call(t, "command", tradeSigned(opener, reviewOut.Trade, "accept_ruling", approval), 409, nil)
+					if accepted {
+						executor, err := market.PriorRulingExecutor(reviewOut.Trade, renewed)
+						if err != nil || executor != openerRole || renewed.Released != nil || renewed.Executor != "" || reviewOut.Trade.State != "disputed" {
+							t.Fatalf("renewed payout lost executor or retained executable old bundle: %s %v", executor, err)
+						}
+						rulingPayload.Bundles = buildBundles(reviewOut.Trade, renewed)
+						opener.call(t, "arbiter", arbiterSigned(t, f.authority, reviewOut.Trade, "ruling", rulingPayload), 200, &receipt)
+						replacement := receipt.Trade
+						latest, _ := market.ReadDetails(replacement)
+						approval.Ruling, approval.RulingDigest = latest.Ruling.Command.CommandId, market.RulingDigest(*latest.Ruling)
+						wrong := approval
+						wrong.Executor = "buyer"
+						peer.call(t, "command", tradeSigned(peer, replacement, "accept_ruling", wrong), 409, nil)
+						opener.call(t, "command", tradeSigned(opener, replacement, "accept_ruling", approval), 200, &receipt)
+						latest, _ = market.ReadDetails(receipt.Trade)
+						payout, err := market.ParsePSBT(latest.Released.SignedArkTx)
+						if err != nil || payout.UnsignedTx.TxID() == retiredOperation || !market.RulingConsent(receipt.Trade, latest, openerRole) {
+							t.Fatal("fresh consent did not bind the replacement payout")
+						}
+						for _, raw := range latest.Released.CheckpointTxs {
+							checkpoint, err := market.ParsePSBT(raw)
+							if err != nil || checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint.Hash.String() != second.leafTxid {
+								t.Fatal("replacement payout uses an old escrow input")
+							}
+						}
+					}
+					return
+				}
+				f.reader.mu.Lock()
+				f.reader.coins[last].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+				f.reader.mu.Unlock()
+				opener.call(t, "command", signedApproval, 200, &receipt)
+				if receipt.Trade.State != "adjudicating" {
+					t.Fatalf("state after accept_ruling = %s, want adjudicating", receipt.Trade.State)
+				}
+			})
+		}
+	}
+}
+
+func TestSweptMakerBondReturnsOnlyToOriginalWallet(t *testing.T) {
+	db, _ := setup(t)
+	authority, err := market.NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{const refresh=await signDisputeRefresh(f.maker,f.member,f.trade);process.stdout.write(JSON.stringify({trade:f.trade,refresh,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd.Dir = "../../.."
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("SDK maker proof: %v, %s", err, raw)
+	}
+	var fixture struct {
+		Trade      wire.Trade
+		Refresh    market.DisputeRefresh
+		Checkpoint string
+	}
+	if json.Unmarshal(raw, &fixture) != nil {
+		t.Fatal("invalid fixture")
+	}
+	d, err := market.ReadDetails(fixture.Trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.CheckpointScript = fixture.Checkpoint
+	lock := d.Locks[0]
+	reader := &tradeIndexer{filterPoints: true, coins: []types.Vtxo{{
+		Outpoint: types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}, Amount: uint64(lock.Value),
+		Script: lock.Script, ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
+	}}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority,
+		Ark: &ark.Observer{Indexer: reader}, WalletNetwork: &WalletNetwork{Signer: "02" + d.Operator}}
+	server := httptest.NewServer(api.testHandler(nil))
+	defer server.Close()
+	maker, other := newBrowser(t, server), newBrowser(t, server)
+	d.Maker.Actor = maker.actor
+	var receipt wire.Receipt
+	maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
+		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker,
+	}), 200, &receipt)
+	listed := publishFixtureOffer(t, maker, receipt.Trade, lock).Trade
+	p := market.TradePayload{Generation: d.Generation, Locks: []market.Lock{lock}, Refresh: &fixture.Refresh}
+	maker.call(t, "command", tradeSigned(maker, listed, "withdraw", p), 409, nil)
+	reader.coins[0].Swept = true
+	reader.coins[0].ExpiresAt = time.Now().Add(-time.Hour)
+	other.call(t, "command", tradeSigned(other, listed, "withdraw", p), 403, nil)
+	accepted := tradeSigned(maker, listed, "withdraw", p)
+	maker.call(t, "command", accepted, 200, &receipt)
+	if receipt.Trade.State != "withdrawing" {
+		t.Fatal(receipt.Trade.State)
+	}
+	destination, err := market.AddressScript(d.Maker.Address, d.Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := lock
+	output.Script = hex.EncodeToString(destination)
+	refresher := &mockDisputeRefresher{reader: reader, locks: []market.Lock{output},
+		commitmentTxid: strings.Repeat("cd", 32), leafTxid: strings.Repeat("ef", 32)}
+	api.Offchain = refresher
+	request := map[string]any{"id": listed.Id, "withdrawal_progress": true, "summary": true}
+	var closed wire.Trade
+	maker.call(t, "trade", request, 200, &closed)
+	api.WaitDisputeRenewals()
+	maker.call(t, "trade", request, 200, &closed)
+	if closed.State != "withdrawn" || refresher.calls != 1 {
+		t.Fatalf("withdrawal state %s, registrations %d", closed.State, refresher.calls)
+	}
+	if closed.Details != nil || closed.RecipientRecovery == nil || closed.RecipientRecovery.Generation != d.Generation {
+		t.Fatal("withdrawal progress did not return the updated summary")
+	}
+	maker.call(t, "command", accepted, 200, &receipt)
+	maker.call(t, "trade", request, 200, &closed)
+	if closed.State != "withdrawn" || refresher.calls != 1 {
+		t.Fatal("reopened withdrawal registered a second batch")
+	}
+}

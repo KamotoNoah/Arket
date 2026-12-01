@@ -1,0 +1,216 @@
+package httpapi
+
+import (
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		t.Run(role, func(t *testing.T) {
+			api, maker, other, listed, _, _ := listedOffer(t, role)
+			d, _ := market.ReadDetails(listed)
+			create := func() wire.Trade {
+				id := make([]byte, 16)
+				rand.Read(id)
+				name := hex.EncodeToString(id)
+				name = name[:8] + "-" + name[8:12] + "-4" + name[13:16] + "-8" + name[17:20] + "-" + name[20:]
+				var receipt wire.Receipt
+				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "sepa"}, PublicDuration: 3600}), 200, &receipt)
+				terms, _ := market.ReadDetails(receipt.Trade)
+				if terms.DraftExpiresAt < time.Now().Unix()+1790 || len(terms.PaymentMethods) != 2 || terms.PublicDuration != 3600 {
+					t.Fatal("draft lost its canonical terms")
+				}
+				return receipt.Trade
+			}
+			ctx := context.Background()
+			draft := create()
+			other.call(t, "command", tradeSigned(other, draft, "discard", offerGeneration(draft)), 403, nil)
+			deletion := tradeSigned(maker, draft, "discard", offerGeneration(draft))
+			var discarded wire.Receipt
+			first := maker.call(t, "command", deletion, 200, &discarded)
+			if again := maker.call(t, "command", deletion, 200, nil); string(first) != string(again) {
+				t.Fatal("deleted draft retry changed receipt")
+			}
+			current, _ := api.Store.PublicTrade(ctx, draft.Id)
+			terms, _ := market.ReadDetails(current)
+			if terms.DiscardedAt == 0 {
+				t.Fatal("deletion missing")
+			}
+			expired := create()
+			terms, _ = market.ReadDetails(expired)
+			terms.DraftExpiresAt = time.Now().Unix() - 1
+			market.PutDetails(&expired, terms)
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, expired.Id, expired.Details)
+			maker.call(t, "command", tradeSigned(maker, expired, "publish", market.TradePayload{Locks: d.Locks}), 409, nil)
+			page, err := api.Store.Snapshot(ctx, []string{maker.actor}, false, "", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range page.Trades {
+				if row.Id == draft.Id || row.Id == expired.Id {
+					t.Fatal("inactive draft remained in offers")
+				}
+			}
+			// A reservation survives elapsed draft lifetime and cannot be deleted.
+			terms.Funding = map[string]market.Funding{maker.actor: {Operation: d.Locks[0].Txid, Locks: d.Locks}}
+			market.PutDetails(&expired, terms)
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, expired.Id, expired.Details)
+			maker.call(t, "command", tradeSigned(maker, expired, "discard", offerGeneration(expired)), 409, nil)
+			page, err = api.Store.Snapshot(ctx, []string{maker.actor}, false, "", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, row := range page.Trades {
+				found = found || row.Id == expired.Id
+			}
+			if !found {
+				t.Fatal("reserved draft disappeared")
+			}
+			// A deletion prepared before reservation must also lose at the SQL lock.
+			clean := create()
+			next := clean
+			v, _ := market.ReadDetails(clean)
+			v.DiscardedAt = time.Now().Unix()
+			market.PutDetails(&next, v)
+			v.DiscardedAt = 0
+			v.Funding = terms.Funding
+			market.PutDetails(&clean, v)
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, clean.Id, clean.Details)
+			result, err := api.Store.ApplyTrade(ctx, tradeSigned(maker, clean, "discard", offerGeneration(clean)).Command, next, nil, time.Time{}, nil)
+			if err != nil || result.Status != 409 {
+				t.Fatal("reservation lost to stale deletion", result.Status, err)
+			}
+		})
+	}
+}
+
+func TestPublicTimerAdmissionAndExactWithdrawal(t *testing.T) {
+	for _, role := range []string{"buyer", "seller"} {
+		t.Run(role, func(t *testing.T) {
+			api, maker, taker, listed, payout, _ := listedOffer(t, role)
+			ctx := context.Background()
+			d, _ := market.ReadDetails(listed)
+			if d.PublicUntil < time.Now().Unix()+86390 {
+				t.Fatal("public clock did not start at publication")
+			}
+			var paused wire.Receipt
+			maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
+			d, _ = market.ReadDetails(paused.Trade)
+			until := d.PublicUntil
+			d.PublicUntil = time.Now().Unix() - 1
+			market.PutDetails(&paused.Trade, d)
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, listed.Id, paused.Trade.Details)
+			maker.call(t, "command", tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade)), 409, nil)
+			// Check the SQL boundary too: a previously observed open row cannot match after expiry.
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='listed' WHERE id=$1`, listed.Id)
+			open := paused.Trade
+			open.State = "listed"
+			next := open
+			next.State = "matched"
+			actor := taker.actor
+			next.Taker = &actor
+			result, err := api.Store.ApplyTrade(ctx, signFixtureTrade(taker, open, "match", market.TradePayload{Person: &d.Maker, Window: d.Window}).Command, next, nil, time.Time{}, nil)
+			if err != nil || result.Status != 409 {
+				t.Fatal("expired row matched", result.Status, err)
+			}
+			if _, err := api.Store.Listing(ctx, listed.Id); err == nil {
+				t.Fatal("expired public detail remains visible")
+			}
+			page, err := api.Store.Snapshot(ctx, nil, true, "", false, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range page.Trades {
+				if row.Id == listed.Id {
+					t.Fatal("expired row in market")
+				}
+			}
+			// Expiry changes admission only. Original signed withdrawal and its exact retry work.
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='paused' WHERE id=$1`, listed.Id)
+			cmd := tradeSigned(maker, paused.Trade, "withdraw", market.TradePayload{Payout: &payout})
+			var receipt wire.Receipt
+			first := maker.call(t, "command", cmd, 200, &receipt)
+			again := maker.call(t, "command", cmd, 200, nil)
+			if string(first) != string(again) || receipt.Trade.State != "withdrawing" {
+				t.Fatal("expiry broke exact withdrawal")
+			}
+			if until == d.PublicUntil {
+				t.Fatal("test did not expire the clock")
+			}
+		})
+	}
+}
+
+func TestOfferedMethodAndPublicDurationBounds(t *testing.T) {
+	api, maker, _, listed, _, _ := listedOffer(t, "buyer")
+	d, _ := market.ReadDetails(listed)
+	var original map[string]any
+	if err := json.Unmarshal([]byte(d.MakerConsent.Command.Payload), &original); err != nil {
+		t.Fatal(err)
+	}
+	patches := []map[string]any{
+		{"paymentMethods": []string{}}, {"paymentMethods": []string{"ach", "ach"}},
+		{"paymentMethods": []string{"bank"}}, {"paymentMethods": []string{"wise"}, "paymentMethod": "ach"},
+		{"paymentMethods": []string{"ach", "wise"}, "window": int64(48 * 3600)},
+		{"publicDuration": 599}, {"publicDuration": 86460}, {"publicDuration": 601},
+	}
+	for _, patch := range patches {
+		payload := map[string]any{}
+		for k, v := range original {
+			payload[k] = v
+		}
+		for k, v := range patch {
+			payload[k] = v
+		}
+		// Terms are rejected before any insertion or financial observation.
+		id := make([]byte, 16)
+		rand.Read(id)
+		name := hex.EncodeToString(id)
+		name = name[:8] + "-" + name[8:12] + "-4" + name[13:16] + "-8" + name[17:20] + "-" + name[20:]
+		maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", payload), 400, nil)
+		if _, err := api.Store.PublicTrade(context.Background(), name); err == nil {
+			t.Fatal("invalid draft persisted")
+		}
+	}
+}
+
+func TestPublicationCoverageBoundary(t *testing.T) {
+	const now int64 = 1800000000
+	d := market.TradeDetails{PublicDuration: 3600, Window: 14400}
+	deadline := now + d.PublicDuration
+	expires := deadline + d.Window + 30
+	for _, tc := range []struct{ now, expiry, want int64 }{
+		{now, expires, deadline}, {now, expires - 1, 0}, {now + 1, expires, 0}, {now, 0, 0},
+	} {
+		if got := market.PublicationDeadline(d, tc.now, tc.expiry); got != tc.want {
+			t.Fatalf("deadline %d, want %d", got, tc.want)
+		}
+	}
+	d.PublicUntil = deadline
+	if market.OfferExpired(d, deadline-1) || !market.OfferExpired(d, deadline) {
+		t.Fatal("incorrect final minute or deadline admission")
+	}
+}
+
+func TestMatchDuringFinalPublicMinute(t *testing.T) {
+	api, _, taker, listed, _, reader := listedOffer(t, "seller")
+	payload := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+	d, _ := market.ReadDetails(listed)
+	d.PublicUntil = time.Now().Unix() + 50
+	settleDetails(t, api.Store, listed.Id, &d)
+	cmd := taker.prepareFixtureTake(t, listed, payload)
+	var receipt wire.Receipt
+	first := taker.call(t, "command", cmd, 200, &receipt)
+	again := taker.call(t, "command", cmd, 200, nil)
+	if receipt.Trade.State != "matched" || string(first) != string(again) {
+		t.Fatal("last-minute match did not retain its exact receipt")
+	}
+}

@@ -1,0 +1,49 @@
+import {satsForFiat,type ExchangeRate} from "./catalog";
+import { wallet } from "../wallet/client";
+import {serviceTiming} from "../wallet/timings";
+import {type ServiceOperation} from "../service";
+
+export class RequestError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+// Safe display causes: never render provider bodies or private trade identifiers.
+export function savedTradeFailure(error: unknown): string {
+  if (error instanceof RequestError) {
+    if (error.status === 404) return "The platform has no record of a saved trade. Keep its recovery records and use the original platform.";
+    if (error.status === 401 || error.status === 403) return "Access to a saved trade could not be authorized. Reconnect to renew access.";
+    if (error.status >= 500 || error.status === 429) return "The trade service is unavailable. Check trades again when it is available.";
+  }
+  if (error instanceof TypeError || error instanceof DOMException && ["TimeoutError", "AbortError", "NetworkError"].includes(error.name))
+    return "The trade service could not be reached. Check your connection, then check trades again.";
+  return "A saved trade could not be authenticated or loaded. Keep its records and review recovery details before trying again.";
+}
+
+export async function request<T>(operation:ServiceOperation,payload:unknown={}):Promise<T>{
+ const started=performance.now(),response=await wallet.service(operation,payload);
+ serviceTiming(response,performance.now()-started);
+ const result=JSON.parse(response.payload);
+ if(response.status>=400){throw new RequestError(response.status,result.message??"The platform request failed.");}
+ return (response.status===204?undefined:result) as T;
+}
+export async function fetchRate(currency:string,signal:AbortSignal):Promise<ExchangeRate> {
+ signal.throwIfAborted();const rate=await request<ExchangeRate>("rates",{currency}).catch(()=>{signal.throwIfAborted();throw new Error("Live rate unavailable for this currency. Try again or choose another currency.");});signal.throwIfAborted();
+ if(rate.currency!==currency||!Number.isFinite(Date.parse(rate.as_of))||Date.now()-Date.parse(rate.as_of)>15*60_000||Date.parse(rate.as_of)>Date.now()+120_000)throw new Error("The exchange rate is stale. Try again.");
+ satsForFiat("1",rate);return rate;
+}
+
+// Per-speed-class trade window policy published by the coordinator. The
+// wizard uses the authenticated advertised policy; no local fallback.
+export type WindowPolicy={class:string;default:number;ceil:number};
+let windows:WindowPolicy[]|undefined;
+export async function fetchWindowPolicies():Promise<WindowPolicy[]>{
+ if(windows)return windows;
+ const config=await request<import("../api.gen").components["schemas"]["WalletNetwork"]>("configuration");
+ if(!Array.isArray(config.paymentWindows))throw new Error("Trade window policy is unavailable.");
+ windows=config.paymentWindows as WindowPolicy[];
+ return windows;
+}

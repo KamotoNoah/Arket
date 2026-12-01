@@ -1,0 +1,159 @@
+package httpapi
+
+import (
+	"arket/server/internal/market"
+	"arket/server/internal/store"
+	"arket/server/internal/wire"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/jackc/pgx/v5"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A bounded, process-local diagnostic buffer. Never capture URLs, query strings,
+// bodies, cookies, secrets, invoices or upstream errors. Durable market activity is
+// read separately from the existing SQL event log.
+type requestLog struct {
+	mu      sync.Mutex
+	started time.Time
+	seq     uint64
+	rows    []wire.AdminLog
+}
+
+func (l *requestLog) addEntry(route, method string, status int, started time.Time, metadata *requestMetadata) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.seq++
+	if route == "" {
+		route = "unmatched API route"
+	}
+	if !slices.Contains([]string{"NOSTR"}, method) {
+		method = "OTHER"
+	}
+	row := wire.AdminLog{Seq: strconv.FormatUint(l.seq, 10), At: started.UTC().Format(time.RFC3339Nano), Route: route, Method: method, Status: status, DurationMs: time.Since(started).Milliseconds()}
+	actor, trade, action, code := metadata.actor, metadata.trade, metadata.action, metadata.code
+	if actor != "" {
+		row.Actor = &actor
+	}
+	if trade != "" {
+		row.TradeId = &trade
+	}
+	if action != "" {
+		row.Action = &action
+	}
+	if code != "" {
+		row.Code = &code
+	}
+	l.rows = append(l.rows, row)
+	if len(l.rows) > 500 {
+		copy(l.rows, l.rows[len(l.rows)-500:])
+		l.rows = l.rows[:500]
+	}
+}
+
+func (l *requestLog) page(after uint64, q store.AdminQuery) ([]wire.AdminLog, *string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rows := []wire.AdminLog{}
+	search := strings.ToLower(strings.TrimSpace(q.Search))
+	from, _ := time.Parse(time.RFC3339, q.From)
+	until, _ := time.Parse(time.RFC3339, q.Until)
+	for i := len(l.rows) - 1; i >= 0; i-- {
+		r := l.rows[i]
+		seq, _ := strconv.ParseUint(r.Seq, 10, 64)
+		at, _ := time.Parse(time.RFC3339Nano, r.At)
+		if after != 0 && seq >= after || q.Filter == "errors" && r.Status < 400 || q.Filter == "client_errors" && (r.Status < 400 || r.Status >= 500) || q.Filter == "server_errors" && r.Status < 500 || q.Filter == "success" && r.Status >= 400 || q.Method != "" && r.Method != q.Method || q.Action != "" && (r.Action == nil || *r.Action != q.Action) || !from.IsZero() && at.Before(from) || !until.IsZero() && !at.Before(until) {
+			continue
+		}
+		terms := []string{r.Route, r.Method}
+		for _, field := range []*string{r.Actor, r.TradeId, r.Action, r.Code} {
+			if field != nil {
+				terms = append(terms, *field)
+			}
+		}
+		if search != "" && !strings.Contains(strings.ToLower(strings.Join(terms, " ")), search) {
+			continue
+		}
+		rows = append(rows, r)
+		if len(rows) == 51 {
+			next := rows[49].Seq
+			return rows[:50], &next
+		}
+	}
+	return rows, nil
+}
+
+type requestMetadata struct{ actor, trade, action, code string }
+
+var adminActions = []string{"", "draft", "publish", "match", "pair_bond", "funding", "lock", "payout", "paid", "release", "withdraw", "cancel_early", "return_cancelled", "cancel", "decline", "retract", "refund", "prepared", "complete", "chat", "dispute", "renew_escrow", "evidence", "accept_ruling", "review", "ruling", "admin"}
+
+// Only call after authenticating the signed command. Never retain its payload.
+
+func (a *API) adminCall(ctx context.Context, signed wire.SignedTradeCommand) (result wire.AdminSnapshot, failure *applicationError) {
+	if a.TradeAuthority == nil || signed.Command.Action != "admin" || !market.VerifyArbiter(signed, a.TradeAuthority.PublicKey) {
+		failure = &applicationError{403, "admin_signature", "Load the platform key to open the dashboard."}
+		return
+	}
+	var p struct {
+		store.AdminQuery
+		At int64 `json:"at"`
+	}
+	states := []string{"", "draft", "listed", "paused", "matched", "funded", "payment_sent", "releasing", "completed", "withdrawing", "withdrawn", "cancelling", "refunding", "refunded", "disputed", "adjudicating", "resolved"}
+	if json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.At < time.Now().Unix()-120 || p.At > time.Now().Unix()+30 ||
+		!slices.Contains([]string{"disputes", "trades", "activity", "logs", "trade"}, p.View) ||
+		!slices.Contains([]string{"", "open", "errors", "client_errors", "server_errors", "success"}, p.Filter) ||
+		(p.Filter != "" && p.Filter != "open" && p.View != "logs") || (p.Filter == "open" && p.View != "trades" && p.View != "disputes") ||
+		len(p.Search) > 128 || !slices.Contains(states, p.State) || !slices.Contains(adminActions, p.Action) || !slices.Contains([]string{"", "NOSTR"}, p.Method) ||
+		(p.Method != "" && p.View != "logs") || (p.Action != "" && p.View != "activity" && p.View != "logs") || (p.State != "" && p.View == "logs") ||
+		((p.From != "" || p.Until != "") && p.View != "activity" && p.View != "logs") ||
+		(p.TradeId != "" && (!market.ValidID(p.TradeId) || p.View != "trade" && p.View != "activity")) ||
+		(p.View == "trade" && (p.TradeId == "" || p.After != "" || p.Search != "" || p.Filter != "" || p.Action != "" || p.State != "")) {
+		failure = &applicationError{400, "admin_query", "Use a fresh signed dashboard query with a supported view and filter."}
+		return
+	}
+	from, fromErr := time.Parse(time.RFC3339, p.From)
+	until, untilErr := time.Parse(time.RFC3339, p.Until)
+	if p.From != "" && fromErr != nil || p.Until != "" && untilErr != nil || p.From != "" && p.Until != "" && !until.After(from) {
+		failure = &applicationError{400, "admin_query", "Use a valid time range with its end after its start."}
+		return
+	}
+	if p.After != "" {
+		valid := market.ValidID(p.After)
+		if p.View == "activity" || p.View == "logs" {
+			n, e := strconv.ParseInt(p.After, 10, 64)
+			valid = e == nil && n > 0
+		}
+		if !valid {
+			failure = &applicationError{400, "admin_cursor", "Invalid dashboard page cursor."}
+			return
+		}
+	}
+	out := wire.AdminSnapshot{Trades: []wire.Trade{}, Activity: []wire.AdminEvent{}, Logs: []wire.AdminLog{}}
+	// Request diagnostics remain available when the market database is down.
+	if p.View != "logs" {
+		var err error
+		out, err = a.Store.AdminSnapshot(ctx, p.AdminQuery)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				failure = &applicationError{404, "trade_missing", "Trade record not found."}
+				return
+			}
+			failure = internalError(err)
+			return
+		}
+	}
+	out.CapturedAt = time.Now().UTC().Format(time.RFC3339)
+	out.LogsStartedAt = a.requestLogs.started.UTC().Format(time.RFC3339)
+	out.Logs = []wire.AdminLog{}
+	if p.View == "logs" {
+		n, _ := strconv.ParseUint(p.After, 10, 64)
+		out.Logs, out.Next = a.requestLogs.page(n, p.AdminQuery)
+	}
+	result = out
+	return
+}

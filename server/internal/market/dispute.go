@@ -1,0 +1,576 @@
+package market
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"sort"
+	"strconv"
+
+	"arket/server/internal/wire"
+	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
+	"github.com/arkade-os/arkd/pkg/ark-lib/script"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/txscript"
+	btcwire "github.com/btcsuite/btcd/wire"
+)
+
+type DisputeRefresh struct {
+	Proof    string   `json:"proof"`
+	Message  string   `json:"message"`
+	Forfeits []string `json:"forfeits"`
+	FeeSats  int64    `json:"feeSats,omitempty"`
+}
+
+type DisputeRefreshProof struct {
+	CommitmentTxid string `json:"commitmentTxid"`
+	Locks          []Lock `json:"locks"`
+	RefreshedAt    int64  `json:"refreshedAt"`
+	Signature      string `json:"signature"`
+}
+
+const defaultForfeitScriptHex = "001415048e41633084bfcae91d03b3c2bb7f6ac78440"
+
+// Rulings are BIP340 signatures by the pinned arbiter, using the SDK's public
+// message signer. Persona commands remain Ed25519; the domains cannot alias.
+func VerifyArbiter(s wire.SignedTradeCommand, key string) bool {
+	if s.Command.Actor != key || !ValidateTradeCommand(s.Command) {
+		return false
+	}
+	pub, e := Key(key)
+	if e != nil {
+		return false
+	}
+	raw, e := hex.DecodeString(s.Signature)
+	if e != nil {
+		return false
+	}
+	sig, e := schnorr.ParseSignature(raw)
+	if e != nil {
+		return false
+	}
+	digest := sha256.Sum256(TradeCommandBytes(s.Command))
+	return sig.Verify(digest[:], pub)
+}
+func EvidenceIDs(d TradeDetails) []string {
+	ids := []string{}
+	for _, signed := range d.Evidence {
+		ids = append(ids, signed.Command.CommandId)
+	}
+	sort.Strings(ids)
+	return ids
+}
+func Executor(d TradeDetails) string {
+	if d.Outcome == "dispute" || d.Outcome == "early_refund" {
+		return d.Executor
+	}
+	return "seller"
+}
+func PayoutPeer(d TradeDetails) string {
+	if Executor(d) == "buyer" {
+		return "seller"
+	}
+	return "buyer"
+}
+
+func RulingApproved(t wire.Trade, d TradeDetails, s Submission) error {
+	if len(d.Locks) != 3 || d.Outcome != "dispute" || d.Ruling == nil || d.Dispute == nil || !VerifyArbiter(*d.Ruling, d.Arbiter) {
+		return errors.New("missing exact arbiter ruling")
+	}
+	opening := d.Dispute.Command
+	var opened TradePayload
+	if opening.Action != "dispute" || opening.TradeId != t.Id || Role(t, opening.Actor) == "" || !ValidateTradeCommand(opening) || !Verify(opening.Actor, d.Dispute.Signature, TradeCommandBytes(opening)) || json.Unmarshal([]byte(opening.Payload), &opened) != nil || opened.Generation != d.Generation || len(opened.Locks) != 3 || !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling"}, opened.PreviousState) {
+		return errors.New("invalid exact dispute opening")
+	}
+	if opened.Refresh != nil {
+		if err := ValidateDisputeRefresh(t, d, opened.Locks, opening.Actor, *opened.Refresh); err != nil {
+			return err
+		}
+	}
+	if d.RefreshProof != nil {
+		if err := VerifyDisputeRefreshProof(t, d, opened.Locks, opened.Refresh); err != nil {
+			return err
+		}
+	} else if !slices.Equal(opened.Locks, d.Locks) {
+		return errors.New("invalid exact dispute opening")
+	}
+	c := d.Ruling.Command
+	var p TradePayload
+	if c.Action != "ruling" || c.TradeId != t.Id || json.Unmarshal([]byte(c.Payload), &p) != nil || p.Executor != "" || p.Payout != nil || p.Generation != d.Generation || p.Dispute != d.Dispute.Command.CommandId || p.PenaltySats != "0" || !p.Reviewed || len(p.EvidenceIDs) == 0 {
+		return errors.New("ruling changes trade, generation, allocation, fee or evidence")
+	}
+	if t.PolicyId != PolicyID || !d.MakerBondPaired || !PermittedApprover(p.Approvers, d.Executor) || p.Approvers != d.Approvers || d.Allocation == nil || p.Allocation == nil || !slices.Equal(*d.Allocation, *p.Allocation) {
+		return errors.New("ruling changes its contribution matrix or permitted traders")
+	}
+	roles := ApproverRoles(p.Approvers)
+	if len(p.Bundles) != len(roles) {
+		return errors.New("ruling must bind every permitted branch")
+	}
+	for _, role := range roles {
+		if _, ok := p.Bundles[role]; !ok {
+			return errors.New("ruling branch missing")
+		}
+	}
+	amounts, e := AllocateContributions(d.Locks, *d.Allocation)
+	if e != nil || p.FeeSats != strconv.FormatInt(amounts[2], 10) {
+		return errors.New("platform dispute fee differs from contribution allocation")
+	}
+	approved := p.Bundles[d.Executor]
+	// Evidence ciphertext itself stays outside financial backups. The arbiter's
+	// signed ordered IDs bind what was reviewed; exact PSBTs bind all inputs,
+	// recipients, amounts, scripts and fees independently of display history.
+	left := append([]string{approved.SignedArkTx, approved.PendingProof}, approved.CheckpointTxs...)
+	right := append([]string{s.SignedArkTx, s.PendingProof}, s.CheckpointTxs...)
+	if len(left) != len(right) {
+		return errors.New("ruling checkpoint set differs")
+	}
+	for i, raw := range left {
+		a, e := ParsePSBT(raw)
+		if e != nil {
+			return e
+		}
+		b, e := ParsePSBT(right[i])
+		if e != nil {
+			return e
+		}
+		if a.UnsignedTx.TxHash() != b.UnsignedTx.TxHash() {
+			return errors.New("ruling transaction differs")
+		}
+	}
+	return nil
+}
+func RulingConsent(t wire.Trade, d TradeDetails, role string) bool {
+	person := Person(t, d, role)
+	signed, ok := d.RulingConsents[person.Actor]
+	if !ok || d.Ruling == nil || role != d.Executor || VerifyRulingSelection(t, d) != nil || signed.Command.Actor != person.Actor || signed.Command.Action != "accept_ruling" || signed.Command.TradeId != t.Id || !ValidateTradeCommand(signed.Command) || !Verify(person.Actor, signed.Signature, TradeCommandBytes(signed.Command)) {
+		return false
+	}
+	var p TradePayload
+	return json.Unmarshal([]byte(signed.Command.Payload), &p) == nil && p.Generation == d.Generation && p.Ruling == d.Ruling.Command.CommandId && p.RulingDigest == RulingDigest(*d.Ruling) && p.Executor == role
+}
+
+func RulingUsesBitcoin(t wire.Trade, d TradeDetails) bool {
+	if d.Executor == "" {
+		return false
+	}
+	var p TradePayload
+	return json.Unmarshal([]byte(d.RulingConsents[Person(t, d, d.Executor).Actor].Command.Payload), &p) == nil && p.BitcoinSelection && RulingConsent(t, d, d.Executor)
+}
+
+func RulingDigest(signed wire.SignedTradeCommand) string {
+	raw, err := hex.DecodeString(signed.Signature)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(append(TradeCommandBytes(signed.Command), raw...))
+	return hex.EncodeToString(digest[:])
+}
+
+func ApproverRoles(choice string) []string {
+	switch choice {
+	case "buyer":
+		return []string{"buyer"}
+	case "seller":
+		return []string{"seller"}
+	case "either":
+		return []string{"buyer", "seller"}
+	}
+	return nil
+}
+func PermittedApprover(choice, role string) bool { return slices.Contains(ApproverRoles(choice), role) }
+func ValidateRuling(t wire.Trade, d TradeDetails, checkpoint string) error {
+	if d.Ruling == nil {
+		return errors.New("missing ruling")
+	}
+	var p TradePayload
+	if json.Unmarshal([]byte(d.Ruling.Command.Payload), &p) != nil || len(ApproverRoles(p.Approvers)) == 0 {
+		return errors.New("invalid permitted traders")
+	}
+	for _, role := range ApproverRoles(p.Approvers) {
+		branch := d
+		branch.Executor = role
+		bundle, ok := p.Bundles[role]
+		if !ok {
+			return errors.New("missing role-specific payout")
+		}
+		if err := RulingApproved(t, branch, bundle); err != nil {
+			return err
+		}
+		if err := ValidatePayout(t, branch, bundle, checkpoint, d.Arbiter); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// The coordinator attests which consent won its existing SQL transition.
+// A valid but unaccepted participant signature cannot elect another branch.
+type RulingSelection struct {
+	ConsentDigest string `json:"consentDigest"`
+	Signature     string `json:"signature"`
+}
+
+func RulingSelectionBytes(t wire.Trade, d TradeDetails, p RulingSelection) []byte {
+	return []byte("arket.ruling-selection.v1|" + Coordinator + "|" + Network + "|" + PolicyID + "|" + t.Id + "|" + d.Generation + "|" + RulingDigest(*d.Ruling) + "|" + d.Executor + "|" + p.ConsentDigest)
+}
+func (a *Authority) SelectRuling(ctx context.Context, t wire.Trade, d TradeDetails, consent wire.SignedTradeCommand) (*RulingSelection, error) {
+	p := &RulingSelection{ConsentDigest: RulingDigest(consent)}
+	digest := sha256.Sum256(RulingSelectionBytes(t, d, *p))
+	signature, err := a.Identity.SignMessage(ctx, digest[:])
+	p.Signature = signature
+	return p, err
+}
+func VerifyRulingSelection(t wire.Trade, d TradeDetails) error {
+	invalid := errors.New("ruling selection is not authenticated")
+	if d.Ruling == nil || d.RulingSelection == nil || !PermittedApprover(d.Approvers, d.Executor) {
+		return invalid
+	}
+	claim, ok := d.RulingConsents[Person(t, d, d.Executor).Actor]
+	if !ok || d.RulingSelection.ConsentDigest != RulingDigest(claim) {
+		return invalid
+	}
+	key, err := Key(d.Arbiter)
+	if err != nil {
+		return invalid
+	}
+	raw, err := hex.DecodeString(d.RulingSelection.Signature)
+	if err != nil {
+		return invalid
+	}
+	signature, err := schnorr.ParseSignature(raw)
+	if err != nil {
+		return invalid
+	}
+	digest := sha256.Sum256(RulingSelectionBytes(t, d, *d.RulingSelection))
+	if !signature.Verify(digest[:], key) {
+		return invalid
+	}
+	return nil
+}
+
+func ValidateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor string, refresh DisputeRefresh, required ...string) error {
+	if refresh.FeeSats != 0 {
+		return errors.New("this escrow authorization requires a free batch")
+	}
+	return validateDisputeRefresh(t, d, locks, actor, refresh, required...)
+}
+
+func ValidateSponsoredDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor string, refresh DisputeRefresh, required ...string) error {
+	if refresh.FeeSats <= 0 {
+		return errors.New("sponsored renewal requires an exact positive fee")
+	}
+	return validateDisputeRefresh(t, d, locks, actor, refresh, required...)
+}
+
+func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor string, refresh DisputeRefresh, required ...string) error {
+	role := Role(t, actor)
+	count := len(locks)
+	withdrawal := d.Outcome == "withdrawal"
+	var outputs []*btcwire.TxOut
+	if withdrawal {
+		var err error
+		outputs, err = PayoutOutputs(t, d)
+		if err != nil || actor != t.Maker || count != 1 || d.MakerBondPaired || !slices.Equal(locks, d.Locks) {
+			return errors.New("batch withdrawal requires the exact unmatched maker bond")
+		}
+	} else if !d.MakerBondPaired || (role != "buyer" && role != "seller") || count != 3 {
+		return errors.New("dispute refresh requires a paired participant and three locks")
+	}
+	sponsored := refresh.FeeSats > 0
+	batchSize := count
+	if sponsored {
+		batchSize++
+	}
+	if t.PolicyId != PolicyID || refresh.FeeSats < 0 || sponsored && withdrawal || len(refresh.Forfeits) != batchSize {
+		return errors.New("invalid escrow batch authorization")
+	}
+	wantMessage := `{"type":"register","onchain_output_indexes":[],"valid_at":0,"expire_at":0,"cosigners_public_keys":["02` + d.Arbiter + `"]}`
+	if refresh.Message != wantMessage {
+		return errors.New("dispute refresh register message differs")
+	}
+	proof, err := ParsePSBT(refresh.Proof)
+	if err != nil || len(proof.Inputs) != batchSize+1 || len(proof.UnsignedTx.TxOut) != batchSize {
+		return errors.New("dispute refresh proof differs")
+	}
+	requiredKeys := append([]string{Person(t, d, role).Key}, required...)
+	skip := []string{d.Operator}
+	if !slices.Contains(requiredKeys, d.Arbiter) {
+		skip = append(skip, d.Arbiter)
+	}
+	for _, person := range []Participant{d.Maker, Person(t, d, "buyer"), Person(t, d, "seller")} {
+		if person.Key != "" && !slices.Contains(requiredKeys, person.Key) {
+			skip = append(skip, person.Key)
+		}
+	}
+	var skipKeys []*btcec.PublicKey
+	for _, s := range skip {
+		k, e := Key(s)
+		if e != nil {
+			return e
+		}
+		skipKeys = append(skipKeys, k)
+	}
+	leafIndex := 1
+	if withdrawal || role == "seller" {
+		leafIndex = 0
+	}
+	for i, locked := range locks {
+		contract, e := Contract(t, d, locked.Role)
+		if e != nil {
+			return e
+		}
+		wantLeaf, _ := contract.Closures[leafIndex].Script()
+		in := proof.Inputs[i+1]
+		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
+		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || !bytes.Equal(in.TaprootLeafScript[0].Script, wantLeaf) || in.SighashType != txscript.SigHashAll {
+			return errors.New("dispute refresh proof input differs")
+		}
+		if i == 0 {
+			in0 := proof.Inputs[0]
+			if in0.WitnessUtxo == nil || hex.EncodeToString(in0.WitnessUtxo.PkScript) != locked.Script || len(in0.TaprootLeafScript) != 1 || !bytes.Equal(in0.TaprootLeafScript[0].Script, wantLeaf) || in0.SighashType != txscript.SigHashAll {
+				return errors.New("dispute refresh proof commitment input differs")
+			}
+		}
+		out := proof.UnsignedTx.TxOut[i]
+		expectedScript := locked.Script
+		if withdrawal {
+			expectedScript = hex.EncodeToString(outputs[i].PkScript)
+		}
+		if out.Value != locked.Value || hex.EncodeToString(out.PkScript) != expectedScript {
+			return errors.New("escrow batch proof output differs")
+		}
+		forfeit, e := ParsePSBT(refresh.Forfeits[i])
+		if e != nil || forfeit.UnsignedTx.Version != 3 || forfeit.UnsignedTx.LockTime != 0 || len(forfeit.Inputs) != 1 || len(forfeit.UnsignedTx.TxOut) != 2 {
+			return errors.New("dispute refresh forfeit transaction differs")
+		}
+		fPoint := forfeit.UnsignedTx.TxIn[0].PreviousOutPoint
+		fIn := forfeit.Inputs[0]
+		wantSighash := txscript.SigHashAll | txscript.SigHashAnyOneCanPay
+		if fPoint.Hash.String() != locked.Txid || fPoint.Index != locked.Vout || forfeit.UnsignedTx.TxIn[0].Sequence != btcwire.MaxTxInSequenceNum || fIn.WitnessUtxo == nil || fIn.WitnessUtxo.Value != locked.Value || hex.EncodeToString(fIn.WitnessUtxo.PkScript) != locked.Script || fIn.SighashType != wantSighash || len(fIn.TaprootLeafScript) != 1 || !bytes.Equal(fIn.TaprootLeafScript[0].Script, wantLeaf) || len(fIn.TaprootScriptSpendSig) == 0 {
+			return errors.New("dispute refresh forfeit input differs")
+		}
+		for _, sig := range fIn.TaprootScriptSpendSig {
+			if sig.SigHash != wantSighash {
+				return errors.New("dispute refresh forfeit sighash differs")
+			}
+		}
+		if forfeit.UnsignedTx.TxOut[0].Value != locked.Value+330 || hex.EncodeToString(forfeit.UnsignedTx.TxOut[0].PkScript) != defaultForfeitScriptHex || forfeit.UnsignedTx.TxOut[1].Value != 0 || !bytes.Equal(forfeit.UnsignedTx.TxOut[1].PkScript, []byte{0x51, 0x02, 0x4e, 0x73}) {
+			return errors.New("dispute refresh forfeit output differs")
+		}
+		if _, e := script.VerifyTapscriptSigs(forfeit, txscript.NewMultiPrevOutFetcher(map[btcwire.OutPoint]*btcwire.TxOut{fPoint: fIn.WitnessUtxo}), script.WithSkipPublicKeys(skipKeys...)); e != nil {
+			return e
+		}
+	}
+	if sponsored {
+		if err := validateSponsoredRenewalInput(d, locks, refresh, proof, count); err != nil {
+			return err
+		}
+	}
+	return intent.Verify(refresh.Proof, refresh.Message, skipKeys)
+}
+
+func validateSponsoredRenewalInput(d TradeDetails, locks []Lock, refresh DisputeRefresh, proof *psbt.Packet, index int) error {
+	in := proof.Inputs[index+1]
+	point := proof.UnsignedTx.TxIn[index+1].PreviousOutPoint
+	change := proof.UnsignedTx.TxOut[index]
+	if in.WitnessUtxo == nil || in.WitnessUtxo.Value <= refresh.FeeSats ||
+		change.Value != in.WitnessUtxo.Value-refresh.FeeSats || change.Value < 330 ||
+		txscript.GetScriptClass(in.WitnessUtxo.PkScript) != txscript.WitnessV1TaprootTy ||
+		!bytes.Equal(change.PkScript, in.WitnessUtxo.PkScript) || len(in.TaprootLeafScript) != 1 ||
+		in.SighashType != txscript.SigHashAll || len(in.TaprootScriptSpendSig) != 1 ||
+		in.TaprootScriptSpendSig[0].SigHash != txscript.SigHashAll {
+		return errors.New("sponsored renewal changes the approved fee input or wallet change")
+	}
+	for _, lock := range locks {
+		if point.Hash.String() == lock.Txid && point.Index == lock.Vout {
+			return errors.New("an escrow contribution cannot fund its own renewal fee")
+		}
+	}
+	var closure script.MultisigClosure
+	ok, err := closure.Decode(in.TaprootLeafScript[0].Script)
+	operator, operatorErr := Key(d.Operator)
+	if err != nil || !ok || len(closure.PubKeys) != 2 || operatorErr != nil {
+		return errors.New("sponsor must use a wallet cooperative leaf")
+	}
+	owner := in.TaprootScriptSpendSig[0].XOnlyPubKey
+	operatorKey := schnorr.SerializePubKey(operator)
+	if bytes.Equal(owner, operatorKey) || !slices.ContainsFunc(closure.PubKeys, func(key *btcec.PublicKey) bool {
+		return bytes.Equal(schnorr.SerializePubKey(key), owner)
+	}) || !slices.ContainsFunc(closure.PubKeys, func(key *btcec.PublicKey) bool {
+		return bytes.Equal(schnorr.SerializePubKey(key), operatorKey)
+	}) {
+		return errors.New("sponsor proof needs the wallet owner's signature")
+	}
+	// Verify the sponsor signature independently of the escrow's skipped
+	// peer and arbiter keys. The provider later supplies only its signature.
+	forfeit, err := ParsePSBT(refresh.Forfeits[index])
+	if err != nil || forfeit.UnsignedTx.Version != 3 || forfeit.UnsignedTx.LockTime != 0 ||
+		len(forfeit.Inputs) != 1 || len(forfeit.UnsignedTx.TxOut) != 2 ||
+		forfeit.UnsignedTx.TxIn[0].PreviousOutPoint != point || forfeit.UnsignedTx.TxIn[0].Sequence != btcwire.MaxTxInSequenceNum {
+		return errors.New("sponsor forfeit transaction differs")
+	}
+	fin := forfeit.Inputs[0]
+	const sighash = txscript.SigHashAll | txscript.SigHashAnyOneCanPay
+	if fin.WitnessUtxo == nil || fin.WitnessUtxo.Value != in.WitnessUtxo.Value ||
+		!bytes.Equal(fin.WitnessUtxo.PkScript, in.WitnessUtxo.PkScript) || fin.SighashType != sighash ||
+		len(fin.TaprootLeafScript) != 1 || !bytes.Equal(fin.TaprootLeafScript[0].Script, in.TaprootLeafScript[0].Script) ||
+		len(fin.TaprootScriptSpendSig) != 1 || fin.TaprootScriptSpendSig[0].SigHash != sighash ||
+		!bytes.Equal(fin.TaprootScriptSpendSig[0].XOnlyPubKey, owner) ||
+		forfeit.UnsignedTx.TxOut[0].Value != in.WitnessUtxo.Value+330 ||
+		hex.EncodeToString(forfeit.UnsignedTx.TxOut[0].PkScript) != defaultForfeitScriptHex ||
+		forfeit.UnsignedTx.TxOut[1].Value != 0 || !bytes.Equal(forfeit.UnsignedTx.TxOut[1].PkScript, []byte{0x51, 0x02, 0x4e, 0x73}) {
+		return errors.New("sponsor forfeit does not bind its exact input and outputs")
+	}
+	_, err = script.VerifyTapscriptSigs(forfeit, txscript.NewMultiPrevOutFetcher(map[btcwire.OutPoint]*btcwire.TxOut{point: fin.WitnessUtxo}), script.WithSkipPublicKeys(operator))
+	return err
+}
+
+// Renewing an accepted ruling keeps its executor reserved for fresh consent.
+func PriorRulingExecutor(t wire.Trade, d TradeDetails) (string, error) {
+	if d.PriorRulingConsent == nil && d.PriorRulingSelection == nil {
+		return "", nil
+	}
+	if d.PriorRuling == nil || d.PriorRulingConsent == nil || d.PriorRulingSelection == nil {
+		return "", errors.New("accepted prior ruling proof is incomplete")
+	}
+	consent := *d.PriorRulingConsent
+	role := Role(t, consent.Command.Actor)
+	var prior TradePayload
+	if role == "" || json.Unmarshal([]byte(d.PriorRuling.Command.Payload), &prior) != nil {
+		return "", errors.New("accepted prior ruling differs")
+	}
+	d.Ruling, d.Executor, d.Approvers = d.PriorRuling, role, prior.Approvers
+	d.RulingConsents = map[string]wire.SignedTradeCommand{consent.Command.Actor: consent}
+	d.RulingSelection = d.PriorRulingSelection
+	if !RulingConsent(t, d, role) || RulingUsesBitcoin(t, d) {
+		return "", errors.New("accepted prior ruling differs")
+	}
+	return role, nil
+}
+
+// AcceptedRulingRenewal admits only the selected trader's Ark payout branch.
+func AcceptedRulingRenewal(t wire.Trade, d TradeDetails, actor string) bool {
+	return t.State == "adjudicating" && d.Outcome == "dispute" && d.Released != nil &&
+		d.Bitcoin == nil && d.Preparation == nil && Role(t, actor) == d.Executor &&
+		RulingConsent(t, d, d.Executor) && !RulingUsesBitcoin(t, d) && RulingApproved(t, d, *d.Released) == nil
+}
+
+// CurrentEscrowRenewal returns approval only for the exact locks still recorded.
+func CurrentEscrowRenewal(d TradeDetails) (TradePayload, bool) {
+	var p TradePayload
+	signed := d.Renewal
+	if signed == nil && d.RefreshProof == nil && d.Ruling == nil {
+		signed = d.Dispute
+	}
+	if signed == nil || json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.Refresh == nil || !slices.Equal(d.Locks, p.Locks) {
+		return p, false
+	}
+	return p, true
+}
+
+func DisputeRefreshProofBytes(t wire.Trade, d TradeDetails, p DisputeRefreshProof) []byte {
+	b, _ := json.Marshal([]any{
+		"arket.dispute-refresh.v1", Coordinator, Network, PolicyID, t.Id, d.Generation,
+		d.Dispute.Command.CommandId, RulingDigest(*d.Dispute), p.CommitmentTxid, p.RefreshedAt, p.Locks,
+	})
+	return b
+}
+
+func VerifyDisputeRefreshProof(t wire.Trade, d TradeDetails, openedLocks []Lock, refresh *DisputeRefresh) error {
+	p := d.RefreshProof
+	if p == nil || refresh == nil || d.Dispute == nil || !ValidKey(p.CommitmentTxid) || p.RefreshedAt <= 0 || len(p.Locks) != 3 || !slices.Equal(p.Locks, d.Locks) {
+		return errors.New("dispute refresh proof is incomplete")
+	}
+	leafTxid := d.Locks[0].Txid
+	if !ValidKey(leafTxid) || slices.ContainsFunc(openedLocks, func(l Lock) bool { return l.Txid == leafTxid }) {
+		return errors.New("dispute refresh output transaction is invalid")
+	}
+	for i := 0; i < 3; i++ {
+		orig, curr := openedLocks[i], d.Locks[i]
+		if curr.Role != orig.Role || curr.Value != orig.Value || curr.Script != orig.Script || curr.Txid != leafTxid || curr.Vout != uint32(i) {
+			return errors.New("dispute refresh changes an escrow contribution")
+		}
+	}
+	key, err := Key(d.Arbiter)
+	if err != nil {
+		return err
+	}
+	raw, err := hex.DecodeString(p.Signature)
+	if err != nil {
+		return err
+	}
+	sig, err := schnorr.ParseSignature(raw)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(DisputeRefreshProofBytes(t, d, *p))
+	if !sig.Verify(digest[:], key) {
+		return errors.New("dispute refresh proof signature is invalid")
+	}
+	return nil
+}
+
+func (a *Authority) SignDisputeRefresh(ctx context.Context, t wire.Trade, d TradeDetails, locks []Lock, actor string, refresh DisputeRefresh) (DisputeRefresh, *btcec.PrivateKey, error) {
+	if d.Arbiter != a.PublicKey {
+		return refresh, nil, errors.New("dispute refresh authority differs")
+	}
+	validate := ValidateDisputeRefresh
+	if refresh.FeeSats > 0 {
+		validate = ValidateSponsoredDisputeRefresh
+	}
+	if err := validate(t, d, locks, actor, refresh); err != nil {
+		return refresh, nil, err
+	}
+	proof, err := a.Identity.SignTransaction(ctx, refresh.Proof, nil)
+	if err != nil {
+		return refresh, nil, err
+	}
+	forfeits := make([]string, len(refresh.Forfeits))
+	for i, f := range refresh.Forfeits {
+		if i == len(locks) {
+			forfeits[i] = f
+			continue
+		}
+		forfeits[i], err = a.Identity.SignTransaction(ctx, f, nil)
+		if err != nil {
+			return refresh, nil, err
+		}
+	}
+	signed := DisputeRefresh{Proof: proof, Message: refresh.Message, Forfeits: forfeits, FeeSats: refresh.FeeSats}
+	if err := validate(t, d, locks, actor, signed, d.Arbiter); err != nil {
+		return refresh, nil, err
+	}
+	seedHex, err := a.Identity.Dump(ctx)
+	if err != nil {
+		return refresh, nil, err
+	}
+	raw, err := hex.DecodeString(seedHex)
+	if err != nil || len(raw) != 32 {
+		return refresh, nil, errors.New("arbiter key unavailable")
+	}
+	priv, pub := btcec.PrivKeyFromBytes(raw)
+	clear(raw)
+	if pub.SerializeCompressed()[0] == 0x03 {
+		var neg btcec.ModNScalar
+		neg.Set(&priv.Key).Negate()
+		priv = btcec.PrivKeyFromScalar(&neg)
+	}
+	return signed, priv, nil
+}
+
+func (a *Authority) SignDisputeRefreshProof(ctx context.Context, t wire.Trade, d TradeDetails, commitmentTxid string, locks []Lock, refreshedAt int64) (*DisputeRefreshProof, error) {
+	p := &DisputeRefreshProof{CommitmentTxid: commitmentTxid, Locks: locks, RefreshedAt: refreshedAt}
+	digest := sha256.Sum256(DisputeRefreshProofBytes(t, d, *p))
+	sig, err := a.Identity.SignMessage(ctx, digest[:])
+	if err != nil {
+		return nil, err
+	}
+	p.Signature = sig
+	return p, nil
+}

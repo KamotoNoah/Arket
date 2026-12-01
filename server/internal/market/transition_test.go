@@ -1,0 +1,256 @@
+package market
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"arket/server/internal/wire"
+)
+
+func TestLockedMatchRequiresFundingProofs(t *testing.T) {
+	ctx := context.Background()
+	const matchedAt = 1700000000
+	authority, err := NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "listed"}
+	command := wire.TradeCommand{Action: "match", TradeId: current.Id}
+	match, err := authority.SignMatch(ctx, current.Id, MinWindow, matchedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation, err := authority.SignTakeObservation(ctx, command, matchedAt, matchedAt+MinWindow+DefaultFundingWindow+30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		sign func(*TradeDetails) error
+		want string
+	}{
+		{name: "no signer", want: "trade_state"},
+		{name: "payout signer only", want: "trade_state", sign: func(d *TradeDetails) error {
+			d.Released = &Submission{}
+			return nil
+		}},
+		{name: "match stamp without take observation", want: "trade_state", sign: func(d *TradeDetails) error {
+			d.MatchProof = &match
+			return nil
+		}},
+		{name: "match stamp and take observation", sign: func(d *TradeDetails) error {
+			d.MatchProof = &match
+			d.TakerConsent.TakeObservation = &observation
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := current
+			next.State = "matched"
+			terms := TradeDetails{Arbiter: authority.PublicKey, MatchedAt: matchedAt, Window: MinWindow,
+				TakerConsent: &wire.SignedTradeCommand{Command: command}}
+			PutDetails(&next, terms)
+			proposal := *next.Details
+			failure, err := CommitLockedTrade(current, terms, command, &next, time.Time{}, nil, matchedAt, tc.sign)
+			if err != nil || failure.Code != tc.want {
+				t.Fatalf("locked match returned %q, %v; want %q", failure.Code, err, tc.want)
+			}
+			if tc.want != "" && *next.Details != proposal {
+				t.Fatal("a refused match published signing material")
+			}
+		})
+	}
+}
+
+func TestTradeLifecycleVectors(t *testing.T) {
+	data, err := os.ReadFile("../../../api/trade-lifecycle-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Actor                                                          string
+		MakerRole                                                            wire.TradeMakerRole
+		State                                                                wire.TradeState
+		Seconds                                                              int64
+		Paired, Principal, Pending, Pairing, ChangedDeadline, MissingConsent bool
+		Secured, Early, SellerDefault, MakerTimeout                          bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("invalid lifecycle cases: %v", err)
+	}
+	a, err := NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
+	const start = 1795346749
+	const window = 3600
+	proof, err := a.SignMatch(t.Context(), id, MinWindow, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			taker := "taker"
+			trade := wire.Trade{Id: id, State: "matched", Maker: "maker", Taker: &taker, MakerRole: "seller"}
+			if c.State != "" {
+				trade.State = c.State
+			}
+			if c.MakerRole != "" {
+				trade.MakerRole = c.MakerRole
+			}
+			d := TradeDetails{Arbiter: a.PublicKey, MatchProof: &proof, MatchedAt: start, Window: MinWindow,
+				FundingDeadline: start + window, DirectFunding: &wire.DirectFundingTerms{FundingWindow: window},
+				Taker: &Participant{Actor: taker}, TakerConsent: &wire.SignedTradeCommand{}, MakerBondPaired: c.Paired,
+				Locks: []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}}
+			if c.Principal {
+				d.Locks = append(d.Locks, Lock{Role: "principal"})
+			}
+			if c.Pending {
+				d.Funding = map[string]Funding{"maker": {}}
+			}
+			if c.Pairing {
+				d.Outcome = "pairing"
+			}
+			if c.ChangedDeadline {
+				d.FundingDeadline++
+			}
+			if c.MissingConsent {
+				d.TakerConsent = nil
+			}
+			at := start + c.Seconds
+			got := [...]bool{FullySecuredMatch(trade, d), CanCancelEarly(trade, d, c.Actor), CanCloseSellerDefault(trade, d, c.Actor, at), CanCloseMakerTimeout(trade, d, c.Actor, at)}
+			want := [...]bool{c.Secured, c.Early, c.SellerDefault, c.MakerTimeout}
+			if got != want {
+				t.Fatalf("secured, early, seller default, maker timeout: got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Details stays an exact JSON string in the signed/recovery formats. Check the
+// recorded field names without changing that format or counting transient plans.
+func TestRecordedTradeDetailsShape(t *testing.T) {
+	var fields []string
+	details := reflect.TypeFor[TradeDetails]()
+	for i := 0; i < details.NumField(); i++ {
+		name, _, _ := strings.Cut(details.Field(i).Tag.Get("json"), ",")
+		fields = append(fields, name)
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "node", "-e", `
+		const ts = require('typescript'), fs = require('node:fs'), assert = require('node:assert/strict');
+		const path = 'web/src/trade/model.ts';
+		const source = ts.createSourceFile(path, fs.readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+		const recorded = source.statements.find(s => ts.isTypeAliasDeclaration(s) && s.name.text === 'RecordedTradeDetails');
+		assert.ok(recorded && ts.isTypeLiteralNode(recorded.type));
+		assert.deepEqual(recorded.type.members.map(m => m.name.text).sort(), JSON.parse(process.argv[1]).sort());`, string(encoded))
+	cmd.Dir = "../../.."
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("recorded details differ between Go and TS: %v\n%s", err, out)
+	}
+}
+
+func TestRecordedCommandsPreserveConsentAndState(t *testing.T) {
+	taker := "taker"
+	trade := wire.Trade{State: "funded", Maker: "maker", Taker: &taker, MakerRole: "seller"}
+	d := TradeDetails{PaymentReadyAt: 100, Deadline: 200}
+	apply := func(action wire.TradeCommandAction, actor string, payload TradePayload) error {
+		return ApplyRecordedCommand(&trade, &d, wire.SignedTradeCommand{Command: wire.TradeCommand{Action: action, Actor: actor, CommandId: "command"}}, payload, 300)
+	}
+	if err := apply("paid", "maker", TradePayload{}); err == nil || trade.State != "funded" {
+		t.Fatal("seller reported payment")
+	}
+	if err := apply("paid", taker, TradePayload{}); err != nil || trade.State != "payment_sent" || d.Deadline != 200 {
+		t.Fatalf("buyer report after deadline: %v", err)
+	}
+	trade.State = "cancelling"
+	d.Cancellation = &wire.SignedTradeCommand{Command: wire.TradeCommand{Actor: "maker"}}
+	d.CancellationState = "payment_sent"
+	d.Payout = &Submission{}
+	if err := apply("decline", "maker", TradePayload{}); err == nil || d.Cancellation == nil {
+		t.Fatal("author declined their own request")
+	}
+	if err := apply("decline", taker, TradePayload{}); err != nil || trade.State != "payment_sent" || d.Cancellation != nil || d.Payout == nil {
+		t.Fatalf("decline lost the prior payment state: %v", err)
+	}
+	trade.State = "disputed"
+	d.Dispute = &wire.SignedTradeCommand{Command: wire.TradeCommand{CommandId: "open"}}
+	d.DisputeTranscript = []string{"first", "second"}
+	p := TradePayload{Dispute: "open", ChatDisclosure: "all", ChatIDs: []string{"second", "first"}, Ciphers: []string{strings.Repeat("x", 80)}}
+	if err := apply("evidence", taker, p); err == nil || len(d.Evidence) != 0 {
+		t.Fatal("evidence changed the frozen transcript")
+	}
+	p.ChatIDs = d.DisputeTranscript
+	if err := apply("evidence", taker, p); err != nil || d.Evidence[taker].Command.CommandId != "command" {
+		t.Fatalf("exact evidence not retained: %v", err)
+	}
+	if err := apply("evidence", taker, p); err == nil {
+		t.Fatal("second statement replaced the first")
+	}
+}
+
+func TestCommitLockedTradeStampsAndGuardsInProcess(t *testing.T) {
+	taker := "taker"
+	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "matched", Maker: "maker", Taker: &taker, MakerRole: "seller"}
+	currentDetails := TradeDetails{
+		Generation:    "71000000-0000-4000-8000-000000000002",
+		DirectFunding: &wire.DirectFundingTerms{FundingWindow: 3600},
+		Funding:       map[string]Funding{"maker": {Operation: strings.Repeat("a", 64)}},
+	}
+	next := current
+	PutDetails(&next, currentDetails)
+	failure, err := CommitLockedTrade(current, currentDetails, wire.TradeCommand{Action: "funding", Actor: "maker"}, &next, time.Time{}, nil, 1700000000)
+	if err != nil || failure.Code != "" {
+		t.Fatalf("funding commit failed: %v %+v", err, failure)
+	}
+	d, _ := ReadDetails(next)
+	if d.Funding["maker"].AdmittedAt != 1700000000 {
+		t.Fatalf("expected admittedAt 1700000000, got %d", d.Funding["maker"].AdmittedAt)
+	}
+
+	// Publication whose observed expiry cannot cover the minimum public timer pauses the offer.
+	pubTrade := wire.Trade{Id: current.Id, State: "listed", Maker: "maker", MakerRole: "seller"}
+	pubDetails := TradeDetails{PublicDuration: 3600, Window: MinWindow}
+	PutDetails(&pubTrade, pubDetails)
+	failure, err = CommitLockedTrade(pubTrade, pubDetails, wire.TradeCommand{Action: "publish", Actor: "maker"}, &pubTrade, time.Unix(1700000100, 0), nil, 1700000000)
+	if err != nil || failure.Code != "" || pubTrade.State != "paused" {
+		t.Fatalf("insufficient publication coverage must pause offer: %v %+v %s", err, failure, pubTrade.State)
+	}
+
+	// RefreshProof is preserved across evidence and blocks rulings built against stale locks.
+	disputed := wire.Trade{Id: current.Id, State: "disputed", Maker: "maker", Taker: &taker, MakerRole: "seller"}
+	refreshed := TradeDetails{
+		Locks:        []Lock{{Role: "maker_bond", Txid: strings.Repeat("b", 64), Vout: 0, Value: 5000}},
+		RefreshProof: &DisputeRefreshProof{CommitmentTxid: strings.Repeat("c", 64), RefreshedAt: 1700000050},
+	}
+	stale := TradeDetails{
+		Locks: []Lock{{Role: "maker_bond", Txid: strings.Repeat("a", 64), Vout: 0, Value: 5000}},
+	}
+	evidenceNext := disputed
+	PutDetails(&evidenceNext, stale)
+	failure, err = CommitLockedTrade(disputed, refreshed, wire.TradeCommand{Action: "evidence", Actor: "maker"}, &evidenceNext, time.Time{}, nil, 1700000100)
+	if err != nil || failure.Code != "" {
+		t.Fatalf("evidence refresh preservation failed: %v %+v", err, failure)
+	}
+	afterEvidence, _ := ReadDetails(evidenceNext)
+	if afterEvidence.RefreshProof == nil || afterEvidence.Locks[0].Txid != refreshed.Locks[0].Txid {
+		t.Fatalf("expected refreshed locks to survive evidence")
+	}
+
+	rulingNext := disputed
+	PutDetails(&rulingNext, stale)
+	failure, err = CommitLockedTrade(disputed, refreshed, wire.TradeCommand{Action: "ruling", Actor: "arbiter"}, &rulingNext, time.Time{}, nil, 1700000100)
+	if err != nil || failure.Code != "revision_changed" {
+		t.Fatalf("expected revision_changed on stale ruling locks, got %v %+v", err, failure)
+	}
+}

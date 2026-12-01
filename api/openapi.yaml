@@ -1,0 +1,553 @@
+openapi: 3.0.3
+info:
+  title: Arket local coordinator
+  version: 0.1.0
+servers:
+  - url: http://127.0.0.1:8086
+paths:
+  /service.json:
+    get:
+      operationId: serviceConnection
+      responses:
+        "200":
+          description: App-hosted fixed service pin and relay route
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceConnection" }
+  /healthz:
+    get:
+      operationId: operationalHealth
+      responses:
+        "200": { description: Process is running }
+components:
+  schemas:
+    ServiceConnection:
+      type: object
+      required: [service, network, relays]
+      additionalProperties: false
+      properties:
+        service: { type: string, pattern: '^[0-9a-f]{64}$' }
+        network: { type: string, enum: [mutinynet] }
+        relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
+    ServiceRequest:
+      type: object
+      required: [protocol, network, service, id, operation, digest, reply, expires, payload]
+      additionalProperties: false
+      properties:
+        protocol: { type: string, enum: [arket.service.v1] }
+        network: { type: string, enum: [mutinynet] }
+        service: { type: string }
+        id: { type: string }
+        operation:
+          type: string
+          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, changes, admin, arbiter]
+        digest: { type: string }
+        reply: { type: string }
+        expires: { type: integer, format: int64 }
+        session: { type: string }
+        payload: { type: string, description: Exact JSON input, bound by digest; inner signed commands stay unchanged }
+    ServiceResponse:
+      type: object
+      required: [protocol, network, service, id, operation, digest, status, payload]
+      additionalProperties: false
+      properties:
+        protocol: { type: string, enum: [arket.service.v1] }
+        network: { type: string, enum: [mutinynet] }
+        service: { type: string }
+        id: { type: string }
+        operation: { type: string }
+        digest: { type: string }
+        status: { type: integer }
+        payload: { type: string }
+        recovery: { type: string }
+        matchReceipt:
+          description: A saved funded-match receipt requested by its taker on an authenticated full trade read.
+          allOf:
+            - $ref: "#/components/schemas/Receipt"
+        timing: { $ref: "#/components/schemas/ServiceTiming" }
+        timingReceipt: { type: string }
+        replayed: { type: boolean }
+        unknownTiming: { type: boolean }
+    ServiceTiming:
+      type: object
+      additionalProperties: { type: number, format: double }
+    ExchangeRate:
+      type: object
+      required: [currency, rate, as_of, source, signature]
+      properties:
+        currency: { type: string }
+        rate: { type: string, description: Currency units per BTC }
+        as_of: { type: string, format: date-time }
+        source: { type: string }
+        signature: { type: string }
+    AdminEvent:
+      type: object
+      required: [seq, kind, trade_id, revision]
+      properties:
+        seq: { type: string }
+        kind: { type: string }
+        trade_id: { type: string }
+        revision: { type: string }
+        at: { type: string }
+        actor: { type: string }
+        actor_role: { type: string }
+        action: { type: string }
+        command_id: { type: string }
+        state: { type: string }
+    AdminLog:
+      type: object
+      required: [seq, at, route, method, status, duration_ms]
+      properties:
+        seq: { type: string }
+        at: { type: string }
+        route: { type: string }
+        method: { type: string }
+        actor: { type: string }
+        trade_id: { type: string }
+        action: { type: string }
+        code: { type: string }
+        status: { type: integer }
+        duration_ms: { type: integer, format: int64 }
+    AdminSnapshot:
+      type: object
+      required: [trades, activity, logs, captured_at, logs_started_at]
+      properties:
+        inspection: { $ref: "#/components/schemas/AdminTrade" }
+        counts:
+          type: object
+          additionalProperties: { type: string }
+        trades:
+          type: array
+          items: { $ref: "#/components/schemas/Trade" }
+        activity:
+          type: array
+          items: { $ref: "#/components/schemas/AdminEvent" }
+        logs:
+          type: array
+          items: { $ref: "#/components/schemas/AdminLog" }
+        next: { type: string }
+        captured_at: { type: string }
+        logs_started_at: { type: string }
+    AdminTrade:
+      type: object
+      required: [id, revision, state, policy_id, principal_sats, fiat_minor, fiat_currency, participants, escrows, signatures, transactions, current_policy, details_available]
+      properties:
+        id: { type: string }
+        revision: { type: string }
+        state: { type: string }
+        policy_id: { type: string }
+        principal_sats: { type: string }
+        fiat_minor: { type: string }
+        fiat_currency: { type: string }
+        generation: { type: string }
+        outcome: { type: string }
+        current_policy: { type: boolean }
+        details_available: { type: boolean }
+        maker_bond_paired: { type: boolean }
+        maker_bond_sats: { type: string }
+        taker_bond_sats: { type: string }
+        maker_fee_sats: { type: string }
+        taker_fee_sats: { type: string }
+        participants:
+          type: array
+          items: { $ref: "#/components/schemas/AdminParticipant" }
+        escrows:
+          type: array
+          items: { $ref: "#/components/schemas/AdminEscrow" }
+        signatures:
+          type: array
+          items: { $ref: "#/components/schemas/AdminSignature" }
+        transactions:
+          type: array
+          items: { $ref: "#/components/schemas/AdminTransaction" }
+    AdminParticipant:
+      type: object
+      required: [role, actor, key]
+      properties:
+        role: { type: string }
+        actor: { type: string }
+        key: { type: string }
+        appearance: { type: string }
+        address: { type: string }
+        maker: { type: boolean }
+    AdminEscrow:
+      type: object
+      required: [role, value_sats, outpoint, script, recorded]
+      properties:
+        role: { type: string }
+        value_sats: { type: string }
+        outpoint: { type: string }
+        script: { type: string }
+        recorded: { type: boolean }
+    AdminSignature:
+      type: object
+      required: [actor, action, command_id, revision, digest, signature, verified]
+      properties:
+        actor: { type: string }
+        action: { type: string }
+        command_id: { type: string }
+        revision: { type: string }
+        digest: { type: string }
+        signature: { type: string }
+        verified: { type: boolean }
+    AdminTransaction:
+      type: object
+      required: [stage, txid, decoded, signature_fields, inputs, outputs, checkpoints]
+      properties:
+        stage: { type: string }
+        txid: { type: string }
+        decoded: { type: boolean }
+        signature_fields: { type: integer }
+        inputs: { type: integer }
+        outputs: { type: integer }
+        checkpoints:
+          type: array
+          items: { type: string }
+    WalletNetwork:
+      type: object
+      required: [signer, arkURL, bitcoinURL, boardingEnabled, lightningEnabled, fixture]
+      properties:
+        delegateURL: { type: string }
+        signer: { type: string }
+        arkURL: { type: string }
+        bitcoinURL: { type: string }
+        bitcoinDisputesAcceptance: { type: boolean }
+        boardingEnabled: { type: boolean }
+
+
+
+        lightningEnabled: { type: boolean }
+        fixture: { type: boolean }
+        arbiter: { type: string }
+        feeAddress: { type: string }
+        recoveryRelays:
+          type: array
+          items: { type: string }
+          minItems: 2
+        standingKeys:
+          type: array
+          description: RSA public keys (JWK); index count-1 proves that count.
+          items:
+            type: object
+            additionalProperties: true
+        paymentWindows:
+          type: array
+          minItems: 4
+          maxItems: 4
+          description: >
+            Per-speed-class payment-and-confirmation policy (default and
+            ceiling in whole-hour seconds) advertised so clients never hardcode
+            it. Every default and ceiling is at or above the four-hour product
+            minimum and falls on a whole hour.
+          items:
+            type: object
+            additionalProperties: false
+            required: [class, default, ceil]
+            properties:
+              class: { type: string, enum: [instant, fast, standard, slow] }
+              default: { type: integer, minimum: 14400, multipleOf: 3600 }
+              ceil: { type: integer, minimum: 14400, multipleOf: 3600 }
+    WriterExecution:
+      type: object
+      additionalProperties: false
+      required: [authorization, payload]
+      properties:
+        authorization: { $ref: "#/components/schemas/SignedWriterCommand" }
+        payload: { type: string, description: Exact saved JSON request bytes bound by the authorization digest }
+        recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
+    CoordinatorRecovery:
+      type: object
+      additionalProperties: false
+      required: [network, coordinator, authority, account, actor, trade_id, generation, operation_id, phase, request_digest, recipient, payload, digest, signature, actor_signature]
+      properties:
+        network: { type: string, enum: [mutinynet] }
+        coordinator: { type: string }
+        authority: { type: string }
+        account: { type: string }
+        actor: { type: string }
+        trade_id: { type: string }
+        generation: { type: string }
+        operation_id: { type: string }
+        phase: { type: string }
+        request_digest: { type: string }
+        recipient: { type: string }
+        payload: { type: string, description: Exact signed client-encrypted recovery bundle; never plaintext wallet material }
+        digest: { type: string }
+        signature: { type: string }
+        actor_signature: { type: string }
+    StoredCoordinatorRecovery:
+      type: object
+      additionalProperties: false
+      required: [recovery, signature]
+      properties:
+        recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
+        signature: { type: string, description: Coordinator signature binding durable storage to the exact recovery envelope; not settlement evidence }
+        matchReceipt: { $ref: "#/components/schemas/Receipt" }
+    CoordinatorArchive:
+      type: object
+      additionalProperties: false
+      required: [records, cursor, account, network, authority, head, complete]
+      properties:
+        account: { type: string }
+        network: { type: string, enum: [mutinynet] }
+        authority: { type: string }
+        head: { type: string, description: Committed account recovery boundary for this read }
+        complete: { type: boolean, description: Final page covers known account commands, pending contributions and retained writer authority }
+        records: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/StoredCoordinatorRecovery" } }
+        cursor: { type: string, description: Last committed account recovery position, including the final page }
+        next: { type: string }
+    ArkSubmission:
+      type: object
+      additionalProperties: false
+      properties:
+        intentId: { type: string }
+        arkTxid: { type: string }
+        finalArkTx: { type: string }
+        signedCheckpointTxs: { type: array, items: { type: string } }
+    WriterCommand:
+      type: object
+      additionalProperties: false
+      required: [key, device, command_id, action, expected_fence, operation_id, phase, digest, network, coordinator]
+      properties:
+        key: { type: string }
+        device: { type: string }
+        command_id: { type: string }
+        action: { type: string, enum: [status, claim, release, authorize, dispatch, receipt, reconcile, resume, cancel, archive] }
+        expected_fence: { $ref: "#/components/schemas/Decimal" }
+        operation_id: { type: string }
+        phase: { type: string, enum: ["", submit, finalize, confirm, nonces, signatures, abort] }
+        digest: { type: string }
+        network: { type: string, enum: [mutinynet] }
+        coordinator: { type: string }
+        scope:
+          type: object
+          additionalProperties: false
+          required: [trade_id, generation, actor]
+          properties:
+            trade_id: { type: string }
+            generation: { type: string }
+            actor: { type: string }
+    SignedWriterCommand:
+      type: object
+      additionalProperties: false
+      required: [command, coordination_signature, device_signature]
+      properties:
+        command: { $ref: "#/components/schemas/WriterCommand" }
+        coordination_signature: { type: string }
+        device_signature: { type: string }
+        actor_signature: { type: string }
+    WriterState:
+      type: object
+      additionalProperties: false
+      required: [fence, device, expires_at, active_operation]
+      properties:
+        fence: { $ref: "#/components/schemas/Decimal" }
+        device: { type: string }
+        expires_at: { type: string }
+        active_operation: { type: string }
+    Decimal:
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,17})$"
+    Challenge:
+      type: object
+      additionalProperties: false
+      required: [nonce, coordinator, network]
+      properties:
+        nonce: { type: string }
+        coordinator: { type: string }
+        network: { type: string, enum: [mutinynet] }
+    SessionProof:
+      type: object
+      additionalProperties: false
+      required: [nonce, public_key, signature]
+      properties:
+        nonce: { type: string }
+        public_key: { type: string, pattern: "^[0-9a-f]{64}$" }
+        signature: { type: string, pattern: "^[0-9a-f]{128}$" }
+    Session:
+      type: object
+      additionalProperties: false
+      required: [actor, coordinator, network, fixture]
+      properties:
+        actor: { type: string }
+        coordinator: { type: string }
+        network: { type: string, enum: [mutinynet] }
+        fixture: { type: boolean }
+    Trade:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          revision,
+          state,
+          maker_role,
+          maker,
+          principal_sats,
+          fiat_currency,
+          fiat_minor,
+          policy_id,
+          maker_bond_sats,
+          taker_bond_sats,
+          maker_fee_sats,
+          taker_fee_sats,
+          fixture,
+        ]
+      properties:
+        id: { type: string }
+        revision: { $ref: "#/components/schemas/Decimal" }
+        state: { type: string, enum: [draft, listed, paused, matched, funded, payment_sent, releasing, completed, withdrawing, withdrawn, cancelling, refunding, refunded, disputed, adjudicating, resolved] }
+        maker_role: { type: string, enum: [buyer, seller] }
+        maker: { type: string }
+        taker: { type: string }
+        principal_sats: { $ref: "#/components/schemas/Decimal" }
+        minimum_sats: { $ref: "#/components/schemas/Decimal" }
+        maximum_sats: { $ref: "#/components/schemas/Decimal" }
+        maximum_fiat_minor: { $ref: "#/components/schemas/Decimal" }
+        trade_window: { type: integer, description: Maker's chosen trade window in seconds for this offer. }
+        fiat_currency: { type: string, pattern: "^[A-Z]{3}$" }
+        fiat_minor: { $ref: "#/components/schemas/Decimal" }
+        policy_id: { type: string }
+        maker_bond_sats: { $ref: "#/components/schemas/Decimal" }
+        taker_bond_sats: { $ref: "#/components/schemas/Decimal" }
+        maker_fee_sats: { $ref: "#/components/schemas/Decimal" }
+        taker_fee_sats: { $ref: "#/components/schemas/Decimal" }
+        fixture: { type: boolean }
+        event_at: { type: string, description: Time of the latest committed trade transition, when available }
+        event_seq: { $ref: "#/components/schemas/Decimal" }
+        details: { type: string, description: "Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material" }
+        recipient_recovery: { $ref: "#/components/schemas/RecipientRecovery" }
+    RecipientRecovery:
+      type: object
+      additionalProperties: false
+      required: [generation, recipients]
+      description: Authenticated summary locators for read-only recipient recovery; never execution authority.
+      properties:
+        generation: { type: string }
+        recipients:
+          type: object
+          additionalProperties:
+            type: array
+            maxItems: 2
+            items: { type: string }
+    TradeCommand:
+      type: object
+      additionalProperties: false
+      required: [command_id, actor, trade_id, expected_revision, action, payload, network, coordinator]
+      properties:
+        command_id: { type: string }
+        actor: { type: string }
+        trade_id: { type: string }
+        expected_revision: { $ref: "#/components/schemas/Decimal" }
+        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, lock, payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, review, ruling, standing, admin] }
+        payload: { type: string }
+        network: { type: string, enum: [mutinynet] }
+        coordinator: { type: string }
+    SignedTradeCommand:
+      type: object
+      additionalProperties: false
+      required: [command, signature]
+      properties:
+        command: { $ref: "#/components/schemas/TradeCommand" }
+        signature: { type: string }
+        recovery: { $ref: "#/components/schemas/CoordinatorRecovery" }
+        take_observation: { $ref: "#/components/schemas/TakeObservation" }
+    DirectFundingTerms:
+      description: Signed terms required on every new draft and funded take.
+      type: object
+      additionalProperties: false
+      required: [fundingWindow]
+      properties:
+        fundingWindow: { type: integer, format: int64, minimum: 3600, maximum: 28800, multipleOf: 300 }
+        autoPairBuyer: { type: boolean, x-go-type-skip-optional-pointer: true }
+    TakeTerms:
+      type: object
+      additionalProperties: false
+      required: [accountBinding, role, rail, returnAddress]
+      properties:
+        accountBinding: { type: string, pattern: "^[0-9a-f]{64}$" }
+        role: { type: string, enum: [buyer, seller] }
+        rail: { type: string, enum: [ark] }
+        returnAddress: { type: string }
+    TakeObservation:
+      type: object
+      additionalProperties: false
+      required: [observedAt, usableUntil, signature]
+      properties:
+        observedAt: { type: integer, format: int64 }
+        usableUntil: { type: integer, format: int64 }
+        signature: { type: string }
+    TakeRequest:
+      type: object
+      additionalProperties: false
+      required: [phase, signed]
+      properties:
+        phase: { type: string, enum: [prepare, return] }
+        signed: { $ref: "#/components/schemas/SignedTradeCommand" }
+    TradeDetailRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { type: string }
+        summary: { type: boolean }
+        withdrawal_progress: { type: boolean, description: Continue the maker's authorized swept-bond return }
+        renewal_progress: { type: boolean, description: Continue the participant's authorized escrow renewal }
+        match_receipts:
+          type: array
+          maxItems: 4
+          items: { type: string }
+    Snapshot:
+      type: object
+      additionalProperties: false
+      required: [trades, cursor]
+      properties:
+        trades: { type: array, items: { $ref: "#/components/schemas/Trade" } }
+        cursor: { $ref: "#/components/schemas/Decimal" }
+        next: { type: string, description: Exclusive immutable trade ID for the next page; absent at the end }
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [command_id, trade]
+      properties:
+        command_id: { type: string }
+        trade: { $ref: "#/components/schemas/Trade" }
+        standing:
+          type: object
+          additionalProperties: false
+          required: [count, signature]
+          description: >
+            Blind-signed replacement pass for this persona's standing history;
+            the count is proven by which issuer key signed, never by trusted
+            blinded content.
+          properties:
+            count: { type: integer, minimum: 1, maximum: 10 }
+            signature: { type: string }
+    Failure:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+    Change:
+      type: object
+      additionalProperties: false
+      required: [kind, trade_id, revision]
+      properties:
+        kind: { type: string, enum: [listing_changed, trade_changed, chat_changed] }
+        trade_id: { type: string }
+        revision: { $ref: "#/components/schemas/Decimal" }
+        update: { $ref: "#/components/schemas/TradeUpdate" }
+    TradeUpdate:
+      type: object
+      additionalProperties: false
+      required: [seq, trade_id, action, state, occurred_at, source, viewer_role]
+      properties:
+        seq: { $ref: "#/components/schemas/Decimal" }
+        trade_id: { type: string }
+        action: { type: string }
+        state: { type: string }
+        occurred_at: { type: string }
+        source: { type: string, enum: [you, peer, platform] }
+        viewer_role: { type: string, enum: [buyer, seller] }

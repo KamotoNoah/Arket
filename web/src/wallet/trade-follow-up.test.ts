@@ -1,0 +1,132 @@
+import {setImmediate} from "node:timers/promises";
+import test from "node:test";
+import assert from "node:assert/strict";
+import type {Trade} from "../protocol";
+import {FinancialBusy,TradeFundsUnavailable} from "./types";
+import {retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
+
+const trade=(id:string,revision:string)=>({id,revision,state:"matched"} as Trade);
+
+test("other trades cannot replace a pending trade's feedback or retain its signed trade payload",()=>{
+  let feedback=retainTradeFeedback(undefined,{id:"first",stage:"Securing your contribution",pending:true,trade:trade("first","1")});
+  for(let i=0;i<25;i++)feedback=retainTradeFeedback(feedback,{id:`other-${i}`,stage:"Checked trade",pending:false});
+  assert.deepEqual(feedback.first,{id:"first",stage:"Securing your contribution",pending:true});
+  assert.equal(Object.keys(feedback).length,17);
+  feedback=retainTradeFeedback(feedback,{id:"first",stage:"Checking your trade",pending:false,error:"Continue your saved action"});
+  assert.equal(feedback.first.error,"Continue your saved action");
+  assert.equal(feedback.first.pending,false);
+});
+
+test("a wallet wake retains both matched trades and a newer revision arriving during a pass",async()=>{
+  let busy=true;
+  const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+  let finish!:(result:Trade)=>void;
+  const held=new Promise<Trade>(resolve=>{finish=resolve;});
+  const first=trade("first","1"),second=trade("second","4"),newer=trade("first","2");
+  const session=tradeFollowUp({busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
+    sync:async value=>{calls.push(value.id+":"+value.revision);return value===first?held:value;}});
+  try{
+    session.observe(first);session.observe(second);session.observe(first);
+    assert.equal(queue.length,0);
+    busy=false;session.wake();session.wake();
+    assert.equal(queue.length,1);
+    const work=queue.shift()!();
+    session.observe(newer);session.observe(first);
+    finish(first);await work;
+    while(queue.length)await queue.shift()!();
+    assert.deepEqual(calls,["first:1","first:2","second:4"]);
+  }finally{session.close();}
+});
+
+test("a failed trade keeps its backoff while a healthy trade progresses and close cancels retries",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],calls:string[]=[],failed:string[]=[];
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>{queue.push(work);},
+    failed:trade=>{failed.push(trade.id);},
+    sync:async value=>{calls.push(value.id);if(value.id==="first")throw Error("Lost reply");return value;}});
+  try{
+    session.observe(trade("first","1"));session.observe(trade("second","1"));
+    while(queue.length)await queue.shift()!();
+    assert.deepEqual(calls,["first","second"]);assert.deepEqual(failed,["first"]);
+    session.observe(trade("first","2"));session.wake();
+    t.mock.timers.tick(499);assert.equal(queue.length,0);
+    t.mock.timers.tick(1);assert.equal(queue.length,1);
+    session.close();await queue.shift()!();
+    assert.deepEqual(calls,["first","second"]);
+  }finally{session.close();}
+});
+
+test("a busy outcome retains the current trade until the wallet wakes it",async()=>{
+  let busy=false,attempts=0;
+  const queue:(()=>Promise<void>)[]=[],completed:string[]=[];
+  const session=tradeFollowUp({busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
+    sync:async value=>{
+      if(attempts++===0){busy=true;throw new FinancialBusy("Wallet became busy");}
+      completed.push(value.id);return value;
+    }});
+  try{
+    session.observe(trade("first","1"));await queue.shift()!();
+    session.observe(trade("second","2"));
+    assert.equal(queue.length,0);
+    busy=false;session.wake();
+    while(queue.length)await queue.shift()!();
+    assert.deepEqual(completed,["first","second"]);
+  }finally{session.close();}
+});
+
+test("an ineligible funding balance waits for a changed trade instead of retrying on a timer",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],attempts:string[]=[],errors:unknown[]=[];
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>{queue.push(work);},
+    failed:(_trade,error)=>errors.push(error),
+    sync:async value=>{
+      attempts.push(value.revision);
+      if(value.revision==="1")throw new TradeFundsUnavailable("Check renewal.");
+      return value;
+    }});
+  try{
+    const first=trade("seller","1");
+    session.observe(first);await queue.shift()!();
+    session.observe(first);session.wake();t.mock.timers.tick(120000);
+    assert.equal(queue.length,0);
+    assert.equal(errors.length,1);
+    session.observe(trade("seller","2"));await queue.shift()!();
+    assert.deepEqual(attempts,["1","2"]);
+  }finally{session.close();}
+});
+
+test("deferred non-matched sync wakes once background operations finish",()=>{
+  let busy=true;
+  const ready:string[]=[];
+  const session=tradeFollowUp({busy:()=>busy,enqueue:()=>{},failed:()=>{},sync:async value=>value,syncReady:id=>ready.push(id)});
+  try{
+    assert.throws(()=>session.defer({id:"releasing-1",revision:"3",state:"releasing"} as Trade),FinancialBusy);
+    session.wake();
+    assert.deepEqual(ready,[]);
+    busy=false;
+    session.wake();
+    assert.deepEqual(ready,["releasing-1"]);
+  }finally{session.close();}
+});
+
+test("failed claims retain exact work while unrelated recovery publishes",async()=>{
+  let waiting=false;
+  const calls:string[]=[];
+  const terminal=(id:string,revision="1")=>({id,revision,state:"completed",details:'{"preparation":{}}'} as Trade);
+  const owner=tradeRetention({capture:()=>()=>true,actor:()=>"buyer",retry:()=>{waiting=true;},
+    wake:()=>{},retainContext:async trade=>{calls.push(`context:${trade.id}:${trade.revision}`);},
+    recover:async trade=>{calls.push(`recover:${trade.id}:${trade.revision}`);},
+    claim:async trade=>{calls.push(`claim:${trade.id}:${trade.revision}`);if(trade.id==="a"&&calls.filter(call=>call.startsWith("claim:a:")).length===1)throw new Error("held");},
+  });
+  owner.observe(terminal("a"));await setImmediate();
+  assert.equal(waiting,true);
+  owner.observe(terminal("b"));owner.observe(terminal("a","2"));owner.flush(waiting);await setImmediate();
+  assert.equal(calls.filter(call=>call.startsWith("claim:a:")).length,1);
+  assert.ok(calls.includes("recover:b:1"));
+  assert.ok(calls.includes("recover:a:2"));
+  waiting=false;owner.flush(waiting);await setImmediate();
+  assert.deepEqual(calls.filter(call=>call.startsWith("claim:a:")),["claim:a:1","claim:a:1"]);
+  assert.equal(calls.filter(call=>call==="recover:a:2").length,1);
+  assert.equal(owner.flush(false),true);
+  owner.close();
+});

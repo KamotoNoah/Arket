@@ -1,0 +1,147 @@
+import {reviewFundedTake,confirmFundedTake} from "./helpers";
+import {reviewRuling} from "../../scripts/live-browser";
+import {confirmOffer,prepareOfferReview} from "./helpers";
+import { test, expect } from "@playwright/test";
+import { ArkAddress } from "@arkade-os/sdk";
+import { boardingFixture } from "./boarding-fixture";
+import { relayFixture } from "./relay-fixture";
+import { createWallet, connectWallet, navigate, confirmTradeAction,unlockWallet,openSavedTrade } from "./helpers";
+import { rulingSigner } from "../src/trade/model";
+import { uiCapture } from "./ui-review";
+
+for (const makerRole of ["buyer", "seller"] as const) for (const outcome of ["release", "dispute"] as const)
+test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selected taker bond`, async ({ browser }) => {
+  test.setTimeout(120000);
+  const a = await relayFixture(), b = await relayFixture();
+  a.rejectWrites = b.rejectWrites = true; a.disconnectOnRead = b.disconnectOnRead = true;
+  const f = await boardingFixture({ recoveryRelays: [a.url, b.url] });
+  const width = makerRole === "buyer" ? 1440 : 390;
+  const contexts = await Promise.all([browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } }), browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } })]);
+  const pages = await Promise.all(contexts.map(context => context.newPage()));
+  const [maker, taker] = pages, buyer = makerRole === "buyer" ? maker : taker, seller = makerRole === "seller" ? maker : taker;
+  let releaseGraphs!: () => void;
+  let finishFunding=()=>{};
+  const graphGate = new Promise<void>(resolve => { releaseGraphs = resolve; });
+  const errors: string[] = [];
+  let lostPairReply=false;
+  if(makerRole==="buyer"&&outcome==="release")f.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="pair_bond"&&!lostPairReply){lostPairReply=true;return false;}});
+  for (const context of contexts) await context.route("**/bitcoin/api/tx/*/hex", async route => { await graphGate; await route.continue().catch(() => {}); });
+  try {
+    for (const page of pages) {
+      page.on("pageerror", error => errors.push(error.name));
+      await page.goto(f.url); await createWallet(page); await connectWallet(page);
+      await page.getByRole("button", { name: "Receive", exact: true }).click();
+      const address = (await page.locator("[data-receive-code]").textContent())!;
+      await f.fundVirtual(ArkAddress.decode(address).pkScript, 500000, 1200);
+      await expect(page.locator("[data-wallet-balance]")).toContainText("500,000");
+      await navigate(page, "Market");
+    }
+    await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
+    await prepareOfferReview(maker,{role:makerRole,minimum:"100.00",maximum:"200.00"});
+    const wizard=maker.getByRole("dialog");await wizard.getByRole("button",{name:"Change payment",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByLabel("Search payment methods").fill("wise");await wizard.getByRole("option",{name:"Wise",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByRole("button",{name:"Review changes",exact:true}).click();
+    await uiCapture(maker, `range/${makerRole}/${outcome}`, "offer-range", true);
+    await confirmOffer(maker);
+    const room = maker.locator("[data-trade-id]");
+    const id = (await room.getAttribute("data-trade-id"))!;
+    await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
+    const offer = taker.locator(`[data-offer-id="${id}"]`);
+    await expect(offer).toContainText("100,000–200,000");
+    await offer.click();
+    // The review panel's own rows carry the money a taker approves; they must
+    // render integer sats, never an uninterpolated expression.
+    const terms = taker.getByRole("region", { name: "Trade amounts and platform fees" });
+    await expect(terms).toContainText(/Platform fee\s*≈ \d[\d,]* sats/);
+    // The fee row carries the money the taker approves; the deposit return
+    // stays off the pre-consent panel.
+    await expect(terms).not.toContainText("Deposit return on completion");
+    await expect(terms).not.toContainText("{sats(String");
+    await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("99.99");
+    await expect(taker.getByRole("button", { name: "Choose a valid amount",exact:true })).toBeDisabled();
+    await expect(terms.locator(".trade-principal")).toContainText("$99.99");
+    await expect(terms.locator(".trade-principal")).not.toContainText("200,000");
+    await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("123.46");
+    await taker.getByRole("radio",{name:"Wise",exact:true}).check();
+    await reviewFundedTake(taker);
+    await expect(taker.getByRole("dialog")).toContainText("$123.46 USD");
+    await expect(taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/})).toBeEnabled();
+    await expect(taker.getByRole("dialog")).toContainText("6,173 sats");
+    if(makerRole==="buyer")await expect(taker.getByRole("dialog")).toContainText("123,460 sats");
+    await uiCapture(taker, `range/${makerRole}/${outcome}`, "selected-review", true);
+    // Hold the seller's actual SDK submission after its local reservation.
+    // The falling available balance must keep progress, not flash Add funds.
+    let heldFunding:ReturnType<typeof f.holdArkSubmit>|undefined;
+    if(makerRole==="buyer"){heldFunding=f.holdArkSubmit(123460);finishFunding=heldFunding.release;}
+    await confirmFundedTake(taker);
+    if(makerRole==="buyer"){
+      await heldFunding!.entered;
+      await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
+      const action=seller.getByRole("region",{name:"Next trade action"});
+      await expect(action.getByRole("status")).toHaveText("Locking your Bitcoin and deposit");
+      await expect(action.getByRole("progressbar")).toBeVisible();
+      heldFunding!.release();
+    }
+    if(makerRole==="buyer"&&outcome==="release"){
+      await expect.poll(()=>lostPairReply).toBe(true);
+      await maker.reload();await unlockWallet(maker);await openSavedTrade(maker,id);
+    }
+    if (makerRole === "seller") {
+      await expect(room).toHaveAttribute("data-locked-outputs", "2",{timeout:30000});
+      heldFunding=f.holdArkSubmit(123460);finishFunding=heldFunding.release;
+      await confirmTradeAction(seller, "Lock 123,460 sats");
+      await heldFunding!.entered;await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
+      await expect(seller.getByRole("progressbar")).toBeVisible();heldFunding!.release();
+    }
+    for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(buyer.getByRole("log",{name:"Trade messages"})).toHaveText("Agree with seller on where to send the payment");
+    expect((await buyer.getByRole("log",{name:"Trade messages"}).boundingBox())!.height).toBeLessThan(50);
+    const funded = await f.trade(id!);
+    expect(funded).toMatchObject({ principal_sats: "123460", fiat_minor: "12346", maker_bond_sats: "10000", taker_bond_sats: "6173", maker_fee_sats: "618", taker_fee_sats: "1235" });
+    expect(JSON.parse(funded.details!)).toMatchObject({makerBondPaired:true,paymentMethods:["sepa","wise"],paymentMethod:"wise"});
+    if (outcome === "release") {
+      await buyer.getByRole("button", { name: "I've sent 123.46 USD", exact: true }).click();
+      await buyer.getByRole("button", { name: "Confirm payment sent", exact: true }).click();
+      await confirmTradeAction(seller, "Release Bitcoin");
+    } else {
+      await confirmTradeAction(buyer, "Open dispute");
+      await buyer.getByLabel("Statement for the platform").fill("Please review the complete locked pool and the selected range amount.");
+      await buyer.getByRole("button", { name: "Send my statement", exact: true }).click();
+      await expect(buyer.getByRole("heading", { name: "The platform is reviewing the case", exact: true })).toBeVisible();
+      // The losing maker supplies neither a ruling signature nor a recovery
+      // acknowledgement. Locking terminates its SDK worker before the ruling.
+      await maker.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
+      await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
+      const admin = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
+      try {
+        const review = await admin.newPage(); await review.goto(f.url + "/#admin");
+        await review.getByLabel("Platform key file").setInputFiles({ name: "fixture.key", mimeType: "application/octet-stream", buffer: Buffer.from(f.arbiterKey) });
+        await review.locator(".admin-trade-row").filter({ hasText: id }).getByRole("button", { name: "Review case", exact: true }).click();
+        await reviewRuling(review,{buyer:makerRole==="buyer"?0:90,seller:makerRole==="seller"?0:90,arbiter:10},makerRole==="buyer"?"seller":"buyer");
+        await expect(review.getByRole("dialog").getByRole("definition").filter({hasText:"125,670 sats"})).toHaveCount(1);
+        await expect(review.getByRole("dialog")).toContainText("13,963 sats");
+        await uiCapture(review, `range/${makerRole}/${outcome}`, "percentage-ruling", true);
+        await review.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+        await expect(review.getByRole("heading", { name: "Exact ruling saved.", exact: true })).toBeVisible();
+      } finally { await admin.close(); }
+      const current = await f.trade(id!);
+      expect(rulingSigner(current,makerRole)).toBe(false);
+      expect(JSON.parse(current.details!).allocation).toEqual(["principal","maker_bond","taker_bond"].map(role=>({role,buyerBps:makerRole==="buyer"?0:9000,sellerBps:makerRole==="seller"?0:9000,arbiterBps:1000})));
+      await taker.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await taker.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
+    }
+    await expect((outcome==="dispute"?taker:maker).locator("[data-trade-id]")).toHaveAttribute("data-trade-state", outcome === "release" ? "completed" : "resolved", { timeout: 30000 });
+    await uiCapture(outcome==="dispute"?taker:maker, `range/${makerRole}/${outcome}`, "observed-receipt", true);
+    if(outcome==="dispute")await unlockWallet(maker);
+    const amounts = outcome === "dispute" ? { buyer: makerRole==="buyer"?0:125670, seller: makerRole==="seller"?0:125670 } : makerRole === "buyer" ? { buyer: 132842, seller: 4938 } : { buyer: 128398, seller: 9382 };
+    for (const [role, page] of [["buyer", buyer], ["seller", seller]] as const) {
+      const contribution = role === "buyer" ? makerRole === "buyer" ? 10000 : 6173 : 123460 + (makerRole === "seller" ? 10000 : 6173);
+      await navigate(page, "Home");
+      await expect(page.locator("[data-wallet-balance]")).toContainText((500000 - contribution + amounts[role]).toLocaleString("en-US"));
+      await expect(page.locator(`[data-activity-trade="${id}"]`)).toHaveCount(0);
+      await openSavedTrade(page,id,true);
+      const receipt=page.locator(`[data-trade-id="${id}"]`);
+      await expect(receipt).toHaveAttribute("data-trade-state",outcome==="release"?"completed":"resolved");
+      await page.reload();await unlockWallet(page);await openSavedTrade(page,id,true);
+      await expect(receipt).toHaveAttribute("data-trade-state",outcome==="release"?"completed":"resolved");
+    }
+    expect(errors).toEqual([]);
+  } finally { finishFunding();releaseGraphs(); await Promise.all(contexts.map(context => context.close())); await f.close(); await a.close(); await b.close(); }
+});

@@ -1,0 +1,657 @@
+import "fake-indexeddb/auto";
+import {serviceRequestDigest} from "../service";
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
+import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
+import {relayFixture} from "../../test/relay-fixture";
+import {RecoveryReplicas} from "./recovery";
+import {CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,ServiceAssembly,ServiceBackpressure,openService,wrapService,digest,savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,type ServiceRequest,type ServiceResponse} from "../service";
+const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+const until=async(check:()=>boolean,ms=1000)=>{for(let i=0;i<ms/10&&!check();i++)await wait(10);assert.ok(check());};
+
+async function fixture(extra:string[]=[]){
+ const relay=await relayFixture(),key=generateSecretKey(),assembly=new ServiceAssembly();
+ const channel=new CoordinatorChannel({network:"mutinynet",service:getPublicKey(key),relays:[relay.url,...extra]});
+ const requests:ServiceRequest[]=[];
+ const reply=(request:ServiceRequest,payload:unknown,over:Partial<ServiceResponse>={})=>{
+  const response:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:getPublicKey(key),id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify(payload),...over};
+  for(const event of wrapService(response,key,request.reply))relay.publish(event);
+ };
+ relay.changes.on("event",event=>{const opened=openService(event,key);if(!opened)return;const request=assembly.add(opened.author,opened.part) as ServiceRequest|undefined;if(request)requests.push(request);});
+ return {relay,key,channel,requests,reply,async close(){channel.close();key.fill(0);await relay.close();}};
+}
+
+test("installed Tor replaces the Arket endpoint and retains public relays through the proxy",async t=>{
+ const onion=`wss://${"a".repeat(56)}.onion/relay`,ordinary="wss://relay.example/";
+ const replicas=["wss://relay.primal.net/","wss://relay.ditto.pub/"];
+ const torRelays=[onion,...replicas];
+ const config={network:"mutinynet",service:"0".repeat(64),relays:[ordinary,...replicas]};
+ t.mock.method(globalThis,"fetch",async()=>Response.json({...config,torRelays}));
+ for(const base of ["tauri://localhost/","https://tauri.localhost/","https://app.example/"]){
+  assert.deepEqual(await fetchServiceConnection(base,true),{...config,relays:torRelays});
+  assert.deepEqual(await fetchServiceConnection(base),config);
+ }
+});
+
+test("a Tor-only installed descriptor has no Direct route",async t=>{
+ const torRelays=[`wss://${"a".repeat(56)}.onion/relay`];
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays:[],torRelays}));
+ assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,torRelays);
+ await assert.rejects(fetchServiceConnection("https://tauri.localhost/"),/No coordinator relay/);
+});
+
+test("an onion site prefers its advertised same-origin relay without platform metadata",async t=>{
+ const host=`${"b".repeat(56)}.onion`,onion=`wss://${"a".repeat(56)}.onion/relay`,ordinary="wss://relay.example/";
+ let relays=[ordinary,"/relay",onion];
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays}));
+ assert.deepEqual((await fetchServiceConnection(`https://${host}/market`)).relays,[`wss://${host}/relay`,onion]);
+ assert.deepEqual((await fetchServiceConnection(`http://${host}/market`)).relays,[`ws://${host}/relay`,onion]);
+ assert.deepEqual((await fetchServiceConnection("https://app.example/")).relays,[ordinary,"wss://app.example/relay"]);
+ relays=[ordinary];
+ assert.deepEqual((await fetchServiceConnection(`https://${host}/market`,true)).relays,[ordinary]);
+ relays=[`//${host}/relay`];
+ await assert.rejects(fetchServiceConnection("https://app.example/"),/Invalid same-origin service relay route/);
+});
+
+test("a proxied client without an onion route keeps the advertised WSS relay",async t=>{
+ const relays=["wss://relay.example/"];
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays}));
+ assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,relays);
+});
+
+test("a timed-out coordinator socket is closed before the next attempt",async()=>{
+ const sockets:{closed:number}[]=[];
+ class HeldSocket {
+  static CLOSING=2;static CLOSED=3;
+  readyState=0;closed=0;
+  constructor(){sockets.push(this);}
+  close(){this.closed++;this.readyState=HeldSocket.CLOSED;}
+ }
+ useWebSocketImplementation(HeldSocket);
+ try {
+  const pool=coordinatorPool(),url="wss://fixture.invalid";
+  await Promise.all([10,10].map(async connectionTimeout=>{
+   await assert.rejects(pool.ensureRelay(url,{connectionTimeout}));
+  }));
+  assert.deepEqual(sockets.map(s=>s.closed),[1]);
+  await assert.rejects(pool.ensureRelay(url,{connectionTimeout:10}));
+  assert.deepEqual(sockets.map(s=>s.closed),[1,1]);
+ } finally {closeCoordinator();useWebSocketImplementation(WebSocket);}
+});
+
+test("Tor preconnection is read-only and reports readiness only after live EOSE",async()=>{
+ const relay=await relayFixture({stallHandshake:true}),seen:boolean[]=[];
+ const pool=new SimplePool({enablePing:false,enableReconnect:false});
+ const channel=new CoordinatorChannel({network:"mutinynet",service:getPublicKey(generateSecretKey()),relays:[relay.url]},pool,true,ready=>seen.push(ready));
+ try{
+  await until(()=>relay.handshakeAttempts===1);
+  assert.equal(seen.length,0);assert.equal(relay.writes.length,0);
+  relay.resumeHandshakes();await until(()=>seen[0]===true);
+  assert.equal(relay.connections,1);assert.equal(relay.writes.length,0);
+  const stop=new AbortController();
+  const refused=assert.rejects(channel.call("configuration",{},stop.signal));
+  try{await until(()=>relay.writes.length===1);}finally{stop.abort();}
+  await refused;assert.equal(relay.connections,1);
+  relay.disconnect();await until(()=>seen.at(-1)===false);
+  await until(()=>seen.length===3,3000);
+  assert.deepEqual(seen,[true,false,true]);
+  assert.equal(relay.connections,2);assert.equal(relay.writes.length,1);
+ }finally{channel.close();await relay.close();}
+});
+
+test("replacing a recovery borrower leaves the service pool and exact requests working",async()=>{
+ const f=await fixture(),extra=await relayFixture();
+ const replicas=new RecoveryReplicas([f.relay.url,extra.url],f.channel.pool);
+ const stop=replicas.watch(getPublicKey(generateSecretKey()),()=>{});
+ try{
+  await wait(50);stop();replicas.close();
+  const attempt=f.channel.prepare("configuration",{}),pending=f.channel.send(attempt,AbortSignal.timeout(1500));
+  await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{survived:true});
+  assert.equal((await pending).payload,'{"survived":true}');assert.equal(new Set(f.relay.writes).size,attempt.seals.length);
+ }finally{stop();replicas.close();await f.close();await extra.close();}
+});
+
+test("resume retains one cursor follow-up during an interrupted read and keeps its committed cursor",async()=>{
+ const f=await fixture();let changes=0;
+ const warmup=f.channel.call("configuration");await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{});await warmup;
+ const stop=f.channel.observe("4",()=>changes++,()=>{});
+ try{
+  await until(()=>f.requests.length===2);f.reply(f.requests[1]!,{events:[],cursor:"4",more:false});await wait(50);
+  const before=f.requests.length;f.channel.resume();await until(()=>f.requests.length>before);
+  const held=f.requests.at(-1)!;
+  for(let i=0;i<10;i++)f.channel.resume();
+  f.reply(held,{code:"unavailable"},{status:503});await until(()=>f.requests.length===before+2);
+  const followup=f.requests.at(-1)!;assert.equal(JSON.parse(followup.payload).after,"4");
+  f.reply(followup,{events:[{seq:"5",change:{kind:"chat_changed",trade_id:crypto.randomUUID()}}],cursor:"5",more:false});
+  await until(()=>changes===1);await wait(50);assert.equal(f.requests.length,before+2);
+ }finally{stop();await f.close();}
+});
+
+test("verified application reply releases a request while relay acknowledgement is lost",async()=>{
+ const f=await fixture();f.relay.loseAcks=true;
+ try{
+  const started=performance.now(),request=f.channel.prepare("configuration",{}),result=f.channel.send(request,AbortSignal.timeout(1500));
+  await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{fixture:true});
+  assert.equal((await result).status,200);assert.ok(performance.now()-started<1500);
+ }finally{await f.close();}
+});
+
+test("a fresh request leaves expiry headroom for a fast client clock",async t=>{
+ const f=await fixture();
+ try{
+  // Sign and seal at the client's clock; validate the actual wire parts at
+  // the receiver's clock through the same expiry check as normal delivery.
+  const now=Date.now;
+  const skew=t.mock.method(Date,"now",()=>now()+2000);
+  const attempt=(()=>{try{return f.channel.prepare("configuration",{});}finally{skew.mock.restore();}})();
+  const pending=f.channel.send(attempt,AbortSignal.timeout(1500));
+  const respond=until(()=>f.requests.length===1).then(()=>{
+   assert.equal(f.requests[0]!.expires,attempt.request.expires);
+   f.reply(f.requests[0]!,{});
+  });
+  const [reply]=await Promise.all([pending,respond]);
+  assert.equal(reply.status,200);
+ }finally{await f.close();}
+});
+
+test("an exact or restored retry reads the retained reply when native-style duplicates are not broadcast",async()=>{
+ const f=await fixture(),attempt=f.channel.prepare("configuration",{});
+ try{
+  const sent=f.channel.send(attempt,AbortSignal.timeout(1500));
+  await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{retained:true});
+  assert.equal((await sent).status,200);
+  const replies=[...f.relay.records.values()].filter(event=>openService(event,f.channel.secret,f.channel.connection.service)?.part.r===attempt.request.id);
+  f.relay.beforeRead=async filter=>{if(filter["#e"]?.includes(digest(attempt.request.id)))for(const event of replies)f.relay.publish(event);};
+  const ids=new Set(f.relay.writes);
+  f.relay.beforeMessage=async message=>message[0]==="EVENT"&&ids.has((message[1] as {id:string}).id)?false:undefined;
+  const before=f.requests.length;
+  assert.equal((await f.channel.send(attempt,AbortSignal.timeout(1500))).payload,'{"retained":true}');
+  const restored=restoreServiceAttempt(savedServiceAttempt(attempt),{},f.channel.publicKey);
+  assert.equal((await f.channel.send(restored,AbortSignal.timeout(1500))).payload,'{"retained":true}');
+  assert.ok(f.requests.slice(before).every(request=>JSON.stringify(request)===JSON.stringify(attempt.request)),"fresh delivery keeps the authenticated request unchanged");
+ }finally{await f.close();}
+});
+
+test("reply authentication binds service, operation, digest and current pending request",async()=>{
+ const f=await fixture();
+ try{
+  const attempt=f.channel.prepare("configuration",{}),result=f.channel.send(attempt,AbortSignal.timeout(3000));
+  await until(()=>f.requests.length===1);const request=f.requests[0]!;
+  let finished=false;void result.then(()=>finished=true);
+  for(const over of [{network:"mainnet" as ServiceResponse["network"]},{service:getPublicKey(generateSecretKey())},{digest:"0".repeat(64)},{operation:"admin"},{id:crypto.randomUUID()}])f.reply(request,{},over);
+  const forged={protocol:"arket.service.v1",network:"mutinynet",service:f.channel.connection.service,id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:"{}"};
+  for(const e of wrapService(forged,generateSecretKey(),request.reply))f.relay.publish(e);
+  await wait(60);assert.equal(finished,false);
+  await assert.rejects(f.channel.send(attempt),/already awaiting/);
+  f.reply(request,{correct:true});assert.equal((await result).payload,'{"correct":true}');
+  const saved=savedServiceAttempt({...attempt,request:{...attempt.request,session:"private-session"}});
+  assert.ok(!JSON.stringify(saved).includes("private-session"));assert.equal(saved.sessionBinding,digest("private-session"));
+  assert.deepEqual(restoreServiceAttempt(saved,{},f.channel.publicKey).seals,attempt.seals);
+ }finally{await f.close();}
+});
+
+test("multipart service admission reserves completion capacity and resumes deferred groups",()=>{
+ const key=generateSecretKey(),receiver=generateSecretKey(),pub=getPublicKey(receiver);
+ const values=Array.from({length:3},(_,i)=>({i,text:"x".repeat(70000)}));
+ const groups=values.map(value=>wrapService(value,key,pub).map(e=>openService(e,receiver,getPublicKey(key))!));
+ const max=groups[0]!.length,bound=max*16000,assembly=new ServiceAssembly(bound);let completed=0,refused=0;
+ for(let pass=0;pass<3;pass++)for(let i=max-1;i>=0;i--)for(const group of groups){if(!group.length)continue;try{const part=group[i];if(!part)continue;const value=assembly.add(part.author,part.part);if(value){assert.deepEqual(value,values[completed]);completed++;group.length=0;}}catch(error){assert.ok(error instanceof ServiceBackpressure);refused++;}}
+ assert.equal(completed,3);assert.ok(refused>0);key.fill(0);receiver.fill(0);
+});
+
+test("a hint arriving during a failed cursor read retains one immediate follow-up",async()=>{
+ const f=await fixture();let states=0,events=0;
+ try{
+  const stop=f.channel.observe("0",()=>events++,()=>states++);
+  await until(()=>f.requests.length===1);
+  const hint:ServiceResponse={protocol:"arket.service.v1",network:"mutinynet",service:f.channel.connection.service,id:"",operation:"hint",digest:"",status:200,payload:"null"};
+  for(const e of wrapService(hint,f.key,f.channel.publicKey))f.relay.publish(e);
+  await wait(30);f.reply(f.requests[0]!,{code:"unavailable",message:"Fixture read failed"},{status:503});
+  await until(()=>f.requests.length===2);f.reply(f.requests[1]!,{events:[{seq:"1",change:{kind:"chat_changed",trade_id:crypto.randomUUID()}}],cursor:"1",more:false});
+  await until(()=>events===1);assert.equal(states,2);stop();
+ }finally{await f.close();}
+});
+
+test("close during an exact reply read rejects the owner and ignores the late result",async()=>{
+ const f=await fixture();let release!:()=>void,entered!:()=>void,reads=0;
+ const gate=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve);
+ f.relay.beforeRead=async filter=>{if(filter["#e"]){reads++;entered();await gate;}};
+ try{
+  const attempt={...f.channel.prepare("configuration",{}),retry:true as const},pending=f.channel.send(attempt);const rejected=assert.rejects(pending,/session closed/);
+  await started;f.channel.close();release();await rejected;
+  if(f.requests[0])f.reply(f.requests[0],{late:true});await wait(50);assert.equal(reads,1);
+ }finally{release();await f.close();}
+});
+
+test("closing the channel cancels cursor observation without publishing a stale failure",async()=>{
+ const f=await fixture();let states=0;
+ const stop=f.channel.observe("0",()=>assert.fail("closed observation published an event"),()=>states++);
+ try{
+  await until(()=>f.requests.length===1);f.channel.close();await wait(40);
+  assert.equal(states,0,"a closed session cannot publish an observation failure");
+ }finally{stop();await f.close();}
+});
+
+for(const allAcksLost of [false,true])
+test(`multipart Go replies complete while ${allAcksLost?"all three":"two"} relays lose acknowledgements`,{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
+ const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture}=await import("../../test/trade-fixture");
+ const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service");
+ const one=await relayFixture(),two=await relayFixture();one.loseAcks=two.loseAcks=true;
+ const network=await boardingFixture({extraServiceRelays:[one.url,two.url]});
+ if(allAcksLost)network.loseServiceAcks();
+ const trade=await tradeCryptoFixture("buyer",undefined,undefined,SingleKey.fromPrivateKey(network.arbiterKey.slice()));
+ const connection=await(await fetch(network.url+"/service.json")).json(),channel=new CoordinatorChannel(connection);
+ try{
+  const padding="café 日本語 ".repeat(12000);trade.trade.details=JSON.stringify({...trade.data,transportFixture:padding});await network.installTrade(trade.trade,{fundOutputs:false});
+  const actor=trade.buyerMember.actor,challenge=await channel.call<{nonce:string}>("challenge");
+  const session=await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:actor,signature:signTrade(channelSessionBytes(challenge.nonce,actor,channel.publicKey),trade.buyer,trade.trade.id)});channel.session=session.token;
+  const started=performance.now(),result=await channel.call<{details:string}>("trade",{id:trade.trade.id},AbortSignal.timeout(12000));
+  assert.equal(JSON.parse(result.details).transportFixture,padding);
+  console.info(JSON.stringify({fixture:"three relay multipart Go reply",unacknowledgingRelays:allAcksLost?3:2,utf8Bytes:new TextEncoder().encode(padding).length,elapsedMs:performance.now()-started,live:false}));
+ }finally{channel.close();trade.close();await network.close();await one.close();await two.close();}
+});
+
+
+test("a silently lost cursor reply times out and catches up without another hint",{timeout:26000},async()=>{
+ const f=await fixture();let states=0,events=0;
+ const stop=f.channel.observe("0",()=>events++,()=>states++);
+ try{
+  await until(()=>f.requests.length===1);
+  await wait(20100);
+  await until(()=>states===1);
+  await wait(1100);
+  await until(()=>f.requests.length>=2);
+  assert.equal(JSON.parse(f.requests[1]!.payload).after,"0");
+  f.reply(f.requests[1]!,{events:[{seq:"1",change:{kind:"trade_changed",trade_id:crypto.randomUUID()}}],cursor:"1",more:false});
+  await until(()=>events===1);
+  assert.equal(states,2);
+ }finally{stop();await f.close();}
+});
+
+test("all lost relay acknowledgements still publish every multipart request part",async()=>{
+ const f=await fixture();f.relay.loseAcks=true;
+ try{
+  const attempt=f.channel.prepare("command",{text:"x".repeat(80000)});
+  assert.ok(attempt.seals.length>=7);
+  const pending=f.channel.send(attempt,AbortSignal.timeout(2500));
+  void pending.catch(()=>{});
+  await until(()=>f.requests.length===1);
+  f.reply(f.requests[0]!,{accepted:true});
+  assert.equal((await pending).payload,'{"accepted":true}');
+  assert.equal(new Set(f.relay.writes).size,attempt.seals.length);
+  const retry=f.channel.send(attempt,AbortSignal.timeout(2500));void retry.catch(()=>{});
+  await until(()=>f.requests.length===2);
+  f.reply(f.requests[1]!,{accepted:true});
+  await retry;
+  assert.equal(new Set(f.relay.writes).size,attempt.seals.length*2);
+ }finally{await f.close();}
+});
+
+test("aborted multipart publication stops before revealing another part",async()=>{
+ const f=await fixture(),abort=new AbortController();
+ let disclosed=0;
+ try{
+  const attempt=f.channel.prepare("command",{text:"x".repeat(80000)});
+  await assert.rejects(f.channel.send(attempt,abort.signal,()=>{if(++disclosed===3){abort.abort();throw new Error("session changed");}}));
+  await wait(40);
+  assert.ok(f.relay.writes.length<=2);
+ }finally{await f.close();}
+});
+
+test("stopping an observation cancels its scheduled retry and preserves the last cursor",async()=>{
+ const f=await fixture();let states=0;
+ const stop=f.channel.observe("7",()=>assert.fail("unexpected change"),()=>states++);
+ try{
+  await until(()=>f.requests.length===1);
+  f.reply(f.requests[0]!,{code:"unavailable",message:"temporarily unavailable"},{status:503});
+  await until(()=>states===1);
+  stop();await wait(40);
+  const stoppedReads=f.requests.length;
+  await wait(1100);
+  assert.equal(f.requests.length,stoppedReads);
+  assert.equal(JSON.parse(f.requests[0]!.payload).after,"7");
+ }finally{stop();await f.close();}
+});
+
+test("a definitive expired session releases the observer without retrying it",async()=>{
+ const f=await fixture();let code="";
+ const stop=f.channel.observe("3",()=>assert.fail("unauthenticated change"),error=>{code=(error as {code?:string})?.code??"";});
+ try{
+  await until(()=>f.requests.length===1);
+  f.reply(f.requests[0]!,{code:"session_required",message:"Reconnect"},{status:401});
+  await until(()=>code==="session_required");await wait(1100);
+  assert.equal(f.requests.length,1);
+ }finally{stop();await f.close();}
+});
+
+
+test("two relays coalesce login and actor grants, including exact lost-reply retries",{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
+ const {boardingFixture}=await import("../../test/boarding-fixture");
+ const {ed25519}=await import("@noble/curves/ed25519.js");
+ const {channelSessionBytes}=await import("../service");
+ const {sessionActorBytes,hex}=await import("../protocol");
+ const extra=await relayFixture(),network=await boardingFixture({extraServiceRelays:[extra.url]});
+ const connection=await(await fetch(network.url+"/service.json")).json(),channel=new CoordinatorChannel(connection);
+ const statuses=new Map<string,Set<number>>(),replies=new ServiceAssembly();
+ let lostLogin="",droppingLogin=true;
+ extra.beforeMessage=async message=>{
+  if(message[0]!=="EVENT")return;
+  const opened=openService(message[1] as import("nostr-tools/pure").Event,channel.secret,connection.service);
+  if(!opened)return;
+  const response=replies.add(opened.author,opened.part) as ServiceResponse|undefined;
+  if(response){
+   if(response.id===lostLogin&&droppingLogin)return false;
+   const seen=statuses.get(response.id)??new Set<number>();seen.add(response.status);statuses.set(response.id,seen);
+  }
+ };
+ let committed!:()=>void;
+ const loginCommitted=new Promise<void>(resolve=>committed=resolve);
+ network.serviceHook(async(request,phase)=>{
+  if(phase==="reply"&&["authenticate","authorize"].includes(request.operation)){
+   if(request.id===lostLogin&&droppingLogin){committed();return false;}
+   await wait(350);
+  }
+ });
+ try{
+  const secret=ed25519.utils.randomSecretKey(),actor=hex(ed25519.getPublicKey(secret));
+  const challenge=await channel.call<{nonce:string}>("challenge");
+  const attempt=channel.prepare("authenticate",{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,channel.publicKey),secret))});
+  lostLogin=attempt.request.id;
+  const abort=new AbortController(),firstRead=channel.send(attempt,abort.signal);
+  const interrupted=assert.rejects(firstRead);
+  await loginCommitted;abort.abort();await interrupted;droppingLogin=false;
+  const first=await channel.send(attempt);assert.equal(first.status,200);
+  channel.session=JSON.parse(first.payload).token;
+  const repeated=await channel.send(attempt);assert.equal(repeated.payload,first.payload);
+  const grant=ed25519.utils.randomSecretKey(),persona=hex(ed25519.getPublicKey(grant)),proof=await channel.call<{nonce:string}>("challenge");
+  const authorize=channel.prepare("authorize",{nonce:proof.nonce,public_key:persona,signature:hex(ed25519.sign(sessionActorBytes(proof.nonce,actor,persona),grant))});
+  const accepted=await channel.send(authorize);assert.equal(accepted.status,204);
+  assert.equal((await channel.send(authorize)).status,204);
+  await wait(400);
+  assert.deepEqual([...statuses.get(attempt.request.id)??[]],[200]);
+  assert.deepEqual([...statuses.get(authorize.request.id)??[]],[204]);
+  const changed={...attempt.request,session:"changed"};
+  const refused=await channel.send({...attempt,request:changed,seals:protectedServiceSeals(changed,channel.secret,connection.service)},AbortSignal.timeout(1500));
+  assert.equal(refused.status,409);
+  assert.equal(JSON.parse(refused.payload).code,"request_conflict");
+ }finally{
+  // Retire the relay probe before closing the channel clears its key. The
+  // coordinator can still publish an in-flight duplicate during teardown.
+  extra.beforeMessage=undefined;
+  channel.close();await network.close();await extra.close();
+ }
+});
+
+
+test("concurrent multipart requests retain a usable small control read under ACK loss",{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
+ const {boardingFixture}=await import("../../test/boarding-fixture");
+ const f=await boardingFixture();f.loseServiceAcks();
+ const channel=new CoordinatorChannel(await(await fetch(f.url+"/service.json")).json());
+ try{
+  const attempts=Array.from({length:3},()=>channel.prepare("configuration",{padding:"x".repeat(80000)}));
+  const started=performance.now();
+  const large=attempts.map(attempt=>channel.send(attempt,AbortSignal.timeout(5000)));
+  const small=await channel.call<{fixture:boolean}>("configuration",{},AbortSignal.timeout(3000));
+  assert.equal(small.fixture,true);
+  for(const result of await Promise.all(large))assert.equal(result.status,200);
+  assert.equal(f.serviceCalls.filter(call=>call.operation==="configuration").length,4);
+  console.info(JSON.stringify({fixture:"concurrent ACK loss",largeRequests:3,requestChars:80000,smallAndLargeObservedMs:performance.now()-started,financialEffects:f.calls.submitArk}));
+ }finally{channel.close();await f.close();}
+});
+
+
+test("a saved encrypted attempt retains its full session binding on same-session resumption",async()=>{
+ const f=await fixture();f.channel.session="session-only-in-memory";
+ try{
+  const attempt=f.channel.prepare("configuration",{}),saved=savedServiceAttempt(attempt);
+  const restored=restoreServiceAttempt(saved,{},f.channel.publicKey);
+  assert.equal(savedServiceAttempt(restored).sessionBinding,saved.sessionBinding);
+  assert.throws(()=>restoreServiceAttempt(saved,{different:true},f.channel.publicKey),/different command bytes/);
+  assert.equal(restored.request.session,undefined);
+  const pending=f.channel.send(restored,AbortSignal.timeout(2000));void pending.catch(()=>{});
+  await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{restored:true});
+  assert.equal((await pending).payload,'{"restored":true}');
+ }finally{await f.close();}
+});
+
+test("a stalled frame retains only its own route capacity after healthy replies",async()=>{
+ const f=await fixture(),extra=await relayFixture();
+ const {SimplePool}=await import("nostr-tools/pool");
+ const pool=new SimplePool({enablePing:false,enableReconnect:false});
+ const channel=new CoordinatorChannel({...f.channel.connection,relays:[f.relay.url,extra.url]},pool);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>release=resolve);
+ try{
+  const stalled=await pool.ensureRelay(extra.url);await until(()=>extra.connections===1);
+  const send=stalled.send.bind(stalled);stalled.send=async frame=>{if(JSON.parse(frame)[0]==="EVENT")await held;return send(frame);};
+  // The healthy fixture signs replies for this channel too.
+  f.relay.changes.on("event",event=>{
+   const opened=openService(event,f.key);if(!opened)return;
+   const request=new ServiceAssembly().add(opened.author,opened.part) as ServiceRequest;
+   if(request?.reply===channel.publicKey)f.reply(request,{});
+  });
+  for(let i=0;i<40;i++)assert.equal((await channel.send(channel.prepare("configuration",{}),AbortSignal.timeout(2000))).status,200);
+  const route=(channel as unknown as {routes:Map<string,{frames:number}>}).routes.get(extra.url)!;
+  assert.equal(route.frames,16,"the failed route has a bounded frame budget");
+  release();await until(()=>route.frames===0);
+  assert.equal((await channel.send(channel.prepare("configuration",{}),AbortSignal.timeout(2000))).status,200);
+ }finally{release();channel.close();await f.close();await extra.close();}
+});
+
+for(const financial of [false,true])test(`partial Go ${financial?"original command receipt":"read reply"} resumes across seconds and interleaved retries`,{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
+ const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture}=await import("../../test/trade-fixture");
+ const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service"),{tradeCommandBytes}=await import("../trade/model");
+ const operator=SingleKey.fromRandomBytes(),network=await boardingFixture({operator});
+ const f=await tradeCryptoFixture("buyer",undefined,undefined,SingleKey.fromPrivateKey(network.arbiterKey.slice()),financial,operator);
+ const channel=new CoordinatorChannel(await(await fetch(network.url+"/service.json")).json());
+ try{
+  f.trade.details=JSON.stringify({...f.data,transportFixture:"café 日本語 ".repeat(6000)});if(financial)f.trade.state="funded";
+  await network.installTrade(f.trade,{fundOutputs:false});
+  const challenge=await channel.call<{nonce:string}>("challenge");
+  channel.session=(await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:f.buyerMember.actor,signature:signTrade(channelSessionBytes(challenge.nonce,f.buyerMember.actor,channel.publicKey),f.buyer,f.trade.id)})).token;
+  const command={command_id:crypto.randomUUID(),action:"paid" as const,actor:f.buyerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,network:"mutinynet" as const,coordinator:"arket-local-v1" as const,payload:"{}"};
+  const signed={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
+  const attempt=financial?channel.prepare("command",signed):channel.prepare("trade",{id:f.trade.id});
+  const original:{event:import("nostr-tools/pure").Event;part:NonNullable<ReturnType<typeof openService>>["part"]}[]=[],retry:typeof original=[];
+  let second=false;
+  const previous=network.serviceRelay.beforeMessage;
+  network.serviceRelay.beforeMessage=async message=>{
+   if(await previous?.(message)===false)return false;
+   if(message[0]!=="EVENT")return;
+   const event=message[1] as import("nostr-tools/pure").Event;
+   if(event.tags.find(tag=>tag[0]==="e")?.[1]!==digest(attempt.request.id)||!channel.secret.some(byte=>byte!==0))return;
+   const opened=openService(event,channel.secret,channel.connection.service);
+   if(!opened||opened.part.r!==attempt.request.id)return;
+   const target=second?retry:original;target.push({event,part:opened.part});
+   if(!second&&target.length===1)return;
+   if(second&&retry.length===opened.part.n){
+    const sorted=original.sort((a,b)=>a.part.i-b.part.i),latest=retry.sort((a,b)=>a.part.i-b.part.i);
+    for(let index=opened.part.n-1;index>=0;index--){
+     const item=(index%2?latest:sorted)[index]!;network.serviceRelay.publish(item.event);
+     if(index%3===0)network.serviceRelay.publish(item.event);
+    }
+   }
+   return false;
+  };
+  await assert.rejects(channel.send(attempt,AbortSignal.timeout(650)));
+  await until(()=>original.length>1&&original.length===original[0]!.part.n);
+  await wait(1100);second=true;
+  const restored=restoreServiceAttempt(savedServiceAttempt(attempt),financial?signed:{id:f.trade.id},channel.publicKey);
+  const result=await channel.send(restored,AbortSignal.timeout(3000));assert.equal(result.status,200);
+  assert.equal(retry[0]!.part.e,original[0]!.part.e);
+  assert.equal(retry[0]!.part.g,original[0]!.part.g);
+  if(financial){
+   const receipt=JSON.parse(result.payload);assert.equal(receipt.command_id,command.command_id);assert.equal(receipt.trade.state,"payment_sent");
+   assert.equal((await network.trade(f.trade.id)).revision,String(BigInt(f.trade.revision)+1n));
+   assert.equal((await channel.call<{command_id:string}>("receipt",signed)).command_id,command.command_id);
+   channel.close();
+   const reopened=new CoordinatorChannel(channel.connection);
+   try{
+    const challenge=await reopened.call<{nonce:string}>("challenge");
+    reopened.session=(await reopened.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:f.buyerMember.actor,signature:signTrade(channelSessionBytes(challenge.nonce,f.buyerMember.actor,reopened.publicKey),f.buyer,f.trade.id)})).token;
+    for(const item of original)network.serviceRelay.publish(item.event);
+    assert.equal((await reopened.call<{command_id:string}>("receipt",signed)).command_id,command.command_id);
+    assert.equal((await network.trade(f.trade.id)).revision,String(BigInt(f.trade.revision)+1n));
+   }finally{reopened.close();}
+  }else assert.equal(JSON.parse(result.payload).details,f.trade.details);
+  console.info(JSON.stringify({fixture:"partial exact retry",financial,parts:original.length,unchangedExpiry:true,live:false}));
+ }finally{channel.close();f.close();await network.close();}
+});
+
+test("healthy route admits repeated reads and authentication while another handshake stalls, then reconnects",{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
+ const {boardingFixture}=await import("../../test/boarding-fixture"),{ed25519}=await import("@noble/curves/ed25519.js"),{hex}=await import("../protocol"),{channelSessionBytes}=await import("../service");
+ const stalled=await relayFixture({stallHandshake:true}),f=await boardingFixture({extraServiceRelays:[stalled.url]});
+ const connection=await(await fetch(f.url+"/service.json")).json(),channel=new CoordinatorChannel(connection);
+ try{
+  const started=performance.now();
+  for(let i=0;i<40;i++)assert.equal((await channel.send(channel.prepare("configuration",{}),AbortSignal.timeout(2000))).status,200);
+  const secret=ed25519.utils.randomSecretKey(),actor=hex(ed25519.getPublicKey(secret)),challenge=await channel.call<{nonce:string}>("challenge");
+  const attempt=channel.prepare("authenticate",{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,channel.publicKey),secret))});
+  const authenticated=await channel.send(attempt,AbortSignal.timeout(2000));assert.equal(authenticated.status,200);
+  assert.equal((await channel.send(attempt,AbortSignal.timeout(2000))).payload,authenticated.payload);
+  assert.ok(stalled.handshakeAttempts<=4,"requests cannot redial a failed route");
+  stalled.resumeHandshakes();
+  await until(()=>stalled.connections>=2);
+  const secondary=new CoordinatorChannel({...connection,relays:[stalled.url]});
+  try{assert.deepEqual(await secondary.call("configuration",{},AbortSignal.timeout(3000)),JSON.parse((await channel.send(channel.prepare("configuration",{}))).payload));}finally{secondary.close();}
+  console.info(JSON.stringify({fixture:"healthy plus stalled handshake",reads:40,handshakeAttempts:stalled.handshakeAttempts,elapsedMs:performance.now()-started,live:false}));
+ }finally{channel.close();await f.close();await stalled.close();}
+});
+
+test("expired signed chunks cannot enter an assembly in a new session",()=>{
+ const key=generateSecretKey(),recipient=generateSecretKey();
+ const events=wrapService({large:"x".repeat(80000)},key,getPublicKey(recipient),Math.floor(Date.now()/1000)-1);
+ for(const event of events)assert.equal(openService(event,recipient,getPublicKey(key)),undefined);
+ const current=wrapService({current:true},key,getPublicKey(recipient));
+ const assembly=new ServiceAssembly();let result;
+ for(const event of current){const opened=openService(event,recipient,getPublicKey(key))!;result=assembly.add(opened.author,opened.part);}
+ assert.deepEqual(result,{current:true});
+ key.fill(0);recipient.fill(0);
+});
+
+// Real relay frames and current channel owners; no synthetic successful EOSE.
+function serve(f:Awaited<ReturnType<typeof fixture>>,reply:(request:ServiceRequest)=>void){
+ let consumed=0;f.relay.changes.on("event",()=>{while(consumed<f.requests.length)reply(f.requests[consumed++]!);});
+}
+
+test("resume catches the committed cursor over a healthy route while its secondary keeps failing",async()=>{
+ const secondary=await relayFixture();secondary.disconnectOnRead=true;const f=await fixture([secondary.url]);
+ let missed=false,changes=0,states=0;
+ serve(f,request=>f.reply(request,request.operation==="changes"?{events:missed?[{seq:"5",change:{kind:"chat_changed",trade_id:"fixture"}}]:[],cursor:missed?"5":"4",more:false}:{}));
+ await f.channel.call("configuration");
+ const stop=f.channel.observe("4",()=>changes++,()=>states++);
+ try{
+  await until(()=>states===1&&secondary.reads.length>0);await wait(100);
+  const before=f.requests.filter(r=>r.operation==="changes").length;missed=true;
+  f.channel.resume();await until(()=>changes===1);
+  assert.equal(f.requests.filter(r=>r.operation==="changes").length,before+1);
+  assert.equal(JSON.parse(f.requests.filter(r=>r.operation==="changes").at(-1)!.payload).after,"4");
+  secondary.disconnectOnRead=false;await until(()=>secondary.eoses>0,5000);await wait(100);
+  assert.equal(f.requests.filter(r=>r.operation==="changes").length,before+1,"late secondary EOSE cannot repeat a covered catch-up");
+  console.info(JSON.stringify({fixture:"secondary failure cursor resume",cursorBefore:"4",missedUpdates:changes,cursorReads:before+1,secondaryReconnected:true}));
+ }finally{stop();await f.close();await secondary.close();}
+});
+
+test("resume repairs an established silent socket, preserving exact attempts and its shared recovery consumer",{timeout:26000},async()=>{
+ const f=await fixture(),extra=await relayFixture(),replicas=new RecoveryReplicas([f.relay.url,extra.url],f.channel.pool),key=generateSecretKey();
+ const {recoveryEvent}=await import("./recovery");let hold=false,states=0,restored=false;
+ const {offchainFixture}=await import("../../test/offchain-fixture"),sdk=await offchainFixture();
+ const {queueRecovery,recoveryRecord}=await import("./recovery-store"),{localFinancialReservations}=await import("./financial");
+ const account=crypto.randomUUID(),saved=await queueRecovery(account,key,`financial:${sdk.built.arkTx.id}:submit`,{stage:"submit",request:sdk.request},false);
+ const reservations=await localFinancialReservations(account,key);assert.equal(reservations.length,1);
+ const received=new Set<string>(),watch=replicas.watch(getPublicKey(key),event=>received.add(event.id));
+ serve(f,request=>{if(!hold)f.reply(request,request.operation==="changes"?{events:[],cursor:"4",more:false}:{});});
+ await f.channel.call("configuration");
+ const stop=f.channel.observe("4",()=>{},()=>states++);
+ try{
+  await until(()=>states===1);await wait(80);const connections=f.relay.connections;
+  hold=true;const exact=f.channel.prepare("configuration",{retained:true}),bytes=JSON.stringify({request:exact.request,events:exact.seals});
+  const result=f.channel.send(exact).then(reply=>({reply}),error=>({error}));
+  await until(()=>f.requests.some(r=>r.id===exact.request.id));
+  f.relay.beforeMessage=async()=>{if(f.relay.connections>connections){hold=false;return true;}return false;};
+  const began=performance.now();f.channel.resume();
+  await until(()=>f.relay.connections>connections&&states>1,22000);
+  const outcome=await result;assert.ok("reply" in outcome);assert.equal(outcome.reply.status,200);
+  assert.equal(JSON.stringify({request:exact.request,events:exact.seals}),bytes);
+  const record=recoveryEvent(key,{domain:"arket.recovery.v2",network:"mutinynet",entity:"still-owned",revision:1,parent:null,payload:{}});
+  f.relay.publish(record);await until(()=>received.has(record.id));restored=true;
+  assert.equal(new Set(f.requests.filter(r=>r.id===exact.request.id).map(r=>JSON.stringify(r))).size,1);
+  assert.deepEqual(await localFinancialReservations(account,key),reservations);
+  assert.equal((await recoveryRecord(account,saved.entity))!.event.id,saved.event.id);
+  assert.equal(sdk.calls.submit.length,0);assert.equal(sdk.calls.finalize.length,0);
+  console.info(JSON.stringify({fixture:"silent established route",recoveryMs:Math.round(performance.now()-began),connectionsBefore:connections,connectionsAfter:f.relay.connections,exactAttempt:true,sharedConsumerRestored:restored}));
+ }finally{watch();stop();replicas.close();key.fill(0);await f.close();await extra.close();}
+});
+
+test("a responsive relay keeps its socket while the coordinator response is slow",{timeout:11000},async()=>{
+ const f=await fixture();let states=0,hold=false;
+ serve(f,request=>{if(!hold)f.reply(request,request.operation==="changes"?{events:[],cursor:"4",more:false}:{});});
+ await f.channel.call("configuration");
+ const stop=f.channel.observe("4",()=>{},()=>states++);
+ try{
+  await until(()=>states===1);await wait(60);const connections=f.relay.connections;hold=true;f.channel.resume();
+  await until(()=>f.requests.filter(r=>r.operation==="changes").length===2);await wait(6500);
+  assert.equal(f.relay.connections,connections,"missing service completion is not a silent relay");
+  f.reply(f.requests.at(-1)!,{events:[],cursor:"4",more:false});await until(()=>states===2);
+ }finally{stop();await f.close();}
+});
+
+test("locking during a silent-route liveness check cannot reconnect or publish late work",async()=>{
+ const f=await fixture();let states=0;
+ serve(f,request=>f.reply(request,request.operation==="changes"?{events:[],cursor:"0",more:false}:{}));
+ await f.channel.call("configuration");
+ const stop=f.channel.observe("0",()=>{},()=>states++);
+ try{
+  await until(()=>states===1);await wait(50);f.relay.beforeMessage=async()=>false;
+  f.channel.resume();await wait(50);const connections=f.relay.connections;
+  f.channel.close();await wait(6500);assert.equal(f.relay.connections,connections);assert.equal(states,1);
+ }finally{stop();await f.close();}
+});
+
+test("saved attempts protect signed seals and rewrap the same authenticated bytes on retry",async()=>{
+ const f=await fixture();f.channel.session="secret-session-token";
+ try{
+  const attempt=f.channel.prepare("configuration",{private:"command-body"}),saved=JSON.parse(JSON.stringify(savedServiceAttempt(attempt)));
+  assert.ok(!JSON.stringify(saved).includes("secret-session-token"));
+  assert.ok(!JSON.stringify(saved).includes("command-body"));
+  assert.ok(!JSON.stringify(saved).includes('"pubkey"'));
+  assert.equal(saved.events,undefined);assert.ok(!JSON.stringify(saved).includes(f.channel.publicKey));
+  const restored=restoreServiceAttempt(saved,{private:"command-body"},f.channel.publicKey);
+  const first=Array.from(serviceAttemptEvents(restored,f.channel.secret)),second=Array.from(serviceAttemptEvents(restored,f.channel.secret));
+  assert.ok(first.every((event,index)=>event.id!==second[index]!.id&&event.pubkey!==second[index]!.pubkey));
+  for(let i=0;i<first.length;i++)assert.deepEqual(openService(first[i]!,f.key),openService(second[i]!,f.key));
+  const other=new CoordinatorChannel(f.channel.connection);
+  try{await assert.rejects(other.send(restored),/session changed/);}finally{other.close();}
+  assert.deepEqual(saved.seals,attempt.seals,"publication must not accumulate wrapper generations");
+ }finally{await f.close();}
+});
+
+test("an expired authenticated attempt sends nothing and is never extended",async()=>{
+ const f=await fixture();
+ try{
+  const attempt=f.channel.prepare("command",{same:"signed-command"}),expires=Math.floor(Date.now()/1000)-1;
+  attempt.request.expires=expires;
+  await assert.rejects(f.channel.send(attempt),/session changed/);
+  assert.equal(attempt.request.expires,expires);assert.equal(f.relay.writes.length,0);
+ }finally{await f.close();}
+});
+
+test("a corrupt protected seal fails locally without disclosing a frame",async()=>{
+ const f=await fixture();
+ try{
+  const attempt=f.channel.prepare("command",{});
+  attempt.seals[0]="unreadable-cipher";
+  await assert.rejects(f.channel.send(attempt),{code:"saved_attempt",status:400});
+  assert.equal(f.relay.writes.length,0);assert.equal(f.requests.length,0);
+ }finally{await f.close();}
+});
+
+test("an expired raw command session invalidates only its own token and never retries the effect",async()=>{
+ const f=await fixture();try{
+  f.channel.session="original";const sent=f.channel.send(f.channel.prepare("command",{}));await until(()=>f.requests.length===1);
+  f.reply(f.requests[0]!,{code:"session_required"},{status:401});assert.equal((await sent).status,401);assert.equal(f.channel.session,undefined);assert.equal(f.requests.length,1);
+  f.channel.session="old";const old=f.channel.send(f.channel.prepare("command",{}));await until(()=>f.requests.length===2);f.channel.session="new";
+  f.reply(f.requests[1]!,{code:"session_required"},{status:401});await old;assert.equal(f.channel.session,"new");assert.equal(f.requests.length,2);
+ }finally{await f.close();}
+});

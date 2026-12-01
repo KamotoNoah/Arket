@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:dc17045ccfd343b49600570ea734b9c4991cf1c3f3302e67df51e3b402dd55c4
+    environment:
+      POSTGRES_USER: arket
+      POSTGRES_DB: arket_go
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:${ARKET_PG_PORT:-55486}:5432"
+    volumes:
+      - ./.local/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arket -d arket_go"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

@@ -1,0 +1,406 @@
+import {collectContracts} from "@arkade-os/sdk";
+import {hex} from "../protocol";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {emptyArkBalance} from "../../test/ark-fixture";
+import { arkOnlyHistory, arkSnapshot, localArkSnapshot, PinnedArkProvider, MUTINYNET, arkOnly, discoverWallet, configureWalletNetwork } from "./ark";
+import {ArkAddress,type ArkProvider,type Wallet} from "@arkade-os/sdk";
+import type {FinancialJournal,FinancialRecord,FinancialOperation} from "./financial";
+import {sharedIntentRepository} from "./input-exclusions";
+import {InMemoryIntentRepository} from "@arkade-os/sdk";
+import type {WriterClient} from "./writer";
+import {offchainFixture} from "../../test/offchain-fixture";
+import {labFixture} from "../dev/trade-scenes";
+import {details,fundingTargets} from "../trade/model";
+
+for(const kind of ["claim","fund","refund"] as const)test(`retired Lightning ${kind} cannot replay through the Ark adapter or release its inputs`,async t=>{
+  const sdk=await offchainFixture();
+  const id=sdk.built.arkTx.id;
+  const payment={destination:"retained",owned:[],...(kind==="claim"?{lightning:"aa".repeat(32)}:
+    {lightningSend:"aa".repeat(32),...(kind==="refund"?{lightningRefund:"bb".repeat(32)}:{})})};
+  const saved={stage:"submit",request:sdk.request,payment} as FinancialRecord;
+  const operation={id,status:"uncertain",stages:new Map([["submit",saved]])} as FinancialOperation;
+  const operations=new Map([[id,operation]]),bytes=JSON.stringify(saved);
+  let transport=0,writes=0;
+  t.mock.method(globalThis,"fetch",async()=>{transport++;throw new Error("Retired execution must not contact a provider.");});
+  const journal={operations,saved:async()=>saved,prepare:async()=>{writes++;throw new Error("Do not change signed records.");}} as unknown as FinancialJournal;
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>journal,"fixture");
+  provider.wallet={} as Wallet;
+  await assert.rejects(provider.resume(id),/saved Lightning work uses a retired execution path/);
+  assert.equal(transport,0);
+  assert.equal(writes,0);
+  assert.equal(JSON.stringify(saved),bytes);
+  assert.equal(operations.get(id),operation);
+  const repository=sharedIntentRepository(new InMemoryIntentRepository(),()=>operations.values());
+  assert.deepEqual(await repository.getLockedVtxoOutpoints(),[{txid:sdk.root.id,vout:0}]);
+});
+
+test("market-only fixture configuration starts no external wallet reads",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"self");
+  Object.defineProperty(globalThis,"self",{value:{location:{hostname:"localhost",origin:"http://localhost"}},configurable:true});
+  t.after(()=>{if(previous)Object.defineProperty(globalThis,"self",previous);else Reflect.deleteProperty(globalThis,"self");});
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async()=>{throw new Error("No external wallet reads are allowed.");});
+  await assert.rejects(configureWalletNetwork(async()=>{calls++;return {fixture:true,signer:MUTINYNET.signer,arkURL:MUTINYNET.url,bitcoinURL:MUTINYNET.bitcoinURL,boardingEnabled:false,lightningEnabled:true};}),/no isolated provider/);
+  assert.equal(calls,1);
+});
+
+test("isolated live acceptance retains real pins and local recovery without enabling a public host",async()=>{
+  const before=Object.getOwnPropertyDescriptor(globalThis,"self");
+  try{
+    for(const hostname of ["127.0.0.1","wallet.example"]){
+      // Each module instance owns its actual one-shot configuration lifecycle.
+      const module=await import(new URL(`./ark.ts?dispute-acceptance=${hostname}`,import.meta.url).href);
+      Object.defineProperty(globalThis,"self",{value:{location:{hostname,origin:`http://${hostname}:8295`}},configurable:true});
+      await module.configureWalletNetwork(async()=>({fixture:false,signer:module.MUTINYNET.signer,arkURL:module.MUTINYNET.url,bitcoinURL:module.MUTINYNET.bitcoinURL,
+        boardingEnabled:true,lightningEnabled:true,bitcoinDisputesAcceptance:true,recoveryRelays:["ws://127.0.0.1:8296","ws://127.0.0.1:8297"]}));
+      assert.equal(module.MUTINYNET.bitcoinDisputesAcceptance,hostname==="127.0.0.1");
+      assert.equal(module.MUTINYNET.url,MUTINYNET.url);
+      assert.deepEqual(module.MUTINYNET.recoveryRelays,["ws://127.0.0.1:8296/","ws://127.0.0.1:8297/"]);
+    }
+  }finally{if(before)Object.defineProperty(globalThis,"self",before);else Reflect.deleteProperty(globalThis,"self");}
+});
+
+test("every batch mutation refuses before transport or unrelated offchain authority lookup", async t => {
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async () => { requests++; throw new Error("unexpected transport"); });
+  // No batch method may inherit RestArkProvider's direct transport or infer
+  // authority from a journal for the different offchain protocol.
+  for (const discovery of [true, false]) {
+    const provider = new PinnedArkProvider(MUTINYNET.url, () => {
+      if (!discovery) throw new Error("Unrelated offchain authority was consulted.");
+      return undefined;
+    }, "fixture");
+    const methods: (keyof Pick<ArkProvider, "registerIntent" | "deleteIntent" | "confirmRegistration" |
+      "submitTreeNonces" | "submitTreeSignatures" | "submitSignedForfeitTxs">)[] = [
+      "registerIntent", "deleteIntent", "confirmRegistration", "submitTreeNonces",
+      "submitTreeSignatures", "submitSignedForfeitTxs",
+    ];
+    for (const method of methods)
+      await assert.rejects((provider[method] as (...args: never[]) => Promise<unknown>)(), /batch settlement is disabled/);
+  }
+  assert.equal(requests, 0);
+});
+
+test("concurrent balance hints join one SDK observation and release it on failure", async () => {
+  let release!: () => void;
+  let reads = 0;
+  let fail = false;
+  let gate = new Promise<void>(resolve => { release = resolve; });
+  let entered!:()=>void;
+  const started=new Promise<void>(resolve=>{entered=resolve;});
+  const wallet = {
+    getContractManager:async()=>({getContractsWithVtxos:async()=>[]}),
+    getBalance:async()=>emptyArkBalance(),
+    async getAddress() { return "fixture"; },
+    async getSpendableVtxos() {
+      reads++;entered();
+      await gate;
+      if (fail) throw new Error("fixture offline");
+      return [];
+    },
+  };
+  const hints = Array.from({ length: 20 }, () => arkSnapshot(wallet as unknown as Wallet));
+  await started;assert.equal(reads, 1);
+  release();
+  await Promise.all(hints);
+  fail = true;
+  gate = Promise.resolve();
+  await assert.rejects(arkSnapshot(wallet as unknown as Wallet), /offline/);
+  fail = false;
+  await arkSnapshot(wallet as unknown as Wallet);
+  assert.equal(reads, 3);
+});
+
+test("one Ark-only observation separates usable, swept and expired funds without offering recovery coins to sends", async () => {
+  const fixture = await offchainFixture();
+  const ordinary = {...fixture.inputs[0], value: 947};
+  const swept = {...ordinary, vout: 1, value: 28017, isSwept: true};
+  const expired = {...ordinary, vout: 2, value: 10000, expiresAt: new Date(Date.now() - 60000)};
+  const spent = {...swept, vout: 3, value: 50000, isSpent: true};
+  const smallChange = {...swept, vout: 4, value: 277};
+  let reads = 0;
+  let balanceReads=0;
+  const wallet = {
+    dustAmount: 300n,
+    getAddress: async () => "fixture",
+    getSpendableVtxos: async (filter: unknown) => {
+      assert.deepEqual(filter, {withRecoverable: true, maxSyncAgeMs: 30000, requireSynced: true});
+      reads++;
+      return [ordinary, swept, expired, spent, smallChange];
+    },
+    getBoardingUtxos:async()=>{throw new Error("Bitcoin reader must stay blocked");},
+    async getContractManager(){return {async getContractsWithVtxos(filter:unknown,pageSize:unknown,options:unknown){
+      assert.equal(reads,0,"one public snapshot precedes both SDK projections");
+      assert.deepEqual(filter,{type:["default","delegate"]});
+      assert.equal(pageSize,undefined);assert.deepEqual(options,{unspentOnly:true,maxSyncAgeMs:30000,requireSynced:true});
+      balanceReads++;return [];
+    }};},
+    async getBalance(this:Wallet){
+      await this.getBoardingUtxos();await (await this.getContractManager()).getContractsWithVtxos();
+      return {...emptyArkBalance(),total:39241,recoverable:38294};
+    },
+  } as unknown as Wallet;
+  const snapshot = await arkSnapshot(wallet);
+  assert.equal(snapshot.availableSats, "947");
+  assert.equal(snapshot.totalSats,"39241");
+  assert.equal(snapshot.recoverableSats,"38294");
+  assert.deepEqual(snapshot.belowMinimum,{sats:"277",minimum:"300"});
+  assert.deepEqual(snapshot.coins, [ordinary]);
+  assert.equal(reads, 1);
+  assert.equal(balanceReads,1);
+});
+
+test("ordinary send owns preparation through SDK selection and releases it on failure",async()=>{
+  const fixture=await offchainFixture();
+  let release!:()=>void,entered!:()=>void;
+  const selection=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+  let selections=0,sends=0;
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations:new Map()} as FinancialJournal),"fixture",{
+    fence:()=>"1",key:new Uint8Array(32),writer:{} as WriterClient,escrowOwner:async()=>"unused",
+  });
+  provider.wallet={isTransactionBusy:()=>false,intentRepository:{getLockedVtxoOutpoints:async()=>[]},network:{hrp:"tark"},walletRepository:{getWalletState:async()=>null},getSpendableVtxos:async()=>{
+    selections++;entered();await selection;
+    return fixture.inputs.map(coin=>({...coin,isPreconfirmed:false}));
+  },async send(this:{getSpendableVtxos:()=>Promise<unknown>}){sends++;await this.getSpendableVtxos();throw new Error("fixture stops before signing or transport");}} as unknown as Wallet;
+  const recipient=new ArkAddress(Uint8Array.from(Buffer.from(MUTINYNET.signer.slice(2),"hex")),fixture.script.pkScript.slice(2),"tark").encode();
+  const first=provider.send(recipient,"1000");
+  const failed=assert.rejects(first,/fixture stops before signing/);
+  try{
+    await started;
+    assert.equal(provider.preparing,true);
+    await assert.rejects(provider.send(recipient,"1000"),/already being prepared/);
+    await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),/current device authority/);
+    await assert.rejects(provider.resume("fixture"),/preparation is still running/);
+    assert.equal(selections,1);assert.equal(sends,1);
+  }finally{release();await failed;}
+  assert.equal(provider.preparing,false);
+  await assert.rejects(provider.send(recipient,"1000"),/fixture stops before signing/);
+  assert.equal(selections,2);assert.equal(sends,2);
+});
+
+test("ordinary send delegates selection and zero-fee change policy to the SDK",async()=>{
+  const fixture=await offchainFixture();let calls=0;
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations:new Map()} as FinancialJournal),"fixture");
+  provider.wallet={isTransactionBusy:()=>false,intentRepository:{getLockedVtxoOutpoints:async()=>[]},network:{hrp:"tark"},walletRepository:{getWalletState:async()=>null},
+    getSpendableVtxos:async()=>{throw new Error("Unexpected duplicate preflight");},
+    send:async(params:unknown)=>{calls++;assert.deepEqual(params,{recipients:[{address:recipient,amount:1000}],maxChangeFee:0});throw new Error("Insufficient funds");},
+  } as unknown as Wallet;
+  const recipient=new ArkAddress(Uint8Array.from(Buffer.from(MUTINYNET.signer.slice(2),"hex")),fixture.script.pkScript.slice(2),"tark").encode();
+  await assert.rejects(provider.send(recipient,"1000"),/available, unreserved Ark funds/);
+  assert.equal(calls,1);assert.equal(provider.preparing,false);
+});
+
+test("incomplete Arket reservation restore refuses a new ordinary send before SDK preparation",async()=>{
+  let effects=0;
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations:new Map()} as FinancialJournal),"fixture",{
+    reservationsKnown:()=>false,current:()=>true,fence:()=>undefined,key:new Uint8Array(32),writer:{} as WriterClient,escrowOwner:async()=>"unused",
+  });
+  provider.wallet={getSpendableVtxos:async()=>{effects++;return [];},send:async()=>{effects++;return "";}} as unknown as Wallet;
+  await assert.rejects(provider.send("unused destination","330"),/reservations have not been restored/);
+  assert.equal(effects,0);
+});
+
+test("SDK work starting during exclusion reads cannot inherit a foreground preparation",async()=>{
+  let busy=false,effects=0;
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations:new Map()} as FinancialJournal),"fixture",{
+    current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+  } as never);
+  provider.wallet={isTransactionBusy:()=>busy,
+    intentRepository:{getLockedVtxoOutpoints:async()=>{busy=true;return [];}},
+    getSpendableVtxos:async()=>{effects++;return [];},send:async()=>{effects++;return "";},
+  } as unknown as Wallet;
+  await assert.rejects(provider.send("unused destination","1000"),/wallet operation is finishing/);
+  await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),/wallet operation is finishing/);
+  await assert.rejects(provider.recoverOrdinary(),/Wallet signing is active/);
+  assert.equal(provider.preparing,false);
+  assert.equal(effects,0);
+});
+
+test("an independent ordinary pending marker routes trade funding to wallet recovery before selection",async()=>{
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>undefined,"fixture",{tradeWriter:()=>({dispatchFence:()=>true})} as never);
+  provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>({settings:{hasPendingTx:true}})},
+    getSpendableVtxos:()=>assert.fail("must not select inputs with an unbound pending payment")} as unknown as Wallet;
+  const {WalletPaymentPending}=await import("./types");
+  await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),WalletPaymentPending);
+  assert.equal(provider.preparing,false);
+});
+
+test("trade funding distinguishes a failed provider refresh from insufficient eligible Bitcoin",async()=>{
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>undefined,"fixture",{
+    current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+  } as never);
+  let offline=true;
+  provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+    getSpendableVtxos:async()=>{if(offline)throw new Error("private provider response");return [];},
+    send:()=>assert.fail("must never submit on failed preflight"),
+  } as unknown as Wallet;
+  const {TradeFundsUnavailable,WalletRefusal}=await import("./types");
+  const attempt=()=>provider.fundTrade({id:"trade"} as never,{} as never,[{value:33000} as never],"lock");
+  await assert.rejects(attempt,error=>error instanceof WalletRefusal&&/refresh available Bitcoin/.test(error.message));
+  offline=false;
+  await assert.rejects(attempt,error=>error instanceof TradeFundsUnavailable&&/enough available Bitcoin/.test(error.message));
+  assert.equal(provider.preparing,false);
+});
+
+test("trade funding reports a local signing failure without exposing the SDK's input identifier",async()=>{
+  const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
+  const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>undefined,"fixture",{
+    current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+  } as never);
+  provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+    getSpendableVtxos:async()=>[{value:200000,expiresAt:new Date(Date.now()+2*86400000)}],
+    send:async()=>{throw new Error("Cannot sign input for delegate contract private-identifier: metadata.signingDescriptor is missing.");},
+  } as unknown as Wallet;
+  const {WalletRefusal}=await import("./types");
+  await assert.rejects(provider.fundTrade({id:trade.id} as never,trade,targets,"lock"),
+    error=>error instanceof WalletRefusal&&/signing details are missing/.test(error.message)&&!error.message.includes("private-identifier"));
+  assert.equal(provider.preparing,false);
+});
+
+test("session replacement during the SDK pending read starts no payment",async()=>{
+  let current=true,release!:()=>void,entered!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations:new Map()} as FinancialJournal),"fixture",{
+    current:()=>current,fence:()=>undefined,key:new Uint8Array(32),writer:{} as WriterClient,escrowOwner:async()=>"unused",
+  });
+  let effects=0;
+  provider.wallet={isTransactionBusy:()=>false,intentRepository:{getLockedVtxoOutpoints:async()=>[]},network:{hrp:"tark"},walletRepository:{getWalletState:async()=>{entered();await pending;return null;}},
+    getSpendableVtxos:async()=>{effects++;return [];},send:async()=>{effects++;return "";}} as unknown as Wallet;
+  const fixture=await offchainFixture();
+  const address=new ArkAddress(Uint8Array.from(Buffer.from(MUTINYNET.signer.slice(2),"hex")),fixture.script.pkScript.slice(2),"tark").encode();
+  const rejected=assert.rejects(provider.send(address,"1000"),/session changed/);
+  await started;current=false;release();await rejected;
+  assert.equal(effects,0);
+});
+
+test("unknown retained inputs stop ordinary signing before SDK state or selection",async()=>{
+  const operations=new Map([["unknown",{id:"unknown",status:"uncertain",stages:new Map()}]]);
+  const provider=new PinnedArkProvider(MUTINYNET.url,()=>({operations} as unknown as FinancialJournal),"fixture");
+  let reads=0;
+  provider.wallet={walletRepository:{getWalletState:async()=>{reads++;return null;}},
+    getSpendableVtxos:async()=>{reads++;return [];},send:async()=>{reads++;return "";}} as unknown as Wallet;
+  await assert.rejects(provider.send("not reached","1000"),/saved operation inputs cannot be established/);
+  assert.equal(reads,0);
+});
+
+test("public SDK discovers an existing delegated output without invoking new delegation",async t=>{
+  const {Wallet,SingleKey,DelegateVtxo,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,RestArkProvider,RestIndexerProvider}=await import("@arkade-os/sdk");
+  const {arkFixtureInfo}=await import("../../test/ark-fixture");
+  const owner=SingleKey.fromRandomBytes(),operator=SingleKey.fromRandomBytes(),delegate=SingleKey.fromRandomBytes();
+  const signer=hex(await operator.xOnlyPublicKey()),delegateKey=await delegate.xOnlyPublicKey();
+  const script=new DelegateVtxo.Script({pubKey:await owner.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),delegatePubKey:delegateKey,csvTimelock:{type:"seconds",value:2048n}});
+  const root=new (await import("@arkade-os/sdk")).Transaction({version:2});root.addInput({txid:"11".repeat(32),index:0});root.addOutput({script:script.pkScript,amount:187495n});
+  const raw={...arkFixtureInfo(),signerPubkey:"02"+signer};
+  let delegations=0,bitcoin=0;
+  const provider=new class extends RestArkProvider{override async getInfo(){return new Response(JSON.stringify(raw)).json() as Promise<import("@arkade-os/sdk").ArkadeInfo>;}}("https://fixture.invalid");
+  const indexer=new class extends RestIndexerProvider{
+    override async getVtxos(filter:Parameters<InstanceType<typeof RestIndexerProvider>["getVtxos"]>[0]){
+      return {vtxos:filter?.scripts?.includes(hex(script.pkScript))?[{txid:root.id,vout:0,value:187495,script:hex(script.pkScript),createdAt:new Date(),isSpent:false,isUnrolled:false,virtualStatus:{state:"settled" as const},status:{confirmed:true}}]:[]};
+    }
+    override async subscribeForScripts(){return "fixture";}
+    override async unsubscribeForScripts(){}
+    override async *getSubscription(){}
+  }("https://fixture.invalid");
+  const delegateProvider={async getDelegateInfo(){return {pubkey:"02"+hex(delegateKey),delegateAddress:"fixture",fee:"0"};},async delegate(){delegations++;throw new Error("new delegation prohibited");}};
+  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:owner,walletMode:"static",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,
+    onchainProvider:{...arkOnly,async getCoins(){bitcoin++;return [];}},
+    storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+  try{
+    const receiving=await wallet.getAddress();
+    const {DelegateContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
+    const known={type:"delegate",script:hex(script.pkScript),address:script.address("tark",await operator.xOnlyPublicKey()).encode(),
+      params:DelegateContractHandler.serializeParams(script.options),state:"active" as const,createdAt:1,label:"retained",metadata:{kept:true}};
+    await wallet.contractRepository.saveContract(known);
+    await discoverWallet(wallet,delegateProvider);
+    assert.equal(await wallet.getAddress(),receiving,"discovery must not change new receiving policy");
+    const [located]=await collectContracts(wallet.contractRepository, {script:known.script});
+    assert.deepEqual(located,{...known,metadata:{kept:true,signingDescriptor:await identityDescriptor(owner)}});
+    await wallet.contractRepository.saveContract({...located,metadata:{...located.metadata,signingDescriptor:"retained locator"}});
+    await discoverWallet(wallet,delegateProvider);
+    assert.equal((await collectContracts(wallet.contractRepository, {script:known.script}))[0].metadata?.signingDescriptor,"retained locator");
+    await wallet.contractRepository.saveContract(located);
+    await assert.rejects(discoverWallet(wallet,{getDelegateInfo:async()=>{throw new Error("fixture metadata outage");}}),/delegated discovery is unavailable/);
+    await assert.rejects(discoverWallet(wallet,{getDelegateInfo:async()=>({...await delegateProvider.getDelegateInfo(),pubkey:"02"+"ff".repeat(32)})}),/invalid delegate public key/);
+    await assert.rejects(discoverWallet(wallet,delegateProvider,()=>false),/session changed/);
+    const [contract]=await collectContracts(wallet.contractRepository, {script:hex(script.pkScript)});
+    assert.equal(contract?.type,"delegate");
+    assert.equal((await wallet.getSpendableVtxos({withRecoverable:true})).reduce((n,c)=>n+c.value,0),187495);
+    const manager=await wallet.getContractManager(),materialize=manager.getContractsWithVtxos.bind(manager);
+    let snapshotReads=0,lockReads=0;
+    manager.getContractsWithVtxos=async(...args)=>{snapshotReads++;return materialize(...args);};
+    const locks=wallet.intentRepository!.getLockedVtxoOutpoints.bind(wallet.intentRepository!);
+    wallet.intentRepository!.getLockedVtxoOutpoints=async()=>{lockReads++;return locks();};
+    const observed=await arkSnapshot(wallet);
+    assert.equal(observed.totalSats,"187495");assert.equal(observed.availableSats,"187495");assert.equal(observed.coins.length,1);
+    assert.equal(snapshotReads,1,"both SDK projections share one public contract materialization");
+    assert.equal(lockReads,2,"SDK views retain their own exclusion reads; dispatch is never cached");
+    const hold=wallet.reserveVtxos([{txid:root.id,vout:0}]);
+    try{
+      const held=await arkSnapshot(wallet);
+      assert.equal(held.totalSats,"187495");assert.equal(held.availableSats,"0");assert.equal(held.reservedSats,"187495");assert.deepEqual(held.coins,[]);
+    }finally{hold.release();}
+    wallet.intentRepository!.getLockedVtxoOutpoints=async()=>[{txid:root.id,vout:0}];
+    try{
+      const locked=await arkSnapshot(wallet);
+      assert.equal(locked.availableSats,"0");assert.equal(locked.reservedSats,"187495");assert.equal(locked.totalSats,"187495");assert.deepEqual(locked.coins,[]);
+      const unadmitted=await arkSnapshot(wallet,false);
+      assert.equal(unadmitted.availableSats,"0");assert.equal(unadmitted.totalSats,"187495");
+    }finally{wallet.intentRepository!.getLockedVtxoOutpoints=locks;}
+    let expiredReads=0;
+    manager.getContractsWithVtxos=async()=>{expiredReads++;throw new Error("fixture stale provider snapshot");};
+    const stored=manager.getStoredContractsWithVtxos.bind(manager);
+    const indexedRead=t.mock.method(manager,"getStoredContractsWithVtxos",stored);
+    const local=await localArkSnapshot(wallet,true);
+    assert.equal(indexedRead.mock.calls[0]?.arguments[1]?.unspentOnly,true);
+
+    assert.equal(local.totalSats,"187495");assert.equal(local.availableSats,"187495");
+    assert.ok((await arkOnlyHistory(wallet,"local")).length>0);
+    assert.equal(indexedRead.mock.calls[1]?.arguments[1],undefined);
+    assert.equal(expiredReads,0,"local balance and history do not attempt a provider sync");
+    await assert.rejects(arkSnapshot(wallet),/stale provider snapshot/);assert.equal(expiredReads,1);
+    manager.getContractsWithVtxos=materialize;
+    const {prepareSavedOwnedExit}=await import("./exit");
+    const destination=(await (await import("@arkade-os/sdk")).OnchainWallet.create(owner,"mutinynet",arkOnly)).address;
+    const material=await prepareSavedOwnedExit(wallet,{txid:root.id,vout:0,value:187495,script:hex(script.pkScript)},new Map(),{[root.id]:root.hex},destination);
+    assert.equal(material.outpoint,`${root.id}:0`);
+    await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
+    const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
+    const go=new runtime.Go();
+    const {readFile}=await import("node:fs/promises");
+    void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
+    const {verifyExitGraph}=await import("./exit");
+    await verifyExitGraph(material);
+    // Root substitution cannot turn the saved owner sweep into another payout.
+    const changedRoot=new (await import("@arkade-os/sdk")).Transaction({version:2});
+    changedRoot.addInput({txid:"22".repeat(32),index:0});
+    changedRoot.addOutput({script:script.pkScript,amount:187494n});
+    await assert.rejects(verifyExitGraph({...material,roots:{[root.id]:changedRoot.hex}}));
+
+    assert.equal(delegations,0);assert.ok(bitcoin>=1);
+  }finally{await wallet.dispose();}
+});
+
+test("swap recovery can read its own exact pending response", async t => {
+  const {InMemoryAssetSwapRepository} = await import("@arkade-os/swap");
+  const sdk = await offchainFixture();
+  const response = await sdk.transport.submitTx(sdk.request.signedArkTx, sdk.request.checkpointTxs);
+  const provider = new PinnedArkProvider(MUTINYNET.url, () => undefined, "fixture", undefined, new InMemoryAssetSwapRepository());
+  t.mock.method((await import("@arkade-os/sdk")).RestArkProvider.prototype, "getPendingTxs", async () => [response]);
+  assert.deepEqual(await provider.getPendingTxs({message:{type:"get-pending-tx",expire_at:0},proof:"fixture"}), [response]);
+});
+
+test("retained SDK inputs are checked again at first dispatch", async t => {
+  const {InMemoryAssetSwapRepository} = await import("@arkade-os/swap");
+  const sdk = await offchainFixture();
+  let transmissions = 0;
+  t.mock.method(globalThis, "fetch", async () => {transmissions++;throw new Error("unexpected transport");});
+  const provider = new PinnedArkProvider(MUTINYNET.url, () => undefined, "fixture", undefined, new InMemoryAssetSwapRepository(), [{txid:sdk.root.id,vout:0}]);
+  provider.wallet = {} as Wallet;
+  let markers=0;
+  await assert.rejects(provider.submitWithRecovery(sdk.request.signedArkTx,sdk.request.checkpointTxs,async()=>{markers++;}),/saved Lightning attempt/);
+  assert.equal(markers,0,"a local exclusion must not create an ordinary payment marker");
+  assert.equal(transmissions, 0);
+});

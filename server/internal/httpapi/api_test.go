@@ -1,0 +1,562 @@
+package httpapi
+
+import (
+	"arket/server/internal/market"
+	"arket/server/internal/store"
+	"arket/server/internal/wire"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fiatjaf.com/nostr"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTradeLabIsIsolatedAndOnlyItsOwnEntryCanBeFramed(t *testing.T) {
+	for _, path := range []string{"/__dev/trade-lab", "/trade-lab.html", "/", "/index.html", "/assets/app.js"} {
+		t.Run(path, func(t *testing.T) {
+			servedPath := ""
+			handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { servedPath = r.URL.Path }))
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8195"+path, nil))
+			policy := reply.Header().Get("Content-Security-Policy")
+			if path == "/__dev/trade-lab" || path == "/trade-lab.html" {
+				if servedPath != "/trade-lab.html" || reply.Header().Get("Cache-Control") != "no-cache" {
+					t.Fatal("lab did not use its separate, revalidated entry")
+				}
+				for _, directive := range []string{"worker-src 'none'", "frame-ancestors 'self'", "connect-src http://127.0.0.1:8195/assets/ https://127.0.0.1:8195/assets/;"} {
+					if !strings.Contains(policy, directive) {
+						t.Fatal("lab isolation directive missing", directive)
+					}
+				}
+			} else if servedPath != path || !strings.Contains(policy, "frame-ancestors 'none'") {
+				t.Fatal("lab changed product routing or framing policy")
+			}
+		})
+	}
+}
+
+func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T) {
+	handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, path := range []string{"/", "/?validation=1", "/index.html", "/assets/worker-current.js", "/api/missing"} {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
+		want := ""
+		if path == "/api/missing" {
+			want = "no-store"
+		} else if !strings.HasPrefix(path, "/assets/") {
+			want = "no-cache"
+		}
+		policy := reply.Header().Get("Content-Security-Policy")
+		for _, directive := range []string{"https://delegator.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
+			if !strings.Contains(policy, directive) {
+				t.Errorf("%s lacks %s", path, directive)
+			}
+		}
+		if got := reply.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s cache policy = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestRemoteHostSyntaxAndBrowserOrigins(t *testing.T) {
+	for _, host := range []string{"127.0.0.1:8086", "127.0.0.2", "localhost:5186", "LOCALHOST", "[::1]:8086", "[::1]", "[::ffff:127.0.0.1]:8086", "attacker.test", "localhost.attacker.test", "127.0.0.1.attacker.test", "192.168.1.2:8086", "[::]:8086", "127.0.0.1:", "127.0.0.1:bad", "127.0.0.1:65536", "localhost@attacker.test", ""} {
+		allowed := host != "127.0.0.1:" && host != "127.0.0.1:bad" && host != "127.0.0.1:65536" && host != "localhost@attacker.test" && host != ""
+		for _, path := range []string{"/", "/assets/worker.js", "/api/missing"} {
+			t.Run(host+path, func(t *testing.T) {
+				served := false
+				handler := (&API{}).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { served = true; w.WriteHeader(http.StatusOK) }))
+				req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil)
+				req.Host = host // Direct navigation has no Origin; valid remote names are supported.
+				reply := httptest.NewRecorder()
+				handler.ServeHTTP(reply, req)
+				if !allowed {
+					if reply.Code != http.StatusForbidden || served {
+						t.Fatalf("foreign host reached application: %d", reply.Code)
+					}
+				} else if path == "/api/missing" {
+					if reply.Code != http.StatusNotFound {
+						t.Fatalf("local API blocked: %d", reply.Code)
+					}
+				} else if !served || reply.Code != http.StatusOK {
+					t.Fatalf("local frontend blocked: %d", reply.Code)
+				}
+			})
+		}
+	}
+}
+
+func setup(t *testing.T) (*store.Store, *httptest.Server) {
+	t.Helper()
+	databaseURL := os.Getenv("ARKET_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("set ARKET_TEST_DATABASE_URL to an isolated PostgreSQL database")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	admin, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	name := "arket_check_" + strings.ToLower(strings.ReplaceAll(randomToken()[:16], "-", ""))
+	if _, err = admin.Exec(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	db, err := store.Open(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Pool.Close()
+		_, err := admin.Exec(context.Background(), `DROP DATABASE `+name+` WITH (FORCE)`)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if err = db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hub := &Hub{}
+	go hub.Listen(ctx, u.String())
+	api := &API{Store: db, Hub: hub, Origin: "http://arket.test", Fixture: true}
+	server := httptest.NewServer(api.testHandler(nil))
+	t.Cleanup(server.Close)
+	return db, server
+}
+
+type browser struct {
+	api                *API
+	key                ed25519.PrivateKey
+	standingKey        ed25519.PrivateKey
+	actor, root, token string
+	channel            nostr.PubKey
+}
+
+func newBrowser(t *testing.T, server *httptest.Server) *browser {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, standingKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &browser{api: fixtureAPI(server), key: key, standingKey: standingKey, actor: hex.EncodeToString(pub), root: server.URL, channel: nostr.Generate().Public()}
+	var challenge wire.Challenge
+	b.call(t, "challenge", struct{}{}, 200, &challenge)
+	proof := wire.SessionProof{Nonce: challenge.Nonce, PublicKey: b.actor, Signature: hex.EncodeToString(ed25519.Sign(key, channelSessionBytes(challenge.Nonce, b.actor, b.channel.Hex())))}
+	b.call(t, "authenticate", proof, 200, nil)
+	b.call(t, "authenticate", proof, 401, nil)
+	return b
+}
+func (b *browser) invoke(operation string, body any) wire.ServiceResponse {
+	return fixtureRequest(b.api, b.channel, b.token, operation, body)
+}
+func (b *browser) call(t *testing.T, operation string, input any, want int, out any) []byte {
+	t.Helper()
+	r := b.invoke(operation, input)
+	if r.Status != want {
+		var failure wire.Failure
+		_ = json.Unmarshal([]byte(r.Payload), &failure)
+		t.Fatalf("%s: status %d; want %d; code %s", operation, r.Status, want, failure.Code)
+	}
+	raw := []byte(r.Payload)
+	if operation == "authenticate" && r.Status == 200 {
+		var opened sessionResult
+		_ = json.Unmarshal(raw, &opened)
+		b.token = opened.Token
+		raw, _ = json.Marshal(opened.Session)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return raw
+}
+
+// This fixture changes only read-view rows/events. Financial command retries and
+// atomic matching are exercised through the current protocol in trade_test.go.
+func participantEvent(t *testing.T, db *store.Store, tradeID, actor string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `UPDATE arket_v1.trades SET state='matched',taker=$2,revision=revision+1 WHERE id=$1`, tradeID, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience) VALUES ('listing_changed',$1,2,NULL),('trade_changed',$1,2,ARRAY[$2])`, tradeID, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestParticipantEventsAndDurableReplay(t *testing.T) {
+	db, server := setup(t)
+	a, stranger := newBrowser(t, server), newBrowser(t, server)
+	var snapshot wire.Snapshot
+	a.call(t, "snapshot", map[string]any{"listed": true}, 200, &snapshot)
+	id := snapshot.Trades[0].Id
+	participantEvent(t, db, id, a.actor)
+	a.call(t, "trade", map[string]any{"id": id}, 200, nil)
+	stranger.call(t, "trade", map[string]any{"id": id}, 404, nil)
+	for _, actor := range []*browser{a, stranger} {
+		r := actor.invoke("changes", map[string]string{"after": "0"})
+		if r.Status != 200 {
+			t.Fatal(r.Payload)
+		}
+		var page struct {
+			Events []struct {
+				Change wire.Change `json:"change"`
+			}
+			Cursor string
+		}
+		if json.Unmarshal([]byte(r.Payload), &page) != nil {
+			t.Fatal("invalid page")
+		}
+		want := 1
+		if actor == a {
+			want = 2
+		}
+		if len(page.Events) != want {
+			t.Fatal("event visibility changed", len(page.Events), want)
+		}
+	}
+	restarted := &API{Store: db, Hub: &Hub{}, Fixture: true}
+	r := fixtureRequest(restarted, a.channel, a.token, "changes", map[string]string{"after": "1"})
+	if r.Status != 200 || !strings.Contains(r.Payload, "trade_changed") {
+		t.Fatal("committed cursor did not survive restart", r.Payload)
+	}
+}
+func TestEventPageCannotCrossItsCapturedCommittedCursor(t *testing.T) {
+	db, server := setup(t)
+	a := newBrowser(t, server)
+	var snapshot wire.Snapshot
+	a.call(t, "snapshot", map[string]bool{"listed": true}, 200, &snapshot)
+	ctx := context.Background()
+	through, err := db.Cursor(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A commit between the cursor read and the page read belongs to the next
+	// catch-up. Returning it with the older cursor would rewind the subscriber.
+	participantEvent(t, db, snapshot.Trades[0].Id, a.actor)
+	events, err := db.Events(ctx, tokenHash(a.token+a.channel.Hex()), 0, through)
+	if err != nil || len(events) != 0 {
+		t.Fatal("page crossed its captured cursor", len(events), err)
+	}
+	var page struct {
+		Events []store.Event
+		Cursor string
+	}
+	a.call(t, "changes", map[string]string{"after": "0"}, 200, &page)
+	if len(page.Events) != 2 || page.Cursor != page.Events[1].Seq {
+		t.Fatal("later commit was not caught up")
+	}
+	a.call(t, "changes", map[string]string{"after": page.Cursor}, 200, &page)
+	if len(page.Events) != 0 {
+		t.Fatal("completed page replayed old events")
+	}
+}
+
+func TestTradePersonasGrantOnlyTheirCurrentSession(t *testing.T) {
+	db, server := setup(t)
+	a, stranger := newBrowser(t, server), newBrowser(t, server)
+	var snapshot wire.Snapshot
+	a.call(t, "snapshot", map[string]any{"listed": true}, 200, &snapshot)
+	for _, trade := range snapshot.Trades {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actor := hex.EncodeToString(pub)
+		participantEvent(t, db, trade.Id, actor)
+		a.call(t, "trade", map[string]any{"id": trade.Id}, 404, nil)
+		var challenge wire.Challenge
+		a.call(t, "challenge", map[string]string{}, 200, &challenge)
+		proof := wire.SessionProof{Nonce: challenge.Nonce, PublicKey: actor, Signature: hex.EncodeToString(ed25519.Sign(key, market.SessionActorBytes(challenge.Nonce, a.actor, actor)))}
+		// A copied grant is bound to its browser; the invalid attempt cannot consume it.
+		stranger.call(t, "authorize", proof, 403, nil)
+		a.call(t, "authorize", proof, 204, nil)
+		a.call(t, "authorize", proof, 401, nil)
+		a.call(t, "trade", map[string]any{"id": trade.Id}, 200, nil)
+		stranger.call(t, "trade", map[string]any{"id": trade.Id}, 404, nil)
+	}
+	var own wire.Snapshot
+	a.call(t, "snapshot", map[string]any{"listed": false}, 200, &own)
+	if len(own.Trades) != 2 || own.Trades[0].Taker == nil || own.Trades[1].Taker == nil || *own.Trades[0].Taker == *own.Trades[1].Taker || *own.Trades[0].Taker == a.actor {
+		t.Fatal("trade personas were not independent")
+	}
+	result := a.invoke("changes", map[string]string{"after": "0"})
+	if result.Status != 200 || strings.Count(result.Payload, "trade_changed") != 2 {
+		t.Fatal("new grants not reflected in cursor catch-up", result.Payload)
+	}
+}
+
+func TestLazyHistoryPaginationAndPublicListingBoundary(t *testing.T) {
+	db, server := setup(t)
+	a, stranger := newBrowser(t, server), newBrowser(t, server)
+	ctx := context.Background()
+	detail := `{"fixture":"` + strings.Repeat("signed-history-material", 1000) + `"}`
+	_, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
+ (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
+ SELECT '31000000-0000-4000-8000-'||lpad(i::text,12,'0'),
+ (ARRAY['completed','withdrawn','refunded','resolved'])[i%4+1],
+ (ARRAY['buyer','seller'])[i%2+1],$1,100000,'USD',10000,'arket-market-v4',true,$2 FROM generate_series(1,125) i`, a.actor, detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
+ (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
+ SELECT '32000000-0000-4000-8000-'||lpad(i::text,12,'0'),'matched','seller',$1,100000,'USD',10000,'arket-market-v4',true FROM generate_series(1,60) i`, a.actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
+ (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
+ SELECT '33000000-0000-4000-8000-'||lpad(i::text,12,'0'),'listed','buyer',$1,100000,'USD',10000,'arket-market-v4',true,$2 FROM generate_series(1,55) i`, stranger.actor, detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []struct {
+		listed, history bool
+		want            int
+	}{{false, false, 60}, {false, true, 125}, {true, false, 57}} {
+		seen := map[string]bool{}
+		next := ""
+		pages := 0
+		for {
+			var page wire.Snapshot
+			body := a.call(t, "snapshot", map[string]any{"listed": view.listed, "history": view.history, "after": next}, 200, &page)
+			pages++
+			if len(page.Trades) > 50 {
+				t.Fatal("unbounded snapshot")
+			}
+			for _, trade := range page.Trades {
+				if seen[trade.Id] || next != "" && trade.Id <= next {
+					t.Fatal("duplicate or moved pagination boundary", trade.Id)
+				}
+				seen[trade.Id] = true
+				if view.want == 125 && trade.Details != nil {
+					t.Fatal("history eagerly returned signed material")
+				}
+			}
+			if view.want == 125 && len(body) > 100000 {
+				t.Fatal("history summary response included large details")
+			}
+			if page.Next == nil {
+				break
+			}
+			if len(page.Trades) != 50 || *page.Next != page.Trades[49].Id {
+				t.Fatal("incorrect lookahead cursor")
+			}
+			next = *page.Next
+			// A newer revision cannot move a row behind/over a cursor. No OFFSET
+			// or mutable state timestamp participates in the boundary.
+			if view.want == 125 && pages == 1 {
+				_, err = db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET revision=99 WHERE id=$1`, page.Trades[0].Id)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if len(seen) != view.want {
+			t.Fatalf("listed=%t history=%t returned %d trades; want %d", view.listed, view.history, len(seen), view.want)
+		}
+	}
+	var foreign wire.Snapshot
+	stranger.call(t, "snapshot", map[string]any{"listed": false, "history": true}, 200, &foreign)
+	if len(foreign.Trades) != 0 {
+		t.Fatal("private history leaked to another participant")
+	}
+	closed := "31000000-0000-4000-8000-000000000001"
+	var full wire.Trade
+	a.call(t, "trade", map[string]any{"id": closed}, 200, &full)
+	if full.Details == nil || *full.Details != detail {
+		t.Fatal("selected history did not retain exact saved details")
+	}
+	var summary wire.Trade
+	small := a.call(t, "trade", map[string]any{"id": closed, "summary": true}, 200, &summary)
+	if summary.Id != full.Id || summary.State != full.State || summary.Revision != full.Revision || summary.Details != nil || len(small) > 1000 {
+		t.Fatal("status discovery returned more than the participant summary")
+	}
+	stranger.call(t, "trade", map[string]any{"id": closed, "summary": true}, 404, nil)
+	if response := a.invoke("trade", map[string]any{"id": closed, "summary": "all"}); response.Status != 400 {
+		t.Fatal("non-boolean summary accepted")
+	}
+	var bounded wire.Snapshot
+	a.call(t, "snapshot", map[string]any{"listed": false, "history": true, "after": closed, "through": "31000000-0000-4000-8000-000000000010"}, 200, &bounded)
+	if len(bounded.Trades) != 9 || bounded.Next != nil || bounded.Trades[8].Id != "31000000-0000-4000-8000-000000000010" {
+		t.Fatal("history crossed its authorized page range")
+	}
+	stranger.call(t, "trade", map[string]any{"id": closed}, 404, nil)
+	a.call(t, "listing", map[string]any{"id": closed}, 404, nil)
+	listed := "33000000-0000-4000-8000-000000000001"
+	a.call(t, "listing", map[string]any{"id": listed}, 200, &full)
+	if full.State != "listed" {
+		t.Fatal("public endpoint exposed a non-listing")
+	}
+	if _, err = db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='matched',revision=revision+1 WHERE id=$1`, listed); err != nil {
+		t.Fatal(err)
+	}
+	a.call(t, "listing", map[string]any{"id": listed}, 404, nil)
+	for _, input := range []map[string]any{{"after": "not-a-trade"}, {"history": "all"}, {"listed": true, "history": true}, {"through": closed}, {"history": true, "after": closed, "through": closed}} {
+		a.call(t, "snapshot", input, 400, nil)
+	}
+}
+
+func TestUnauthenticatedServiceReads(t *testing.T) {
+	_, server := setup(t)
+	r := fixtureRequest(fixtureAPI(server), nostr.Generate().Public(), "", "snapshot", snapshotInput{Listed: true})
+	if r.Status != 401 {
+		t.Fatal("unauthenticated read", r.Status)
+	}
+}
+
+func TestInitializedSchemaStartupDoesNotLockOrRewriteFinancialTables(t *testing.T) {
+	db, _ := setup(t)
+	ctx := context.Background()
+	if err := db.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `LOCK TABLE arket_v1.trades IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err = db.Migrate(bounded); err != nil {
+		t.Fatal("startup attempted DDL over active wallet work", err)
+	}
+	var count int
+	if err = db.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.trades`).Scan(&count); err != nil || count != 2 {
+		t.Fatal("startup changed retained records", err, count)
+	}
+}
+
+func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
+	for _, defect := range []struct {
+		name, remove, present string
+	}{
+		{"trade_window", `ALTER TABLE arket_v1.trades DROP COLUMN trade_window`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='trades' AND column_name='trade_window')`},
+		{"standing_spent", `DROP TABLE arket_v1.standing_spent`, `SELECT to_regclass('arket_v1.standing_spent') IS NOT NULL`},
+		{"standing_issued", `DROP TABLE arket_v1.standing_issued`, `SELECT to_regclass('arket_v1.standing_issued') IS NOT NULL`},
+		{"paused_state", `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_state_check; ALTER TABLE arket_v1.trades ADD CONSTRAINT trades_state_check CHECK (state IN ('draft','listed','matched','funded','payment_sent','releasing','completed','withdrawing','withdrawn','cancelling','refunding','refunded','disputed','adjudicating','resolved'))`, `SELECT pg_get_constraintdef(oid) LIKE '%''paused''%' FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check'`},
+	} {
+		t.Run(defect.name, func(t *testing.T) {
+			db, _ := setup(t)
+			ctx := context.Background()
+			const records = `SELECT jsonb_agg(to_jsonb(t)-'trade_window' ORDER BY id)::text FROM arket_v1.trades t`
+			var before, after string
+			if err := db.Pool.QueryRow(ctx, records).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Pool.Exec(ctx, defect.remove); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CheckSchema(ctx); err == nil {
+				t.Fatal("preflight admitted an incomplete database")
+			}
+			if err := db.Migrate(ctx); err == nil {
+				t.Fatal("startup admitted an incomplete database")
+			}
+			var present bool
+			if err := db.Pool.QueryRow(ctx, defect.present).Scan(&present); err != nil || present {
+				t.Fatal("checking the schema attempted to repair it", err)
+			}
+			if err := db.Pool.QueryRow(ctx, records).Scan(&after); err != nil || before != after {
+				t.Fatal("checking the schema changed saved trades", err)
+			}
+		})
+	}
+}
+
+func TestTradeUpdatesKeepCommittedOrderAndOriginalAudience(t *testing.T) {
+	db, server := setup(t)
+	buyer, stranger := newBrowser(t, server), newBrowser(t, server)
+	var snapshot wire.Snapshot
+	buyer.call(t, "snapshot", map[string]bool{"listed": true}, 200, &snapshot)
+	id := snapshot.Trades[0].Id
+	participantEvent(t, db, id, buyer.actor)
+	ctx := context.Background()
+	// The taker sees post-match changes, including several with the same
+	// displayed state, and chat whose event revision is independent.
+	_, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state)
+ SELECT 'trade_changed',id,3,ARRAY[maker],clock_timestamp(),maker,'publish','listed' FROM arket_v1.trades WHERE id=$1
+ UNION ALL
+ SELECT CASE WHEN n%2=0 THEN 'trade_changed' ELSE 'chat_changed' END,t.id,n,ARRAY[t.maker,t.taker],
+        clock_timestamp(),t.maker,CASE WHEN n%2=0 THEN 'lock' ELSE 'chat' END,'matched'
+ FROM arket_v1.trades t, generate_series(4,40) n WHERE t.id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type page struct {
+		Updates []wire.TradeUpdate `json:"updates"`
+		Next    string             `json:"next"`
+	}
+	var first, older, heads, private page
+	buyer.call(t, "changes", map[string]any{"history": true}, 200, &first)
+	if len(first.Updates) != 30 || first.Next == "" {
+		t.Fatalf("history page boundary: %d, %q", len(first.Updates), first.Next)
+	}
+	buyer.call(t, "changes", map[string]any{"history": true, "before": first.Next}, 200, &older)
+	if len(older.Updates) != 7 || older.Next != "" {
+		t.Fatalf("older history page boundary: %d, %q", len(older.Updates), older.Next)
+	}
+	seen := map[string]bool{}
+	for _, row := range append(first.Updates, older.Updates...) {
+		if seen[row.Seq] || row.TradeId != id || row.Source != "peer" || row.Action == "publish" || row.State != "matched" {
+			t.Fatalf("event crossed history page or audience: %+v", row)
+		}
+		seen[row.Seq] = true
+	}
+	buyer.call(t, "changes", map[string]any{"heads": []string{id}}, 200, &heads)
+	if len(heads.Updates) != 1 || heads.Updates[0] != first.Updates[0] {
+		t.Fatal("late grant catch-up did not return the latest event")
+	}
+	stranger.call(t, "changes", map[string]any{"history": true}, 200, &private)
+	if len(private.Updates) != 0 {
+		t.Fatal("unrelated actor received private history")
+	}
+	stranger.call(t, "changes", map[string]any{"heads": []string{id}}, 200, &private)
+	if len(private.Updates) != 0 {
+		t.Fatal("unrelated actor received a private head")
+	}
+}

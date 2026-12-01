@@ -1,0 +1,1230 @@
+import {serviceUnit} from "../../test/service-unit";
+import {digest,savedServiceAttempt,type SavedServiceAttempt,type ServiceAccess} from "../service";
+import {test} from "node:test";
+let serviceReply: typeof fetch = async()=>{throw new Error("Unexpected service call.");};
+const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,options));
+const access=async()=>fixtureChannel;
+import assert from "node:assert/strict";
+import "fake-indexeddb/auto";
+import {tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {deriveKeys,newPhrase,tradeIdentity} from "./keys";
+import {pendingCommands,all,writeCommand,writeMember} from "../trade/storage";
+import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
+import type {SignedTradeCommand,TradeCommand,TradeMember} from "../trade/model";
+import {currentEscrowRenewal,details,rulingDigest,tradeCommandBytes,ownedPayouts} from "../trade/model";
+import {tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture} from "../../test/trade-fixture";
+import {earlyCancelFixture} from "../../test/early-cancel-fixture";
+import {arbiterCommand} from "./dispute";
+import {MUTINYNET} from "./ark";
+import {FinancialJournal,financialPSBT} from "./financial";
+import {payoutTemplate,psbtString,signDisputeRefresh} from "./trade";
+import {withholdCheckpoints} from "./payment";
+import {bondPairingTrade,checkpointTrade,escrowAddress} from "../trade/model";
+import {escrowContract} from "./contracts";
+import {ed25519} from "@noble/curves/ed25519.js";
+import {coordinatorRecoveryBytes} from "./coordinator-recovery";
+import {sha256} from "@noble/hashes/sha2.js";
+import {commandAdmission} from "./command-admission";
+
+test("saved match checks again after reconciliation and completes on a command receipt",async()=>{
+ const keys=deriveKeys(newPhrase()),trade_id=crypto.randomUUID();
+ const command:TradeCommand={trade_id,actor:tradeIdentity(keys,trade_id).actor,
+  payload:JSON.stringify({take:{}}),action:"match",network:NETWORK,coordinator:COORDINATOR,
+  expected_revision:"1",command_id:crypto.randomUUID()};
+ const saved:SavedCommand={id:command.command_id,signed:{command,signature:""},status:"pending"};
+ const receipt={command_id:command.command_id,trade:{id:trade_id,revision:"2"}};
+ const calls:string[]=[];
+ let accepted=false;
+ const channel=serviceUnit(async operation=>{
+  calls.push(operation);
+  assert.equal(operation,"receipt");
+  return accepted?Response.json(receipt):Response.json({}, {status:404});
+ });
+ const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+ const recovered=await owner.matchReceipt(saved,false,async fresh=>{
+  assert.equal(fresh,false);
+  calls.push("reconcile");
+  accepted=true;
+  return true;
+ });
+ assert.deepEqual(recovered,receipt);
+ assert.deepEqual(calls,["receipt","reconcile","receipt"]);
+ calls.length=0;
+ assert.deepEqual(await owner.matchReceipt(saved,false,async()=>assert.fail("Accepted match must skip reconciliation.")),receipt);
+ assert.deepEqual(calls,["receipt"]);
+});
+
+test("saved match renews transport only after an authenticated funding refusal",async()=>{
+ const keys=deriveKeys(newPhrase()),trade_id=crypto.randomUUID();
+ const command:TradeCommand={trade_id,actor:tradeIdentity(keys,trade_id).actor,
+  payload:JSON.stringify({take:{}}),action:"match",network:NETWORK,coordinator:COORDINATOR,
+  expected_revision:"1",command_id:crypto.randomUUID()};
+ const saved:SavedCommand={id:command.command_id,signed:{command,signature:""},status:"pending"};
+ const receipt={command_id:command.command_id,trade:{id:trade_id,revision:"2"}};
+ const events:string[]=[],attempts:string[]=[];
+ const persisted=async()=>(await all<SavedCommand>("commands")).find(row=>row.id===saved.id)!;
+ const channel=serviceUnit(async(operation,options)=>{
+  events.push(operation);
+  if(operation==="receipt")return Response.json({}, {status:404});
+  assert.equal(operation,"command");
+  assert.deepEqual(JSON.parse(options.body as string),saved.signed);
+  return attempts.length===1?Response.json({code:"take_unobserved",message:"Take not yet observed"},{status:409}):Response.json(receipt);
+ });
+ const send=channel.send.bind(channel);
+ channel.send=async attempt=>{
+  if(attempt.request.operation==="command"){
+   const row=await persisted();
+   assert.equal(row.status,"pending");
+   assert.deepEqual(row.transport,savedServiceAttempt(attempt));
+   attempts.push(attempt.request.id);
+  }
+  return send(attempt);
+ };
+ const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+ await assert.rejects(owner.matchReceipt(saved,true,async fresh=>{assert.equal(fresh,true);return true;}),/Take not yet observed/);
+ assert.deepEqual(events,["command"]);
+ const pending=await persisted();
+ assert.equal(pending.status,"pending");
+ assert.equal(pending.transport,undefined);
+ assert.deepEqual(await owner.matchReceipt(pending,false,async fresh=>{assert.equal(fresh,false);return true;}),receipt);
+ assert.deepEqual(events,["command","receipt","receipt","command"]);
+ assert.notEqual(attempts[0],attempts[1]);
+});
+
+test("take recovery waits for financial admission and isolates unreadable records",async()=>{
+ const keys=deriveKeys(newPhrase());
+ const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});
+ let release!:()=>void,admitted!:()=>void,finished!:()=>void;
+ const foreground=new Promise<void>(resolve=>{release=resolve;});
+ const queued=new Promise<void>(resolve=>{admitted=resolve;});
+ const checked=new Promise<void>(resolve=>{finished=resolve;});
+ const earlier=admission.enqueue(()=>foreground);
+ const reads:string[]=[];
+ const session=tradeSession({
+  keys,connection:{wallet:{}},standing:{},
+  journal:{operations:new Map(),async saved(operation:string){
+   reads.push(operation);
+   if(operation==="01".repeat(32))throw new Error("Unreadable submit phase.");
+   finished();
+  }},
+  async enqueueTakeRecovery(work:()=>Promise<void>){
+   const run=admission.enqueue(work);
+   admitted();
+   await run;
+   return true;
+  },
+ } as unknown as Parameters<typeof tradeSession>[0]);
+ try{
+  for(const [index,payload] of ["{",JSON.stringify({take:{},operation:"01".repeat(32)}),JSON.stringify({take:{},operation:"02".repeat(32)})].entries()){
+   const trade_id=`0000000${index}-0000-4000-8000-000000000001`;
+   const {actor}=tradeIdentity(keys,trade_id);
+   const command:TradeCommand={trade_id,actor,payload,action:"match",network:NETWORK,coordinator:COORDINATOR,expected_revision:"1",command_id:crypto.randomUUID()};
+   await writeCommand({id:command.command_id,signed:{command,signature:""},status:"pending"},()=>{});
+  }
+  session.recoverTakes();
+  await queued;
+  assert.deepEqual(reads,[]);
+  release();
+  await checked;
+  assert.deepEqual(reads,["01".repeat(32),"02".repeat(32)]);
+ }finally{release();await earlier;session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
+});
+
+test("a definitive preparation revision race retires only that command; lost accepted retry keeps its receipt identity",async()=>{
+ const f=await tradeCryptoFixture("seller"),original=serviceReply,prior=MUTINYNET.arbiter;
+ MUTINYNET.arbiter=f.data.arbiter;await writeMember(f.sellerMember);
+ let raced=true,receipt:Response|undefined;const ids:string[]=[];
+ serviceReply=async(path,options)=>{
+  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(path==="authorize")return new Response(null,{status:204});
+  if(path==="receipt")return receipt?.clone()??Response.json({code:"not_found"},{status:404});
+  const signed=JSON.parse(options!.body as string);ids.push(signed.command.command_id);
+  if(raced)return Response.json({code:"revision_changed",message:"The independent peer return advanced the trade."},{status:409});
+  const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
+  receipt=Response.json({command_id:signed.command.command_id,trade:f.trade},{headers:{"Arket-Recovery-Receipt":signature}});
+  throw Error("Accepted preparation reply lost");
+ };
+ try{
+  const prepared=await preparedPayoutFixture(f,false),payload={generation:f.data.generation,operation:prepared.id,preparation:prepared.preparation};
+  const owner=tradeCommands(f.seller,"01".repeat(32),undefined,access);
+  await assert.rejects(owner.post(f.trade,"prepared",payload),/independent peer/);
+  type Pending={id:string;signed:SignedTradeCommand;status:"pending";transport:SavedServiceAttempt};
+  let pending:Pending[]=[];for await(const saved of pendingCommands<Pending>({trade:f.trade.id,actor:f.sellerMember.actor,action:"prepared"}))pending.push(saved);
+  assert.equal(pending.length,0,"a proven revision rejection must not poison exact preparation resumption");
+  raced=false;f.trade.revision=String(BigInt(f.trade.revision)+1n);
+  await assert.rejects(owner.post(f.trade,"prepared",payload),/reply lost/);
+  pending=[];for await(const saved of pendingCommands<Pending>({trade:f.trade.id,actor:f.sellerMember.actor,action:"prepared"}))pending.push(saved);
+  assert.equal(pending.length,1);assert.notEqual(ids[0],pending[0].signed.command.command_id);
+  assert.deepEqual(JSON.parse(pending[0].signed.command.payload),payload);
+  assert.equal((await owner.sendReceipt(pending[0])).command_id,pending[0].signed.command.command_id);
+  assert.equal(ids.length,2,"receipt recovery must not dispatch a replacement preparation");
+ }finally{serviceReply=original;MUTINYNET.arbiter=prior;f.close();}
+});
+
+for(const action of ["cancel_early","return_cancelled"] as const)
+test(`early return retries a refusal with fresh transport, then reopens an accepted lost reply: ${action}`,async()=>{
+ const f=await tradeCryptoFixture("seller"),member=f.buyerMember,prior=MUTINYNET.arbiter;
+ MUTINYNET.arbiter=f.data.arbiter;await writeMember(member);
+ let available=false,accepted=0,receipt:Response|undefined;
+ const bodies:string[]=[],ids:string[]=[],refused=new Map<string,Awaited<ReturnType<ServiceAccess["send"]>>>();
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt")return receipt?.clone()??Response.json({code:"not_found"},{status:404});
+  assert.equal(operation,"command");bodies.push(options.body as string);
+  if(!available)return Response.json({code:"trade_state",message:"Input observation unavailable."},{status:409});
+  const signed=JSON.parse(options.body as string),signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
+  accepted++;receipt=Response.json({command_id:signed.command.command_id,trade:f.trade},{headers:{"Arket-Recovery-Receipt":signature}});
+  throw new TypeError("Accepted early return reply lost");
+ });
+ const prepare=channel.prepare.bind(channel),send=channel.send.bind(channel);
+ channel.prepare=(operation,payload)=>{const attempt=prepare(operation,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
+ channel.send=async attempt=>{
+  if(attempt.request.operation!=="command")return send(attempt);
+  const saved=(await all<{status:string;transport?:SavedServiceAttempt;signed:SignedTradeCommand}>("commands")).find(row=>row.signed.command.trade_id===f.trade.id)!;
+  assert.equal(saved.status,"pending");assert.deepEqual(saved.transport,savedServiceAttempt(attempt));
+  ids.push(attempt.request.id);if(refused.has(attempt.request.id))return refused.get(attempt.request.id)!;
+  const response=await send(attempt);refused.set(attempt.request.id,response);return response;
+ };
+ const payload={generation:f.data.generation,previousState:"matched",locks:f.data.locks,payout:f.early};
+ try{
+  let commands=tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel);
+  await assert.rejects(commands.post(f.trade,action,payload),/Input observation unavailable/);
+  available=true;
+  await assert.rejects(commands.post(f.trade,action,payload),/Accepted early return reply lost/);
+  assert.notEqual(ids[0],ids[1]);assert.equal(new Set(bodies).size,1);assert.equal(accepted,1);
+  commands=tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel);
+  await commands.post(f.trade,action,payload);
+  assert.equal(accepted,1);assert.equal(ids.length,2);
+  const pending=[];for await(const row of pendingCommands({trade:f.trade.id,actor:member.actor}))pending.push(row);
+  assert.equal(pending.length,0);
+ }finally{MUTINYNET.arbiter=prior;f.close();}
+});
+
+test("current escrow renewal matches ordered lock fields across serialization", async () => {
+  const f = await disputeCryptoFixture();
+  try {
+    const d = details(f.trade);
+    const locks = d.locks.map(({role, txid, vout, value, script}) => ({script, value, vout, txid, role}));
+    const renewal = {
+      ...d.dispute!,
+      command: {...d.dispute!.command, action: "renew_escrow" as const, payload: JSON.stringify({locks})},
+    };
+    assert.equal(currentEscrowRenewal({...d, renewal}), true);
+    assert.equal(currentEscrowRenewal({...d, renewal, locks: [...d.locks].reverse()}), false);
+    const moved = d.locks.map((lock, index) => index === 0 ? {...lock, vout: lock.vout + 1} : lock);
+    assert.equal(currentEscrowRenewal({...d, renewal, locks: moved}), false);
+  } finally { f.close(); }
+});
+
+for(const action of ["renew_escrow","withdraw","accept_ruling"] as const)
+test(`${action} retries a refusal and recovers a lost approval receipt with the same command`,async()=>{
+ const f=action==="withdraw"?await withdrawalCryptoFixture("buyer"):await disputeCryptoFixture();
+ const [keys,member]="member" in f?[f.maker,f.member]:[f.buyer,f.buyerMember];
+ const d=details(f.trade),prior=MUTINYNET.arbiter;
+ MUTINYNET.arbiter=d.arbiter;
+ await writeMember(member);
+ const bodies:string[]=[],requests:string[]=[];
+ let receipt:Response|undefined,lookups=0;
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt"){
+   lookups++;
+   return receipt?.clone()??Response.json({code:"receipt_pending"},{status:404});
+  }
+  assert.equal(operation,"command");
+  bodies.push(options.body as string);
+  if(bodies.length===1)return Response.json({code:"trade_state",message:"Funding unavailable."},{status:409});
+  const signed=JSON.parse(bodies.at(-1)!) as SignedTradeCommand;
+  const headers=signed.recovery?{"Arket-Recovery-Receipt":hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))))}:undefined;
+  receipt=Response.json({command_id:signed.command.command_id,trade:{...f.trade,revision:String(BigInt(f.trade.revision)+1n)}},{headers});
+  throw new Error("Approval reply lost.");
+ });
+ const send=channel.send.bind(channel),cache=new Map<string,Awaited<ReturnType<ServiceAccess["send"]>>>();
+ channel.send=async attempt=>{
+  if(attempt.request.operation!=="command")return send(attempt);
+  const id=attempt.request.id;
+  requests.push(id);
+  const refused=cache.get(id);
+  if(refused)return refused;
+  const response=await send(attempt);
+  cache.set(id,response);
+  return response;
+ };
+ try{
+  const payload=action==="accept_ruling"
+   ?{generation:d.generation,ruling:d.ruling!.command.command_id,rulingDigest:rulingDigest(d.ruling!),executor:"buyer"}
+   :{generation:d.generation,locks:d.locks,...(action==="renew_escrow"?{dispute:d.dispute!.command.command_id}:{}),refresh:await signDisputeRefresh(keys,member,f.trade)};
+  const open=()=>tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+  let owner=open();
+  await assert.rejects(owner.post(f.trade,action,payload),/Funding unavailable/);
+  const retry=()=>action==="accept_ruling"?owner.post(f.trade,action,payload):owner.resumeBatchApproval(f.trade,action);
+  await assert.rejects(retry(),/Approval reply lost/);
+  assert.equal(new Set(requests).size,2);
+  assert.equal(new Set(bodies).size,1);
+  owner=open();
+  const before=lookups;
+  assert.equal((await retry())?.revision,String(BigInt(f.trade.revision)+1n));
+  assert.equal(lookups,before+1);
+  assert.equal((await retry())?.revision,String(BigInt(f.trade.revision)+1n));
+  assert.equal(lookups,before+1,"the retained receipt must cover a stale trade view");
+  assert.equal(requests.length,2,"the reopened approval must recover its receipt without another dispatch");
+ }finally{MUTINYNET.arbiter=prior;f.close();}
+});
+
+test("an administrative authorization stops before signing when its captured session changes",async()=>{
+ const keys=deriveKeys(newPhrase()),original=serviceReply,paths:string[]=[];
+ let finish!:(response:Response)=>void,current=true;
+ const guard=()=>{if(!current)throw new Error("Wallet session changed.");};
+ serviceReply=async path=>{paths.push(String(path));return new Promise(resolve=>{finish=resolve;});};
+ try{
+  const commands=tradeCommands(keys,"01".repeat(32),guard,access),work=commands.grant(crypto.randomUUID());
+  const rejected=assert.rejects(work,/Wallet session changed/);
+  await new Promise(resolve=>setTimeout(resolve,0));current=false;finish(Response.json({nonce:"02".repeat(32)}));await rejected;
+  assert.deepEqual(paths,["challenge"]);
+ }finally{serviceReply=original;keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
+});
+
+for(const mode of ["success","lost reply","conflict","session changed"] as const)
+for(const maker of ["buyer","seller"] as const)
+for(const action of ["pause","resume","discard"] as const)
+test(`offer availability reuses its command without a wallet: ${maker}/${action}/${mode}`,async()=>{
+ const f=await tradeCryptoFixture(maker),keys=f[maker],member=f[`${maker}Member`],original=serviceReply;
+ const d={...f.data,taker:undefined,takerConsent:undefined,locks:action==="discard"?[]:f.data.locks.filter(lock=>lock.role==="maker_bond")};
+ const trade={...f.trade,state:action==="discard"?"draft" as const:action==="pause"?"listed" as const:"paused" as const,taker:undefined,details:JSON.stringify(d)},bodies:string[]=[],paths:string[]=[];
+ const changed={...trade,state:action==="discard"?"draft" as const:action==="pause"?"paused" as const:"listed" as const,details:JSON.stringify({...d,...(action==="discard"?{discardedAt:1}:{})}),revision:"6"};let current=true;
+ await writeMember(member);
+ serviceReply=async(path,options)=>{
+  paths.push(String(path));
+  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(path==="authorize")return new Response(null,{status:204});
+  if(path==="trade")return Response.json({...trade,state:"matched",revision:"7",taker:"ab".repeat(32)});
+  bodies.push(options!.body as string);
+  if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Lost result");
+  if(mode==="session changed")current=false;
+  if(mode==="conflict")return Response.json({code:"revision_changed",message:"Concurrent match"},{status:409});
+  return Response.json({command_id:JSON.parse(bodies.at(-1)!).command.command_id,trade:changed});
+ };
+ const guard=()=>{if(!current)throw new Error("Wallet session changed.");};
+ try{
+  let commands=tradeCommands(keys,"01".repeat(32),guard,access);
+  if(mode==="lost reply"){
+   await assert.rejects(commands.availability(trade,action));
+   // A reopened owner must use its retained command even after a newer hint.
+   commands=tradeCommands(keys,"01".repeat(32),guard,access);
+   const blocked=await commands.availability(changed,action==="pause"?"resume":"pause");
+   assert.deepEqual(blocked.pendingAvailability,[{id:trade.id,action,revision:trade.revision}]);
+   assert.equal(bodies.length,1);
+   await commands.availability(changed,action);assert.equal(bodies[0],bodies[1]);
+  }else if(mode==="session changed")await assert.rejects(commands.availability(trade,action),/session changed/);
+  else{
+   const result=await commands.availability(trade,action);
+   assert.equal(result.trade?.state,mode==="conflict"?"matched":changed.state);
+   assert.equal(!!result.availabilityFailure,mode==="conflict");
+   if(mode==="conflict"){
+    const saved=(await all<SavedCommand>("commands")).find(value=>value.signed.command.command_id===JSON.parse(bodies[0]!).command.command_id);
+    assert.equal(saved?.status,"rejected");
+    assert.equal(saved?.transport,undefined);
+    for await(const pending of pendingCommands({trade:trade.id,actor:member.actor}))assert.fail(`Refused command still pending: ${JSON.stringify(pending)}`);
+   }
+  }
+  assert.ok(paths.every(path=>["challenge","authorize","command","receipt","trade"].includes(path)));
+  assert.ok(bodies.every(body=>{const signed=JSON.parse(body);return !signed.recovery&&signed.command.action===action&&JSON.parse(signed.command.payload).generation===d.generation;}));
+  assert.equal(paths.filter(path=>path==="trade").length,mode==="conflict"?1:0);
+ }finally{serviceReply=original;f.close();}
+});
+
+test("a session change before direct receipt transaction admission leaves its exact attempt pending",async()=>{
+ const f=await tradeCryptoFixture("seller");
+ const trade={...f.trade,state:"listed" as const,taker:undefined};
+ const paused={...trade,state:"paused" as const,revision:"6"};
+ const receipts: {command_id:string;trade:Trade}[]=[];
+ let stopped=false,dispatches=0;
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt")return Response.json(receipts[0]);
+  assert.equal(operation,"command");
+  dispatches++;
+  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
+  receipts.push({command_id:signed.command.command_id,trade:paused});
+  return Response.json(receipts[0]);
+ });
+ try{
+  await writeMember(f.sellerMember);
+  const owner=tradeCommands(f.seller,"01".repeat(32),()=>{
+   if(stopped)throw Error("Wallet session changed.");
+  },async()=>channel,()=>queueMicrotask(()=>{stopped=true;}));
+  await assert.rejects(owner.availability(trade,"pause"),/session changed/);
+  const rows=await all<{status:string;signed:SignedTradeCommand;transport?:SavedServiceAttempt}>("commands");
+  const saved=rows.find(row=>row.signed.command.command_id===receipts[0].command_id);
+  assert.equal(saved?.status,"pending");
+  assert.ok(saved.transport);
+  const reopened=tradeCommands(f.seller,"01".repeat(32),undefined,async()=>channel);
+  assert.equal(digest(JSON.stringify((await reopened.availability(paused,"pause")).trade)),digest(JSON.stringify(paused)));
+  assert.equal(dispatches,1);
+ }finally{f.close();}
+});
+
+for(const mode of ["definitive refusal","lost result"] as const)
+test(`resume retry preserves its command and scopes transport refresh: ${mode}`,async()=>{
+ const f=await tradeCryptoFixture("seller"),member=f.sellerMember,keys=f.seller;
+ const d={...f.data,taker:undefined,takerConsent:undefined,locks:f.data.locks.filter(lock=>lock.role==="maker_bond")};
+ const trade={...f.trade,state:"paused" as const,taker:undefined,details:JSON.stringify(d)};
+ await writeMember(member);
+ let available=false;
+ const bodies:string[]=[],ids:string[]=[],retained=new Map<string,Awaited<ReturnType<ReturnType<typeof serviceUnit>["send"]>>>();
+ const channel=serviceUnit(async operation=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="trade")return Response.json(trade);
+  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
+  if(!available&&mode==="lost result")throw new TypeError("Lost resume result");
+  return available?Response.json({command_id:"fixture",trade:{...trade,state:"listed",revision:"6"}}):Response.json({code:"trade_state",message:"Exact funding is not currently available."},{status:409});
+ });
+ const send=channel.send.bind(channel);
+ const prepare=channel.prepare.bind(channel);
+ channel.prepare=(operation,payload)=>{const attempt=prepare(operation,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
+ channel.send=async attempt=>{
+  if(attempt.request.operation==="command"){bodies.push(attempt.request.payload);ids.push(attempt.request.id);}
+  let result=retained.get(attempt.request.id);
+  if(!result){result=await send(attempt);retained.set(attempt.request.id,result);}
+  return result;
+ };
+ try{
+  const commands=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+  if(mode==="lost result")await assert.rejects(commands.availability(trade,"resume"),/Lost resume result/);
+  else{const refused=await commands.availability(trade,"resume");assert.equal(refused.trade?.state,"paused");assert.ok(refused.availabilityFailure);}
+  available=true;
+  const resumed=await commands.availability(trade,"resume");assert.equal(resumed.trade?.state,"listed");
+  assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);
+  if(mode==="lost result")assert.equal(ids[0],ids[1]);else assert.notEqual(ids[0],ids[1]);
+ }finally{f.close();}
+});
+
+for(const maker of ["buyer","seller"] as const)
+test(`refused resume survives committed retry interruption, reply loss and reopened owner: ${maker}`,async()=>{
+ const f=await tradeCryptoFixture(maker),keys=f[maker],member=f[`${maker}Member`];
+ const d={...f.data,taker:undefined,takerConsent:undefined,locks:f.data.locks.filter(lock=>lock.role==="maker_bond")};
+ const trade={...f.trade,state:"paused" as const,taker:undefined,details:JSON.stringify(d)},listed={...trade,state:"listed" as const,revision:"6"};
+ await writeMember(member);
+ type Saved={id:string;status:string;signed:SignedTradeCommand;transport?:SavedServiceAttempt};
+ const saved=async()=>(await all<Saved>("commands")).find(row=>row.signed.command.trade_id===trade.id)!;
+ const pending=async()=>{const rows:Saved[]=[];for await(const row of pendingCommands<Saved>({trade:trade.id,actor:member.actor}))rows.push(row);return rows;};
+ let available=false,interrupt=false,stopped=false,accepted=0;
+ let receipt:{command_id:string;trade:Trade}|undefined;
+ const bodies:string[]=[],attempts:string[]=[];
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="trade")return Response.json(receipt?listed:trade);
+  if(operation==="receipt")return receipt?Response.json(receipt):Response.json({code:"not_found"},{status:404});
+  assert.equal(operation,"command");
+  const signed=JSON.parse(options.body as string);bodies.push(options.body as string);
+  if(!available)return Response.json({code:"trade_state",message:"Bond observation unavailable."},{status:409});
+  accepted++;receipt={command_id:signed.command.command_id,trade:listed};
+  throw new TypeError("Accepted resume reply lost");
+ });
+ const prepare=channel.prepare.bind(channel),send=channel.send.bind(channel),sendSaved=channel.sendSaved.bind(channel);
+ channel.prepare=(operation,payload)=>{
+  const attempt=prepare(operation,payload);attempt.request.digest=digest(JSON.stringify(payload));
+  return attempt;
+ };
+ channel.sendSaved=(operation,payload,saved,persist,guard)=>sendSaved(operation,payload,saved,async attempt=>{
+  await persist(attempt);
+  if(operation==="command"&&interrupt){interrupt=false;stopped=true;}
+ },guard);
+ channel.send=async attempt=>{
+  if(attempt.request.operation==="command"){
+   const rows=await pending();assert.equal(rows.length,1,"every disclosure is durably discoverable");
+   assert.deepEqual(rows[0].transport,savedServiceAttempt(attempt));
+   attempts.push(attempt.request.id);
+  }
+  return send(attempt);
+ };
+ try{
+  let owner=tradeCommands(keys,"01".repeat(32),()=>{if(stopped)throw Error("Wallet session changed after commit.");},async()=>channel);
+  assert.ok((await owner.availability(trade,"resume")).availabilityFailure);
+  assert.equal((await saved()).status,"rejected");assert.equal((await pending()).length,0);
+  available=true;interrupt=true;
+  await assert.rejects(owner.availability(trade,"resume"),/session changed after commit/);
+  const committed=await saved();assert.equal(committed.status,"pending");assert.equal((await pending()).length,1);
+  assert.ok(committed.transport);assert.notEqual(committed.transport.request.id,attempts[0]);assert.equal(accepted,0);assert.equal(bodies.length,1);
+  owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+  const savedResume={pendingAvailability:[{id:trade.id,action:"resume",revision:trade.revision}]};
+  assert.deepEqual(await owner.availability(trade,"pause"),savedResume);
+  await assert.rejects(owner.availability(trade,"resume"),/Accepted resume reply lost/);
+  assert.equal(accepted,1);assert.equal((await saved()).status,"pending");assert.equal((await pending()).length,1);
+  assert.equal(attempts[1],committed.transport.request.id);assert.deepEqual((await saved()).transport,committed.transport);assert.equal(bodies[0],bodies[1]);
+  owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
+  assert.deepEqual(await owner.availability(listed,"pause"),savedResume);
+  const replay=await owner.availability(listed,"resume");assert.equal(digest(JSON.stringify(replay.trade)),digest(JSON.stringify(listed)));
+  assert.equal(accepted,1);assert.equal(bodies.length,2);assert.equal((await pending()).length,0);assert.equal((await saved()).status,"done");
+ }finally{f.close();}
+});
+
+for(const mode of ["same ruling","changed ruling","changed generation","second conflict","lost reply"] as const)
+test(`ruling consent revision recovery retains exact authority: ${mode}`,async()=>{
+ const f=await disputeCryptoFixture("buyer","seller"),original=serviceReply,bodies:string[]=[];
+ const first=details(f.trade),payload={generation:first.generation,ruling:first.ruling!.command.command_id,rulingDigest:rulingDigest(first.ruling!),executor:"buyer"};
+ const previousAuthority=MUTINYNET.arbiter;MUTINYNET.arbiter=first.arbiter;await writeMember(f.buyerMember);
+ let current={...f.trade,revision:String(Number(f.trade.revision)+1)},reads=0;
+ if(mode==="second conflict")current={...current,details:JSON.stringify({...first,executor:undefined,rulingSelection:undefined,rulingConsents:undefined})};
+ if(mode==="changed ruling")current={...current,details:JSON.stringify({...first,ruling:await arbiterCommand(f.arbiter,f.trade,"ruling",JSON.parse(first.ruling!.command.payload))})};
+ if(mode==="changed generation")current={...current,details:JSON.stringify({...first,generation:crypto.randomUUID()})};
+ serviceReply=async(path,options)=>{
+  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(path==="authorize")return new Response(null,{status:204});
+  if(path==="trade"){reads++;return Response.json(current);}
+  assert.ok(path==="command"||path==="receipt");bodies.push(options!.body as string);
+  if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Fixture reply lost");
+  if(mode!=="lost reply"&&(bodies.length===1||mode==="second conflict"))return Response.json({code:"revision_changed",message:"Fixture concurrent consent."},{status:409});
+  const signed=JSON.parse(bodies.at(-1)!);
+  const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
+  return Response.json({command_id:signed.command.command_id,trade:current},{headers:{"Arket-Recovery-Receipt":signature}});
+ };
+ try{
+  const commands=tradeCommands(f.buyer,"01".repeat(32),undefined,access);
+  if(mode==="same ruling")await commands.post(f.trade,"accept_ruling",payload);
+  else await assert.rejects(commands.post(f.trade,"accept_ruling",payload));
+  if(mode==="lost reply"){
+   await commands.post(f.trade,"accept_ruling",payload);assert.equal(bodies[0],bodies[1]);assert.equal(reads,0);
+  }else{
+   assert.equal(reads,1);
+   if(mode==="same ruling"){
+    assert.equal(bodies.length,1);
+   }else if(mode==="second conflict"){
+    assert.equal(bodies.length,2);const a=JSON.parse(bodies[0]),b=JSON.parse(bodies[1]);
+    assert.equal(a.command.payload,b.command.payload);assert.notEqual(a.command.command_id,b.command.command_id);
+    assert.equal(b.command.expected_revision,current.revision);
+   }else assert.equal(bodies.length,1,"changed authority must not receive another consent");
+  }
+  const old=(await all<{status:string;signed:SignedTradeCommand}>("commands")).find(value=>value.signed.command.command_id===JSON.parse(bodies[0]).command.command_id)!;
+  assert.equal(JSON.stringify(old.signed),bodies[0]);assert.equal(old.status,mode==="lost reply"?"done":"rejected");
+ }finally{serviceReply=original;MUTINYNET.arbiter=previousAuthority;f.close();}
+});
+
+
+for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","changed paired completion"] as const)
+test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
+ const f=await tradeCryptoFixture(),original=serviceReply,bodies:string[]=[];
+ const payout=f.early,operation=f.template.arkTx.id;
+ const pairing=mode==="paired completion"||mode==="changed paired completion";
+ const consent=f.data.releaseConsent;
+ const trade={...f.trade,state:"releasing" as const,details:JSON.stringify({...f.data,released:payout,...(pairing?{outcome:"pairing",pairingConsent:consent}:{})})};
+ let current={...trade,revision:"6"},reads=0;
+ if(mode==="changed trade")current={...current,id:crypto.randomUUID()};
+ if(mode==="changed generation")current={...current,details:JSON.stringify({...details(current),generation:crypto.randomUUID()})};
+ if(mode==="changed outcome")current={...current,details:JSON.stringify({...details(current),outcome:"refund"})};
+ if(mode==="missing transaction")current={...current,details:JSON.stringify({...details(current),released:undefined})};
+ if(mode==="altered bundle")current={...current,details:JSON.stringify({...details(current),released:{...payout,pendingProof:payout.pendingProof+"AA"}})};
+ if(pairing)current={...current,details:JSON.stringify({...details(current),outcome:undefined,released:undefined,makerBondPaired:true,pairingConsent:mode==="changed paired completion"?{...consent,signature:"00".repeat(64)}:consent,locks:f.data.locks.map(lock=>lock.role==="maker_bond"?{...lock,txid:operation,vout:0}:lock)})};
+ serviceReply=async(path,options)=>{
+  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(path==="authorize")return new Response(null,{status:204});
+  if(path==="trade"){reads++;return Response.json(current);}
+  bodies.push(options!.body as string);
+  if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Fixture lost reply");
+  if(mode!=="current"&&mode!=="lost reply"&&(bodies.length===1||mode==="second conflict"))
+   return Response.json({code:"revision_changed",message:"Fixture revision changed."},{status:409});
+  return Response.json({command_id:JSON.parse(bodies.at(-1)!).command.command_id,trade:{...current,state:"completed"}});
+ };
+ try{
+  if(mode==="lost reply")for(let i=0;i<101;i++)await writeCommand({id:`noise:${i}`,status:"pending",signed:{command:{trade_id:"another-trade",actor:"another-account",action:"chat"}}},()=>{});
+  const commands=tradeCommands(f.seller,"01".repeat(32),undefined,access);
+  if(mode==="current"||mode==="revision"||mode==="paired completion")await commands.completeArk(trade,operation);
+  else await assert.rejects(commands.completeArk(trade,operation));
+  if(mode==="lost reply"){
+   await commands.completeArk({...trade,revision:"6"},operation);
+   assert.equal(bodies[0],bodies[1]);
+  }
+  assert.equal(reads,mode==="current"||mode==="lost reply"?0:1);
+  assert.equal(bodies.length,["current","changed trade","changed generation","changed outcome","missing transaction","altered bundle","paired completion","changed paired completion"].includes(mode)?1:2);
+  const pending=[];for await(const value of pendingCommands<{signed:SignedTradeCommand}>({trade:trade.id,actor:tradeIdentity(f.seller,trade.id).actor}))pending.push(value);
+  assert.equal(pending.filter(x=>x.signed.command.trade_id===trade.id).length,0);
+ }finally{serviceReply=original;f.close();}
+});
+
+for(const code of ["chat_full","chat_closed","lost reply"] as const)test(`chat admission retains exact lost replies but retires proven rejection: ${code}`,async()=>{
+ const keys=deriveKeys(newPhrase()),original=serviceReply,trade={id:crypto.randomUUID(),revision:"4"} as Trade;
+ serviceReply=async path=>{
+  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(path==="authorize")return new Response(null,{status:204});
+  if(code==="lost reply")throw new TypeError("Fixture lost reply");
+  return Response.json({code,message:"Fixture rejection"},{status:409});
+ };
+ try{
+  await assert.rejects(tradeCommands(keys,"01".repeat(32),undefined,access).post(trade,"chat",{cipher:"fixture",commitment:"fixture"}));
+  const saved=(await all<{status:string;signed:SignedTradeCommand}>("commands")).find(row=>row.signed.command.trade_id===trade.id)!;
+  assert.equal(saved.status,code==="lost reply"?"pending":"rejected");
+ }finally{serviceReply=original;keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
+});
+
+for(const mode of ["same attempt","new channel","new session","expired attempt","accepted receipt","unavailable receipt"] as const)
+test(`receipt-first resumption preserves signed authority: ${mode}`,async t=>{
+ const f=await tradeCryptoFixture("buyer"),member=f.buyerMember;
+ await writeMember(member);
+ let accepted=false,unavailable=false;
+ const requests:{operation:string;body:string;id:string}[]=[];
+ const handle=async(operation:string,options:RequestInit)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt")return unavailable?Response.json({code:"unavailable",message:"Receipt storage unavailable"},{status:503}):accepted?Response.json({command_id:JSON.parse(options.body as string).command.command_id,trade:f.trade}):Response.json({code:"not_found"},{status:404});
+  assert.equal(operation,"command");
+  if(mode==="accepted receipt")accepted=true;
+  throw Error("Original result lost");
+ };
+ const makeChannel=(key:string)=>{
+  const channel=Object.assign(serviceUnit(handle),{publicKey:key,session:"original session"});
+  const prepare=channel.prepare.bind(channel),send=channel.send.bind(channel);
+  channel.prepare=(operation,payload)=>{
+    const attempt=prepare(operation,payload);
+    attempt.request.reply=key;attempt.request.session=channel.session;attempt.request.digest=digest(JSON.stringify(payload));
+    return attempt;
+  };
+  channel.send=async attempt=>{requests.push({operation:attempt.request.operation,body:attempt.request.payload,id:attempt.request.id});return send(attempt);};
+  return channel;
+ };
+ let channel=makeChannel("01".repeat(32));
+ const access=async()=>channel;
+ try{
+  await assert.rejects(tradeCommands(f.buyer,"01".repeat(32),undefined,access).post(f.trade,"paid",{}),/Original result lost/);
+  const row=(await all<{id:string;signed:SignedTradeCommand;status:"pending";transport:SavedServiceAttempt}>("commands")).find(row=>row.signed.command.trade_id===f.trade.id)!;
+  const bytes=JSON.stringify(row.signed),previous=row.transport.request.id;
+  if(mode==="new session")channel.session="replacement session";
+  else if(mode!=="same attempt"&&mode!=="expired attempt")channel=makeChannel("ab".repeat(32));
+  if(mode==="expired attempt")t.mock.timers.enable({apis:["Date"],now:Date.now()+121000});
+  unavailable=mode==="unavailable receipt";
+  const before=requests.length,owner=tradeCommands(f.buyer,"01".repeat(32),undefined,access);
+  if(mode==="accepted receipt")assert.equal((await owner.sendReceipt(row)).command_id,row.signed.command.command_id);
+  else await assert.rejects(owner.sendReceipt(row),mode==="unavailable receipt"?/Receipt storage unavailable/:/Original result lost/);
+  const resumed=requests.slice(before);assert.equal(resumed[0]!.operation,"receipt");
+  if(mode==="accepted receipt"||mode==="unavailable receipt")assert.equal(resumed.filter(r=>r.operation==="command").length,0);
+  else{
+   const command=resumed.find(r=>r.operation==="command")!;assert.equal(command.body,bytes);
+   if(mode==="same attempt")assert.equal(command.id,previous);else assert.notEqual(command.id,previous);
+   const committed=(await all<typeof row>("commands")).find(r=>r.id===row.id)!;
+   assert.equal(committed.transport.request.id,command.id);assert.equal(JSON.stringify(committed.signed),bytes);
+   assert.ok(committed.transport.request.expires>Date.now()/1000);
+  }
+ }finally{t.mock.timers.reset();f.close();}
+});
+
+test("fresh standing closure sends directly and a reopened lost reply uses its exact receipt",async()=>{
+ const f=await tradeCryptoFixture("buyer"),prior=MUTINYNET.arbiter;
+ const payload={count:0,blinded:"",standing:{window:{sender:"61".repeat(32),box:"fixture"}}};
+ const operations:string[]=[];
+ let receipt:Response|undefined;
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  operations.push(operation);
+  if(operation==="receipt")return receipt?.clone()??Response.json({code:"not_found"},{status:404});
+  assert.equal(operation,"command");
+  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
+  const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery!))));
+  receipt=Response.json({command_id:signed.command.command_id,trade:f.trade},{headers:{"Arket-Recovery-Receipt":signature}});
+  throw Error("Closure reply lost");
+ });
+ const owner=()=>tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel,undefined,
+  async()=>({window:{secret:Array.from(new Uint8Array(32)),count:0,opened:true,closing:{trade:f.trade.id,payload}}}));
+ try{
+  MUTINYNET.arbiter=f.data.arbiter;await writeMember(f.buyerMember);
+  await assert.rejects(owner().command(f.trade,"standing",payload),/Closure reply lost/);
+  await owner().command(f.trade,"standing",payload);
+  assert.deepEqual(operations,["command","receipt"]);
+ }finally{MUTINYNET.arbiter=prior;f.close();}
+});
+
+for(const mode of ['success','lost reply','failed persistence','session replacement'] as const)test(`fresh command discloses its durably saved attempt without a reply search: ${mode}`,async t=>{
+ const f=await tradeCryptoFixture('buyer');let owned=true,effects=0;
+ const retries:(boolean|undefined)[]=[],channel=serviceUnit(async operation=>{
+  if(operation==='challenge')return Response.json({nonce:'02'.repeat(32)});
+  if(operation==='authorize')return new Response(null,{status:204});
+  if(operation==='receipt')return Response.json({code:'not_found'},{status:404});
+  effects++;if(mode==='lost reply')throw Error('reply lost');return Response.json({command_id:'fixture',trade:f.trade});
+ });
+ const send=channel.send.bind(channel);channel.send=async attempt=>{
+  if(attempt.request.operation==='command'){
+   const saved=(await all<{signed:SignedTradeCommand;transport:SavedServiceAttempt}>('commands')).find(row=>row.signed.command.trade_id===f.trade.id)!;
+   assert.deepEqual(saved.transport,savedServiceAttempt(attempt));retries.push(attempt.retry);
+  }
+  return send(attempt);
+ };
+ const put=IDBObjectStore.prototype.put;
+ t.mock.method(IDBObjectStore.prototype,'put',function(this:IDBObjectStore,...args:Parameters<typeof put>){
+  const request=put.apply(this,args),value=args[0] as {transport?:unknown};
+  if(this.name==='commands'&&value.transport){if(mode==='failed persistence')this.transaction.abort();if(mode==='session replacement')owned=false;}
+  return request;
+ });
+ try{
+  const guard=()=>{if(!owned)throw Error('session changed');},owner=tradeCommands(f.buyer,'01'.repeat(32),guard,async()=>channel);
+  if(mode==='success')await owner.post(f.trade,'paid',{});
+  else if(mode==='failed persistence')await assert.rejects(owner.post(f.trade,'paid',{}));
+  else await assert.rejects(owner.post(f.trade,'paid',{}),mode==='lost reply'?/reply lost/:/session changed/);
+  assert.deepEqual(retries,mode==='failed persistence'||mode==='session replacement'?[]:[undefined]);
+  assert.equal(effects,mode==='failed persistence'||mode==='session replacement'?0:1);
+  if(mode==='lost reply'){
+   t.mock.restoreAll();const saved=(await all<any>('commands')).find(row=>row.signed.command.trade_id===f.trade.id)!;
+   await assert.rejects(tradeCommands(f.buyer,'01'.repeat(32),guard,async()=>channel).sendReceipt(saved),/reply lost/);
+   assert.deepEqual(retries,[undefined,true]);
+  }
+ }finally{t.mock.restoreAll();f.close();}
+});
+
+
+for(const mode of ['coalesced review','failed allocation','closed session','newer selection'] as const)test(`selected review prepares one SDK descriptor without admitting a participant: ${mode}`,async()=>{
+ const f=await tradeCryptoFixture('buyer'),prior=MUTINYNET.arbiter;MUTINYNET.arbiter=f.data.arbiter;
+ let allocations=0,release!:()=>void;const gate=new Promise<void>(r=>release=r),member=f.buyerMember;
+ const wallet={async getNewAddresses(){allocations++;await gate;if(mode==='failed allocation'&&allocations===1)throw Error('allocation failed');return [{address:member.address,signingDescriptor:member.descriptor,contract:{type:"default",params:member.params,metadata:{signingDescriptor:member.descriptor}}}];}};
+ const owner=tradeSession({keys:f.buyer,sessionActor:'01'.repeat(32),connection:{wallet},journal:{operations:new Map()},standing:{},access:async()=>fixtureChannel} as unknown as Parameters<typeof tradeSession>[0]);
+ try{
+  const first=owner.review(f.trade),second=owner.review(f.trade);void first.catch(()=>{});void second.catch(()=>{});
+  if(mode==='newer selection'){
+   const changed={...f.trade,details:JSON.stringify({...details(f.trade),generation:crypto.randomUUID()})};
+   const latest=owner.review(changed);release();await assert.rejects(first,/selection changed/);await assert.rejects(second,/selection changed/);await latest;assert.equal(allocations,1);
+  }
+  if(mode==='closed session')owner.close();release();
+  if(mode==='coalesced review'){await Promise.all([first,second]);await owner.review(f.trade);assert.equal(allocations,1);}
+  else if(mode==='failed allocation'){await assert.rejects(first,/allocation failed/);await assert.rejects(second,/allocation failed/);await owner.review(f.trade);assert.equal(allocations,2);}
+  else if(mode==='closed session'){await assert.rejects(first,/session changed/);await assert.rejects(second,/session changed/);}
+  assert.equal((await all<{id:string}>('members')).filter(row=>row.id===f.trade.id).length,0);
+  assert.equal((await all<{signed:SignedTradeCommand}>('commands')).filter(row=>row.signed.command.trade_id===f.trade.id).length,0);
+ }finally{release();owner.close();MUTINYNET.arbiter=prior;f.close();}
+});
+
+for(const mode of [
+ "tampered pairing reply",
+ "tampered complete lock",
+ "disconnect during tradePayout",
+ "disconnect during complete",
+ "disconnect during payout",
+] as const)
+test(`single-pass sync survives mid-flow disconnects without duplicate Ark effects and refuses corrupted data: ${mode}`,async()=>{
+ const f=await earlyCancelFixture("buyer","buyer",false);
+ const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
+ MUTINYNET.arbiter=f.data.arbiter;
+ MUTINYNET.signer="02"+f.data.operator;
+ MUTINYNET.feeAddress=f.data.feeAddress;
+ const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
+ const member={
+  ...f.buyerMember,
+  type:"default" as const,
+  descriptor:await identityDescriptor(f.buyer.bitcoin),
+  params:DefaultContractHandler.serializeParams({pubKey:await f.buyer.bitcoin.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}}),
+ };
+ await writeMember(member);
+ f.trade=structuredClone(f.initial);
+ f.data=details(f.trade);
+
+ const plan=bondPairingTrade(f.trade),template=payoutTemplate(f.wallet,plan);
+ const approvedPairing={
+  signedArkTx:psbtString(await f.arbiter.sign(template.arkTx)),
+  checkpointTxs:await Promise.all(template.checkpoints.map(async cp=>psbtString(await f.arbiter.sign(cp)))),
+  pendingProof:psbtString(await f.arbiter.sign(template.proof)),
+ };
+ const pairOperationID=template.arkTx.id;
+ const pairedOut=template.arkTx.getOutput(0);
+ const pairedLocks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:pairOperationID,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
+
+ let currentTrade=structuredClone(f.trade);
+ let pairBondCalls=0,completeCalls=0,payoutCalls=0,tradePayoutCalls=0,resumeCalls=0;
+ let failedOnce=false;
+ const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
+ let activeOperation="";
+
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
+  if(operation==="trade")return Response.json(currentTrade);
+  if(operation==="writer"){
+   const req=JSON.parse(options.body as string);
+   if(req.command.action==="reconcile")activeOperation="";
+   return Response.json({fence:"1",device:devicePub,expires_at:new Date(Date.now()+120_000).toISOString(),active_operation:activeOperation});
+  }
+  assert.equal(operation,"command");
+  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
+  const action=signed.command.action;
+  const receiptSig=signed.recovery?hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery)))):undefined;
+  const headers:Record<string,string>=receiptSig?{"Arket-Recovery-Receipt":receiptSig}:{};
+  if(action==="pair_bond"){
+   pairBondCalls++;
+   let released=approvedPairing;
+   if(mode==="tampered pairing reply"){
+    const mutated=financialPSBT(approvedPairing.signedArkTx);
+    mutated.updateOutput(0,{amount:4999n},true);
+    released={...approvedPairing,signedArkTx:psbtString(mutated)};
+   }
+   const d={...details(currentTrade),outcome:"pairing" as const,pairingConsent:signed,released};
+   currentTrade={...currentTrade,revision:"5",details:JSON.stringify(d)};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  if(action==="complete"){
+   completeCalls++;
+   if(mode==="disconnect during complete"&&!failedOnce){
+    failedOnce=true;
+    throw new TypeError("Simulated network disconnect during complete");
+   }
+   const locks=mode==="tampered complete lock"
+    ? pairedLocks.map(l=>l.role==="maker_bond"?{...l,value:4999}:l)
+    : pairedLocks;
+   const d={...details(currentTrade),outcome:undefined,released:undefined,makerBondPaired:true as const,locks};
+   currentTrade={...currentTrade,revision:"6",details:JSON.stringify(d)};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  if(action==="payout"){
+   payoutCalls++;
+   if(mode==="disconnect during payout"&&!failedOnce){
+    failedOnce=true;
+    throw new TypeError("Simulated network disconnect during payout");
+   }
+   const p=JSON.parse(signed.command.payload);
+   const readyAt=Math.floor(Date.now()/1000),deadline=readyAt+f.data.window!;
+   const timing={window:f.data.window!,readyAt,deadline};
+   const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}`))));
+   const d={...details(currentTrade),payout:p.payout,paymentReadyAt:readyAt,deadline,timingProof:{...timing,signature:timingSig}};
+   currentTrade={...currentTrade,state:"funded",revision:"7",details:JSON.stringify(d)};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  throw new Error(`Unexpected command action: ${action}`);
+ });
+ const prepare=channel.prepare.bind(channel);
+ channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
+
+ const journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
+ const wallet={
+  ...f.wallet,
+  identity:f.buyer.bitcoin,
+  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  async signerForDescriptor(){return f.buyer.bitcoin;},
+  indexerProvider:{
+   async getVtxos({outpoints}:{outpoints:{txid:string;vout:number}[]}){
+    const locks=details(currentTrade).locks;
+    return {vtxos:outpoints.map(o=>{
+     const lock=locks.find(l=>l.txid===o.txid&&l.vout===o.vout)!;
+     return {txid:o.txid,vout:o.vout,script:lock.script,value:lock.value,virtualStatus:{state:"settled"},isSpent:false,isUnrolled:false};
+    })};
+   },
+  },
+  async advanceSigningDescriptorWatermark(){},
+  async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
+  contractRepository:{async getContractsPage(){return {items:[], page:{current:1,total:1}};}},
+ } as unknown as import("@arkade-os/sdk").Wallet;
+
+ const session=tradeSession({
+  keys:f.buyer,
+  device,
+  sessionActor:"01".repeat(32),
+  access:async()=>channel,
+  connection:{
+   wallet,
+   async tradePayout(_m:unknown,snapshot:Trade,payout:{signedArkTx:string;checkpointTxs:string[];pendingProof:string}){
+    tradePayoutCalls++;
+    activeOperation=pairOperationID;
+    await journal.preparePayment(
+     withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
+     {destination:f.data.maker.address,owned:[],trade:{member,snapshot:checkpointTrade(snapshot),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs}},
+    );
+    if(mode==="disconnect during tradePayout"&&!failedOnce){
+     failedOnce=true;
+     throw new TypeError("Simulated network disconnect during tradePayout");
+    }
+    await journal.prepare(pairOperationID,{
+     stage:"finalize",
+     protocol:"arket.market.v1",
+     request:{arkTxid:pairOperationID,finalCheckpointTxs:payout.checkpointTxs},
+     response:{arkTxid:pairOperationID,finalArkTx:payout.signedArkTx,signedCheckpointTxs:payout.checkpointTxs},
+    });
+    await journal.prepare(pairOperationID,{stage:"observed",arkTxid:pairOperationID});
+   },
+   async resume(id:string){
+    resumeCalls++;
+    const submit=await journal.saved(id,"submit");
+    if(submit?.stage==="submit"&&!await journal.saved(id,"finalize")){
+     const cps=submit.payment?.trade?.checkpointTxs??submit.request.checkpointTxs;
+     await journal.prepare(id,{
+      stage:"finalize",
+      protocol:"arket.market.v1",
+      request:{arkTxid:id,finalCheckpointTxs:cps},
+      response:{arkTxid:id,finalArkTx:submit.request.signedArkTx,signedCheckpointTxs:cps},
+     });
+    }
+    await journal.prepare(id,{stage:"observed",arkTxid:id});
+   },
+  } as unknown as Parameters<typeof tradeSession>[0]["connection"],
+  journal,
+  standing:{async admit(){return undefined;},async settle(){},async reject(){},async reconcile(){},async claim(){},async pendingTrades(){return [];}} as unknown as import("./standing-store").StandingOwner,
+  outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
+  progress(){},
+  chatResult(){},
+  capture(){},
+  beforeFunding(){},
+  reservationsKnown:()=>true,
+  refresh:async()=>{},
+ } as unknown as Parameters<typeof tradeSession>[0]);
+
+ try{
+  if(mode==="tampered pairing reply"){
+   await assert.rejects(session.action(currentTrade,"sync"),/template|differ/);
+   assert.equal(tradePayoutCalls,0,"corrupted pairing PSBT must never be signed or submitted");
+   assert.equal(completeCalls,0);
+   assert.equal(payoutCalls,0);
+   return;
+  }
+  if(mode==="tampered complete lock"){
+   await assert.rejects(session.action(currentTrade,"sync"),/Financial paired deposit differs/);
+   assert.equal(tradePayoutCalls,1);
+   assert.equal(completeCalls,1);
+   assert.equal(payoutCalls,0,"corrupted completion lock must never receive buyer payout signature");
+   return;
+  }
+  await assert.rejects(session.action(currentTrade,"sync"),/Simulated network disconnect/);
+  assert.equal(failedOnce,true);
+ if(mode==="disconnect during payout"){
+  const previous=[...journal.operations.values()];
+  const approval=previous.find(op=>{
+   const submit=op.stages.get("submit");return submit?.stage==="submit"&&submit.payment?.trade?.purpose==="recipient-approval";
+  })!;
+  const submit=approval.stages.get("submit");
+  assert.ok(submit?.stage==="submit"&&submit.payment?.trade);
+  const id="af".repeat(32);
+  journal.operations.clear();
+  // Simulate an unrelated historical losing-take return appearing first in
+  // journal enumeration. It is never the buyer's authorization for this match.
+  journal.operations.set(id,{...approval,id,status:"observed",stages:new Map([["submit",{
+   ...submit,payment:{...submit.payment,trade:{...submit.payment.trade,purpose:undefined,takeFunding:"ad".repeat(32)}},
+  }]])});
+  for(const op of previous)journal.operations.set(op.id,op);
+ }
+  const resumed=await session.action(currentTrade,"sync");
+  assert.equal(resumed.state,"funded");
+  assert.ok(details(resumed).payout,"recovered trade must have verified buyer payout");
+  assert.equal(pairBondCalls,1,"pair_bond must not be repeated");
+  assert.equal(tradePayoutCalls,1,"Ark payout submission must not be repeated");
+  assert.equal(resumeCalls,mode==="disconnect during payout"?0:1);
+  assert.equal(completeCalls,mode==="disconnect during complete"?2:1);
+  assert.equal(payoutCalls,mode==="disconnect during payout"?2:1);
+ }finally{
+  session.close();
+  MUTINYNET.arbiter=prior.arbiter;
+  MUTINYNET.signer=prior.signer;
+  MUTINYNET.feeAddress=prior.fee;
+  f.close();
+ }
+});
+
+test("near-expiry writer lease (< 90s remaining) and concurrent background reconcile renew cleanly before locking principal",async()=>{
+ const f=await earlyCancelFixture("seller","seller",false,["maker_bond","taker_bond"]);
+ const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
+ MUTINYNET.arbiter=f.data.arbiter;
+ MUTINYNET.signer="02"+f.data.operator;
+ MUTINYNET.feeAddress=f.data.feeAddress;
+ const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
+ const member={
+  ...f.sellerMember,
+  type:"default" as const,
+  descriptor:await identityDescriptor(f.seller.bitcoin),
+  params:DefaultContractHandler.serializeParams({pubKey:await f.seller.bitcoin.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}}),
+ };
+ await writeMember(member);
+ f.trade=structuredClone(f.initial);
+ f.data=details(f.trade);
+ const plan=bondPairingTrade(f.trade),template=payoutTemplate(f.wallet,plan);
+ const pairCommand: import("../trade/model").TradeCommand={
+  command_id:crypto.randomUUID(),actor:f.data.maker.actor,trade_id:f.trade.id,expected_revision:"4",action:"pair_bond",
+  network:NETWORK,coordinator:COORDINATOR,
+  payload:JSON.stringify({generation:f.data.generation,locks:details(plan).locks,payout:{signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)}}),
+ };
+ const {signTrade}=await import("./keys");
+ const {tradeCommandBytes,binding:bindRole}=await import("../trade/model");
+ f.data.pairingConsent={command:pairCommand,signature:signTrade(tradeCommandBytes(pairCommand),f.seller,f.trade.id)};
+ f.data.makerBondPaired=true;
+ const pairedOut=template.arkTx.getOutput(0);
+ f.data.locks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:template.arkTx.id,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
+ f.trade.revision="6";f.trade.details=JSON.stringify(f.data);
+ const principalScript=hex(escrowContract(bindRole(f.trade,"principal",f.data)).pkScript);
+ const principalLock={role:"principal" as const,txid:hex(crypto.getRandomValues(new Uint8Array(32))),vout:0,value:100000,script:principalScript};
+
+ const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
+ let fence="1",expiresAt=new Date(Date.now()+5_000).toISOString(); // Only 5s left on the 2-minute lease!
+ let claims=0,fundTradeCalls=0;
+ let currentTrade=structuredClone(f.trade);
+
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
+  if(operation==="trade")return Response.json(currentTrade);
+  if(operation==="writer"){
+   const req=JSON.parse(options.body as string);
+   if(req.command.action==="claim"){
+    claims++;
+    expiresAt=new Date(Date.now()+120_000).toISOString();
+   }
+   return Response.json({fence,device:devicePub,expires_at:expiresAt,active_operation:""});
+  }
+  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
+  const receiptSig=signed.recovery?hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery)))):undefined;
+  const headers:Record<string,string>=receiptSig?{"Arket-Recovery-Receipt":receiptSig}:{};
+  if(signed.command.action==="lock"){
+   const d={...details(currentTrade),locks:[...details(currentTrade).locks,principalLock]};
+   currentTrade={...currentTrade,revision:"7",details:JSON.stringify(d)};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  throw new Error(`Unexpected command: ${signed.command.action}`);
+ });
+ const prepare=channel.prepare.bind(channel);
+ channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
+
+ const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery,undefined);
+ const wallet={
+  ...f.wallet,
+  identity:f.seller.bitcoin,
+  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  async signerForDescriptor(){return f.seller.bitcoin;},
+  async advanceSigningDescriptorWatermark(){},
+  async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
+  contractRepository:{async getContractsPage(){return {items:[], page:{current:1,total:1}};}},
+ } as unknown as import("@arkade-os/sdk").Wallet;
+
+ const session=tradeSession({
+  keys:f.seller,
+  device,
+  sessionActor:"01".repeat(32),
+  access:async()=>channel,
+  connection:{
+   wallet,
+   async fundTrade(_m:unknown,snapshot:Trade,targets:import("./escrow-exit").EscrowFunding["targets"],action:"publish"|"lock"){
+    fundTradeCalls++;
+    assert.ok(Date.parse(expiresAt)>Date.now()+60_000,"writer lease must be renewed before fundTrade starts");
+    const outScript=escrowContract(targets[0].binding).pkScript;
+    const {buildOffchainTx,DefaultContractHandler,MultisigTapscript}=await import("@arkade-os/sdk");
+    const inputContract=DefaultContractHandler.createScript(member.params);
+    const coop=MultisigTapscript.encode({pubkeys:[await f.seller.bitcoin.xOnlyPublicKey(),await f.operator.xOnlyPublicKey()]});
+    const built=buildOffchainTx(
+     [{txid:hex(crypto.getRandomValues(new Uint8Array(32))),vout:0,value:100000,tapTree:inputContract.encode(),tapLeafScript:inputContract.findLeaf(hex(coop.script))}],
+     [{script:outScript,amount:BigInt(targets[0].value)}],
+     f.wallet.serverUnrollScript,
+    );
+    const signedArkTx=psbtString(built.arkTx),id=built.arkTx.id;
+    principalLock.txid=id;principalLock.vout=0;principalLock.script=hex(outScript);
+    await journal.prepareFunding(
+     {signedArkTx,checkpointTxs:built.checkpoints.map(psbtString)},
+     {destination:f.data.maker.address,targets,owned:[],trade:{member,snapshot:checkpointTrade(snapshot),action}},
+    );
+    const cps=built.checkpoints.map(psbtString);
+    await journal.prepare(id,{
+     stage:"finalize",
+     protocol:"arket.market.v1",
+     request:{arkTxid:id,finalCheckpointTxs:cps},
+     response:{arkTxid:id,finalArkTx:signedArkTx,signedCheckpointTxs:cps},
+    });
+    await journal.prepare(id,{stage:"observed",arkTxid:id});
+    return id;
+   },
+  } as unknown as Parameters<typeof tradeSession>[0]["connection"],
+  journal,
+  standing:{async admit(){return undefined;},async settle(){},async reject(){},async reconcile(){},async claim(){},async pendingTrades(){return [];}} as unknown as import("./standing-store").StandingOwner,
+  outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
+  progress(){},
+  chatResult(){},
+  capture(){},
+  beforeFunding(){},
+  reservationsKnown:()=>true,
+  refresh:async()=>{},
+ } as unknown as Parameters<typeof tradeSession>[0]);
+
+ try{
+  const locked=await session.action(currentTrade,"lock");
+  assert.equal(claims,1,"near-expiry lease must be renewed proactively before locking principal");
+  assert.equal(fundTradeCalls,1);
+  assert.equal(details(locked).locks.length,3);
+ }finally{
+  session.close();
+  MUTINYNET.arbiter=prior.arbiter;
+  MUTINYNET.signer=prior.signer;
+  MUTINYNET.feeAddress=prior.fee;
+  f.close();
+ }
+});
+
+for(const mode of ["restored","fresh","lost reply","missing receipt","missing lock after chat"] as const)test(`release sync uses exact authority: ${mode}`,async()=>{
+ const fresh=mode==="fresh";
+ const f=await earlyCancelFixture("seller","seller",false);
+ const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
+ MUTINYNET.arbiter=f.data.arbiter;
+ MUTINYNET.signer="02"+f.data.operator;
+ MUTINYNET.feeAddress=f.data.feeAddress;
+ const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
+ const member={
+  ...f.sellerMember,
+  type:"default" as const,
+  descriptor:await identityDescriptor(f.seller.bitcoin),
+  params:DefaultContractHandler.serializeParams({pubKey:await f.seller.bitcoin.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}}),
+ };
+ await writeMember(member);
+ f.trade=structuredClone(f.initial);
+ f.data=details(f.trade);
+ const pairPlan=bondPairingTrade(f.trade),pairTemplate=payoutTemplate(f.wallet,pairPlan);
+ const pairUnsigned={signedArkTx:psbtString(pairTemplate.arkTx),checkpointTxs:pairTemplate.checkpoints.map(psbtString),pendingProof:psbtString(pairTemplate.proof)};
+ const pairCmd:TradeCommand={action:"pair_bond",actor:f.sellerMember.actor,trade_id:f.trade.id,command_id:crypto.randomUUID(),expected_revision:"4",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({generation:f.data.generation,locks:details(pairPlan).locks,payout:pairUnsigned})};
+ const {signTrade}=await import("./keys");
+ f.data.pairingConsent={command:pairCmd,signature:signTrade(tradeCommandBytes(pairCmd),f.seller,f.trade.id)};
+ f.data.makerBondPaired=true;
+ const pairedOut=pairTemplate.arkTx.getOutput(0);
+ f.data.locks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:pairTemplate.arkTx.id,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
+ const readyAt=Math.floor(Date.now()/1000),deadline=readyAt+f.data.window!;
+ const timing={window:f.data.window!,readyAt,deadline};
+ const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}`))));
+ f.data.paymentReadyAt=readyAt;f.data.deadline=deadline;f.data.timingProof={...timing,signature:timingSig};
+ f.trade.state="payment_sent";f.trade.details=JSON.stringify(f.data);
+ f.early=await (await import("./trade")).signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);
+ f.data.payout=f.early;
+ const releaseCmd:TradeCommand={command_id:crypto.randomUUID(),action:"release",actor:f.sellerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({payout:f.early})};
+ f.data.releaseConsent={command:releaseCmd,signature:signTrade(tradeCommandBytes(releaseCmd),f.seller,f.trade.id)};
+ f.trade.details=JSON.stringify(f.data);
+ const prepared=await preparedPayoutFixture(f,false);
+ let currentTrade:Trade={
+  ...f.trade,
+  state:"releasing",
+  revision:"15",
+  details:JSON.stringify({...details(f.trade),preparation:undefined}),
+ };
+ let tradeReads=0,preparedCommands=0,completeCommands=0,releaseCommands=0,releaseReceiptReads=0;
+ let releaseReceipt:Response|undefined;
+ const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
+
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt"){
+   if(JSON.parse(options.body as string).command.action==="release"){releaseReceiptReads++;if(releaseReceipt)return releaseReceipt.clone();}
+   return Response.json({code:"not_found"},{status:404});
+  }
+  if(operation==="chat")return Response.json([]);
+  if(operation==="trade"){tradeReads++;return Response.json(currentTrade);}
+  if(operation==="writer")return Response.json({fence:"1",device:devicePub,expires_at:new Date(Date.now()+120_000).toISOString(),active_operation:""});
+  assert.equal(operation,"command");
+  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
+  const receiptSig=signed.recovery?hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery)))):undefined;
+  const headers:Record<string,string>=receiptSig?{"Arket-Recovery-Receipt":receiptSig}:{};
+  if(signed.command.action==="release"&&mode!=="restored"){
+   assert.equal(lockReads,1,"release must freshly verify escrow in one provider read");
+   releaseCommands++;
+   if(mode==="missing receipt")throw new TypeError("Fixture lost release reply");
+   const {recovery:_,...releaseConsent}=signed;
+   currentTrade={...currentTrade,details:JSON.stringify({...details(currentTrade),releaseConsent})};
+   releaseReceipt=Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+   if(mode==="lost reply")throw new TypeError("Fixture lost release reply");
+   return releaseReceipt.clone();
+  }
+  if(signed.command.action==="prepared"){
+   preparedCommands++;
+   assert.equal(signed.command.expected_revision,"15");
+   const p=JSON.parse(signed.command.payload);
+   currentTrade={...currentTrade,revision:"16",details:JSON.stringify({...details(currentTrade),preparation:p.preparation})};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  if(signed.command.action==="complete"){
+   completeCommands++;
+   assert.equal(signed.command.expected_revision,"16","completeArk must use the revision returned by prepared without failing 409");
+   currentTrade={...currentTrade,state:"completed",revision:"17"};
+   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
+  }
+  throw new Error(`Unexpected command action: ${signed.command.action}`);
+ });
+ const prepare=channel.prepare.bind(channel);
+ channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
+
+ const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery,undefined);
+ let lockReads=0,missingLock=false;
+ const wallet={
+  ...f.wallet,
+  indexerProvider:{async getVtxos(){lockReads++;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),virtualStatus:{state:"settled"},status:{confirmed:true}}))};}},
+  identity:f.seller.bitcoin,
+  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  async signerForDescriptor(){return f.seller.bitcoin;},
+  contractRepository:{async getContractsPage(){return {items:[],page:{current:1,total:1}};}},
+  async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
+  async advanceSigningDescriptorWatermark(){},
+ } as unknown as import("@arkade-os/sdk").Wallet;
+
+ let session!:ReturnType<typeof tradeSession>;
+ session=tradeSession({
+  keys:f.seller,
+  device,
+  sessionActor:"01".repeat(32),
+  access:async()=>channel,
+  connection:{
+   wallet,
+   async getLockedVtxoOutpoints(){return [];},
+   async tradePayout(_m:TradeMember,snapshot:Trade,payout:import("../trade/model").Payout,_take:undefined,execution:import("./ark").TradeExecution){
+    const id=financialPSBT(payout.signedArkTx).id;
+    await journal.preparePayment(
+     withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
+     {destination:f.data.maker.address,owned:ownedPayouts(snapshot,"seller"),trade:{member,snapshot:checkpointTrade(snapshot),pendingProof:payout.pendingProof}},
+    );
+    await journal.prepare(id,{
+     stage:"finalize",
+     protocol:"arket.market.v1",
+     request:{arkTxid:id,finalCheckpointTxs:prepared.preparation.checkpoints},
+     response:prepared.preparation.response,
+    });
+    await execution.payout!(id,snapshot);
+    await journal.prepare(id,{stage:"observed",arkTxid:id});
+    return id;
+   },
+   async resume(){throw new Error("Unexpected resume");},
+  } as unknown as Parameters<typeof tradeSession>[0]["connection"],
+  journal,
+  standing:{async admit(){return undefined;},async settle(){},async reject(){},async reconcile(){},async claim(){},async pendingTrades(){return [];}} as unknown as import("./standing-store").StandingOwner,
+  outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
+  progress(){},
+  chatResult(){},
+  capture(){},
+  beforeFunding(){},
+  reservationsKnown:()=>true,
+  refresh:async()=>{},
+ } as unknown as Parameters<typeof tradeSession>[0]);
+
+ try{
+  let trade=currentTrade;
+  if(mode==="missing lock after chat"){
+   await session.chat(f.trade);
+   assert.equal(lockReads,1);
+   missingLock=true;
+   await assert.rejects(session.action(f.trade,"release"),/exact funding is not currently eligible/);
+   assert.equal(lockReads,2);
+   assert.equal(releaseCommands+preparedCommands+completeCommands,0);
+   return;
+  }
+  if(mode==="lost reply"||mode==="missing receipt"){
+   trade={...f.trade,state:"payment_sent"};
+   await assert.rejects(session.action(trade,"release"),/Fixture lost release reply/);
+  }else if(fresh)trade=await session.action({...f.trade,state:"payment_sent"},"release");
+  const result=await session.action(trade,"sync");
+  if(mode==="missing receipt"){
+   assert.equal(result.state,"payment_sent");
+   assert.equal(releaseCommands,1);
+   assert.equal(releaseReceiptReads,1);
+   assert.equal(preparedCommands+completeCommands,0);
+   return;
+  }
+  assert.equal(result.state,"completed");
+  assert.equal(result.revision,"17");
+  assert.equal(preparedCommands,1);
+  assert.equal(completeCommands,1);
+  assert.equal(releaseCommands,mode==="restored"?0:1);
+  assert.equal(releaseReceiptReads,mode==="lost reply"?1:0);
+  assert.equal(tradeReads,fresh?0:1,"only restored ready() reads trade; completeArk must not need a 409 recovery read");
+
+ }finally{
+  session.close();
+  MUTINYNET.arbiter=prior.arbiter;
+  MUTINYNET.signer=prior.signer;
+  MUTINYNET.feeAddress=prior.fee;
+  f.close();
+ }
+});

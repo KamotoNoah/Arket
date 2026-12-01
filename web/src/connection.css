@@ -1,0 +1,100 @@
+.connection-setup {
+  display: grid;
+  gap: var(--s5);
+  max-width: 480px;
+  margin-inline: auto;
+  padding: var(--s6);
+}
+.connection-setup header, .connection-options, .connection-options fieldset {
+  display: grid;
+  gap: var(--s3);
+}
+.connection-setup h1 { margin: 0; font-size: var(--t-title); }
+.connection-setup p, .connection-options :is(small,p) { color: var(--muted); }
+.connection-options p { margin: 0; }
+.connection-options fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.connection-options label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: 1px solid var(--border);
+  border-radius: var(--r2);
+  cursor: pointer;
+}
+.connection-options label:has(:checked) { border-color: var(--control); background: var(--raised); }
+.connection-options label span { display: grid; gap: var(--s1); }
+.connection-options input { margin-block-start: .25em; }
+
+/* Installed shells only: covers the wallet until the Tor route is ready. */
+.tor-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  grid-template-columns: minmax(0, 372px);
+  gap: var(--s4);
+  place-content: center;
+  justify-items: center;
+  padding: var(--s6);
+  text-align: center;
+  background: var(--background);
+}
+.tor-splash h1 { margin: 0; font-size: var(--t-title); }
+.tor-splash-meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4ch;
+  align-items: center;
+  gap: var(--s3);
+  width: min(100%, 320px);
+}
+.tor-splash-track {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--raised);
+}
+.tor-splash-track span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text);
+  transition: width 180ms ease-out;
+}
+.tor-splash-track:not([aria-valuenow])[data-waiting="true"] span {
+  width: 30%;
+  animation: tor-bootstrap-wait 1.8s ease-in-out infinite alternate;
+}
+@keyframes tor-bootstrap-wait { to { transform: translateX(233%); } }
+.tor-splash-percent { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.tor-splash-lines {
+  display: grid;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.tor-splash-lines span {
+  grid-area: 1 / 1;
+  opacity: 0;
+  animation: tor-waiting-line 10s infinite;
+}
+.tor-splash-lines span:nth-child(2) { animation-delay: 2.5s; }
+.tor-splash-lines span:nth-child(3) { animation-delay: 5s; }
+.tor-splash-lines span:nth-child(4) { animation-delay: 7.5s; }
+@keyframes tor-waiting-line {
+  0% { opacity: 0; transform: translateY(80%); }
+  4%, 20% { opacity: 1; transform: translateY(0); }
+  25%, 100% { opacity: 0; transform: translateY(-80%); }
+}
+.tor-splash :is(.notice, button) { justify-self: center; text-align: left; }
+.tor-splash-details { color: var(--muted); font-size: var(--t-sm); text-align: left; }
+.tor-splash-details summary { cursor: pointer; padding-block: var(--s2); }
+.tor-splash-details dl { margin: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .tor-splash-track span { transition: none; }
+  .tor-splash-track:not([aria-valuenow])[data-waiting="true"] span, .tor-splash-lines span { animation: none; }
+  .tor-splash-lines span:first-child { opacity: 1; }
+}

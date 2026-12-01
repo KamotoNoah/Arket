@@ -1,0 +1,10 @@
+[
+  {
+    "version": "v0.0.0-20261109232600-26892fc52a80",
+    "source": "h1:cABY7qm7K9keyXHvu6LULSbCb7FRf21JiT8SdbRUKFw=",
+    "patch": "4cda8e427c07352fcec4df4b60aec5be2d9bd3acc89c96adde38a42af39d4481",
+    "tree": "bf6b68c3483651546dc4b03da3085dc304a24bcf8d93fcfcf4208a5b1e74dbc7",
+    "module": "fiatjaf.com/nostr",
+    "local": "nostr"
+  }
+]

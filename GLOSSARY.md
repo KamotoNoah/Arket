@@ -1,0 +1,472 @@
+# Arket
+
+A noncustodial Ark wallet with a human marketplace: traders exchange Bitcoin for fiat
+money outside the app, secured by escrowed collateral. These are the words the product,
+its documents and its code share. This file names things; [ARCHITECTURE.md](ARCHITECTURE.md)
+decides them.
+
+## Language
+
+### People, identities and services
+
+**Trader**:
+A participant in a trade, without regard to role. Every trade has exactly two: the maker and the taker.
+
+**Maker**:
+The trader who creates an offer. Either the buyer or the seller.
+
+**Taker**:
+The trader who accepts an offer at one exact amount. Either the buyer or the seller.
+
+**Buyer**:
+The trader who sends fiat outside Arket and receives Bitcoin.
+
+**Seller**:
+The trader who supplies the Bitcoin and confirms receiving fiat.
+
+**Persona**:
+A trader's disposable per-trade signing identity. It signs market commands, carries one frozen appearance and belongs to an account.
+
+**Actor**:
+A persona's public identifier, as recorded on commands and receipts.
+
+**Appearance**:
+The visual identity of a persona (animal, title, colour word, name), chosen before joining, signed into the trade and then frozen. A recognition aid, never a key or proof.
+
+**Account**:
+The phrase-derived identity that groups one wallet's personas at the coordinator, and the scope of standing and encrypted settings. It is not proof of a unique person.
+
+**Coordinator**:
+Arket's marketplace authority: it validates signed commands, applies policy and holds the one accepted state of every offer and trade. It runs combined with the arbitrator.
+
+**Arbitrator**:
+The dispute authority inside the combined service. It reviews evidence, signs rulings and adds its own signature to authorized outcomes; it can never spend alone.
+
+**Operator**:
+The person who runs the combined service holding the arbiter key, working through the operator dashboard in an operator session.
+
+**Service**:
+The combined coordinator and arbitrator as a wallet reaches it: one pinned public key, addressed through configured relays.
+
+**Ark provider**:
+The separate Ark protocol service, with its indexer, that co-signs online transactions, runs batches and supplies protocol observations. It is never the coordinator.
+
+**Solver**:
+The Lightning service the SDK trades with when moving value between Ark and Lightning.
+
+**Standing**:
+A trader's mandatory marketplace reputation, held per account. Every publish and match must admit it; nobody opts out.
+
+**Standing pass**:
+A blind-signed credential proving a number of completed trades without revealing which. It is redeemed on admission and replaced according to the new trade's outcome.
+
+**Standing window**:
+The temporary coordinator record that shares one account's admitted standing across overlapping trades without an account-wide identifier or parallel passes. It closes and issues a replacement pass once every admitted trade in the window reaches an outcome.
+
+**New**:
+The explicit standing state of a first-time participant, admitted under the same rules as a pass.
+
+**Claim**:
+The outcome accounting that follows a finished trade: its redeemed pass is replaced, forfeited, or nothing is owed.
+
+### Offers, trades and money
+
+**Marketplace**:
+The part of Arket where traders exchange Bitcoin for fiat. In the current product the fiat step is simulated.
+
+**Wallet**:
+The trader's personal Ark, Bitcoin and Lightning wallet, outside every trade. One wallet serves every flow; trades take spendable Ark from it.
+
+**Ordinary payment**:
+An Ark send from the Wallet that is neither a contribution nor a payout.
+
+**Trade**:
+The agreement between a maker and a taker, from its draft to a terminal state.
+
+**Offer**:
+A trade that nobody has matched yet: draft, listed, paused, or being withdrawn.
+
+**Draft**:
+An offer created and signed but not funded. It leaves view after thirty minutes or when its maker discards it.
+
+**Market policy**:
+The signed version of marketplace terms a trade is bound to: ranges, bonds and windows. Later defaults never rewrite accepted values.
+
+**Range**:
+The inclusive minimum-to-maximum fiat amount a currency-priced offer accepts. The taker chooses one exact amount inside it.
+
+**Rate**:
+The signed Bitcoin–fiat price the coordinator observes and supplies, bound to currency, source and time. The taker accepts a fresh one; it is then fixed.
+
+**Premium**:
+The maker's signed price adjustment in basis points. Positive always means a higher Bitcoin price, whichever role the maker has. It is part of the price, not a fee.
+
+**Bond**:
+The collateral a trader locks to secure a trade, shown in the interface as a deposit. The maker bond is five percent of the offer maximum and fixed at publication; the taker bond is five percent of the accepted amount.
+
+**Principal**:
+The accepted amount of Bitcoin the seller supplies and the buyer receives.
+
+**Contribution**:
+One of the three locked parts of a funded trade: the maker bond, the taker bond or the principal.
+
+**Escrow**:
+The Bitcoin script, and the output locked to it, that holds a contribution and states whose signatures spend it. The fully paired escrow requires two of buyer, seller and arbitrator, with the provider also signing the online branches.
+
+**Lock**:
+The specific output securing one contribution, identified by its transaction, index, value and script. As a verb, to lock is for the seller-maker to fund the principal, shown as "Secure trade".
+
+**Generation**:
+The version of a trade's escrow contract identity. Each new funding attempt uses a new generation and can never reuse an earlier contract.
+
+**Take**:
+A taker's exact attempt to accept an offer by contributing Ark funds. It binds the signed acceptance, the contribution and a take return. An uncertain take stays pending until its original attempt is reconciled. Exactly one take wins, and every losing funded take is returned in full.
+
+**Take return**:
+The taker's pre-signed authorization to recover its whole contribution if the take loses or the maker never pairs.
+
+**Match**:
+The coordinator's atomic commitment of one take, which fixes the accepted terms. It does not start the payment window.
+
+**Pairing**:
+The same-value move of the maker's publication bond into the fully paired escrow once the taker's bond is observed. Fiat instructions wait for it.
+
+**Funding window**:
+The maker-chosen time, counted from matching, within which funding should be complete.
+
+**Funding closure**:
+The coordinator's decision after the funding window to return contributions, or let a ready trade proceed, when funding did not complete.
+
+**Payment readiness**:
+The verified point at which all three contributions, pairing and the payout authorization are secured. It starts the payment window and permits the buyer's payment report.
+
+**Payment window**:
+The agreed time for the buyer to send fiat and the seller to receive, check and confirm it. At least four hours, running only from payment readiness, and shown as "Payment and confirmation".
+
+**Public timer**:
+The public lifetime of a listed offer, after which it cannot be matched. It never returns funds.
+
+**Trading fee**:
+The marketplace fee taken from each bond when a trade completes normally: 0.5% of the principal from the maker, 1% from the taker.
+
+**Arbitration fee**:
+Everything a ruling awards to the arbitrator, which may be the whole pool. No trading fee is added in a dispute.
+
+**Offer preset**:
+A named personal template of editable offer preferences. It carries nothing signed, and applying it still needs review and consent.
+
+### Authority: commands, consent and receipts
+
+**Command**:
+A persona-signed instruction for exactly one action on one trade at an expected revision. Its exact bytes are saved before disclosure and remain the authority for every retry.
+
+**Consent**:
+A trader's binding agreement to exact reviewed terms: amounts, fees, inputs, recipients. It is given through an explicit decision and carried by a signature.
+
+**Review**:
+The read-only presentation of the exact terms a consent decision is made on.
+
+**Authorization**:
+Signed consent kept for a later step, or for another party to execute, such as a payout authorization or a take return.
+
+**Command receipt**:
+The coordinator's stored result for one accepted command, returned again on an exact retry. It proves acceptance, never settlement.
+
+**Revision**:
+A trade's version. Every command names the revision it expects; the coordinator refuses a stale one under the trade-row lock.
+
+**Writer**:
+The trade-scoped authority that lets one device submit one saved operation to the Ark provider through the coordinator.
+
+**Fence**:
+The writer's ownership version, compared at dispatch.
+
+**Lease**:
+The writer's time limit. Its expiry never cancels work already disclosed.
+
+**Local writer lock**:
+The browser-level exclusivity that lets a single worker hold an unlocked wallet.
+
+**Journal**:
+The device's encrypted record of each financial operation's exact authenticated phases. Resumption and restore read it.
+
+**Operation**:
+One financial attempt with an identity of its own, made of ordered phases.
+
+**Phase**:
+One named step of an operation (preparation, submission, finalization, return, observation) whose exact payload is saved before disclosure.
+
+**Submission**:
+The exact transaction bytes built for a phase: the signed Ark transaction, its checkpoint transactions and the pending proof.
+
+**Checkpoint transaction**:
+A Bitcoin transaction the SDK builds for each input as the enforceable backstop of an Ark payment.
+
+**Checkpoint**:
+A saved application record needed to resume or recover an operation. It is not a checkpoint transaction.
+
+**Strict checkpoint**:
+A backup write whose acknowledgement must arrive before explicit Bitcoin execution may continue.
+
+**Payout**:
+The exact transaction that distributes escrowed funds to their recipients.
+
+**Payout authorization**:
+The buyer's signed authorization of the exact normal payout, saved before disclosure. Its acceptance records payment readiness.
+
+**Release**:
+The seller's consent, after confirming fiat receipt, that lets the already-authorized payout be finalized.
+
+**Return**:
+A payout that sends contributions back to their owners.
+
+**Payout preparation**:
+The provider-built final payout transaction, verified and committed immutably before finalization, so that the executor can finalize and the recipient can recover in separate sessions.
+
+**Review preparation**:
+Warmed local work for the one offer under review. It allocates nothing lasting and grants no authority.
+
+**Finalization**:
+The step that completes an Ark transaction by releasing the participant checkpoint signatures withheld until the provider's response is verified.
+
+**Complete**:
+The coordinator's transition that records an independently observed outcome and ends a trade: completed, withdrawn, refunded or resolved.
+
+### Evidence and uncertainty
+
+**Observation**:
+An independent read of the actual outputs through the Ark provider, or on Bitcoin. Only an observation establishes funding, payout or settlement.
+
+**Settlement**:
+The point at which a transaction's outputs actually exist for their recipients.
+
+**Bitcoin confirmation**:
+A transaction being included in the Bitcoin chain. It is distinct from broadcast, Ark settlement and market completion.
+
+**Effect**:
+Anything that can move money or release spending authority.
+
+**Disclosure**:
+The first release of signed material to an outside party, after which an effect may have happened. Everything required must be saved first.
+
+**Attempt**:
+One authenticated try at sending a command, with a fixed identity while valid. Re-sending it in a fresh envelope is the same attempt.
+
+**Uncertain**:
+Attempted without an authoritative outcome. An uncertain effect keeps its inputs excluded until exact evidence resolves it.
+
+**Terminal**:
+Finished for a trader (completed, withdrawn, refunded or resolved), with signed records and exclusions retained.
+
+**Unsupported record**:
+A saved signed record that no current path may execute. It and its exclusions are still preserved.
+
+**Exclusion**:
+An output withheld from new selection because a trade or unresolved operation already uses it.
+
+**Reservation**:
+One source of exclusions: the specific claim a trade or operation holds on exact inputs.
+
+**Account recovery**:
+Authenticating the coordinator's archive of an account's commands on a fresh device, and restoring its reservations before any conflicting spend.
+
+**Reservation admission**:
+The gate that lets a payment or trade proceed only once every known reservation for its inputs is installed. After a restore, it is the proof that the account's retained spending authority is fully known.
+
+**Standing admission**:
+The mandatory standing check before publishing or matching. It consumes a pass or declares New.
+
+**Chat admission**:
+The checks for reading a trade conversation or submitting a new message. A fully secured match can show the seller's conversation before the buyer authorizes the payout; showing it does not make a message writable or establish payment readiness.
+
+**Hint**:
+An encrypted wake-up from the service saying committed state may have changed. It is never the state and never evidence.
+
+**Cursor**:
+The device's saved read position among committed changes, used to catch up after a hint or a reconnect.
+
+**Change**:
+One committed event, shown only to the audience it was recorded for.
+
+**Listing**:
+The public set of listed offers. Paused and draft offers never appear in it.
+
+**Summary**:
+A bounded row carrying a trade's state and routing metadata, enough for lists and history.
+
+**Details**:
+A complete trade with the recovery context needed before acting. A summary never satisfies a details read.
+
+**Projection**:
+A read-only view derived from observations and authenticated trade context. A projection is never a ledger or a permission to spend.
+
+### Ways a trade ends
+
+**Withdrawal**:
+An unmatched offer's exact return of its whole maker bond, with no fee, shown as "Close offer". It excludes matching atomically.
+
+**Bitcoin withdrawal**:
+A cooperative Ark-to-Bitcoin move the trader reviews and approves in the Wallet. Not a withdrawal from an offer.
+
+**Pause / Resume**:
+Hiding an unmatched offer without moving funds, and re-checking the same bond before listing it again.
+
+**Early cancellation**:
+Before payment readiness, a participant with a confirmed bond may cancel alone. That bond is split evenly between coordinator and peer (the odd satoshi to the peer); the principal returns intact.
+
+**Independent return**:
+After early cancellation, each participant's separately executed return of its own contributions, needing nothing from the other.
+
+**Cooperative cancellation**:
+Both traders' consent to exact returns of the observed locks, with no penalty. A request may be declined by the peer or retracted by the requester.
+
+**Payment report**:
+The buyer's signed statement that it has paid. It is not bank proof and moves nothing.
+
+**Dispute**:
+The case opened by either trader's signed command. It freezes chat and is settled by a ruling.
+
+**Frozen chat**:
+The complete ordered signed conversation at the moment a dispute opens; new chat then closes.
+
+**Statement**:
+A participant's single encrypted evidence submission, disclosing either the whole frozen chat or none of it.
+
+**Ruling**:
+The arbitrator's signed decision binding generation, evidence, allocation and permitted traders. It spends nothing by itself.
+
+**Allocation**:
+A ruling's split of each contribution (principal, buyer bond, seller bond) between buyer, seller and arbitrator in basis points. Each row totals one hundred percent.
+
+**Award**:
+The exact outputs a ruling pays.
+
+**Permitted trader**:
+The role or roles a ruling allows to approve: buyer, seller or either.
+
+**Executor**:
+The one trader whose accepted approval commits first and who then signs the payout. Permission and selection are different facts.
+
+**Dispute package**:
+The authenticated, recipient-encrypted Bitcoin dispute package the arbitrator may deliver by file or relay. Delivering it executes nothing.
+
+**Chat**:
+The encrypted conversation between a trade's two personas, carried as signed commands and stored by the coordinator as ciphertext only.
+
+**Fiat instructions**:
+The chat through which the buyer learns how to pay. Allowed only once the trade is payment-ready.
+
+### Wallet, session and worker
+
+**Phrase**:
+The recovery phrase. It derives every key but cannot recreate signed history, signing nonces or secrets.
+
+**Vault**:
+The password-encrypted store of the phrase on one device. Unlocking it opens a wallet session.
+
+**Device**:
+One browser profile's coordination identity, derived from the phrase, which scopes encrypted records and writer ownership. Device-local means existing only there.
+
+**Worker**:
+The single background context that holds the unlocked wallet, signs, routes commands and owns background work for one wallet session.
+
+**Client**:
+The page-side counterpart that sends commands to the worker and merges its wake-ups.
+
+**Wallet session**:
+The lifetime of one unlocked worker. Everything transient belongs to it and is discarded when it ends.
+
+**Saved session**:
+The capsule and ticket that let a reopened tab or app continue the unlocked wallet without the password until its idle deadline, explicit lock or logout. Capsule and ticket are stored on the device, never sent.
+
+**Idle deadline**:
+The last trusted activity plus the chosen lock time. Once it passes, the saved session is deleted rather than shown as locked.
+
+**Writer handover**:
+A new tab's request that an idle unlocked tab release the local writer lock. A tab with an in-flight effect refuses until the command finishes.
+
+**Observer session**:
+The coordinator-side session bound to a channel key by a signed challenge, through which a wallet makes private reads.
+
+**Persona grant**:
+An observer session's permission to read one trade as one of its personas. It is never spending authority.
+
+**Challenge**:
+The one-use proof that binds an observer session to a channel key.
+
+**Financial queue**:
+The worker's serialized lane for money-affecting effects. Observations, history and availability commands stay outside it.
+
+### Transport over Nostr
+
+**Channel**:
+The one encrypted connection owner between a wallet's worker, or an operator tab, and the service.
+
+**Pool**:
+The wallet session's shared set of relay connections, which the channel and recovery borrow.
+
+**Route**:
+One relay destination an attempt or delivery was saved with. Retries keep the original route.
+
+**Relay**:
+A Nostr event transport and store. It carries messages and decides nothing.
+
+**Relay acknowledgement**:
+A relay's confirmation that it stored an event. It is delivery progress only.
+
+**EOSE**:
+A relay's end of stored events for a query. It is neither completeness nor readiness.
+
+### Recovery and backup
+
+**Recovery record**:
+A self-encrypted saved unit of essential, non-derivable material for an operation: exact consent, phases and checkpoints.
+
+**Recovery store**:
+The device's encrypted local store of recovery records.
+
+**Replica**:
+One complete verified copy of a specific recovery record on one backup relay. It proves neither completeness nor acceptance.
+
+**Outbox**:
+The durable queue that publishes and retries recovery records and deliveries in the background.
+
+**Archive**:
+The coordinator's client-encrypted store of a command's essential recovery, kept until the recipient has saved its own copy.
+
+**Archive audit**:
+An explicit check that recovery records are retained where expected. It is optional and never a spending gate.
+
+**Recovery location**:
+A saved relay route where replicas are written, changed only by verified replacement.
+
+**Exit**:
+The signed Bitcoin graph able to move an output on-chain without further cooperation.
+
+**Exit collection**:
+The background gathering and authenticating of exit graphs for escrow outputs.
+
+**Exit package**:
+A saved, authenticated bundle of exit material for particular outputs.
+
+**Delivery**:
+Sending a dispute package to a recipient's trade key by relay or file. It is transport, not execution.
+
+### Ark and Bitcoin protocol words
+
+**VTXO**:
+An Ark virtual transaction output, backed by a transaction graph and spendable off-chain.
+
+**Outpoint**:
+A specific transaction output, identified by transaction ID and output index.
+
+**PSBT**:
+A Partially Signed Bitcoin Transaction: transaction bytes plus signing metadata. A matching transaction ID alone does not validate one.
+
+**CSV**:
+A Bitcoin relative timelock, read from chain history and never from the wall clock.
+
+### Installed apps
+
+**Connection choice**:
+The installed app's Direct or Tor route, chosen on first launch and again after logout, when the previous choice is cleared. It belongs to the installation, never to a wallet.

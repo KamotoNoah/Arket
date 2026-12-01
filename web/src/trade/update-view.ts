@@ -1,0 +1,97 @@
+import type {components} from "../api.gen";
+
+export type TradeUpdate = components["schemas"]["TradeUpdate"];
+export type TradeUpdatePage = { updates:TradeUpdate[]; next?:string };
+
+const titles = {
+  draft:"Offer draft saved",
+  discard:"Offer draft discarded",
+  publish:"Your offer is live",
+  pause:"Your offer is paused",
+  resume:"Your offer is live again",
+  match:"You accepted an offer",
+  pair_bond:"Securing the offer deposit",
+  funding:"Funding started",
+  lock:"Contribution locked",
+  payout:"Trade ready for payment",
+  paid:"You reported payment",
+  release:"Bitcoin release started",
+  withdraw:"Offer closed. Deposit return started",
+  cancel_early:"Trade cancelled. Returns are pending",
+  return_cancelled:"Cancellation return started",
+  cancel:"You asked to cancel",
+  decline:"Cancellation request declined",
+  retract:"Cancellation request withdrawn",
+  refund:"Cancellation agreed. Return started",
+  prepared:"Settlement prepared",
+  complete:"Trade payment confirmed",
+  chat:"Message sent",
+  dispute:"Dispute opened",
+  renew_escrow: "Escrow renewal approved",
+  evidence:"Dispute statement saved",
+  accept_ruling:"Ruling approved. Settlement started",
+  bitcoin:"Bitcoin settlement approved",
+  review:"Trade reviewed",
+  ruling:"The platform signed a ruling",
+  standing:"Standing updated",
+  admin:"Trade updated",
+} satisfies Record<components["schemas"]["TradeCommand"]["action"],string>;
+
+const confirmed:Record<string,string> = {
+  matched:"Offer deposit secured",
+  completed:"Bitcoin released",
+  withdrawn:"Offer deposit returned",
+  refunding:"A cancellation payment was confirmed",
+  refunded:"Cancellation payments confirmed",
+  resolved:"Dispute payment confirmed",
+};
+
+export function presentTradeUpdate(event:TradeUpdate){
+  const {action,source,state}=event, other=source==="peer";
+  let title=Object.hasOwn(titles,action)?titles[action as keyof typeof titles]:"Trade updated";
+  let attention=false;
+  switch(action){
+    case "publish":
+      if(state==="paused"){title="Offer wasn’t published. Your deposit is still locked.";attention=true;}
+      break;
+    case "match":
+      if(other)title="Your offer was accepted";
+      attention=other;
+      break;
+    case "paid":
+      if(other)title="The buyer reported payment";
+      attention=other;
+      break;
+    case "chat":
+      if(other)title="New message in your trade";
+      attention=other;
+      break;
+    case "cancel":
+      if(other)title="The other trader asked to cancel";
+      attention=other;
+      break;
+    case "lock":
+      title=other?"The other trader’s contribution is locked":"Your contribution is locked";
+      break;
+    case "complete":
+      title=Object.hasOwn(confirmed,state)?confirmed[state]:title;
+      if(state==="refunding")title=other?"The other trader’s cancellation payment was confirmed":"Your cancellation payment was confirmed";
+      attention=state!=="matched";
+      break;
+    case "payout":
+    case "ruling":
+      attention=true;
+      break;
+    case "cancel_early":
+    case "decline":
+    case "refund":
+    case "dispute":
+      attention=other;
+      break;
+  }
+  return {title,attention};
+}
+
+export function newerSequence(a:string,b:string){
+  return BigInt(a)>BigInt(b);
+}

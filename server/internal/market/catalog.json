@@ -1,0 +1,784 @@
+{
+  "currencies": [
+    {
+      "code": "USD",
+      "decimals": 2,
+      "flag": "us"
+    },
+    {
+      "code": "EUR",
+      "decimals": 2,
+      "flag": "eu"
+    },
+    {
+      "code": "JPY",
+      "decimals": 0,
+      "flag": "jp"
+    },
+    {
+      "code": "GBP",
+      "decimals": 2,
+      "flag": "gb"
+    },
+    {
+      "code": "AUD",
+      "decimals": 2,
+      "flag": "au"
+    },
+    {
+      "code": "CAD",
+      "decimals": 2,
+      "flag": "ca"
+    },
+    {
+      "code": "CHF",
+      "decimals": 2,
+      "flag": "ch"
+    },
+    {
+      "code": "CNY",
+      "decimals": 2,
+      "flag": "cn"
+    },
+    {
+      "code": "HKD",
+      "decimals": 2,
+      "flag": "hk"
+    },
+    {
+      "code": "NZD",
+      "decimals": 2,
+      "flag": "nz"
+    },
+    {
+      "code": "SEK",
+      "decimals": 2,
+      "flag": "se"
+    },
+    {
+      "code": "KRW",
+      "decimals": 0,
+      "flag": "kr"
+    },
+    {
+      "code": "SGD",
+      "decimals": 2,
+      "flag": "sg"
+    },
+    {
+      "code": "NOK",
+      "decimals": 2,
+      "flag": "no"
+    },
+    {
+      "code": "MXN",
+      "decimals": 2,
+      "flag": "mx"
+    },
+    {
+      "code": "BYN",
+      "decimals": 2,
+      "flag": "by"
+    },
+    {
+      "code": "RUB",
+      "decimals": 2,
+      "flag": "ru"
+    },
+    {
+      "code": "ZAR",
+      "decimals": 2,
+      "flag": "za"
+    },
+    {
+      "code": "TRY",
+      "decimals": 2,
+      "flag": "tr"
+    },
+    {
+      "code": "BRL",
+      "decimals": 2,
+      "flag": "br"
+    },
+    {
+      "code": "CLP",
+      "decimals": 0,
+      "flag": "cl"
+    },
+    {
+      "code": "CZK",
+      "decimals": 2,
+      "flag": "cz"
+    },
+    {
+      "code": "DKK",
+      "decimals": 2,
+      "flag": "dk"
+    },
+    {
+      "code": "HRK",
+      "decimals": 2,
+      "flag": "hr"
+    },
+    {
+      "code": "HUF",
+      "decimals": 2,
+      "flag": "hu"
+    },
+    {
+      "code": "INR",
+      "decimals": 2,
+      "flag": "in"
+    },
+    {
+      "code": "ISK",
+      "decimals": 2,
+      "flag": "is"
+    },
+    {
+      "code": "PLN",
+      "decimals": 2,
+      "flag": "pl"
+    },
+    {
+      "code": "RON",
+      "decimals": 2,
+      "flag": "ro"
+    },
+    {
+      "code": "ARS",
+      "decimals": 2,
+      "flag": "ar"
+    },
+    {
+      "code": "VES",
+      "decimals": 2,
+      "flag": "ve"
+    },
+    {
+      "code": "COP",
+      "decimals": 2,
+      "flag": "co"
+    },
+    {
+      "code": "PEN",
+      "decimals": 2,
+      "flag": "pe"
+    },
+    {
+      "code": "UYU",
+      "decimals": 2,
+      "flag": "uy"
+    },
+    {
+      "code": "PYG",
+      "decimals": 0,
+      "flag": "py"
+    },
+    {
+      "code": "BOB",
+      "decimals": 2,
+      "flag": "bo"
+    },
+    {
+      "code": "IDR",
+      "decimals": 2,
+      "flag": "id"
+    },
+    {
+      "code": "ANG",
+      "decimals": 2,
+      "flag": "cw"
+    },
+    {
+      "code": "CRC",
+      "decimals": 2,
+      "flag": "cr"
+    },
+    {
+      "code": "CUP",
+      "decimals": 2,
+      "flag": "cu"
+    },
+    {
+      "code": "DOP",
+      "decimals": 2,
+      "flag": "do"
+    },
+    {
+      "code": "GHS",
+      "decimals": 2,
+      "flag": "gh"
+    },
+    {
+      "code": "GTQ",
+      "decimals": 2,
+      "flag": "gt"
+    },
+    {
+      "code": "ILS",
+      "decimals": 2,
+      "flag": "il"
+    },
+    {
+      "code": "JMD",
+      "decimals": 2,
+      "flag": "jm"
+    },
+    {
+      "code": "KES",
+      "decimals": 2,
+      "flag": "ke"
+    },
+    {
+      "code": "KZT",
+      "decimals": 2,
+      "flag": "kz"
+    },
+    {
+      "code": "MYR",
+      "decimals": 2,
+      "flag": "my"
+    },
+    {
+      "code": "NAD",
+      "decimals": 2,
+      "flag": "na"
+    },
+    {
+      "code": "NGN",
+      "decimals": 2,
+      "flag": "ng"
+    },
+    {
+      "code": "AZN",
+      "decimals": 2,
+      "flag": "az"
+    },
+    {
+      "code": "PAB",
+      "decimals": 2,
+      "flag": "pa"
+    },
+    {
+      "code": "PHP",
+      "decimals": 2,
+      "flag": "ph"
+    },
+    {
+      "code": "PKR",
+      "decimals": 2,
+      "flag": "pk"
+    },
+    {
+      "code": "QAR",
+      "decimals": 2,
+      "flag": "qa"
+    },
+    {
+      "code": "SAR",
+      "decimals": 2,
+      "flag": "sa"
+    },
+    {
+      "code": "THB",
+      "decimals": 2,
+      "flag": "th"
+    },
+    {
+      "code": "TTD",
+      "decimals": 2,
+      "flag": "tt"
+    },
+    {
+      "code": "VND",
+      "decimals": 0,
+      "flag": "vn"
+    },
+    {
+      "code": "XOF",
+      "decimals": 0,
+      "flag": "bj"
+    },
+    {
+      "code": "TWD",
+      "decimals": 2,
+      "flag": "tw"
+    },
+    {
+      "code": "TZS",
+      "decimals": 2,
+      "flag": "tz"
+    },
+    {
+      "code": "XAF",
+      "decimals": 0,
+      "flag": "cm"
+    },
+    {
+      "code": "UAH",
+      "decimals": 2,
+      "flag": "ua"
+    },
+    {
+      "code": "EGP",
+      "decimals": 2,
+      "flag": "eg"
+    },
+    {
+      "code": "LKR",
+      "decimals": 2,
+      "flag": "lk"
+    },
+    {
+      "code": "MAD",
+      "decimals": 2,
+      "flag": "ma"
+    },
+    {
+      "code": "AED",
+      "decimals": 2,
+      "flag": "ae"
+    },
+    {
+      "code": "TND",
+      "decimals": 3,
+      "flag": "tn"
+    },
+    {
+      "code": "ETB",
+      "decimals": 2,
+      "flag": "et"
+    },
+    {
+      "code": "GEL",
+      "decimals": 2,
+      "flag": "ge"
+    },
+    {
+      "code": "UGX",
+      "decimals": 0,
+      "flag": "ug"
+    },
+    {
+      "code": "RSD",
+      "decimals": 2,
+      "flag": "rs"
+    },
+    {
+      "code": "IRT",
+      "decimals": 0,
+      "flag": "ir"
+    },
+    {
+      "code": "BDT",
+      "decimals": 2,
+      "flag": "bd"
+    },
+    {
+      "code": "ALL",
+      "decimals": 2,
+      "flag": "al"
+    },
+    {
+      "code": "DZD",
+      "decimals": 2,
+      "flag": "dz"
+    },
+    {
+      "code": "UZS",
+      "decimals": 2,
+      "flag": "uz"
+    },
+    {
+      "code": "XAU",
+      "decimals": 8,
+      "flag": ""
+    },
+    {
+      "code": "BTC",
+      "decimals": 8,
+      "flag": ""
+    }
+  ],
+  "methods": [
+    {
+      "id": "cash",
+      "name": "Cash in person",
+      "asset": "cash.png",
+      "class": "slow"
+    },
+    {
+      "id": "wise",
+      "name": "Wise",
+      "asset": "wise.png",
+      "class": "instant"
+    },
+    {
+      "id": "revolut",
+      "name": "Revolut",
+      "asset": "revolut.png",
+      "class": "instant"
+    },
+    {
+      "id": "paypal",
+      "name": "PayPal",
+      "asset": "paypal.png",
+      "class": "instant"
+    },
+    {
+      "id": "cashapp",
+      "name": "Cash App",
+      "asset": "cashapp.png",
+      "class": "instant"
+    },
+    {
+      "id": "zelle",
+      "name": "Zelle",
+      "asset": "zelle.png",
+      "class": "instant"
+    },
+    {
+      "id": "venmo",
+      "name": "Venmo",
+      "asset": "venmo.png",
+      "class": "instant"
+    },
+    {
+      "id": "sepa",
+      "name": "SEPA transfer",
+      "asset": "sepa.jpg",
+      "class": "standard"
+    },
+    {
+      "id": "pix",
+      "name": "PIX",
+      "asset": "pix.png",
+      "class": "instant"
+    },
+    {
+      "id": "interac",
+      "name": "Interac e-Transfer",
+      "asset": "interac.png",
+      "class": "fast"
+    },
+    {
+      "id": "strike",
+      "name": "Strike",
+      "asset": "strike.png",
+      "class": "instant"
+    },
+    {
+      "id": "faster",
+      "name": "Faster Payments",
+      "asset": "faster.png",
+      "class": "fast"
+    },
+    {
+      "id": "applepay",
+      "name": "Apple Pay",
+      "asset": "applepay.jpg",
+      "class": "instant"
+    },
+    {
+      "id": "gpay",
+      "name": "GPay",
+      "asset": "gpay.png",
+      "class": "instant"
+    },
+    {
+      "id": "alipay",
+      "name": "AliPay",
+      "asset": "alipay.png",
+      "class": "instant"
+    },
+    {
+      "id": "bizum",
+      "name": "Bizum",
+      "asset": "bizum.png",
+      "class": "instant"
+    },
+    {
+      "id": "blik",
+      "name": "BLIK",
+      "asset": "blik.png",
+      "class": "instant"
+    },
+    {
+      "id": "upi",
+      "name": "UPI",
+      "asset": "upi.png",
+      "class": "instant"
+    },
+    {
+      "id": "mpesa",
+      "name": "M-Pesa",
+      "asset": "mpesa.png",
+      "class": "instant"
+    },
+    {
+      "id": "payid",
+      "name": "PayID",
+      "asset": "payid.png",
+      "class": "fast"
+    },
+    {
+      "id": "paysafe",
+      "name": "Paysafe",
+      "asset": "paysafe.png",
+      "class": "standard"
+    },
+    {
+      "id": "spei",
+      "name": "SPEI",
+      "asset": "spei.png",
+      "class": "standard"
+    },
+    {
+      "id": "paysera",
+      "name": "Paysera",
+      "asset": "paysera.png",
+      "class": "fast"
+    },
+    {
+      "id": "verse",
+      "name": "Verse",
+      "asset": "verse.png",
+      "class": "instant"
+    },
+    {
+      "id": "n26",
+      "name": "N26",
+      "asset": "n26.png",
+      "class": "fast"
+    },
+    {
+      "id": "advcash",
+      "name": "Advcash",
+      "asset": "advcash.png",
+      "class": "standard"
+    },
+    {
+      "id": "mbway",
+      "name": "MBWay",
+      "asset": "mbway.png",
+      "class": "fast"
+    },
+    {
+      "id": "twint",
+      "name": "TWINT",
+      "asset": "twint.png",
+      "class": "instant"
+    },
+    {
+      "id": "promptpay",
+      "name": "PromptPay",
+      "asset": "promptpay.png",
+      "class": "fast"
+    },
+    {
+      "id": "sinpe",
+      "name": "Sinpe",
+      "asset": "sinpe.png",
+      "class": "slow"
+    },
+    {
+      "id": "shakepay",
+      "name": "ShakePay",
+      "asset": "shakepay.png",
+      "class": "instant"
+    },
+    {
+      "id": "nequi",
+      "name": "Nequi",
+      "asset": "nequi.png",
+      "class": "fast"
+    },
+    {
+      "id": "halcash",
+      "name": "HalCash",
+      "asset": "halcash.png",
+      "class": "slow"
+    },
+    {
+      "id": "vivid",
+      "name": "Vivid",
+      "asset": "vivid.png",
+      "class": "fast"
+    },
+    {
+      "id": "wechatpay",
+      "name": "WeChat Pay",
+      "class": "instant",
+      "asset": "wechatpay.png"
+    },
+    {
+      "id": "mercadopago",
+      "name": "Mercado Pago",
+      "class": "fast",
+      "asset": "mercadopago.png"
+    },
+    {
+      "id": "westernunion",
+      "name": "Western Union",
+      "class": "slow",
+      "asset": "westernunion.svg"
+    },
+    {
+      "id": "moneygram",
+      "name": "MoneyGram",
+      "class": "slow",
+      "asset": "moneygram.svg"
+    },
+    {
+      "id": "swish",
+      "name": "Swish",
+      "class": "instant",
+      "asset": "swish.png"
+    },
+    {
+      "id": "sepa-instant",
+      "name": "SEPA Instant",
+      "class": "instant",
+      "asset": "sepa.jpg"
+    },
+    {
+      "id": "perfectmoney",
+      "name": "Perfect Money",
+      "class": "instant",
+      "asset": "perfectmoney.png"
+    },
+    {
+      "id": "linepay",
+      "name": "LINE Pay",
+      "class": "instant",
+      "asset": "linepay.png"
+    },
+    {
+      "id": "pouch",
+      "name": "Pouch.ph",
+      "class": "instant",
+      "asset": "pouch.jpg"
+    },
+    {
+      "id": "tinkoff",
+      "name": "Tinkoff",
+      "class": "fast",
+      "asset": "tinkoff.png"
+    },
+    {
+      "id": "sberbank",
+      "name": "Sber Bank",
+      "class": "fast",
+      "asset": "sberbank.png"
+    },
+    {
+      "id": "sbp",
+      "name": "SBP",
+      "class": "fast",
+      "asset": "sbp.png"
+    },
+    {
+      "id": "gopay",
+      "name": "GoPay",
+      "class": "instant",
+      "asset": "gopay.jpg"
+    },
+    {
+      "id": "codi",
+      "name": "CoDi",
+      "class": "fast",
+      "asset": "codi.png"
+    },
+    {
+      "id": "ach",
+      "name": "ACH transfer",
+      "class": "standard",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "domestic-wire",
+      "name": "Domestic wire transfer",
+      "class": "standard",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "swift",
+      "name": "SWIFT international transfer",
+      "class": "standard",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "zengin",
+      "name": "Zengin Furikomi",
+      "class": "standard",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "neft",
+      "name": "NEFT",
+      "class": "standard",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "rtgs",
+      "name": "RTGS",
+      "class": "fast",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "imps",
+      "name": "IMPS",
+      "class": "instant",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "cash-deposit",
+      "name": "Cash deposit at a bank",
+      "class": "slow",
+      "asset": "cash.svg"
+    },
+    {
+      "id": "cash-mail",
+      "name": "Cash by mail",
+      "class": "slow",
+      "asset": "cash.svg"
+    },
+    {
+      "id": "postal-money-order",
+      "name": "US postal money order",
+      "class": "slow",
+      "asset": "cash.svg"
+    },
+    {
+      "id": "satispay",
+      "name": "Satispay",
+      "class": "instant",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "tikkie",
+      "name": "Tikkie",
+      "class": "instant",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "monese",
+      "name": "Monese",
+      "class": "fast",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "uphold",
+      "name": "Uphold",
+      "class": "fast",
+      "asset": "transfer.svg"
+    },
+    {
+      "id": "paxum",
+      "name": "Paxum",
+      "class": "standard",
+      "asset": "transfer.svg"
+    }
+  ]
+}

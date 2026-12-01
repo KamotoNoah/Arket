@@ -1,0 +1,85 @@
+import catalog from "../../../server/internal/market/catalog.json" with {type:"json"};
+export const currencies=catalog.currencies;
+export const paymentMethods=catalog.methods;
+export const currencyInfo=(code:string)=>currencies.find(currency=>currency.code===code);
+export type PaymentMethodEntry={id:string;name:string;class:string;asset:string};
+export type StandingWire={count:number;serial:string;signature:string};
+export const paymentMethod=(id:string)=>paymentMethods.find(method=>method.id===id);
+export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-methods/${method.asset}`;
+const names=new Intl.DisplayNames(["en"],{type:"currency"});
+export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;
+
+export function currencyMinor(value:string,code:string):string {
+ const currency=currencyInfo(code);
+ if(!currency)throw new Error("Choose a supported currency.");
+ const precision=currency.decimals;
+ if(!new RegExp(`^(0|[1-9][0-9]{0,10})(?:\\.[0-9]{1,${Math.max(1,precision)}})?$`).test(value)||precision===0&&value.includes("."))
+  throw new Error(`Enter ${code} with ${precision?`up to ${precision} decimal places`:"no decimal places"}.`);
+ const [whole,fraction=""]=value.split("."),minor=BigInt(whole)*10n**BigInt(precision)+BigInt(fraction.padEnd(precision,"0")||"0");
+ if(minor<1n||minor>1_000_000_000n)throw new Error("The payment amount is outside this beta’s supported range.");
+ return minor.toString();
+}
+export function minorText(minor:string,code:string) {
+ const digits=currencyInfo(code)?.decimals;
+ if(digits===undefined)throw new Error("Unsupported currency.");
+ const n=BigInt(minor),unit=10n**BigInt(digits);
+ return `${n/unit}${digits?"."+(n%unit).toString().padStart(digits,"0"):""}`;
+}
+export type ExchangeRate=import("../api.gen").components["schemas"]["ExchangeRate"];
+export type OfferTerms={role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;window?:number;fundingWindow?:number};
+function premiumFactor(premiumBps:number):bigint {
+ if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new Error("Choose a premium between -99.99% and 999%, with up to two decimal places.");
+ return BigInt(10000+premiumBps);
+}
+export function parsePremium(value:string):number {
+ if(!/^[+-]?\d{1,3}(?:\.\d{1,2})?$/.test(value))throw new Error("Enter a premium with up to two decimal places, such as 2.5 or -2.5.");
+ const [whole,fraction=""]=value.replace(/^[+-]/,"").split(".");
+ const bps=(Number(whole)*100+Number(fraction.padEnd(2,"0")))*(value.startsWith("-")?-1:1);
+ premiumFactor(bps);return bps;
+}
+export function premiumLabel(premiumBps=0):string {
+ premiumFactor(premiumBps);
+ return premiumBps===0?"Market price":`${Math.abs(premiumBps)/100}% ${premiumBps>0?"above":"below"} market`;
+}
+export function premiumPercent(premiumBps=0):string {
+ premiumFactor(premiumBps);
+ return `${premiumBps>0?"+":""}${premiumBps/100}%`;
+}
+// Presentation only. Financial conversion below uses the unrounded rational.
+export function adjustedRate(quote:ExchangeRate,premiumBps=0):string {
+ const [whole,fraction=""]=quote.rate.split("."),factor=premiumFactor(premiumBps);
+ const raw=BigInt(whole+fraction)*factor,scale=10n**BigInt(fraction.length+4);
+ const tail=(raw%scale).toString().padStart(fraction.length+4,"0").replace(/0+$/,"");
+ return `${raw/scale}${tail?"."+tail:""}`;
+}
+export function fiatForSats(sats:string,quote:ExchangeRate,premiumBps=0):string {
+ const decimals=currencyInfo(quote.currency)?.decimals;
+ if(decimals===undefined||!/^\d{1,18}(?:\.\d{1,12})?$/.test(quote.rate))throw new Error("Invalid exchange rate.");
+ const [whole,fraction=""]=quote.rate.split("."),numerator=BigInt(whole+fraction)*BigInt(sats)*10n**BigInt(decimals)*premiumFactor(premiumBps),denominator=100_000_000n*10n**BigInt(fraction.length)*10000n;
+ return minorText(((numerator+denominator-1n)/denominator).toString(),quote.currency);
+}
+export function satsForFiat(minor:string,quote:ExchangeRate,premiumBps=0):string {
+ const decimals=currencyInfo(quote.currency)?.decimals;
+ if(decimals===undefined||!/^\d{1,18}(?:\.\d{1,12})?$/.test(quote.rate)||!/^\d+$/.test(minor))throw new Error("Invalid currency amount or exchange rate.");
+ const [whole,fraction=""]=quote.rate.split("."),rate=BigInt(whole+fraction);
+ if(rate<=0n)throw new Error("Invalid exchange rate.");
+ const numerator=BigInt(minor)*100_000_000n*10n**BigInt(fraction.length)*10000n,denominator=10n**BigInt(decimals)*rate*premiumFactor(premiumBps);
+ return ((numerator+denominator-1n)/denominator).toString();
+}
+
+export function validPaymentMethods(values:unknown):values is string[]{
+ return Array.isArray(values)&&values.length>0&&values.length<=8&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
+}
+type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
+export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {
+ if(trade.state!=="draft"||!trade.details)return false;
+ if(!parsed){
+  const {discardedAt,draftExpiresAt,locks,funding}=JSON.parse(trade.details);
+  parsed={discardedAt,draftExpiresAt,reserved:!!locks?.length||!!Object.keys(funding??{}).length};
+ }
+ return !!parsed.discardedAt||!!parsed.draftExpiresAt&&now>=parsed.draftExpiresAt*1000&&!parsed.reserved;
+}
+export function expiredOffer(trade:{state:string;details?:string},now=Date.now(),parsed?:{publicUntil?:number}):boolean {
+ if(!["listed","paused"].includes(trade.state)||!trade.details)return false;
+ const d=parsed??JSON.parse(trade.details);return !!d.publicUntil&&now>=d.publicUntil*1000;
+}

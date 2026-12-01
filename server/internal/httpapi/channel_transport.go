@@ -1,0 +1,679 @@
+package httpapi
+
+import (
+	"arket/server/internal/keyfile"
+	"arket/server/internal/wire"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip44"
+	"fiatjaf.com/nostr/nip59"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const servicePartChars = 16000
+const serviceMessageChars = 12 << 20
+const serviceEventBytes = 128 << 10
+const serviceBufferChars = 64 << 20
+const serviceKind nostr.Kind = 24133
+
+type servicePart struct {
+	Group   string `json:"g"`
+	Index   int    `json:"i"`
+	Count   int    `json:"n"`
+	Text    string `json:"t"`
+	Expires int64  `json:"e"`
+	Reply   string `json:"r,omitempty"`
+}
+
+// Retain one encoded result. Chunk metadata follows its original request lifetime;
+// ciphertext is produced one frame at a time, independently on each ready route.
+type serviceMessage struct {
+	text, group, reply string
+	expires            int64
+}
+
+func newServiceMessage(value any, expires int64) (*serviceMessage, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	text := base64.StdEncoding.EncodeToString(raw)
+	if len(text) > serviceMessageChars {
+		return nil, errors.New("service message too large")
+	}
+	reply := ""
+	if response, ok := value.(wire.ServiceResponse); ok {
+		reply = response.Id
+	}
+	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, expires: expires}, nil
+}
+func (m *serviceMessage) count() int { return (len(m.text) + servicePartChars - 1) / servicePartChars }
+func (m *serviceMessage) frame(secret nostr.SecretKey, recipient nostr.PubKey, key [32]byte, index int) ([]byte, error) {
+	content, _ := json.Marshal(servicePart{m.group, index, m.count(), m.text[index*servicePartChars : min((index+1)*servicePartChars, len(m.text))], m.expires, m.reply})
+	rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{}, Content: string(content)}
+	rumor.ID = rumor.GetID()
+	event, err := nip59.GiftWrap(rumor, recipient, func(text string) (string, error) { return nip44.Encrypt(text, key) }, func(event *nostr.Event) error { return event.Sign(secret) }, func(event *nostr.Event) {
+		if m.reply != "" {
+			event.Tags = append(event.Tags, nostr.Tag{"e", serviceDigest(m.reply)})
+			event.Tags = append(event.Tags, nostr.Tag{"x", serviceDigest(m.reply + ":" + strconv.Itoa(index))})
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	envelope := nostr.EventEnvelope{Event: event}
+	encoded, err := envelope.MarshalJSON()
+	if len(encoded) > serviceEventBytes {
+		return nil, errors.New("service event too large")
+	}
+	return encoded, err
+}
+func openService(event nostr.Event, secret nostr.SecretKey) (nostr.PubKey, servicePart, error) {
+	var part servicePart
+	if len(event.String()) > serviceEventBytes || event.Kind != nostr.KindGiftWrap || !event.VerifySignature() {
+		return nostr.PubKey{}, part, errors.New("invalid wrap")
+	}
+	tags := slices.Collect(event.Tags.FindAll("p"))
+	if len(tags) != 1 || len(tags[0]) != 2 || tags[0][1] != secret.Public().Hex() {
+		return nostr.PubKey{}, part, errors.New("wrong recipient")
+	}
+	first := true
+	rumor, err := nip59.GiftUnwrap(event, func(other nostr.PubKey, cipher string) (string, error) {
+		key, e := nip44.GenerateConversationKey(other, secret)
+		if e != nil {
+			return "", e
+		}
+		text, e := nip44.Decrypt(cipher, key)
+		if e == nil && first {
+			first = false
+			var seal nostr.Event
+			if json.Unmarshal([]byte(text), &seal) != nil || seal.Kind != nostr.KindSeal || len(seal.Tags) != 0 {
+				return "", errors.New("invalid seal shape")
+			}
+		}
+		return text, e
+	})
+	if err != nil || rumor.Kind != serviceKind {
+		return nostr.PubKey{}, part, errors.New("invalid seal")
+	}
+	if json.Unmarshal([]byte(rumor.Content), &part) != nil || len(part.Group) != 64 || part.Count < 1 || part.Count > (serviceMessageChars+servicePartChars-1)/servicePartChars || part.Index < 0 || part.Index >= part.Count || len(part.Text) < 1 || len(part.Text) > servicePartChars || strings.IndexFunc(part.Text, func(r rune) bool {
+		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=')
+	}) >= 0 || part.Index < part.Count-1 && len(part.Text) != servicePartChars || part.Expires < time.Now().Unix() || part.Expires > time.Now().Unix()+120 {
+		return rumor.PubKey, part, errors.New("invalid part")
+	}
+	return rumor.PubKey, part, nil
+}
+
+type serviceGroup struct {
+	parts   map[int]string
+	count   int
+	expires int64
+	reply   string
+}
+type serviceAssembly struct {
+	groups   map[string]*serviceGroup
+	reserved int
+}
+
+func (b *serviceAssembly) add(author nostr.PubKey, p servicePart) ([]byte, error) {
+	if b.groups == nil {
+		b.groups = map[string]*serviceGroup{}
+	}
+	now := time.Now().Unix()
+	for key, g := range b.groups {
+		if g.expires < now {
+			b.reserved -= g.count * servicePartChars
+			delete(b.groups, key)
+		}
+	}
+	key := author.Hex() + p.Group
+	g := b.groups[key]
+	if g == nil {
+		capacity := p.Count * servicePartChars
+		if len(b.groups) >= 64 || b.reserved+capacity > serviceBufferChars {
+			return nil, errors.New("service capacity; retry unchanged request")
+		}
+		g = &serviceGroup{map[int]string{}, p.Count, p.Expires, p.Reply}
+		b.groups[key] = g
+		b.reserved += capacity
+	}
+	if g.count != p.Count || g.expires != p.Expires || g.reply != p.Reply {
+		return nil, errors.New("conflicting parts")
+	}
+	if old, ok := g.parts[p.Index]; ok && old != p.Text {
+		return nil, errors.New("conflicting part")
+	}
+	g.parts[p.Index] = p.Text
+	if len(g.parts) != g.count {
+		return nil, nil
+	}
+	var text strings.Builder
+	for i := 0; i < g.count; i++ {
+		text.WriteString(g.parts[i])
+	}
+	b.reserved -= g.count * servicePartChars
+	delete(b.groups, key)
+	if text.Len() > serviceMessageChars || serviceDigest(text.String()) != p.Group {
+		return nil, errors.New("invalid assembled message")
+	}
+	return base64.StdEncoding.DecodeString(text.String())
+}
+
+// One configured channel on the existing application. Partial requests and
+// response buffers are bounded, transient transport state, never a command log.
+type ServiceChannel struct {
+	Connection      wire.ServiceConnection
+	secret          nostr.SecretKey
+	api             *API
+	pool            *nostr.Pool
+	mu              sync.Mutex
+	assembly        serviceAssembly
+	active          chan struct{}
+	reads           chan struct{}
+	requests        map[serviceRequestKey]*serviceRequestResult
+	seen            map[string]time.Time
+	resultBytes     int
+	replying        atomic.Int32
+	metrics         serviceTransportMetrics
+	routes          []*serviceRoute
+	publicationWake chan struct{}
+}
+
+type serviceRoute struct {
+	url                 string
+	publications, bytes int
+}
+
+type serviceTransportMetrics struct {
+	verified, executions, duplicates, socketWrites, notifyRecipients, notifyPages        atomic.Int64
+	verificationMicros, applicationMicros, wrappingMicros, socketMicros, notifySQLMicros atomic.Int64
+}
+
+func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []string) (*ServiceChannel, error) {
+	// Library diagnostics can include full received events. Application diagnostics
+	// retain only authenticated operation names, status and secret-free timings.
+	nostr.InfoLogger.SetOutput(io.Discard)
+	nostr.DebugLogger.SetOutput(io.Discard)
+	if len(relays) < 1 || len(relays) > 3 {
+		return nil, errors.New("configure one to three service relays")
+	}
+	if keyPath == "" && a.Fixture {
+		key := nostr.Generate()
+		return a.startServiceChannel(ctx, key, relays), nil
+	}
+	raw, err := os.ReadFile(keyPath)
+	if os.IsNotExist(err) {
+		key := nostr.Generate()
+		raw = key[:]
+		err = keyfile.Create(keyPath, raw)
+	}
+	if err != nil || len(raw) != 32 {
+		return nil, errors.New("private service key unavailable")
+	}
+	defer clear(raw)
+	info, err := os.Stat(keyPath)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("service key must be private")
+	}
+	var secret nostr.SecretKey
+	copy(secret[:], raw)
+	return a.startServiceChannel(ctx, secret, relays), nil
+}
+func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
+	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{})}
+	channel.Connection = wire.ServiceConnection{Network: "mutinynet", Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
+	for _, url := range relays {
+		channel.routes = append(channel.routes, &serviceRoute{url: nostr.NormalizeURL(url)})
+	}
+	a.Service = channel
+	go channel.run(ctx)
+	go channel.notify(ctx)
+	return channel
+}
+
+// A response may contain up to one maximum message. Reserve its capacity before
+// executing a one-use command, then charge the actual encoded result until expiry.
+const serviceResultBytes = 64 << 20
+const serviceResultCount = 4096
+
+var serviceRequestConflict = errors.New("conflicting service request")
+var serviceCapacityOccupied = errors.New("service response capacity occupied")
+
+type serviceRequestKey struct {
+	author nostr.PubKey
+	id     string
+}
+type serviceRequestResult struct {
+	fingerprint string
+	expires     int64
+	response    *serviceMessage
+	bytes       int
+	running     bool
+}
+
+// Returns a single execution owner or the exact prior response. Running duplicates
+// share its publication and consume no application worker or one-use challenge.
+func (s *ServiceChannel) admit(request wire.ServiceRequest, author nostr.PubKey, raw []byte) (*serviceRequestResult, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen == nil {
+		s.seen = make(map[string]time.Time)
+	}
+	if len(s.seen) >= 1024 {
+		cutoff := time.Now().Add(-15 * time.Minute)
+		for k, t := range s.seen {
+			if t.Before(cutoff) {
+				delete(s.seen, k)
+			}
+		}
+	}
+	if len(s.seen) < 1024 {
+		s.seen[author.Hex()] = time.Now()
+	}
+	now := time.Now().Unix()
+	for key, entry := range s.requests {
+		if entry.expires < now && !entry.running {
+			delete(s.requests, key)
+			s.resultBytes -= entry.bytes
+		}
+	}
+	key := serviceRequestKey{author, request.Id}
+	fingerprint := serviceDigest(string(raw))
+	if entry := s.requests[key]; entry != nil {
+		s.metrics.duplicates.Add(1)
+		if entry.fingerprint != fingerprint {
+			return nil, false, serviceRequestConflict
+		}
+		if entry.running {
+			return nil, false, nil
+		}
+		entry.running = true
+		return entry, false, nil
+	}
+	if len(s.requests) >= serviceResultCount || s.resultBytes+serviceMessageChars > serviceResultBytes {
+		return nil, false, serviceCapacityOccupied
+	}
+	entry := &serviceRequestResult{fingerprint: fingerprint, expires: request.Expires, bytes: serviceMessageChars, running: true}
+	s.requests[key] = entry
+	s.resultBytes += entry.bytes
+	return entry, true, nil
+}
+
+func (s *ServiceChannel) run(ctx context.Context) {
+	defer s.pool.Close("service stopped")
+	events := make(chan nostr.Event, 16)
+	for _, route := range s.routes {
+		go s.watch(ctx, route.url, events)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-events:
+			if !ok {
+				return
+			}
+			verifiedAt := time.Now()
+			author, part, err := openService(msg, s.secret)
+			s.metrics.verificationMicros.Add(time.Since(verifiedAt).Microseconds())
+			s.metrics.verified.Add(1)
+			if err != nil {
+				continue
+			}
+			s.mu.Lock()
+			raw, err := s.assembly.add(author, part)
+			s.mu.Unlock()
+			if err != nil || raw == nil {
+				continue
+			}
+			var request wire.ServiceRequest
+			if json.Unmarshal(raw, &request) != nil || !validServiceRequest(request, author, s.secret.Public()) {
+				continue
+			}
+			entry, execute, err := s.admit(request, author, raw)
+			if err != nil {
+				s.refuse(ctx, request, author, err)
+				continue
+			}
+			if entry == nil {
+				continue
+			}
+			// Reserve a control lane so slow provider effects cannot consume every
+			// worker needed by configuration, session renewal, receipts or cursor reads.
+			lane := s.active
+			switch request.Operation {
+			case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "chat", "admin":
+				lane = s.reads
+			}
+			if !execute {
+				lane = s.reads
+			}
+			select {
+			case lane <- struct{}{}:
+			default:
+				s.mu.Lock()
+				entry.running = false
+				if execute {
+					delete(s.requests, serviceRequestKey{author, request.Id})
+					s.resultBytes -= entry.bytes
+				}
+				s.mu.Unlock()
+				s.refuse(ctx, request, author, serviceCapacityOccupied)
+				continue
+			}
+			go func() {
+				s.replying.Add(1)
+				defer func() { <-lane; s.mu.Lock(); entry.running = false; s.mu.Unlock() }()
+				deadline := time.Now().Add(20 * time.Second)
+				call, stop := context.WithDeadline(ctx, deadline)
+				defer stop()
+				if execute {
+					applicationAt := time.Now()
+					response := s.api.serviceCall(call, request, author, s.secret.Public())
+					s.metrics.applicationMicros.Add(time.Since(applicationAt).Microseconds())
+					s.metrics.executions.Add(1)
+					message, err := newServiceMessage(response, request.Expires)
+					if err != nil && response.MatchReceipt != nil {
+						response.MatchReceipt = nil
+						message, err = newServiceMessage(response, request.Expires)
+					}
+					if err != nil {
+						response.Status = 413
+						response.Payload = `{"code":"response_too_large","message":"The service response exceeds its supported size."}`
+						message, _ = newServiceMessage(response, request.Expires)
+					}
+					s.mu.Lock()
+					s.resultBytes += len(message.text) - entry.bytes
+					entry.bytes = len(message.text)
+					entry.response = message
+					s.mu.Unlock()
+				}
+				done, queued := s.publish(ctx, entry.response, author, deadline)
+				if queued {
+					go func() {
+						select {
+						case <-done:
+						case <-time.After(100 * time.Millisecond):
+						}
+						s.replying.Add(-1)
+					}()
+				} else {
+					s.replying.Add(-1)
+				}
+			}()
+		}
+	}
+}
+
+// NIP-59 outer timestamps are randomized. The pool's automatic reconnect sets
+// Since=Now(), which skips stored requests from the disconnect. Reuse its relay
+// connection with the original bounded filter on every reconnect instead.
+func (s *ServiceChannel) watch(ctx context.Context, url string, events chan<- nostr.Event) {
+	delay := time.Second
+	connected := false
+	for ctx.Err() == nil {
+		relay, err := s.pool.EnsureRelay(url)
+		if err == nil {
+			var subscription *nostr.Subscription
+			subscription, err = relay.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{nostr.KindGiftWrap}, Tags: nostr.TagMap{"p": {s.Connection.Service}}, Limit: 512}, nostr.SubscriptionOptions{CheckDuplicate: func(nostr.ID, string) bool { return false }})
+			if err == nil {
+				delay = time.Second
+				s.wakePublications()
+				if connected {
+					s.api.Hub.wake()
+				}
+				connected = true
+			consume:
+				for {
+					select {
+					case <-ctx.Done():
+						subscription.Unsub()
+						return
+					case <-subscription.Context.Done():
+						break consume
+					case event, ok := <-subscription.Events:
+						if !ok {
+							break consume
+						}
+						select {
+						case events <- event:
+						case <-ctx.Done():
+							subscription.Unsub()
+							return
+						}
+					}
+				}
+				subscription.Unsub()
+			}
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, 60*time.Second)
+	}
+}
+
+// Refusal precedes application admission. An exact later retry may be admitted
+// when capacity returns; no one-use challenge or financial effect was consumed.
+func (s *ServiceChannel) refuse(ctx context.Context, request wire.ServiceRequest, author nostr.PubKey, reason error) {
+	status, code, message := 503, "service_busy", "The trade service is busy. Retry the saved request shortly."
+	if reason == serviceRequestConflict {
+		status, code, message = 409, "request_conflict", "This request ID already belongs to different content."
+	}
+	payload, _ := json.Marshal(wire.Failure{Code: code, Message: message})
+	reply := wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: s.Connection.Service, Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: status, Payload: string(payload)}
+	encoded, err := newServiceMessage(reply, request.Expires)
+	if err == nil {
+		s.publish(ctx, encoded, author, time.Now().Add(20*time.Second))
+	}
+}
+
+func (s *ServiceChannel) wakePublications() {
+	s.mu.Lock()
+	close(s.publicationWake)
+	s.publicationWake = make(chan struct{})
+	s.mu.Unlock()
+}
+
+// Only watch dials. A route owns at most eight writes, each retaining a reference
+// to the existing result and one bounded frame. A failed route cannot consume a
+// different route's work slots or block request admission/refusal.
+func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, recipient nostr.PubKey, deadline time.Time) (<-chan struct{}, bool) {
+	type target struct {
+		route *serviceRoute
+		relay *nostr.Relay
+	}
+	targets := make([]target, 0, len(s.routes))
+	s.mu.Lock()
+	wake := s.publicationWake
+	if ctx.Err() == nil && time.Now().Before(deadline) && message.expires >= time.Now().Unix() {
+		for _, route := range s.routes {
+			relay, ok := s.pool.Relays.Load(route.url)
+			if !ok || relay == nil || !relay.IsConnected() || route.publications >= 8 || route.bytes+len(message.text) > serviceResultBytes {
+				continue
+			}
+			route.publications++
+			route.bytes += len(message.text)
+			targets = append(targets, target{route, relay})
+		}
+	}
+	s.mu.Unlock()
+	if len(targets) == 0 {
+		return wake, false
+	}
+	if expires := time.Unix(message.expires+1, 0); expires.Before(deadline) {
+		deadline = expires
+	}
+	done := make(chan struct{})
+	var complete sync.Once
+	var remaining atomic.Int32
+	remaining.Store(int32(len(targets)))
+	for _, target := range targets {
+		go func() {
+			call, cancel := context.WithDeadline(ctx, deadline)
+			defer cancel()
+			success := false
+			defer func() {
+				s.mu.Lock()
+				target.route.publications--
+				target.route.bytes -= len(message.text)
+				close(s.publicationWake)
+				s.publicationWake = make(chan struct{})
+				s.mu.Unlock()
+				if success {
+					complete.Do(func() { close(done) })
+				}
+				if remaining.Add(-1) == 0 {
+					complete.Do(func() { close(done) })
+				}
+			}()
+			stop := context.AfterFunc(call, func() { _ = target.relay.Close() })
+			defer stop()
+			key, err := nip44.GenerateConversationKey(recipient, s.secret)
+			if err != nil {
+				return
+			}
+			for index := 0; index < message.count(); index++ {
+				if call.Err() != nil {
+					return
+				}
+				wrappingAt := time.Now()
+				frame, err := message.frame(s.secret, recipient, key, index)
+				s.metrics.wrappingMicros.Add(time.Since(wrappingAt).Microseconds())
+				if err != nil || call.Err() != nil {
+					return
+				}
+				writeAt := time.Now()
+				err = target.relay.WriteWithError(frame)
+				s.metrics.socketMicros.Add(time.Since(writeAt).Microseconds())
+				s.metrics.socketWrites.Add(1)
+				if err != nil {
+					return
+				}
+			}
+			success = true
+		}()
+	}
+	return done, true
+}
+
+func (s *ServiceChannel) yieldToReplies(ctx context.Context) {
+	for start := time.Now(); s.replying.Load() > 0 && time.Since(start) < 60*time.Millisecond && ctx.Err() == nil; {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// Hub already coalesces hints. Read bounded SQL pages before relay publication,
+// releasing the database connection while a bounded batch fans out in parallel.
+func (s *ServiceChannel) notify(ctx context.Context) {
+	wake, stop := s.api.Hub.subscribe()
+	defer stop()
+	for {
+		s.yieldToReplies(ctx)
+		after := ""
+		for ctx.Err() == nil {
+			sqlAt := time.Now()
+			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after)
+			if err != nil {
+				break
+			}
+			type recipientEntry struct {
+				key     string
+				expires time.Time
+				seen    time.Time
+			}
+			recipients := make([]recipientEntry, 0, 32)
+			for rows.Next() {
+				var r recipientEntry
+				if rows.Scan(&r.key, &r.expires) == nil {
+					recipients = append(recipients, r)
+				}
+			}
+			readErr := rows.Err()
+			rows.Close()
+			s.metrics.notifySQLMicros.Add(time.Since(sqlAt).Microseconds())
+			s.metrics.notifyPages.Add(1)
+			s.metrics.notifyRecipients.Add(int64(len(recipients)))
+			if readErr != nil || len(recipients) == 0 {
+				break
+			}
+			pageLen := len(recipients)
+			after = recipients[pageLen-1].key
+			s.mu.Lock()
+			hasActive := !s.api.Fixture && len(s.seen) > 0
+			now := time.Now()
+			recentSessionCutoff := now.Add(8*time.Hour - 5*time.Minute)
+			filtered := recipients[:0]
+			for _, r := range recipients {
+				r.seen = s.seen[r.key]
+				if hasActive && (r.seen.IsZero() || now.Sub(r.seen) > 10*time.Minute) && r.expires.Before(recentSessionCutoff) {
+					continue
+				}
+				filtered = append(filtered, r)
+			}
+			recipients = filtered
+			s.mu.Unlock()
+			slices.SortFunc(recipients, func(a, b recipientEntry) int {
+				if c := b.seen.Compare(a.seen); c != 0 {
+					return c
+				}
+				return b.expires.Compare(a.expires)
+			})
+			for offset := 0; offset < len(recipients); offset += 4 {
+				s.yieldToReplies(ctx)
+				var batch sync.WaitGroup
+				for _, entry := range recipients[offset:min(offset+4, len(recipients))] {
+					key := entry.key
+					batch.Go(func() {
+						recipient, err := nostr.PubKeyFromHex(key)
+						if err != nil {
+							return
+						}
+						hint := wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: s.Connection.Service, Operation: "hint", Status: 200, Payload: "null"}
+						message, err := newServiceMessage(hint, time.Now().Unix()+120)
+						if err != nil {
+							return
+						}
+						call, cancel := context.WithTimeout(ctx, 20*time.Second)
+						defer cancel()
+						deadline, _ := call.Deadline()
+						for call.Err() == nil {
+							done, queued := s.publish(ctx, message, recipient, deadline)
+							select {
+							case <-call.Done():
+								return
+							case <-done:
+							}
+							if queued {
+								return
+							}
+						}
+					})
+				}
+				batch.Wait()
+			}
+			if pageLen < 32 {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+	}
+}
