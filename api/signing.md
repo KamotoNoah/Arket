@@ -224,8 +224,8 @@ Service wraps carry the recipient `p`. On routes advertising NIP-40 they also ca
 rounded up to the next five-minute boundary from the exact inner deadline.
 At startup the coordinator reads NIP-11 and lists supporting URLs under `expirationRelays` in the bootstrap descriptor. Unknown routes omit the tag. Dispute wraps have a recipient
 and can remain available for offline delivery. Backups are durable NIP-78
-kind 78 records with a domain `d` and NIP-70 protected-publication tag `["-"]`.
-The owned relay requires NIP-42 owner authentication for backup storage and retrieval.
+kind 78 records with a domain `d` tag. Replicas store the same signed ciphertext.
+The supplied relay requires NIP-42 owner authentication for backup retrieval.
 
 Replies also carry one `X` tag per wrap. Its value is lowercase hex SHA-256 of
 the UTF-8 string `arket.reply.v1:<request UUID>:<decimal part index>`. The

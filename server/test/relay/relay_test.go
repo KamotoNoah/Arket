@@ -439,18 +439,10 @@ func TestNativeRecoveryPersistsAndRejectsUnrelatedKinds(t *testing.T) {
 	for _, kind := range []nostr.Kind{78, 1059} {
 		event := nostr.Event{Kind: kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", key.Public().Hex()}}, Content: strings.Repeat("x", 44<<10)}
 		if kind == 78 {
-			event.Tags = nostr.Tags{{"-"}, {"d", "arket.recovery.v2"}}
+			event.Tags = nostr.Tags{{"d", "arket.recovery.v2"}}
 		}
 		if err := event.Sign(key); err != nil {
 			t.Fatal(err)
-		}
-		if kind == 78 {
-			if err := writer.Publish(ctx, event); err == nil || !strings.Contains(err.Error(), "auth-required:") {
-				t.Fatal("expected owner challenge", err)
-			}
-			if err := writer.Auth(ctx, func(_ context.Context, e *nostr.Event) error { return e.Sign(key) }); err != nil {
-				t.Fatal(err)
-			}
 		}
 		for range 2 {
 			if err := writer.Publish(ctx, event); err != nil {

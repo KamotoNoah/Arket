@@ -281,6 +281,7 @@ test("bounded storage authenticates ordered parts, preserves existing pending ev
   const record={...base,entity:"exit:large",payload:{kind:"exit",graph:randomBytes(300000).toString("hex")}};
   const bundle=recoveryBundle(key,record),events=[bundle.event,...bundle.parts!];
   assert.ok(bundle.parts!.length>1);
+  assert.ok(events.every(event=>event.tags.every(([tag])=>tag!=="-")), "every replica receives portable signed bytes");
   assert.ok(events.every(event=>Buffer.byteLength(JSON.stringify(event))<MAX_RECOVERY_EVENT_BYTES));
   assert.deepEqual(decodeRecovery(key,bundle.event,bundle.parts),record);
   assert.deepEqual(recoveryHeads(key,events).get(record.entity)?.record,record);

@@ -161,7 +161,7 @@ function encodeRecord(record: RecoveryRecord) {
   return plaintext;
 }
 function signedEvent(key:Uint8Array,conversation:Uint8Array,plaintext:string,tags:string[][]) {
-  return finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags:[...tags,["-"]],content:encrypt(plaintext,conversation)},key);
+  return finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags,content:encrypt(plaintext,conversation)},key);
 }
 export function recoveryEvent(key: Uint8Array, record: RecoveryRecord): Event {
   const plaintext=encodeRecord(record),pubkey = getPublicKey(key);

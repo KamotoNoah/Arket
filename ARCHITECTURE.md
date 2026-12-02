@@ -420,7 +420,7 @@ encrypted read-through sequences (`tradeUpdateRead` in `web/src/wallet/storage.t
 The production relay is stock `strfry`, pinned with its source/submodule commits,
 compiler/library packages and static-library sources in `relay/strfry.json` and verified
 or built on the artifact disk by `scripts/prepare-strfry.mjs`. `server/cmd/relay-policy`
-enforces owner-authenticated kind-`78` backup writes and accepts kind-`1059` envelopes; SQL owns market receipts.
+accepts signed kind-`78` backups with owner-authenticated reads under the supplied configuration and accepts kind-`1059` envelopes; SQL owns market receipts.
 
 The service retry contract separates three identities:
 

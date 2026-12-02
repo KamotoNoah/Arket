@@ -85,8 +85,13 @@ node scripts/relay.mjs --config-only --config /etc/arket/strfry.conf \
 Use the operator's real hostname. A TLS reverse proxy
 should forward that hostname directly to port 8196, including WebSocket upgrades.
 Use the coordinator’s `-service-relays` flag or `ARKET_SERVICE_RELAYS` environment
-variable in the deployment .env to configure its relay endpoints. Select two or three routes offering NIP-40 expiry, NIP-42 authentication and storage for protected NIP-78 backups. One route suffices for coordinator traffic. `-relay-proxy` serves the first loopback
-route at the app's `/relay`. Keep the relay database out of application
+variable in the deployment .env to configure its relay endpoints. Select two or three routes that store signed kind 78 recovery records. One route suffices for coordinator traffic. `-relay-proxy` serves the first loopback
+route at the app's `/relay`. When the browser uses that proxy, set strfry's
+`--service-url` to the public WebSocket address the browser opens
+(for example, `wss://wallet.example.org/relay`). Keep the loopback address
+as the proxy's upstream when using owner-authenticated reads.
+
+Keep the relay database out of application
 packages, back it up consistently, monitor free disk and verify recovery after restart.
 Public hosting still needs tested capacity and abuse controls. No retention SLA is
 implied by this local setup or by a public relay answering a query.
@@ -164,8 +169,8 @@ coordinator advertises `/relay`, it becomes WS on loopback or WSS on an HTTPS ap
 retain their original relay locations. Use Recovery settings and verified replacement
 to change those locations; a default change does not move their records.
 
-The supplied relay permits public reads of gift wraps. Kind 78 backups require
-owner authentication for both storage and retrieval. Payloads remain encrypted
+The supplied relay permits public reads of gift wraps. It accepts signed kind 78 backups and requires
+owner authentication for retrieval under the supplied configuration. Payloads remain encrypted
 and authenticated by the application. A gift wrap exposes the recipient and
 traffic metadata. Dispute delivery supports recipient-scoped AUTH on replicas
 that require it. AUTH neither authorizes spending nor proves that a backup was saved.
