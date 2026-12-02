@@ -5,7 +5,7 @@ import {fixtureSwap} from "../../test/swap-record";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {ArkAddress,TxType,Transaction,type Wallet,type ArkTransaction} from "@arkade-os/sdk";
-import {arkHistory,walletActivity,activityPage,dispatchActivity,walletActivityReader,observeWallet} from "./activity";
+import {arkHistory,walletActivity,activityPage,walletActivityReader,observeWallet} from "./activity";
 import {mergeActivityPage} from "./WalletActivity";
 import type {FinancialOperation} from "./financial";
 import "fake-indexeddb/auto";
@@ -367,7 +367,7 @@ function displayedPayment(){
   const operation:FinancialOperation={id:transaction.id,status:"uncertain",backupPending:false,submitDigest:undefined,finalizeDigest:undefined,
     exitTargets:[],stages:new Map([["submit",submit]])};
   const saved:SavedRecord={entity:`financial:${operation.id}:submit`,digest:"display-only",pending:1,dispatch:{state:"prepared"},
-    event:{id:operation.id,pubkey:"",sig:"",kind:8724,tags:[],created_at:1,content:"display-only"}};
+    event:{id:operation.id,pubkey:"",sig:"",kind:78,tags:[],created_at:1,content:"display-only"}};
   return {operation,submit,saved};
 }
 test("Activity reuses unchanged projections/metadata while commits, audit phases, SDK snapshots remain fresh",async()=>{

@@ -30,8 +30,7 @@ func RateBytes(q RateQuote) []byte {
 	return b
 }
 func (a *Authority) SignRate(ctx context.Context, q RateQuote) (RateQuote, error) {
-	digest := sha256.Sum256(RateBytes(q))
-	signature, err := a.Identity.SignMessage(ctx, digest[:])
+	signature, err := a.signMessage(ctx, RateBytes(q))
 	q.Signature = signature
 	return q, err
 }

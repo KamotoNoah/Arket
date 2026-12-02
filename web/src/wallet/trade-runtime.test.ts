@@ -10,16 +10,26 @@ import {tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {deriveKeys,newPhrase,tradeIdentity} from "./keys";
 import {pendingCommands,all,writeCommand,writeMember} from "../trade/storage";
 import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
-import type {SignedTradeCommand,TradeCommand,TradeMember} from "../trade/model";
-import {currentEscrowRenewal,details,rulingDigest,tradeCommandBytes,ownedPayouts} from "../trade/model";
+import {
+  type SignedTradeCommand,
+  type TradeCommand,
+  type TradeMember,
+  currentEscrowRenewal,
+  details,
+  rulingDigest,
+  tradeCommandBytes,
+  ownedPayouts,
+  payoutTemplate,
+  bondPairingTrade,
+  checkpointTrade,
+} from "../trade/model";
 import {tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture} from "../../test/trade-fixture";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {MUTINYNET} from "./ark";
-import {FinancialJournal,financialPSBT} from "./financial";
-import {payoutTemplate,psbtString,signDisputeRefresh} from "./trade";
-import {withholdCheckpoints} from "./payment";
-import {bondPairingTrade,checkpointTrade,escrowAddress} from "../trade/model";
+import {FinancialJournal} from "./financial";
+import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
+import {signDisputeRefresh} from "./trade";
 import {escrowContract} from "./contracts";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {coordinatorRecoveryBytes} from "./coordinator-recovery";
@@ -506,11 +516,11 @@ test(`ruling consent revision recovery retains exact authority: ${mode}`,async()
 });
 
 
-for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","changed paired completion"] as const)
+for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","changed paired completion","unobserved pairing"] as const)
 test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
  const f=await tradeCryptoFixture(),original=serviceReply,bodies:string[]=[];
  const payout=f.early,operation=f.template.arkTx.id;
- const pairing=mode==="paired completion"||mode==="changed paired completion";
+ const pairing=mode==="paired completion"||mode==="changed paired completion"||mode==="unobserved pairing";
  const consent=f.data.releaseConsent;
  const trade={...f.trade,state:"releasing" as const,details:JSON.stringify({...f.data,released:payout,...(pairing?{outcome:"pairing",pairingConsent:consent}:{})})};
  let current={...trade,revision:"6"},reads=0;
@@ -524,9 +534,12 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
   if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
   if(path==="authorize")return new Response(null,{status:204});
   if(path==="trade"){reads++;return Response.json(current);}
+  if(mode==="unobserved pairing"&&path==="receipt")return new Response(null,{status:404});
   bodies.push(options!.body as string);
   if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Fixture lost reply");
-  if(mode!=="current"&&mode!=="lost reply"&&(bodies.length===1||mode==="second conflict"))
+  if(mode==="unobserved pairing"&&bodies.length===1)
+   return Response.json({code:"pairing_unobserved",message:"Fixture paired output is absent."},{status:409});
+  if(mode!=="current"&&mode!=="lost reply"&&mode!=="unobserved pairing"&&(bodies.length===1||mode==="second conflict"))
    return Response.json({code:"revision_changed",message:"Fixture revision changed."},{status:409});
   return Response.json({command_id:JSON.parse(bodies.at(-1)!).command.command_id,trade:{...current,state:"completed"}});
  };
@@ -539,7 +552,16 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
    await commands.completeArk({...trade,revision:"6"},operation);
    assert.equal(bodies[0],bodies[1]);
   }
-  assert.equal(reads,mode==="current"||mode==="lost reply"?0:1);
+  if(mode==="unobserved pairing"){
+   const id=JSON.parse(bodies[0]).command.command_id;
+   const saved=(await all<{status:string;signed:SignedTradeCommand;transport?:unknown}>("commands"))
+    .find(value=>value.signed.command.command_id===id);
+   assert.equal(saved?.status,"pending");
+   assert.equal(saved?.transport,undefined);
+   await commands.completeArk(trade,operation);
+   assert.equal(bodies[0],bodies[1]);
+  }
+  assert.equal(reads,mode==="current"||mode==="lost reply"||mode==="unobserved pairing"?0:1);
   assert.equal(bodies.length,["current","changed trade","changed generation","changed outcome","missing transaction","altered bundle","paired completion","changed paired completion"].includes(mode)?1:2);
   const pending=[];for await(const value of pendingCommands<{signed:SignedTradeCommand}>({trade:trade.id,actor:tradeIdentity(f.seller,trade.id).actor}))pending.push(value);
   assert.equal(pending.filter(x=>x.signed.command.trade_id===trade.id).length,0);

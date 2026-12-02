@@ -1,5 +1,5 @@
 import {serviceRequestDigest} from "../src/service";
-import {openService,wrapService,ServiceAssembly,digest,type ServiceRequest,type ServiceResponse} from "../src/service";
+import {openService,wrapService,ServiceAssembly,replyToken,type ServiceRequest,type ServiceResponse} from "../src/service";
 import {relayFixture} from "./relay-fixture";
 import {rename} from "node:fs/promises";
 import {spawn,execFile} from "node:child_process";
@@ -465,14 +465,14 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
       const opened=openService(event,arbiterKey);
       if(opened){const request=assembly.add(opened.author,opened.part) as ServiceRequest|undefined;if(!request)return;
         for(const [id,old]of activeRequests)if(old.expires<Date.now()/1000)activeRequests.delete(id);
-        if(activeRequests.size>=1024||[...activeRequests.values()].reduce((n,r)=>n+r.payload.length,request.payload.length)>32*1024*1024)throw new Error("Fixture request budget exceeded");activeRequests.set(digest(request.id),request);
+        if(activeRequests.size>=1024||[...activeRequests.values()].reduce((n,r)=>n+r.payload.length,request.payload.length)>32*1024*1024)throw new Error("Fixture request budget exceeded");activeRequests.set(replyToken(request.id,0),request);
         const payload=JSON.parse(request.payload);
         const command=payload.command??payload.signed?.command;
         serviceCalls.push({operation:request.operation,action:command?.action,trade:command?.trade_id,command:command?.command_id,
           ...(request.operation==="take"?{takePhase:payload.phase}:{})});
         for(const hook of serviceHooks)if(await hook(request,"request")===false)return false;
       }
-      const id=event.tags.find(tag=>tag[0]==="e")?.[1];
+      const id=event.tags.find(tag=>tag[0]==="X")?.[1];
       const request=id?activeRequests.get(id):undefined;
       if(dropReply&&id&&request?.operation==="arbiter"&&JSON.parse(request.payload).command?.action==="ruling"){dropReply=false;blockedReply=id;}if(id&&id===blockedReply)return false;
       if(request){for(const hook of serviceHooks)if(await hook(request,"reply")===false)return false;for(const hook of serviceHooks)await hook(request,"delivered");}

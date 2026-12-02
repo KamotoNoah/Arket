@@ -1,10 +1,12 @@
+#[path = "connection.rs"]
+mod connection;
 #[path = "tor.rs"]
 mod tor;
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    path::{Path, PathBuf},
+    fs,
+    io,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU8, Ordering},
         mpsc, Arc,
@@ -82,19 +84,6 @@ async fn connection_choice(
     ))
 }
 
-fn persist_choice(directory: &Path, choice: u8) -> io::Result<()> {
-    let pending = directory.join("connection.pending");
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&pending)?;
-    writeln!(file, "{}", choice_name(choice))?;
-    file.sync_all()?;
-    fs::rename(pending, directory.join("connection"))?;
-    File::open(directory)?.sync_all()
-}
-
 fn start_arti(
     binary: PathBuf,
     directory: PathBuf,
@@ -106,7 +95,7 @@ fn start_arti(
     // Linux/Android parent-death signals follow the spawning thread. Keep
     // this one alive for the child rather than borrowing a runtime thread.
     std::thread::Builder::new().name("arket-tor".into()).spawn(
-        move || match tor::TorProxy::start_reported(&binary, &directory, reported) {
+        move || match tor::TorProxy::start(&binary, &directory, reported) {
             Ok((child, endpoint)) => {
                 if ready.send(Ok(endpoint.port())).is_ok() {
                     let _ = closed.recv();
@@ -223,7 +212,7 @@ async fn set_connection(
         None
     };
     if runtime.saved != choice {
-        persist_choice(&state.directory, choice)
+        connection::save_choice(&state.directory, choice_name(choice))
             .map_err(|_| "Could not save the connection preference.")?;
         runtime.saved = choice;
     }

@@ -38,14 +38,14 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     }
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     await prepareOfferReview(maker,{role:makerRole,minimum:"100.00",maximum:"200.00"});
-    const wizard=maker.getByRole("dialog");await wizard.getByRole("button",{name:"Change payment",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByLabel("Search payment methods").fill("wise");await wizard.getByRole("option",{name:"Wise",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByRole("button",{name:"Review changes",exact:true}).click();
+    const wizard=maker.getByRole("dialog");await wizard.getByRole("button",{name:"Edit payment and amount",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByLabel("Search payment methods").fill("wise");await wizard.getByRole("option",{name:"Wise",exact:true}).click();await wizard.getByRole("button",{name:"Review changes",exact:true}).click();
     await uiCapture(maker, `range/${makerRole}/${outcome}`, "offer-range", true);
     await confirmOffer(maker);
     const room = maker.locator("[data-trade-id]");
     const id = (await room.getAttribute("data-trade-id"))!;
     await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
     const offer = taker.locator(`[data-offer-id="${id}"]`);
-    await expect(offer).toContainText("100,000–200,000");
+    await expect(offer).toContainText("$100.00–$200.00");
     await offer.click();
     // The review panel's own rows carry the money a taker approves; they must
     // render integer sats, never an uninterpolated expression.

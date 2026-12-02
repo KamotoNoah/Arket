@@ -15,9 +15,25 @@ import {boardingFixture} from "./boarding-fixture";
 import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt} from "../src/protocol";
 import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
 import {DEFAULT_FUNDING_WINDOW} from "../src/trade/terms";
-import {checkpointTrade,details,escrowAddress,fundingTargets,psbtString,selectTradeAmount,
-  takeAccountBinding,tradeCommandBytes,tradeCommandSlot,verifyTakeObservation,verifyTradeConsent,
-  type LockedOutput,type Payout,type SignedTradeCommand,type TakeTerms,type TradeCommand,type TradeMember} from "../src/trade/model";
+import {
+  checkpointTrade,
+  details,
+  escrowAddress,
+  fundingTargets,
+  selectTradeAmount,
+  takeAccountBinding,
+  tradeCommandBytes,
+  tradeCommandSlot,
+  verifyTakeObservation,
+  verifyTradeConsent,
+  type LockedOutput,
+  type Payout,
+  type SignedTradeCommand,
+  type TakeTerms,
+  type TradeCommand,
+  type TradeMember,
+} from "../src/trade/model";
+import {psbtString, financialPSBT, verifySubmissionResponse, withholdCheckpoints} from "../src/wallet/psbt";
 import type {ExchangeRate} from "../src/trade/catalog";
 import {rateBytes} from "../src/trade/rates";
 import {deriveKeys,newPhrase,signTrade,tradeChatPublicKey,type WalletKeys} from "../src/wallet/keys";
@@ -26,8 +42,7 @@ import {escrowContract} from "../src/wallet/contracts";
 import {coordinatorRecovery,openCoordinatorRecovery,readTradeWithMatchReceipt,restoreCoordinatorHistory,
   type StoredCoordinatorRecovery} from "../src/wallet/coordinator-recovery";
 import {queueRecovery} from "../src/wallet/recovery-store";
-import {FinancialJournal,finalizationObserved,financialPSBT,verifySubmissionResponse} from "../src/wallet/financial";
-import {withholdCheckpoints} from "../src/wallet/psbt";
+import {FinancialJournal, finalizationObserved} from "../src/wallet/financial";
 import {WriterClient} from "../src/wallet/writer";
 import {pendingCommands,read,writeCommand,writeMember} from "../src/trade/storage";
 import {MUTINYNET} from "../src/wallet/ark";
@@ -73,8 +88,8 @@ async function profile(phrase:string,route:ServiceConnection,endpoint:string,bit
   }};
 }
 
-for (const makerRole of ["seller","buyer"] as const) test(
-  `competing ${makerRole==="seller"?"buyer-taker deposits":"seller-taker principal and deposits"} return independently from a fresh profile`,
+for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]] as const) test(
+  `competing ${makerRole==="seller"?"buyer-taker deposits":"seller-taker principal and deposits"} return independently from a fresh profile${swept?" after a sweep":""}`,
   {timeout:90000},async({signal,mock})=>{
   globalThis.indexedDB=new IDBFactory();
   const f=await boardingFixture({verifyArkScripts:true});
@@ -123,7 +138,7 @@ for (const makerRole of ["seller","buyer"] as const) test(
       const selected=selectTradeAmount(listed,fiat,rate),d=details(selected);
       const candidate={...selected,taker:owner.actor,details:JSON.stringify({...d,taker:person})};
       let reviewedRate=rate;
-      if(makerRole==="buyer"&&i===1){
+      if(makerRole==="buyer"&&!swept&&i===1){
         shortQuoteExpiry=Date.now()+18000;
         reviewedRate={...rate,as_of:new Date(shortQuoteExpiry-900000).toISOString()};
         reviewedRate.signature=hex(schnorr.sign(sha256(rateBytes(reviewedRate)),f.arbiterKey));
@@ -396,6 +411,33 @@ for (const makerRole of ["seller","buyer"] as const) test(
           assert.deepEqual(found,[exact]);
           assert.equal(lookups,1);
         }finally{indexReads.mock.restore();}
+      }
+      if(swept){
+        for(const lock of loser.locks){
+          const coin=f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)!;
+          coin.isSwept=true;
+        }
+        await assert.rejects(returnCall(exact),{code:"take_batch_required"});
+        const before=f.calls.register;
+        const journal=new FinancialJournal(restored.keys.accountID,restored.keys.recovery,undefined);
+        const session=tradeSession({
+          keys:restored.keys,sessionActor:restored.keys.coordinationPublicKey,access:async()=>restored.channel,
+          connection:{wallet:restored.wallet},journal,standing:{reject:async()=>{}},progress(){},capture(){},refresh:async()=>{},
+        } as unknown as Parameters<typeof tradeSession>[0]);
+        try{
+          await session.action(current,"sync");
+          assert.equal((await read<SavedCommand>("commands",tradeCommandSlot(recovered.command)))?.status,"rejected");
+        }finally{session.close();}
+        const receipt=await returnCall<{returned:string;commitment:string}>(exact);
+        assert.equal(f.calls.register,before+1);
+        assert.equal(f.calls.submitArk,2);
+        assert.equal(f.calls.finalizeArk,2);
+        for(const lock of loser.locks)assert.equal(f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)?.settledBy,receipt.commitment);
+        const output=f.coins.find(c=>c.outpoint.txid===receipt.returned&&c.outpoint.vout===0);
+        assert.equal(output?.amount,String(loser.amount));
+        assert.equal(output.script,hex(ArkAddress.decode(recoveredOwner.address).pkScript));
+        for(const lock of [...win.locks,makerBond])assert.equal(f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)?.isSpent,false);
+        return;
       }
       const payout=await returnCall<Payout>(exact);
       const original=JSON.parse(recovered.command.payload).payout as Payout;

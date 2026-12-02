@@ -3,10 +3,32 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {ArkAddress,SingleKey,Transaction,VtxoScript,CSVMultisigTapscript,MultisigTapscript,type Wallet} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys,escrowKey,tradeIdentity,signTrade} from "../src/wallet/keys";
 import {hex,unhex,NETWORK,COORDINATOR,POLICY,type Trade} from "../src/protocol";
-import {binding,details,fundingTargets,selectTradeAmount,takeAccountBinding,takeReturnTemplate,rulingBundle,tradeCommandBytes,matchProofBytes,timingProofBytes,rulingDigest,rulingSelectionBytes,approverRoles,type RulingApprovers,type Payout,type TradeCommand,type TradeDetails,type TradeMember} from "../src/trade/model";
+import {
+  binding,
+  details,
+  fundingTargets,
+  selectTradeAmount,
+  settlementPlan,
+  takeAccountBinding,
+  takeReturnTemplate,
+  rulingBundle,
+  tradeCommandBytes,
+  matchProofBytes,
+  timingProofBytes,
+  rulingDigest,
+  rulingSelectionBytes,
+  approverRoles,
+  type RulingApprovers,
+  type Payout,
+  type TradeCommand,
+  type TradeDetails,
+  type TradeMember,
+  payoutTemplate,
+} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {allocateContributions,contributionRoles,type Allocation} from "../src/trade/terms";
-import {signDisputeRefresh,signPayout,payoutTemplate,psbtString} from "../src/wallet/trade";
+import {signDisputeRefresh, signPayout} from "../src/wallet/trade";
+import {psbtString} from "../src/wallet/psbt";
 
 function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
   const script=new VtxoScript([CSVMultisigTapscript.encode({pubkeys:[owner],timelock:{type:"seconds",value:2048n}}).script,
@@ -132,7 +154,7 @@ export async function preparedPayoutFixture(f:Awaited<ReturnType<typeof tradeCry
   pendingProof:psbtString(await f.arbiter.sign(decode(f.early.pendingProof)))};
  f.trade.details=JSON.stringify(d);
  const executor=d.outcome==='dispute'?d.executor!:'seller',signed=await signPayout(f.wallet,f[executor],f[`${executor}Member`],f.trade,d.released);
- const {withholdCheckpoints}=await import('../src/wallet/payment');
+ const {withholdCheckpoints}=await import('../src/wallet/psbt');
  const request=withholdCheckpoints({signedArkTx:signed.signedArkTx,checkpointTxs:signed.checkpointTxs});
  d.preparation={response:{arkTxid:decode(signed.signedArkTx).id,finalArkTx:psbtString(await f.operator.sign(decode(signed.signedArkTx))),
   signedCheckpointTxs:await Promise.all(request.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(decode(cp)))))},
@@ -144,7 +166,7 @@ export async function preparedPayoutFixture(f:Awaited<ReturnType<typeof tradeCry
 // Build an exact take return for a synthetic, independently observed contribution.
 // The Go fixture owns the persona signature and coordinator archive.
 export async function takeReturnFixture(offer:Trade, actor:string, operation:string, fiat:string,
-  rate:TradeDetails["rate"], checkpoint:string){
+  rate:TradeDetails["rate"], checkpoint:string, batch=false){
   const keys=deriveKeys(newPhrase()), d=details(offer);
   const raw=escrowKey(keys,offer.id,d.generation);
   try{
@@ -160,7 +182,9 @@ export async function takeReturnFixture(offer:Trade, actor:string, operation:str
     const payout={signedArkTx:psbtString(await signer.sign(template.arkTx)),
       checkpointTxs:await Promise.all(template.checkpoints.map(async tx=>psbtString(await signer.sign(tx)))),
       pendingProof:psbtString(await signer.sign(template.proof))};
-    return {person,locks,payout,principal:selected.principal_sats,
+    const member:TradeMember={protocol:"arket.market.v1",coordinator:{network:NETWORK,authority:d.arbiter},id:offer.id,generation:d.generation,actor,address:person.address,descriptor:"fixture",params:{}};
+    const refresh=batch?await signDisputeRefresh(keys,member,settlementPlan(candidate,{locks,outcome:"early_refund",executor:offer.maker_role==="seller"?"buyer":"seller"})):undefined;
+    return {person,locks,payout,refresh,principal:selected.principal_sats,
       take:{rail:"ark",role:offer.maker_role==="seller"?"buyer":"seller",returnAddress:person.address,
         accountBinding:takeAccountBinding(actor,offer.id,d.generation)}};
   }finally{raw.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);keys.recovery.fill(0);}

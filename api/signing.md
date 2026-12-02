@@ -209,14 +209,30 @@ contract. Requests bind protocol/network/service, UUID, operation, exact payload
 SHA-256, reply key and a two-minute expiry. Responses bind the same UUID, operation
 and canonical request digest defined above. Actor/arbiter signatures above remain separate authorization.
 
-Pinned NIP-44/NIP-59 libraries transport custom kind 24133 rumors. UTF-8 JSON is
+Pinned NIP-44/NIP-59 libraries transport custom kind 58724 rumors. UTF-8 JSON is
 base64 encoded, split into 16,000-character parts `{g,i,n,t,e,r?}`: group SHA-256,
 zero-based index/count, ASCII text, expiry, and response request UUID. Each part
 has its own library-built seal/gift wrap. Reply chunk expiry equals the original
 request expiry; retained result bytes, group and count remain stable across retries.
-New envelope randomness does not reset that logical assembly. Response outer `e` tags support exact
-reply lookup and are routing hints only; the pinned seal and inner bindings
-establish authenticity. Messages are capped at 12 MiB encoded; Go business
+The encrypted rumor has exactly one tag, `["t","arket.v1/request"]`,
+`["t","arket.v1/reply"]`, `["t","arket.v1/hint"]`, or `["t","arket.v1/dispute"]`.
+Dispute content carries a bounded package fragment `{g,i,n,t}`. Verify the rumor
+ID and require its author to match the signed kind-13 seal. Kind 58724 is an
+application convention inside kind 1059.
+
+Service wraps carry the recipient `p`. On routes advertising NIP-40 they also carry `expiration` in seconds,
+rounded up to the next five-minute boundary from the exact inner deadline.
+At startup the coordinator reads NIP-11 and lists supporting URLs under `expirationRelays` in the bootstrap descriptor. Unknown routes omit the tag. Dispute wraps have a recipient
+and can remain available for offline delivery. Backups are durable NIP-78
+kind 78 records with a domain `d` and NIP-70 protected-publication tag `["-"]`.
+The owned relay requires NIP-42 owner authentication for backup storage and retrieval.
+
+Replies also carry one `X` tag per wrap. Its value is lowercase hex SHA-256 of
+the UTF-8 string `arket.reply.v1:<request UUID>:<decimal part index>`. The
+random UUID travels inside the encrypted request. Query position zero for the
+count, then query missing positions with recipient and token filters in batches
+of up to 32. Retried wraps for the same position share a token. Verify the seal
+and inner response binding before admitting a reply. Messages are capped at 12 MiB encoded; Go business
 payloads at 8 MiB. Aggregate partial assembly reserves 64 MiB before admission,
 with at most 64 groups; these are buffer limits, not total process heap claims.
 
@@ -231,6 +247,7 @@ are not a command prerequisite.
 
 For a new offer, the taker signs the exact contribution and its full return.
 The prepare phase retains the required admission and recovery before dispatch.
+It refuses a new take if any normal settlement output would be below 330 sats.
 The independently observed contribution can match while the maker is offline.
 The match command freezes the amount and funding window under the offer lock.
 The committed receipt carries the signed match stamp and take observation.
@@ -240,8 +257,9 @@ after publication to pair the same-value bond when the device unlocks and
 verifies the winning contribution. After matching, the maker's `pair_bond`
 command binds the matched revision, original bond and same-value paired escrow
 output. A combined seller review adds `securePrincipal` equal to the matched sale
-amount. The wallet executes the co-signed pairing and observes the replacement
-before preparing the seller's separate principal transaction. If the
+amount. The maker's wallet executes the co-signed pairing. Either participant's
+`complete` command can record the exact output observed by Ark. The seller
+needs that recorded pairing before preparing the separate principal transaction. If the
 funding cutoff passes without an accepted pairing, the winning taker signs
 `cancel_early` with `makerTimeout` and the original signed return. The server
 rechecks the cutoff under the offer lock. The writer admits the exact taker
@@ -252,7 +270,12 @@ A funded take with exact unspent outputs whose remaining lifetime cannot cover
 the funding and payment windows can use its signed return while the offer is
 still open. The coordinator checks that those outputs still cover the return
 and uses the same SQL lock to exclude a winning match. Missing provider
-observations keep the exact attempt pending.
+observations keep the exact attempt pending. For swept inputs, the return request
+can carry a payer-signed zero-fee batch proof and one forfeit per input. The
+coordinator reserves the batch under the same operation lock as the ordinary
+return and the winning match. A retry with the original take command retrieves
+the saved authorization. Completion binds the retirement of every original
+input and the full wallet output to the same batch commitment.
 
 The prepare phase retains a definitive admission refusal against the exact
 taker command. After a local cleanup failure, repeating that admission gets the
@@ -284,8 +307,13 @@ executed by the buyer. It returns the buyer's bond and splits the seller-maker's
 paired bond under the funding-closure policy.
 
 `return_cancelled` binds the same generation and original locks plus an exact bundle
-spending only the innocent participant's contributions. Both commands retain their
-arbiter shares in `earlyCancellation.returns[actor]` under the existing command receipt.
+spending only the innocent participant's contributions. For a swept independent return, the peer signs a zero-fee batch proof in
+`refresh`. Its single output pays the sum of the peer’s original contributions
+to their wallet. The command receipt reserves that leg. A progress request
+resumes a saved registration using its co-signed proof and forfeits. A revised
+provider expiry affects which forfeits the batch needs. The coordinator checks
+the exact unspent inputs before resuming and records the observed leaf on that leg. A
+missing registration receipt leaves the original attempt pending.
 `complete` binds each original operation ID and requires independent Ark observation.
 This is not cooperative cancellation and grants no signature over the peer's inputs.
 

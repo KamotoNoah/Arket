@@ -80,7 +80,7 @@ signed terms and transaction validation. Do not assume that a field in the
 application's contract description is itself a Bitcoin opcode.
 
 Source: [escrowScript and makerBondScript](web/src/wallet/contracts.ts),
-[tradeInputs and payout validation](web/src/wallet/trade.ts),
+[tradeInputs and payout validation](web/src/trade/model.ts),
 [Go validation](server/internal/market/funded.go).
 
 ## 3. Why the maker's first deposit has a different contract
@@ -125,8 +125,10 @@ separate from trading fees, and both participants sign it. That fixes the trade'
 sats. Later price changes do not reprice it or change the original maker deposit.
 
 Normal completion returns each deposit minus that participant's trading fee:
-0.5% of the accepted principal for the maker and 1% for the taker. These are
-marketplace fees, separate from any applicable network fee.
+0.5% of the accepted principal for the maker and 1% for the taker. The wallet and
+coordinator check that each final settlement output reaches 330 sats before
+admitting a new take. Marketplace fees are separate from any applicable
+network fee.
 
 For example, take a fixed 100,000-sat offer with two 5,000-sat deposits.
 The escrow pool is 110,000 sats:
@@ -159,8 +161,12 @@ bond to their original wallet. The maker and arbiter sign. The coordinator
 retains registration and batch receipts and checks both the retired input and
 the exact return output before marking the offer withdrawn. Pause, match and
 withdrawal serialize under the same trade-row lock. A losing funded take can recover its exact contribution to the
-original payer. Exact retries return the original receipt without applying another
-transition.
+original payer. When Ark reports a swept contribution, the payer can approve a
+zero-fee batch returning the full amount to the original address. The offline
+peer of an early cancellation can use the same batch mechanism for their own
+return. Each authorization reserves its original inputs. Retries resume the
+saved registration or check the saved commitment and wallet output.
+[Return authorizations](api/signing.md#early-cancellation-and-independent-returns).
 
 A trade detail request can advance an approved swept-bond withdrawal and return
 the updated recovery summary in the same reply.
@@ -236,6 +242,9 @@ signs after unlock and verification of the winning take. The seller-maker choose
 wallet observes the move before funding principal. The arbitrator co-signs the
 deposit move, and the maker's wallet continues through the Ark provider.
 The original contract requires the maker, arbitrator and Ark provider.
+Either trader can record the completed move through **Check progress** once Ark
+shows the exact paired output. Its current spendability is checked separately
+when a later action needs to spend it.
 
 If the funding window ends before the maker authorizes pairing, the taker can
 recover their full contribution using the taker and arbitrator signers with the
@@ -487,7 +496,7 @@ validation also checks input values, scripts, selected leaves and signatures.
 These checkpoints are Bitcoin transactions, not the same thing as an Arket
 "recovery checkpoint", which is a saved application record.
 
-Source: [withholdCheckpoints](web/src/wallet/payment.ts),
+Source: [withholdCheckpoints](web/src/wallet/psbt.ts),
 [financial journal](web/src/wallet/financial.ts),
 [SDK artifact and patch manifest](package.json).
 

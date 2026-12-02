@@ -1,4 +1,4 @@
-import {reconnectWallet,openSettingsSection} from "./helpers";
+import {openSettingsSection} from "./helpers";
 import {openDisclosure} from "./helpers";
 import {test,expect as standardExpect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";

@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["dmg"],
+    "icon": ["generated-icons/icon.icns"],
+    "resources": { "tools/bin/arti": "arti" },
+    "macOS": { "minimumSystemVersion": "14.0" }
+  }
+}

@@ -119,7 +119,7 @@ func TestNativeEventFrameHistoryAndSlowClientBounds(t *testing.T) {
 	var work sync.WaitGroup
 	capacity := make(chan struct{}, 32)
 	for i := range 1025 {
-		event := nostr.Event{Kind: 8724, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", key.Public().Hex()}}, Content: fmt.Sprint(i) + strings.Repeat("x", 1024)}
+		event := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", key.Public().Hex()}}, Content: fmt.Sprint(i) + strings.Repeat("x", 1024)}
 		if err := event.Sign(key); err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestNativeEventFrameHistoryAndSlowClientBounds(t *testing.T) {
 	}
 	read := dialNative(t, endpoint)
 	_ = read.SetReadDeadline(time.Now().Add(5 * time.Second))
-	filter := map[string]any{"kinds": []int{8724}, "#p": []string{key.Public().Hex()}, "limit": 2000}
+	filter := map[string]any{"kinds": []int{1059}, "#p": []string{key.Public().Hex()}, "limit": 2000}
 	if err := read.WriteJSON([]any{"REQ", "bounded", filter}); err != nil {
 		t.Fatal(err)
 	}
@@ -235,11 +235,11 @@ func TestNativeRelaySubscriptionChurn(t *testing.T) {
 			filter := map[string]any{"limit": 1}
 			switch peer % 5 {
 			case 0:
-				filter["kinds"] = []int{8724}
+				filter["kinds"] = []int{1059}
 			case 1:
 				filter["authors"] = []string{secret.Public().Hex()}
 			case 2:
-				filter["kinds"] = []int{8724}
+				filter["kinds"] = []int{1059}
 				filter["authors"] = []string{secret.Public().Hex()}
 			case 3:
 				filter["#p"] = []string{secret.Public().Hex()}
@@ -253,7 +253,7 @@ func TestNativeRelaySubscriptionChurn(t *testing.T) {
 				}
 			}
 		}
-		event := nostr.Event{Kind: 8724, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", secret.Public().Hex()}}, Content: fmt.Sprintf("isolated dispatcher %d", index)}
+		event := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", secret.Public().Hex()}}, Content: fmt.Sprintf("isolated dispatcher %d", index)}
 		if err := event.Sign(secret); err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +297,7 @@ func TestNativeRelayConcurrentStoredRepliesAndReconnect(t *testing.T) {
 		writers[group] = writer
 		expected[group] = make(map[nostr.ID]bool)
 		for index := range parts {
-			event := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", secret.Public().Hex()}, {"e", fmt.Sprintf("%064x", group)}}, Content: fmt.Sprintf("%04d", index) + strings.Repeat("x", 32<<10)}
+			event := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", secret.Public().Hex()}, {"X", fmt.Sprintf("%064x", group)}}, Content: fmt.Sprintf("%04d", index) + strings.Repeat("x", 32<<10)}
 			if err := event.Sign(secret); err != nil {
 				t.Fatal(err)
 			}
@@ -331,7 +331,7 @@ func TestNativeRelayConcurrentStoredRepliesAndReconnect(t *testing.T) {
 		}
 		defer connection.Close()
 		_ = connection.SetReadDeadline(time.Now().Add(10 * time.Second))
-		if err := connection.WriteJSON([]any{"REQ", "stored", map[string]any{"kinds": []int{1059}, "#e": []string{fmt.Sprintf("%064x", group)}, "limit": 1024}}); err != nil {
+		if err := connection.WriteJSON([]any{"REQ", "stored", map[string]any{"kinds": []int{1059}, "#X": []string{fmt.Sprintf("%064x", group)}, "limit": 1024}}); err != nil {
 			return err
 		}
 		seen := make(map[nostr.ID]bool)
@@ -375,7 +375,7 @@ func TestNativeRelayConcurrentStoredRepliesAndReconnect(t *testing.T) {
 	for index := range 12 {
 		_ = control.SetReadDeadline(time.Now().Add(3 * time.Second))
 		call := time.Now()
-		event := nostr.Event{Kind: 8724, CreatedAt: nostr.Now(), Content: fmt.Sprintf("concurrent control %d", index)}
+		event := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Content: fmt.Sprintf("concurrent control %d", index)}
 		if err := event.Sign(secret); err != nil {
 			t.Fatal(err)
 		}
@@ -436,10 +436,21 @@ func TestNativeRecoveryPersistsAndRejectsUnrelatedKinds(t *testing.T) {
 	}
 	key := nostr.Generate()
 	expected := make(map[nostr.ID]string)
-	for _, kind := range []nostr.Kind{8724, 1059} {
+	for _, kind := range []nostr.Kind{78, 1059} {
 		event := nostr.Event{Kind: kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", key.Public().Hex()}}, Content: strings.Repeat("x", 44<<10)}
+		if kind == 78 {
+			event.Tags = nostr.Tags{{"-"}, {"d", "arket.recovery.v2"}}
+		}
 		if err := event.Sign(key); err != nil {
 			t.Fatal(err)
+		}
+		if kind == 78 {
+			if err := writer.Publish(ctx, event); err == nil || !strings.Contains(err.Error(), "auth-required:") {
+				t.Fatal("expected owner challenge", err)
+			}
+			if err := writer.Auth(ctx, func(_ context.Context, e *nostr.Event) error { return e.Sign(key) }); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for range 2 {
 			if err := writer.Publish(ctx, event); err != nil {
@@ -461,6 +472,38 @@ func TestNativeRecoveryPersistsAndRejectsUnrelatedKinds(t *testing.T) {
 	reader := dialNative(t, endpoint)
 	defer reader.Close()
 	_ = reader.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := reader.WriteJSON([]any{"REQ", "private", map[string]any{"kinds": []int{78}, "limit": 1}}); err != nil {
+		t.Fatal(err)
+	}
+	var auth []json.RawMessage
+	if err := reader.ReadJSON(&auth); err != nil || string(auth[0]) != `"AUTH"` {
+		t.Fatal("missing private read challenge", err)
+	}
+	var challenge string
+	if err := json.Unmarshal(auth[1], &challenge); err != nil {
+		t.Fatal(err)
+	}
+	event := nostr.Event{Kind: 22242, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"relay", endpoint}, {"challenge", challenge}}}
+	if err := event.Sign(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.WriteJSON([]any{"AUTH", event}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := reader.ReadJSON(&auth); err != nil {
+			t.Fatal(err)
+		}
+		if string(auth[0]) == `"OK"` {
+			if string(auth[2]) != "true" {
+				t.Fatal("owner auth refused")
+			}
+			break
+		}
+		if string(auth[0]) != `"CLOSED"` {
+			t.Fatal("unexpected response", string(auth[0]))
+		}
+	}
 	if err := reader.WriteJSON([]any{"REQ", "recover", map[string]any{"authors": []string{key.Public().Hex()}, "limit": 100}}); err != nil {
 		t.Fatal(err)
 	}
@@ -543,5 +586,50 @@ func TestNativeOptionalAuthUsesCanonicalURLWithoutBlockingPublicReads(t *testing
 	}
 	if len(reply) < 3 || string(reply[0]) != `"OK"` || string(reply[2]) != "true" {
 		t.Fatalf("canonical URL authentication refused: %s", reply)
+	}
+}
+
+// strfry releases expired event pages for reuse on its periodic cleanup pass.
+func TestNativeServiceExpiration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lmdb")
+	endpoint, stop := startNative(t, path)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	relay, err := nostr.RelayConnect(ctx, endpoint, nostr.RelayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	key := nostr.Generate()
+	expiring := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"expiration", fmt.Sprint(time.Now().Unix() + 3)}}, Content: "service fixture"}
+	durable := nostr.Event{Kind: 1059, CreatedAt: nostr.Now(), Tags: nostr.Tags{}, Content: "offline delivery fixture"}
+	for _, event := range []*nostr.Event{&expiring, &durable} {
+		if err := event.Sign(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := relay.Publish(ctx, *event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := nostr.Filter{IDs: []nostr.ID{expiring.ID, durable.ID}}
+	for {
+		count, _, err := relay.Count(ctx, filter, nostr.SubscriptionOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("relay retained expired event")
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	relay.Close()
+	stop()
+	out, err := exec.Command("../../../.local/strfry", "--config", filepath.Join(path, "strfry.conf"), "scan", fmt.Sprintf(`{"ids":["%s","%s"]}`, expiring.ID.Hex(), durable.ID.Hex())).Output()
+	if err != nil || strings.Contains(string(out), expiring.ID.Hex()) || !strings.Contains(string(out), durable.ID.Hex()) {
+		t.Fatal("unexpected persisted events after expiry cleanup", err)
 	}
 }

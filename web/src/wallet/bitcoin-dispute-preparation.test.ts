@@ -9,12 +9,11 @@ import {relayFixture} from "../../test/relay-fixture";
 import {prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-recovery";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
 import {queueRecovery,recoveryRecord,localRecovery,recoveryDigest,saveRecovery} from "./recovery-store";
-import {financialPSBT} from "./financial";
-import {details,tradeCommandBytes,type TradeCommand} from "../trade/model";
+import {financialPSBT, psbtString} from "./psbt";
+import {details, tradeCommandBytes, type TradeCommand, payoutTemplate} from "../trade/model";
 import {NETWORK,COORDINATOR,hex,type Trade} from "../protocol";
 import {sha256} from "@noble/hashes/sha2.js";
 import {signTrade} from "./keys";
-import {psbtString,payoutTemplate} from "./trade";
 import {arkOnly} from "./ark";
 
 await import(new URL("../../public/wasm_exec.js",import.meta.url).href);

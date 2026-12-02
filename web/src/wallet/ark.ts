@@ -40,21 +40,26 @@ import {observeBoarding,observeWithdrawalBitcoin} from "./boarding";
 import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
 import {
   finalizationObserved,
-  verifySubmissionResponse,
   journaledOffchainProvider,
   type FinancialJournal,
   type FinancialObserver,
   type FinancialRecord,
-  selectedInputs,
   resumeFinancial,
-  financialPSBT,
   takeRetryPacket,
   FundingAdmissionRefused,
-  type Submit,
-  type SubmitRecord
+  type SubmitRecord,
 } from "./financial";
+import {
+  verifySubmissionResponse,
+  selectedInputs,
+  financialPSBT,
+  type Submit,
+  withholdCheckpoints,
+  MAX_ARK_INPUTS,
+  MAX_ARK_PSBT_CHARS,
+} from "./psbt";
 import { requireExitCoverage,prepareSavedOwnedExit } from "./exit";
-import {validatePayment,requireFreshInputs,withholdCheckpoints,type Payment,type SelectedEligibility} from "./payment";
+import {validatePayment, requireFreshInputs, type Payment, type SelectedEligibility} from "./payment";
 import {paymentAddress} from "./destination";
 import {type EscrowFunding} from "./escrow-exit";
 import {escrowContract, type EscrowBinding} from "./contracts";
@@ -68,7 +73,6 @@ import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {WalletPaymentPending,FinancialPending,ProviderConfirmationRequired,BatchConnectionUnavailable,TradeFundsUnavailable,WalletRefusal} from "./types";
 import {walletErrorMessage} from "./command-admission";
-import {MAX_ARK_INPUTS,MAX_ARK_PSBT_CHARS} from "./psbt";
 
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.

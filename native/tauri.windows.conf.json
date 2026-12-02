@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["generated-icons/icon.ico"],
+    "resources": { "tools/bin/arti.exe": "arti.exe" }
+  }
+}

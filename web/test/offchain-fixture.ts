@@ -10,7 +10,7 @@ import {
   type ArkProvider,
   type Identity,
 } from "@arkade-os/sdk";
-import type { PendingTx } from "../src/wallet/financial";
+import type {PendingTx} from "../src/wallet/psbt";
 import { hex } from "../src/protocol";
 
 export const encodePSBT = (tx: Transaction) =>

@@ -9,7 +9,7 @@
   display: grid;
   gap: var(--s3);
 }
-.connection-setup h1 { margin: 0; font-size: var(--t-title); }
+.connection-setup h1 { margin: 0; font-size: var(--type-size-title); }
 .connection-setup p, .connection-options :is(small,p) { color: var(--muted); }
 .connection-options p { margin: 0; }
 .connection-options fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
@@ -41,7 +41,7 @@
   text-align: center;
   background: var(--background);
 }
-.tor-splash h1 { margin: 0; font-size: var(--t-title); }
+.tor-splash h1 { margin: 0; font-size: var(--type-size-title); }
 .tor-splash-meter {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 4ch;
@@ -69,12 +69,12 @@
   animation: tor-bootstrap-wait 1.8s ease-in-out infinite alternate;
 }
 @keyframes tor-bootstrap-wait { to { transform: translateX(233%); } }
-.tor-splash-percent { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.tor-splash-percent { margin: 0; color: var(--muted); font-variant-numeric: var(--type-figures-data); text-align: right; }
 .tor-splash-lines {
   display: grid;
   overflow: hidden;
   color: var(--muted);
-  font-size: var(--t-sm);
+  font-size: var(--type-size-label);
 }
 .tor-splash-lines span {
   grid-area: 1 / 1;
@@ -90,7 +90,7 @@
   25%, 100% { opacity: 0; transform: translateY(-80%); }
 }
 .tor-splash :is(.notice, button) { justify-self: center; text-align: left; }
-.tor-splash-details { color: var(--muted); font-size: var(--t-sm); text-align: left; }
+.tor-splash-details { color: var(--muted); font-size: var(--type-size-label); text-align: left; }
 .tor-splash-details summary { cursor: pointer; padding-block: var(--s2); }
 .tor-splash-details dl { margin: 0; }
 @media (prefers-reduced-motion: reduce) {

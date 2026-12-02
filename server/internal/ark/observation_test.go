@@ -370,7 +370,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 	}
 	forfeitPriv, _ := btcec.NewPrivateKey()
 	checkpoints := RefreshCheckpoints{Registered: func(context.Context, string) error { return nil }, BeforeRegistration: func(context.Context) error { return nil }, BeforeSigning: func(context.Context, string, string) error { return nil }}
-	for index, swept := range [][]bool{{false, false, false}, {true, true, true}, {false, true, false}, {true, true, true}, {false, false, false}, {true}, {false, false, false}, {false, false, false}} {
+	for index, swept := range [][]bool{{false, false, false}, {true, true, true}, {false, true, false}, {true, true, true}, {false, false, false}, {true}, {false, false, false}, {false, false, false}, {true, true}} {
 		mock := &mockBatchClient{
 
 			info:         &client.Info{Network: "mutinynet", SignerPubKey: "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a", ForfeitPubKey: hex.EncodeToString(forfeitPriv.PubKey().SerializeCompressed())},
@@ -392,7 +392,36 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 		if len(swept) == 1 {
 			authorization = fixture.Withdrawal
 		}
-		if index == 6 {
+		if len(swept) == 2 {
+			// Exercise the coordinator ceremony using a synthetic 2-input
+			// registration. Market-level intent signatures are checked upstream.
+			proof, err := psbt.NewFromRawBytes(strings.NewReader(fixture.Refresh.Proof), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx := proof.UnsignedTx.Copy()
+			tx.TxIn = tx.TxIn[:3]
+			tx.TxOut = tx.TxOut[:1]
+			tx.TxOut[0].Value = 9999
+			encodeProof := func() string {
+				packet, err := psbt.NewFromUnsignedTx(tx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := packet.B64Encode()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return encoded
+			}
+			authorization.Forfeits = authorization.Forfeits[:2]
+			if _, _, err = transport.RefreshDispute(t.Context(), cosigner, encodeProof(), authorization.Message, authorization.Forfeits, coins, checkpoints); err == nil || mock.registrations != 0 {
+				t.Fatal("reduced refund reached registration")
+			}
+			tx.TxOut[0].Value = 10000
+			authorization.Proof = encodeProof()
+		}
+		if index == 6 || len(swept) == 2 {
 			// The provider accepted the registration. A failed durable handoff
 			// must stop the original coordinator before it confirms or signs.
 			handoff := errors.New("registration receipt was not saved")

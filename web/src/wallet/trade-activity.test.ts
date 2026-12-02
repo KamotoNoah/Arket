@@ -9,7 +9,7 @@ import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {queueRecovery,recoveryRecord,acknowledgeRecovery,watchRecoveryRecords,saveDispatch,saveTradeObservation,saveRecovery} from "./recovery-store";
 import {walletActivityReader,arkHistory} from "./activity";
 import {type Wallet} from "@arkade-os/sdk";
-import {financialPSBT} from "./financial";
+import {financialPSBT} from "./psbt";
 
 const turn=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve!:()=>void;return {promise:new Promise<void>(done=>resolve=done),resolve:()=>resolve()};};
@@ -100,7 +100,7 @@ test("explicit refresh wakes empty observations; close cancels retry and late ol
   try{assert.deepEqual((await replacement.reader.read(replacement.request)).observedTransactions,[]);await settle();assert.equal(replacement.counts().providerReads,1);}finally{replacement.reader.close();}
  }finally{gate.resolve();f.reader.close();}
 });
-test("a stored exact outcome publishes while another trade's provider read is held",async t=>{
+test("a stored exact outcome publishes while another trade's provider read is held",async()=>{
  const entered=deferred(),gate=deferred(),ready=deferred(),f=pendingActivity(async()=>{entered.resolve();await gate.promise;return {vtxos:[]};},ready.resolve);
  f.wallet.walletRepository.getVtxosForScriptPage=async(script:string)=>({items:script===f.input.script?[{address:"watched",vtxo:{...f.input,isSpent:true,spentBy:f.input.spender}}]:[]}) as any;
  const other={id:"e".repeat(64),trade:"other",inputs:[{...f.input,txid:"f".repeat(64),script:"52"}]};

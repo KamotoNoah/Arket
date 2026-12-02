@@ -1,5 +1,5 @@
 import {takeOffer} from "./helpers";
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";

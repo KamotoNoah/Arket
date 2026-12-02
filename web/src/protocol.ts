@@ -1,3 +1,4 @@
+import {bytesToHex} from "@noble/hashes/utils.js";
 import {currencyInfo} from "./trade/catalog";
 import type { components } from "./api.gen";
 export type Trade = components["schemas"]["Trade"];
@@ -24,9 +25,7 @@ export const sessionActorBytes = (
     actor,
   ]);
 export const hex = (bytes: ArrayBuffer | Uint8Array) =>
-  Array.from(new Uint8Array(bytes instanceof Uint8Array ? bytes : bytes), (b) =>
-    b.toString(16).padStart(2, "0"),
-  ).join("");
+  bytesToHex(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
 export const unhex = (value: string): Uint8Array => {
   const count = value.length >> 1;
   const out = new Uint8Array(count);

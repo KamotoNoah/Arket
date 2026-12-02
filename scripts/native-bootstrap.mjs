@@ -34,21 +34,23 @@ function nativeDescriptor(descriptor, torOverride) {
   });
   if (torRelays.length > 3 || new Set(torRelays).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
   if (!routes.length && !torRelays.length) throw new Error("At least one coordinator route is required.");
-  return { network, service, relays: routes, ...(torRelays.length ? {torRelays} : {}) };
+  const known = new Set([...routes,...torRelays]);
+  const expirationRelays = (descriptor.expirationRelays ?? []).filter(url=>url!=="/relay").map(url => nativeRoute(url).href).filter(url=>known.has(url));
+  return { network, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}) };
 }
 
-function checkAlignment(web, linux, android) {
+function checkAlignment(web, platforms) {
   if (!mutinynet(web) || !Array.isArray(web.relays) || !web.relays.length)
     throw new Error("Web service.json must advertise a Mutinynet coordinator and relay routes.");
-  for (const [platform, descriptor] of [["Linux", linux], ["Android", android]]) {
+  for (const [platform, descriptor] of platforms) {
     const { network, service, relays, torRelays } = nativeDescriptor(descriptor);
     if (network !== web.network || service !== web.service)
       throw new Error(`${platform} must use the same network and coordinator as the web deployment.`);
     const direct = relays.map(value => new URL(value));
     if (!direct.length || direct.some(route => onion(route.hostname.replace(/\.$/, ""))))
       throw new Error(`${platform} requires Direct relay routes for a coordinated build.`);
-    if (platform === "Android" && direct.some(route => route.protocol !== "wss:" || loopback(route.hostname)))
-      throw new Error("Android Direct routes must use non-loopback WSS addresses.");
+    if (platform !== "Linux" && direct.some(route => route.protocol !== "wss:" || loopback(route.hostname)))
+      throw new Error(`${platform} Direct routes must use non-loopback WSS addresses.`);
     if (!torRelays?.length)
       throw new Error(`${platform} requires Tor relay routes for a coordinated build.`);
   }
@@ -56,7 +58,9 @@ function checkAlignment(web, linux, android) {
 
 const args = process.argv.slice(2);
 if (args[0] === "--check-alignment" && args.length === 4) {
-  checkAlignment(...args.slice(1).map(readDescriptor));
+  checkAlignment(readDescriptor(args[1]), [["Linux", readDescriptor(args[2])], ["Android", readDescriptor(args[3])]]);
+} else if (args[0] === "--check-installed" && args.length === 3) {
+  checkAlignment(readDescriptor(args[1]), [["Installed app", readDescriptor(args[2])]]);
 } else if (args.length === 2 && args[0] !== "--check-alignment") {
   // Only public, build-trusted routing data enters the installed app.
   const [source, destination] = args;

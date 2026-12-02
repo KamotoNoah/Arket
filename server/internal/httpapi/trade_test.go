@@ -15,6 +15,8 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	btcwire "github.com/btcsuite/btcd/wire"
 	"net/http/httptest"
 	"os/exec"
 	"reflect"
@@ -67,6 +69,74 @@ func TestFundingObservationBoundsProviderWait(t *testing.T) {
 		if !read || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("provider timeout did not refuse funding: %v", err)
 		}
+	}
+}
+
+func TestTakerRecordsPairingAfterOutputSweep(t *testing.T) {
+	f := fundedCancellation(t, "seller", "matched", "maker_bond", "taker_bond")
+	d, err := market.ReadDetails(f.trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Outcome = "pairing"
+	d.MakerBondPaired = false
+	source := d
+	source.Locks = slices.Clone(d.Locks[:1])
+	source.Locks[0].Script = ""
+	pk, err := market.ContractScript(f.trade, source, "maker_bond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Locks[0].Script = hex.EncodeToString(pk)
+	d.Locks[0] = source.Locks[0]
+	outputs, err := market.PayoutOutputs(f.trade, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := btcwire.NewMsgTx(3)
+	tx.AddTxIn(btcwire.NewTxIn(&btcwire.OutPoint{Index: 1}, nil, nil))
+	tx.AddTxOut(outputs[0])
+	tx.AddTxOut(btcwire.NewTxOut(0, []byte{0x51, 0x02, 0x4e, 0x73}))
+	packet, err := psbt.NewFromUnsignedTx(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := packet.B64Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Released = &market.Submission{SignedArkTx: encoded}
+	pairing := tradeSigned(f.seller, f.trade, "pair_bond", market.TradePayload{
+		Generation: d.Generation, Locks: source.Locks, Payout: d.Released,
+	})
+	d.PairingConsent = &pairing
+	market.PutDetails(&f.trade, d)
+	if _, err := f.db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET details=$1 WHERE id=$2`, f.trade.Details, f.trade.Id); err != nil {
+		t.Fatal(err)
+	}
+	operation := tx.TxID()
+	command := tradeSigned(f.buyer, f.trade, "complete", market.TradePayload{Operation: operation})
+	f.reader.coins = nil
+	f.buyer.call(t, "command", command, 409, nil)
+	// Ark confirms the exact output, but it is no longer spendable off-chain.
+	f.reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: operation}, Script: hex.EncodeToString(outputs[0].PkScript),
+		Amount: uint64(outputs[0].Value), Swept: true, ExpiresAt: time.Now().Add(-time.Minute)}}
+	var receipt wire.Receipt
+	f.buyer.call(t, "command", command, 200, &receipt)
+	got, err := market.ReadDetails(receipt.Trade)
+	if err != nil || !got.MakerBondPaired || got.Outcome != "" || got.Released != nil || got.Locks[0].Txid != operation {
+		t.Fatalf("paired output not recorded: %+v %v", got, err)
+	}
+	reads := f.reader.reads
+	f.buyer.call(t, "command", command, 200, &receipt)
+	if f.reader.reads != reads {
+		t.Fatal("completion receipt replay read the provider again")
+	}
+	lateMaker := tradeSigned(f.seller, f.trade, "complete", market.TradePayload{Operation: operation})
+	var failure wire.Failure
+	f.seller.call(t, "command", lateMaker, 409, &failure)
+	if failure.Code != "revision_changed" || f.reader.reads != reads {
+		t.Fatalf("late maker did not receive the revision conflict without another provider read: %v", failure)
 	}
 }
 
@@ -391,6 +461,11 @@ type cancellationFixture struct {
 
 func fundedCancellation(t *testing.T, role string, state wire.TradeState, roles ...string) cancellationFixture {
 	t.Helper()
+	return fundedCancellationFixture(t, role, state, "", roles...)
+}
+
+func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState, batchOwner string, roles ...string) cancellationFixture {
+	t.Helper()
 	db, _ := setup(t)
 	authority, err := market.NewAuthority("")
 	if err != nil {
@@ -398,7 +473,7 @@ func fundedCancellation(t *testing.T, role string, state wire.TradeState, roles 
 	}
 	// Public SDK templates share exact input scripts and the coordinator's arbiter.
 	selected, _ := json.Marshal(roles)
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {payoutTemplate,psbtString,signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);try{const roles=JSON.parse(process.argv[3])??[];if(roles.length){f.data.locks=f.data.locks.filter(l=>roles.includes(l.role));delete f.data.payout;delete f.data.releaseConsent;f.trade.state='matched';f.trade.details=JSON.stringify(f.data);}const normal=structuredClone(f.trade);f.data.outcome='refund';f.trade.details=JSON.stringify(f.data);const x=payoutTemplate(f.wallet,f.trade);process.stdout.write(JSON.stringify({trade:normal,refresh:f.data.makerBondPaired&&f.data.locks.length===3?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined,release:f.early,refund:await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade),checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey, string(selected))
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {payoutTemplate,settlementPlan} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);try{const roles=JSON.parse(process.argv[3])??[];if(roles.length){f.data.locks=f.data.locks.filter(l=>roles.includes(l.role));delete f.data.payout;delete f.data.releaseConsent;f.trade.state='matched';f.trade.details=JSON.stringify(f.data);}const normal=structuredClone(f.trade);f.data.outcome='refund';f.trade.details=JSON.stringify(f.data);const x=payoutTemplate(f.wallet,f.trade);process.stdout.write(JSON.stringify({trade:normal,refresh:process.argv[4]?await signDisputeRefresh(f[process.argv[4]],f[process.argv[4]+"Member"],settlementPlan(normal,{outcome:"early_refund",actor:f[process.argv[4]+"Member"].actor})):f.data.makerBondPaired&&f.data.locks.length===3?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined,release:f.early,refund:await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade),checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey, string(selected), batchOwner)
 	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
@@ -1088,7 +1163,7 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 				d.Approvers = "either"
 				market.PutDetails(&proposal, d)
 				encoded, _ := json.Marshal(proposal)
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';const t=JSON.parse(process.argv[1]),w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
+				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const t=JSON.parse(process.argv[1]),w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
 				cmd.Dir = "../../.."
 				raw, e := cmd.Output()
 				if e != nil {
@@ -1350,6 +1425,7 @@ func TestFullChatBudgetComposesWithMultipartEvidenceAndExactRetry(t *testing.T) 
 type mockDisputeRefresher struct {
 	calls                 int
 	registrationLost      bool
+	lateRegistrationReply bool
 	stopAfterRegistration bool
 	resumes               int
 	pause                 chan struct{}
@@ -1384,6 +1460,12 @@ func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btc
 			case <-ctx.Done():
 				return "", "", ctx.Err()
 			}
+		}
+		if m.lateRegistrationReply {
+			// Ark returned the ID just as the batch deadline expired.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+			defer cancel()
 		}
 		if err := checkpoints.Registered(ctx, "opaque-provider-id"); err != nil {
 			return "", "", err
@@ -1756,7 +1838,7 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				buildBundles := func(proposal wire.Trade, details market.TradeDetails) map[string]market.Submission {
 					market.PutDetails(&proposal, details)
 					encoded, _ := json.Marshal(proposal)
-					bundleCmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';import {verifyDispute} from './web/src/trade/model.ts';const t=JSON.parse(process.argv[1]);verifyDispute(t);const w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
+					bundleCmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {verifyDispute} from './web/src/trade/model.ts';const t=JSON.parse(process.argv[1]);verifyDispute(t);const w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
 					bundleCmd.Dir = "../../.."
 					bundleRaw, e := bundleCmd.Output()
 					if e != nil {

@@ -78,11 +78,6 @@ func MethodSpeedClass(method string) SpeedClass {
 	return SpeedStandard
 }
 
-// PaymentWindow returns the default and ceiling windows for a method's class.
-func PaymentWindow(method string) WindowPolicy {
-	return speedWindows[MethodSpeedClass(method)]
-}
-
 // ApplyWindowEnv overrides class policies from environment variables:
 // ARKET_WINDOW_<CLASS> and ARKET_CEIL_<CLASS> in seconds. Invalid or
 // inverted values keep the built-in defaults.

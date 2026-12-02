@@ -11,8 +11,10 @@ import WebSocket from 'ws';
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export function relayConfig({db,port,bind='127.0.0.1',policy,serviceURL=''}){
  if(!Number.isInteger(port)||port<1||port>65535||!['127.0.0.1','0.0.0.0','::1'].includes(bind))throw Error('Invalid relay listen address.');
+ if(!serviceURL && bind==="0.0.0.0")throw Error("Set --service-url to the external relay URL.");
+ serviceURL ||= `ws://${bind==="::1"?"[::1]":bind}:${port}`;
  if(serviceURL){const u=new URL(serviceURL);if(u.username||u.password||u.search||u.hash||!(u.protocol==='wss:'||u.protocol==='ws:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)))throw Error('Invalid canonical relay URL.');}
- const values={DB:JSON.stringify(db),PORT:String(port),BIND:JSON.stringify(bind),POLICY:JSON.stringify(policy),URL:JSON.stringify(serviceURL),AUTH:String(!!serviceURL)};
+ const values={DB:JSON.stringify(db),PORT:String(port),BIND:JSON.stringify(bind),POLICY:JSON.stringify(policy),URL:JSON.stringify(serviceURL)};
  return readFileSync(resolve(repo,'relay/strfry.conf'),'utf8').replace(/@(\w+)@/g,(_,key)=>values[key]??(()=>{throw Error('Unknown relay setting.');})());
 }
 export function probeRelay(url,timeout=5000){

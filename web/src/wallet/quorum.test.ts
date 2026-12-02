@@ -3,14 +3,26 @@ import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import {verifyTapscriptSignatures} from "@arkade-os/sdk";
 import {tradeCryptoFixture,disputeCryptoFixture} from "../../test/trade-fixture";
-import {bondPairingTrade,details,ownedPayouts,rulingSigner,checkpointTrade,tradeCommandBytes,binding,type TradeCommand} from "../trade/model";
+import {
+  bondPairingTrade,
+  details,
+  ownedPayouts,
+  rulingSigner,
+  checkpointTrade,
+  tradeCommandBytes,
+  binding,
+  type TradeCommand,
+  payoutTemplate,
+  validatePayoutBundle,
+} from "../trade/model";
 import {NETWORK,COORDINATOR,hex} from "../protocol";
 import {signTrade} from "./keys";
-import {financialPSBT,localFinancialReservations,selectedInputs} from "./financial";
+import {financialPSBT, selectedInputs, psbtString, withholdCheckpoints} from "./psbt";
+import {localFinancialReservations} from "./financial";
 import {queueRecovery} from "./recovery-store";
-import {payoutTemplate,psbtString,signPayout,validatePayoutBundle} from "./trade";
+import {signPayout} from "./trade";
 import {escrowContract} from "./contracts";
-import {validatePayment,withholdCheckpoints} from "./payment";
+import {validatePayment} from "./payment";
 
 for(const maker of ["buyer","seller"] as const)test(`${maker} publication bond pairs at its exact value before fiat, with original maker authority`,async()=>{
  const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);try{

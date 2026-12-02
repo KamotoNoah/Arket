@@ -251,7 +251,7 @@ test("new multi-output bundles store shared ancestors once and restore exact ori
     const record={...base,entity:"financial:fixture:finalize",payload:{stage:"finalize",exits:Array.from({length:3},(_,vout)=>({
       outpoint:`fixture:${vout}`,package:JSON.stringify({...pkg,vtxos:[{outpoint:`fixture:${vout}`}]}),roots:{fixture:root}}))}};
     const compressed=gzipSync(new TextEncoder().encode(JSON.stringify(record))),pubkey=getPublicKey(key);
-    const original=finalizeEvent({kind:8724,created_at:1,tags:[["d","arket.recovery.v2"]],content:encrypt("gzip:"+Buffer.from(compressed).toString("base64"),getConversationKey(key,pubkey))},key);
+    const original=finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],content:encrypt("gzip:"+Buffer.from(compressed).toString("base64"),getConversationKey(key,pubkey))},key);
     // Synchronous fixture work only: process CPU and sampled heap are not
     // browser/live latency or peak memory, and heap deltas can include GC.
     const heapBefore=process.memoryUsage().heapUsed,cpuBefore=process.cpuUsage(),encodeStart=performance.now();
@@ -438,7 +438,7 @@ test("live subscriptions, checkpoints and outbox reuse two sockets; reconnect on
     await until(a, () => a.connections === 2 && a.reads.some((f, i) => i > 2 && !!f.since));
     await replicas.checkpoint(event);
     assert.equal(b.connections, 1);
-    assert.ok(a.reads.filter(f => f.authors).every(f => f.since !== undefined));
+    assert.ok(a.reads.filter(f => f.authors && !f.ids).every(f => f.since !== undefined));
     assert.equal(changes, 2);
     const writes = a.writes.length + b.writes.length;
     await replicas.restore(key);
@@ -456,7 +456,7 @@ test("a stalled audit yields reserved capacity to both strict checkpoint readbac
   const replicas = new RecoveryReplicas([a.url, b.url]);
   const key = generateSecretKey(); const hold = deferred();
   try {
-    a.beforeRead = b.beforeRead = filter => filter.authors ? hold.promise : Promise.resolve();
+    a.beforeRead = b.beforeRead = filter => filter.authors && !filter.ids ? hold.promise : Promise.resolve();
     const audit = replicas.restore(key);
     await Promise.all([until(a, () => a.reads.length === 1), until(b, () => b.reads.length === 1)]);
     const started = performance.now();
@@ -578,7 +578,7 @@ for (const kind of ["observed", "superseded", "lightning-result", "exit"] as con
     await outbox.flush();
     assert.equal(a.writes.length + b.writes.length, 3);
     assert.equal(a.connections, 1); assert.equal(b.connections, 1);
-    assert.equal(a.reads.filter(f => f.authors).length + b.reads.filter(f => f.authors).length, 0);
+    assert.equal(a.reads.filter(f => f.authors && !f.ids).length + b.reads.filter(f => f.authors && !f.ids).length, 0);
     assert.deepEqual([0, 1, 2, 6, 100].map(retryDelay), [1000, 2000, 4000, 60000, 60000]);
     t.diagnostic(JSON.stringify({ fixture: `${kind} outbox, one failed replica then restart`, publications: 3,
       exactReadbacks: 2, unchangedPublications: 0, archiveReads: 0 }));

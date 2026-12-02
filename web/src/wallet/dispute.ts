@@ -10,7 +10,6 @@ import {
   roleOf,
   tradeCommandBytes,
   verifyDispute,
-  verifyRuling,
   type SignedTradeCommand,
 } from "../trade/model";
 import {tradeKeys,type WalletKeys} from "./keys";

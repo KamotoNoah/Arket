@@ -21,12 +21,11 @@ node scripts/prepare-strfry.mjs
 node scripts/relay.mjs --db "$ARKET_ARTIFACTS/relay-dev" --port 8196
 ```
 
-In another terminal, run the coordinator from the repository root:
+In another terminal, create a repository-root `.env` from `.env.example` and set `ARKET_SERVICE_RELAYS=ws://127.0.0.1:8196` for the local fixture. Run the coordinator from the repository root:
 
 ```sh
 export ARKET_DATABASE_URL='postgres://arket@127.0.0.1:55486/arket_go?sslmode=disable'
-export ARKET_SERVICE_RELAYS='ws://127.0.0.1:8196'
-(cd server && go run ./cmd/arket -fixture)
+(cd server && go run ./cmd/arket -env-file ../.env -fixture)
 ```
 
 Open <http://127.0.0.1:8086>. For frontend development, run `npm run dev` and open <http://127.0.0.1:5186>. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
@@ -40,7 +39,8 @@ See [Contributing](CONTRIBUTING.md) for development checks and [Security](SECURI
 Run `npm run package` to create a checksummed Linux archive under `.local/`.
 The archive includes the coordinator, web app, verifier, and notices.
 Provision PostgreSQL and the relay separately using the commands above, or set
-`ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for your own services. The relay
+`ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for your own services. The coordinator
+launcher reads the bundle’s `.env`. Exported environment values take precedence. The relay
 URLs must be reachable from the coordinator and browser.
 To smoke-test the extracted archive with a disposable database, run
 `./arket -fixture` from the extracted directory and open <http://127.0.0.1:8086>.
@@ -52,3 +52,8 @@ Arket’s own code is licensed under the [GNU Affero General Public License v3.0
 ## Release status
 
 Use Mutinynet test sats and simulate fiat payments.
+
+
+### Installed app packages
+
+The **Installed apps** workflow builds a Windows installer, a macOS disk image, and an unsigned iPhone IPA. Select one platform or all three in GitHub Actions. Supply the public web deployment’s `service.json` and a native descriptor with the same Mutinynet coordinator key, externally reachable WSS Direct relays, and Tor routes. All selected packages embed the same validated assets. Windows and macOS bundle the Arti executable. The iPhone build embeds the Rust Arti library from RoboSats Exp. and requires iOS 17 or newer. Sign the IPA before installing it on a device.

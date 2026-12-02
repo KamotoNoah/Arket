@@ -22,14 +22,14 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page,{role,minimum:"150.00"});
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
-  await dialog.getByRole("button",{name:"Change amount",exact:true}).click();
+  await dialog.getByRole("button",{name:"Edit payment and amount",exact:true}).click();
   await expect(dialog.getByRole("button",{name:"Update rate",exact:true})).toBeEnabled();
   const rateReads=f.serviceCalls.filter(call=>call.operation==="rates").length;
-  await dialog.getByRole("slider",{name:"Premium",exact:true}).fill(premium.replace("+",""));
+  await dialog.getByLabel("Premium (%)",{exact:true}).fill(premium.replace("+",""));
   const label=`5% ${premium==="+5"?"above":"below"} market`, compact=`Premium ${premium}%`;
   await expect(dialog).toContainText(label);await uiCapture(page,`premium/${role}`,"amount",true);await uiReflow(page,`premium/${role}`,"amount");
   await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
-  await expect(dialog.locator("dl")).toContainText(`Premium${premium}%`);await expect(dialog).toContainText("0.5% of the trade amount");
+  await expect(dialog.locator(".offer-review-pricing")).toContainText(`Premium${premium}%`);await expect(dialog).toContainText("0.5% of the trade amount");
   const submit=dialog.getByRole("button",{name:"Confirm offer terms",exact:true});await submit.hover();
   await expect.poll(()=>submit.evaluate(button=>{
    const luminance=(color:string)=>color.match(/[\d.]+/g)!.slice(0,3).map(Number).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0);
@@ -45,7 +45,8 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   expect(before.principal_sats).toBe(principal);expect(details(before).premiumBps).toBe(Number(premium)*100);
   await page.getByRole("button",{name:"Pause offer",exact:true}).click();await expect(room).toHaveAttribute("data-trade-state","paused");
   await page.reload();await unlockWallet(page,false);await navigate(page,"Trades");
-  const saved=page.locator(`[data-owned-offer="${id}"]`);await expect(saved).toContainText(compact);
+  await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
+  const saved=page.locator(`[data-owned-offer="${id}"]`);await expect(saved.locator(".offer-fiat")).toHaveText(`${premium}%`);
   await saved.getByRole("button",{name:"Resume offer",exact:true}).click();await expect(saved.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();
   await navigate(other,"Market");const offer=other.locator(`[data-offer-id="${id}"]`);await expect(offer).toContainText(compact);
   await uiCapture(other,`premium/${role}`,"market",true);

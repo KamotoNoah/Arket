@@ -22,6 +22,7 @@ type EarlyCancellation struct {
 	SellerDefault bool                    `json:"sellerDefault,omitempty"`
 }
 type EarlyReturn struct {
+	Batch       bool                    `json:"batch,omitempty"`
 	Consent     wire.SignedTradeCommand `json:"consent"`
 	Payout      Submission              `json:"payout"`
 	Preparation *PayoutPreparation      `json:"preparation,omitempty"`
@@ -87,6 +88,9 @@ func EarlyReturnPlan(t wire.Trade, d TradeDetails, actor string) (TradeDetails, 
 	d.Payout, d.Released, d.Preparation = nil, nil, nil
 	if r, ok := d.EarlyCancellation.Returns[actor]; ok {
 		d.Released, d.ReleaseConsent = &r.Payout, &r.Consent
+		if r.Batch {
+			d.Released = nil
+		}
 		d.Preparation = r.Preparation
 	}
 	if len(d.Locks) == 0 {

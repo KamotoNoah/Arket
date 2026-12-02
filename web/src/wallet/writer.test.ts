@@ -362,7 +362,7 @@ test("missing provider receipts remain explicit pending progress for every guard
   const keys=deriveKeys(newPhrase()),original=serviceReply;
   serviceReply=async()=>Response.json({code:"financial_uncertain",message:"private upstream details"},{status:409});
   try{
-    const writer=new WriterClient(keys),{FinancialPending}=await import("./types");
+    const writer=new WriterClient(keys);
     await assert.rejects(writer.execute("7","01".repeat(32),"submit",request),error=>
       error instanceof ProviderConfirmationRequired&&(error as Error&{code:string}).code==="financial_uncertain"&&
       /funds for this payment are reserved/.test(error.message)&&!/private upstream/.test(error.message));

@@ -135,7 +135,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
  const native=process.env.ARKET_SERVICE_RELAYS!.split(",")[0]!;
  const {ArkAddress}=await import("@arkade-os/sdk");
  const {createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,unlockWallet}=await import("./helpers");
- const {openService,ServiceAssembly,digest}=await import("../src/service");
+ const {openService,ServiceAssembly,digest,replyToken}=await import("../src/service");
  const {WebSocket,WebSocketServer}=await import("ws"),{once}=await import("node:events");
  const f=await boardingFixture({extraServiceRelays:[native]}),context=await browser.newContext();let page=await context.newPage();
  const assembly=new ServiceAssembly(),sockets=new Set<InstanceType<typeof WebSocket>>(),commands:{id:string;digest:string;reply:string}[]=[],receipts:typeof commands=[];
@@ -156,7 +156,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
     if(opened){const request=assembly.add(opened.author,opened.part) as import("../src/service").ServiceRequest|undefined;
      if(request&&["command","receipt"].includes(request.operation)&&JSON.parse(request.payload).command?.action==="pause"){
       (request.operation==="command"?commands:receipts).push({id:request.id,digest:digest(request.payload),reply:request.reply});
-      if(drop&&request.operation==="command")blocked.add(digest(request.id));
+      if(drop&&request.operation==="command")blocked.add(replyToken(request.id,0));
      }
     }
    }
@@ -165,7 +165,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
   });
   upstream.on("message",raw=>{
    const message=raw.toString(),frame=JSON.parse(message);
-   if(frame[0]==="EVENT"&&frame[2].tags.some((tag:string[])=>tag[0]==="e"&&blocked.has(tag[1]!))){droppedReplies++;return;}
+   if(frame[0]==="EVENT"&&frame[2].tags.some((tag:string[])=>tag[0]==="X"&&blocked.has(tag[1]!))){droppedReplies++;return;}
    if(socket.readyState===WebSocket.OPEN)socket.send(message);
   });
  });

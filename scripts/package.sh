@@ -23,7 +23,9 @@ cat > "$staging/$name/arket" <<'LAUNCHER'
 #!/usr/bin/env bash
 set -euo pipefail
 bundle=$(cd "$(dirname "$0")" && pwd)
-exec "$bundle/bin/arket" -web "$bundle/web" "$@"
+env_args=()
+if [[ -f "$bundle/.env" ]]; then env_args=(-env-file "$bundle/.env"); fi
+exec "$bundle/bin/arket" "${env_args[@]}" -web "$bundle/web" "$@"
 LAUNCHER
 chmod +x "$staging/$name/arket"
 tar -czf "$staging/$name.tar.gz" -C "$staging" "$name"

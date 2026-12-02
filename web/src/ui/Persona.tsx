@@ -1,3 +1,4 @@
+import {bytesToHex} from "@noble/hashes/utils.js";
 import { useEffect, useState, type CSSProperties } from "react";
 import { createPersona } from "./animals/identity.mjs";
 import { composeSvg, hallmarkSvg } from "./animals/art.mjs";
@@ -22,9 +23,7 @@ const cache = new Map<string, Promise<Face>>();
 const resolved = new Map<string, Face>();
 const hallmarks = new Map<string, string>();
 export const freshPersonaAppearance = () =>
-  Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
 // One composed portrait per appearance and mood, so a face can change expression
 // without a second pack download. The cache cap bounds it at three per persona.
 function loadFace(key: string, mood?: Mood) {

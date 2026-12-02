@@ -4,15 +4,14 @@ import {ArrowLeft,ArrowRight,ExternalLink,RotateCcw,Lock} from "lucide-react";
 import {Button,Field} from "../ui/controls";
 import {TradeRoom,type TradeRoomActions} from "../trade/TradeRoom";
 import {TradeNavigation} from "../trade/TradeNavigation";
-import {details,selectTradeAmount} from "../trade/model";
+import {details, selectTradeAmount, type RulingApprovers} from "../trade/model";
 import {FinancialPending,type WalletReply} from "../wallet/types";
 import {LAB_SCENES,VIEWPORTS,LAB_SURFACES,LAB_SCENARIOS,LAB_TIME,labFixture,labRate,labCommand,labMessages,readSelection,normalizeSelection,selectionQuery,sceneInfo,type LabSelection,type SceneID,type TraderRole,type Viewport} from "./trade-scenes";
 import type {Trade} from "../protocol";
-import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,type OfferFilter,type MarketFilter} from "../trade/TradeLists";
+import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,defaultMarketFilter,type OfferFilter,type MarketFilter} from "../trade/TradeLists";
 import {RulingReview} from "../trade/RulingReview";
 import {DisputeAllocation,allocationDraft,allocationFromDraft} from "../trade/DisputeAllocation";
 import {returnContributions,allocateContributions} from "../trade/terms";
-import type {RulingApprovers} from "../trade/model";
 import {OfferPresets} from "../trade/OfferPresets";
 import type {OfferPreset} from "../trade/presets";
 import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
@@ -60,7 +59,7 @@ function TradePreview() {
   const rulingTrade=useMemo(()=>labFixture({...initial,scene:"disputed"}).trade,[]);
   const [allocation,setAllocation]=useState(()=>allocationDraft(returnContributions(initial.maker))),[permission,setPermission]=useState<RulingApprovers>("either"),[rulingReview,setRulingReview]=useState(false);
   let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
-  const [marketFilter,setMarketFilter]=useState<MarketFilter>({direction:"all",method:"",premium:""});
+  const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const [offerFilter,setOfferFilter]=useState<OfferFilter>("all");
   const actorFor=(current:Trade)=>dataset.actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);

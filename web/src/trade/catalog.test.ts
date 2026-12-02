@@ -7,7 +7,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
 import {rateBytes,verifyRate} from "./rates";
 import {hex,fiat} from "../protocol";
-import {selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
+import {selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,timingProofBytes,type TradeCommand} from "./model";
 import {NETWORK,COORDINATOR,POLICY} from "../protocol";
 import {signTrade} from "../wallet/keys";
 import {tradeCryptoFixture} from "../../test/trade-fixture";
@@ -92,6 +92,17 @@ test("acceptance fixes currency-priced sats at the reviewed rate while retaining
   assert.equal(f.trade.principal_sats,"100000");
   assert.throws(()=>selectTradeAmount(f.trade,"10000",rate("EUR","80000")));
   assert.throws(()=>selectTradeAmount(f.trade,"9999",fresh));
+ }finally{f.close();}
+});
+
+test("acceptance refuses a repriced seller payout below dust before funding",async()=>{
+ const f=await tradeCryptoFixture();try{
+  const d={...details(f.trade),minimumFiat:"2200",rate:rate("USD","100000"),acceptedRate:undefined};
+  const trade={...f.trade,maker_role:"seller" as const,fiat_minor:"2200",maximum_fiat_minor:"2200",
+   principal_sats:"22000",minimum_sats:"22000",maximum_sats:"22000",maker_bond_sats:"1100",
+   taker_bond_sats:"1100",maker_fee_sats:"110",taker_fee_sats:"220",details:JSON.stringify(d)};
+  assert.throws(()=>selectTradeAmount(trade,"2200",rate("USD","13750")),/below 330 sats/);
+  assert.equal(selectTradeAmount({...trade,maker_role:"buyer"},"2200",rate("USD","13750")).principal_sats,"160000");
  }finally{f.close();}
 });
 

@@ -1,9 +1,8 @@
 import { ArkAddress, P2A, canSpendOffchain, type VirtualCoin, type Wallet } from "@arkade-os/sdk";
 import { hex, unhex } from "../protocol";
-import { financialPSBT, selectedInputs, withholdCheckpoints, type Submit } from "./psbt";
+import { financialPSBT, selectedInputs, type Submit } from "./psbt";
 import { verifyTradePayment, type TradeMember } from "../trade/model";
 import type {Trade} from "../protocol";
-export { withholdCheckpoints } from "./psbt";
 
 // Recipient/amount are already committed by output zero of the exact signed
 // request. Store only the owned-output indices and independent exit destination.

@@ -439,9 +439,11 @@ type RecipientRecovery struct {
 
 // ServiceConnection defines model for ServiceConnection.
 type ServiceConnection struct {
-	Network ServiceConnectionNetwork `json:"network"`
-	Relays  []string                 `json:"relays"`
-	Service string                   `json:"service"`
+	// ExpirationRelays Configured routes advertising NIP-40 in NIP-11
+	ExpirationRelays *[]string                `json:"expirationRelays,omitempty"`
+	Network          ServiceConnectionNetwork `json:"network"`
+	Relays           []string                 `json:"relays"`
+	Service          string                   `json:"service"`
 }
 
 // ServiceConnectionNetwork defines model for ServiceConnection.Network.
@@ -562,7 +564,12 @@ type TakeObservation struct {
 
 // TakeRequest defines model for TakeRequest.
 type TakeRequest struct {
-	Phase  TakeRequestPhase   `json:"phase"`
+	Phase   TakeRequestPhase `json:"phase"`
+	Refresh *struct {
+		Forfeits []string `json:"forfeits"`
+		Message  string   `json:"message"`
+		Proof    string   `json:"proof"`
+	} `json:"refresh,omitempty"`
 	Signed SignedTradeCommand `json:"signed"`
 }
 

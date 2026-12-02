@@ -1,5 +1,4 @@
 import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
-import {confirmTradeAction} from "./helpers";
 import {openDisclosure} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, DefaultVtxo, HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey } from "@arkade-os/sdk";

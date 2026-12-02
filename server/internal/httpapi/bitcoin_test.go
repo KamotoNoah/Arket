@@ -41,7 +41,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  import {bitcoinDisputeTemplate} from './web/src/wallet/bitcoin-dispute.ts';
  import {escrowKey,signTrade} from './web/src/wallet/keys.ts';
  import {SingleKey,Transaction} from '@arkade-os/sdk';
- import {psbtString} from './web/src/wallet/trade.ts';
+ import {psbtString} from './web/src/wallet/psbt.ts';
  import {tradeCommandBytes} from './web/src/trade/model.ts';
  import {queueRecovery} from './web/src/wallet/recovery-store.ts';
  import {coordinatorRecovery} from './web/src/wallet/coordinator-recovery.ts';

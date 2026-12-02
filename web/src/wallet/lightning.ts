@@ -2,9 +2,9 @@ import {arkBalanceView} from "./ark";
 import { paymentAmount } from "../protocol";
 import {FinancialPending,WalletRefusal,lightningAttemptStatus,lightningRecordIssue,type WalletState, type WalletCommand} from "./types";
 import type { WalletKeys } from "./keys";
-import { ArkAddress, contractSigner, claimWithPreimageIdentity, VHTLCV2ContractHandler,
+import { ArkAddress, contractSigner, claimWithPreimageIdentity,
   HDDescriptorProvider,InMemoryWalletRepository,deriveDescriptorLeafPubKey,resolveDescriptorSigner,Transaction,scriptFromTapLeafScript,
-  TxWeightEstimator,serializeExitPackage,type OnchainWallet, RestArkProvider,
+  TxWeightEstimator,serializeExitPackage,type OnchainWallet,
   type MnemonicIdentity,type Wallet } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";

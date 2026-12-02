@@ -1,7 +1,7 @@
 import {retainedEscrowInputs} from "./boarding";
 import {verifyRuling} from "./dispute";
 import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent,type IntentRepository} from "@arkade-os/sdk";
-import {hex,unhex,fromBase64,NETWORK,COORDINATOR} from "../protocol";
+import {hex,unhex,fromBase64} from "../protocol";
 import {readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
 import type {BatchRequest} from "./boarding";
 import {queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,localRecovery,sameRecoveryValue} from "./recovery-store";
@@ -9,14 +9,14 @@ import {decodeRecovery,type RecoveryRecord,type RecoveryHead} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
 import {lightningExitPolicy} from "./lightning";
 import {bitcoinDisputeVerification,bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
-import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,rulingConsent,rulingUsesBitcoin,payouts,tradeCommandBytes,type TradeCommand} from "../trade/model";
+import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,rulingConsent,rulingUsesBitcoin,payouts} from "../trade/model";
 import {tradeIdentity,escrowKey,signTrade,type WalletKeys} from "./keys";
 import {SingleKey} from "@arkade-os/sdk";
-import {psbtString} from "./trade";
+import {psbtString, financialPSBT, selectedInputs} from "./psbt";
 import type {tradeCommands} from "./trade-runtime";
 import type {EscrowExitMaterial} from "./escrow-exit";
 import type {Trade} from "../protocol";
-import {financialPSBT,localFinancialReservations,recipientAuthorizationOnly,selectedInputs,type FinancialOperation} from "./financial";
+import {localFinancialReservations, recipientAuthorizationOnly, type FinancialOperation} from "./financial";
 import {reservedInputs} from "./input-exclusions";
 
 const raw=(value:string)=>Transaction.fromRaw(unhex(value));
@@ -438,7 +438,7 @@ export async function reviewFeeBalance(account:string,key:Uint8Array,feeWallet:O
  },{confirmed:0,pending:0,reserved:0});
 }
 async function prepareFeeChild(o:Options,parent:string,manual=false){
- const {account,key,provider,replicas}=o,destination=o.feeWallet.address,id=raw(parent).id;
+ const {account,key,provider}=o,destination=o.feeWallet.address,id=raw(parent).id;
  o.abort.signal.throwIfAborted();await o.authority();o.abort.signal.throwIfAborted();
  const walletFees=await feeRecords(account,key,destination);
  let material=o.material;
@@ -660,7 +660,7 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  const lightning=o.lightning?await lightningExitPolicy(material,o.lightning.records,o.lightning.identity):undefined;
  if(pkg.vtxos[0].path?.startsWith("vhtlc")&&!lightning)
   throw new Error("Lightning Bitcoin recovery needs its exact saved swap terms.");
- const packageID=recoveryDigest({package:material.package,roots:material.roots}),approved=new Map<string,BitcoinBroadcast>();
+ const approved=new Map<string,BitcoinBroadcast>();
  // Count retained children too: a lost reply/reload cannot reset the package's
  // fee cap just because an earlier parent has since confirmed.
  const retained=packageFees(await feeRecords(account,key,pkg.sweepAddress),material);
@@ -686,7 +686,7 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
   if(!saved)throw new Error("Fee sponsorship needs its authenticated saved exit package.");
   rootBackups.add(saved);
  }
- for(const [id,source]of Object.entries(material.roots)){
+ for(const id of Object.keys(material.roots)){
   try{await provider.getTxStatus(id);continue;}catch(error){if((error as {status?:number}).status!==404)throw error;}
   const {signed,fee,backups}=await signedRoot(o,id);
   for(const saved of backups)rootBackups.add(saved);
@@ -893,7 +893,7 @@ function retainedBitcoinInputs(
       reserveBatch(value.request as BatchRequest);
     if (value.stage === "submit") {
       const includesEscrow = records.has(entity.replace(/:submit$/, ":finalize")) || records.has(entity.replace(/:submit$/, ":observed"));
-      for (const point of selectedInputs(value.request as import("./financial").Submit))
+      for (const point of selectedInputs(value.request as import("./psbt").Submit))
         reserve(`${point.txid}:${point.vout}`, `Saved Ark operation ${entity.replace(/:submit$/, "")} uses this input. Check that operation’s outcome before retrying recovery.`, includesEscrow);
     }
   }

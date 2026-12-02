@@ -88,10 +88,16 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 			Generation: d.Generation, OperationId: c.CommandId, Phase: "match", RequestDigest: market.TradeDigest(c),
 		}}
 	}
+	dust := prepare(listed, strings.Repeat("11", 32))
+	for _, valid := range []bool{false, true} {
+		if _, err := api.Store.PrepareTake(ctx, dust, rate, open, exact(dust), proof, valid); !errors.Is(err, store.ErrTakeAdmission) {
+			t.Fatalf("sub-dust admission refusal was not retained: %v", err)
+		}
+	}
 	outcomes := make(chan error, 2)
 	for _, c := range []wire.TradeCommand{first, second} {
 		go func() {
-			_, err := api.Store.PrepareTake(ctx, c, rate, open, exact(c), proof, grants[c.CommandId])
+			_, err := api.Store.PrepareTake(ctx, c, rate, open, exact(c), proof, true, grants[c.CommandId])
 			outcomes <- err
 		}()
 	}
@@ -115,7 +121,7 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 		}
 		if saved {
 			original = grants[c.CommandId]
-			if _, err = api.Store.PrepareTake(ctx, c, rate, open, exact(c), proof, original); err != nil {
+			if _, err = api.Store.PrepareTake(ctx, c, rate, open, exact(c), proof, true, original); err != nil {
 				t.Fatal("exact admission retry changed:", err)
 			}
 		}
@@ -123,14 +129,14 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 	var paused wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, listed, "pause", offerGeneration(listed)), 200, &paused)
 	third := prepare(paused.Trade, strings.Repeat("41", 32))
-	if _, err = api.Store.PrepareTake(ctx, third, rate, open, exact(third), proof); !errors.Is(err, store.ErrTakeAdmission) {
+	if _, err = api.Store.PrepareTake(ctx, third, rate, open, exact(third), proof, true); !errors.Is(err, store.ErrTakeAdmission) {
 		t.Fatal("paused listing admitted funding:", err)
 	}
 	var resumed wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade)), 200, &resumed)
 	newAttempt := prepare(resumed.Trade, strings.Repeat("41", 32))
 	latest := store.TakeWriterGrant{Actor: taker.actor, Funding: strings.Repeat("41", 32), Return: strings.Repeat("42", 32)}
-	if _, err = api.Store.PrepareTake(ctx, newAttempt, rate, open, exact(newAttempt), proof, latest); !errors.Is(err, store.ErrTakeAdmission) {
+	if _, err = api.Store.PrepareTake(ctx, newAttempt, rate, open, exact(newAttempt), proof, true, latest); !errors.Is(err, store.ErrTakeAdmission) {
 		t.Fatal("a newer listing revision must retain the unresolved take:", err)
 	}
 	writer := wire.WriterCommand{Key: taker.actor, Scope: &struct {

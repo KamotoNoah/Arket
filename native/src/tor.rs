@@ -1,7 +1,10 @@
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::process::CommandExt;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
 use std::{
     fs, io::{self, BufRead, BufReader},
     net::{Ipv4Addr, SocketAddrV4},
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -88,21 +91,17 @@ impl TorProxy {
         Arc::clone(&self.progress)
     }
 
-    pub fn start(executable: &Path, directory: &Path) -> io::Result<(Self, SocketAddrV4)> {
-        Self::start_reported(executable, directory, Arc::new(Progress::default()))
-    }
-
     /// Debug output is read for status lines only. Every other line, including
     /// relay and connection details, is dropped unread and never leaves this process.
-    pub fn start_reported(
+    pub fn start(
         executable: &Path,
         directory: &Path,
         progress: Arc<Progress>,
     ) -> io::Result<(Self, SocketAddrV4)> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(directory)?;
         let directory = directory.canonicalize()?;
         let port_info = directory.join("ports.json");
         match fs::remove_file(&port_info) {
@@ -142,9 +141,11 @@ impl TorProxy {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let parent = std::process::id() as libc::pid_t;
         // A forcibly terminated shell must not leave an Arti process using its
         // private cache or holding a stale port. The PID check covers the fork race.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
             command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) == -1 {

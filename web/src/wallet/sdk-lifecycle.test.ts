@@ -1,7 +1,7 @@
 import {collectContracts,collectIntents} from "@arkade-os/sdk";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,HDDescriptorProvider,parseHDDescriptor,DefaultContractHandler,DelegateContractHandler,DelegateVtxo,deriveDescriptorLeafPubKey,resolveDescriptorSigner,type ArkadeInfo} from "@arkade-os/sdk";
+import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,HDDescriptorProvider,DefaultContractHandler,DelegateContractHandler,DelegateVtxo,deriveDescriptorLeafPubKey,resolveDescriptorSigner,type ArkadeInfo} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys} from "./keys";
 import {offchainFixture} from "../../test/offchain-fixture";
 import {arkFixtureInfo} from "../../test/ark-fixture";

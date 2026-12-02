@@ -1,7 +1,7 @@
 import {reviewFundedTake,confirmFundedTake} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
-import {financialPSBT} from "../src/wallet/financial";
+import {financialPSBT} from "../src/wallet/psbt";
 import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
 import {createWallet,restoreWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openSavedTrade,unlockWallet} from "./helpers";
@@ -9,8 +9,8 @@ import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";
 
-for(const [makerRole,canceller,width,approvalRace]of [["seller","taker",390,false],["seller","maker",1440,false],["buyer","taker",390,false],["seller","maker",1440,true]] as const)
-test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent returns and reload${approvalRace?", buyer approval race":""}`,async({browser})=>{
+for(const [makerRole,canceller,width,approvalRace,swept]of [["seller","taker",390,false],["seller","maker",1440,false],["buyer","taker",390,false],["seller","maker",1440,true],["buyer","taker",390,false,true]] as const)
+test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent returns and reload${swept?", swept peer":""}${approvalRace?", buyer approval race":""}`,async({browser})=>{
  test.setTimeout(180000);
  const f=await boardingFixture(),makerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"}),takerContext=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});
  const maker=await makerContext.newPage(),taker=await takerContext.newPage(),errors:string[]=[];
@@ -124,6 +124,12 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
   await openRoom(peerPage,id);
   await expect(collect).toBeEnabled();expect(f.calls.submitArk).toBe(submitted);
+  const registrations=f.calls.register;
+  if(swept){
+   const lock=details(before).locks.find(l=>l.role==="maker_bond")!;
+   const coin=f.coins.find(v=>v.outpoint.txid===lock.txid&&v.outpoint.vout===lock.vout)!;
+   coin.isSwept=true;coin.expiresAt=String(Math.floor(Date.now()/1000)-1);
+  }
   await collect.click();await peerPage.getByRole("dialog").getByRole("button",{name:"Return my funds",exact:true}).click();
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
   const final=await f.trade(id);verifyTradeConsent(checkpointTrade(final));expect(Object.values(details(final).earlyCancellation!.returns).every(leg=>!!leg.observed)).toBe(true);
@@ -134,7 +140,11 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   expect(received).toBeGreaterThan(0n);
   await expect(peerPage.getByText("Returned to you",{exact:true}).locator("..")).toContainText(`${received.toLocaleString("en-US")} sats`);
   await uiCapture(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt",true);await uiReflow(peerPage,`early-cancel/${makerRole}-${canceller}`,"receipt");
-  expect(f.calls.submitArk).toBe(submitted+1);
+  expect(f.calls.submitArk).toBe(submitted+(swept?0:1));
+  if(swept){
+   expect(details(final).earlyCancellation!.returns[peerActor].batch).toBe(true);
+   expect(f.calls.register).toBe(registrations+1);
+  }
   await navigate(cancelPage,"Home");await expect(cancelPage.locator("[data-wallet-balance]")).toContainText("295,000");
   await navigate(peerPage,"Home");await expect(peerPage.locator("[data-wallet-balance]")).toContainText("302,500");
   expect(new Set(commands).size).toBe(1);if(makerRole==="seller"&&canceller==="taker")expect(commands.length).toBeGreaterThanOrEqual(2);expect(errors).toEqual([]);stop();
@@ -153,7 +163,7 @@ test("paired seller default returns the exact deposits with the seller offline",
  test.setTimeout(180000);
  // Leave a short real window to pair before the signed funding deadline.
  const f=await boardingFixture({clockOffset:-5340,verifyArkScripts:true});
- const makerContext=await browser.newContext(),buyerContext=await browser.newContext();
+ const makerContext=await browser.newContext(),buyerContext=await browser.newContext({viewport:{width:390,height:844}});
  const maker=await makerContext.newPage(),buyer=await buyerContext.newPage();
  try{
   for(const page of [maker,buyer]){
@@ -174,14 +184,23 @@ test("paired seller default returns the exact deposits with the seller offline",
   await buyer.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(buyer);
   await confirmFundedTake(buyer);
-  // Pair but interrupt the seller before the principal reservation reaches the coordinator.
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
+  // Ark completes pairing while the maker's completion notice is interrupted.
+  const beforePairing=f.calls.finalizeArk;
   const stop=f.serviceHook(async(request,phase)=>{
-    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="funding")return false;
+    if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="complete")return false;
   });
   await confirmTradeAction(maker,"Secure trade");
-  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
+  await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
+  const pairing=details(await f.trade(id));
+  expect(pairing.outcome).toBe("pairing");
+  const pairedOutput=financialPSBT(pairing.released!.signedArkTx).id;
+  await expect.poll(()=>f.coins.some(coin=>coin.outpoint.txid===pairedOutput&&coin.outpoint.vout===0)).toBe(true);
   await maker.goto("about:blank");
   stop();
+  await buyer.getByRole("button",{name:"Check progress",exact:true}).click();
+  await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
+  expect(f.calls.finalizeArk).toBe(beforePairing+1);
   const matched=await f.trade(id),inputs=details(matched).locks;
   expect(inputs.map(lock=>lock.role)).toEqual(["maker_bond","taker_bond"]);
   const before=f.calls.finalizeArk;

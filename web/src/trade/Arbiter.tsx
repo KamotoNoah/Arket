@@ -8,7 +8,6 @@ import {
   approverRoles,
   details,
   payoutTemplate,
-  psbtString,
   roleOf,
   rulingConsent,
   requiredRulingExecutor,
@@ -21,6 +20,7 @@ import {
   type RulingApprovers,
   type SignedTradeCommand,
 } from "./model";
+import {psbtString} from "../wallet/psbt";
 import {
   arbiterCommand,
   decryptEvidence,
@@ -73,11 +73,11 @@ export function Arbiter() {
   const openerRole =
     trade && disputeOpener ? roleOf(trade, disputeOpener) : undefined;
   const pool=tradeDetails?.locks.reduce((sum,lock)=>sum+BigInt(lock.value),0n)??0n;
-  let allocation:Allocation|undefined, awards:ReturnType<typeof allocateContributions>|undefined, allocationError="";
+  let allocation:Allocation|undefined, awards:ReturnType<typeof allocateContributions>|undefined;
   try {
     allocation=tradeDetails?.ruling?tradeDetails.allocation:allocationFromDraft(draft);
     if(trade&&allocation)awards=allocateContributions(tradeDetails!.locks,allocation);
-  }catch(e){allocationError=e instanceof Error?e.message:"Check the percentage allocation.";}
+  } catch { /* An incomplete allocation keeps review disabled. */ }
   const reviewToken=JSON.stringify([trade?.id,trade?.revision,tradeDetails?.generation,Object.values(tradeDetails?.evidence??{}).map(item=>item.command.command_id).sort(),allocation,approvers]);
   const currentReview=useRef(reviewToken);currentReview.current=reviewToken;
   function reviewRuling(){

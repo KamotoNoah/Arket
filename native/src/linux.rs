@@ -1,10 +1,13 @@
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+#[path = "connection.rs"]
+mod connection;
 #[path = "tor.rs"]
 mod tor;
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -59,20 +62,6 @@ fn saved_choice(directory: &Path) -> io::Result<Option<Choice>> {
     }
 }
 
-fn save_choice(directory: &Path, choice: Choice) -> io::Result<()> {
-    let pending = directory.join("connection.pending");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&pending)?;
-    writeln!(file, "{}", choice.name())?;
-    file.sync_all()?;
-    fs::rename(pending, directory.join("connection"))?;
-    File::open(directory)?.sync_all()
-}
-
 fn local_window<'a>(
     app: &'a AppHandle,
     label: &'a str,
@@ -80,8 +69,11 @@ fn local_window<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .on_navigation(move |url| {
-            url.scheme() == "tauri"
-                && url.host_str() == Some("localhost")
+            (if cfg!(windows) {
+                url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+            } else {
+                url.scheme() == "tauri" && url.host_str() == Some("localhost")
+            })
                 && (page != "connection.html" || url.path() == "/connection.html")
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
@@ -105,9 +97,14 @@ fn open_wallet(
     directory: &Path,
 ) -> Result<Option<TorProxy>, Box<dyn std::error::Error>> {
     let proxy = if choice == Choice::Tor {
+        #[cfg(target_os = "linux")]
+        let binary = PathBuf::from("/usr/bin/arti");
+        #[cfg(not(target_os = "linux"))]
+        let binary = app.path().resource_dir()?.join(if cfg!(windows) { "arti.exe" } else { "arti" });
         Some(TorProxy::start(
-            Path::new("/usr/bin/arti"),
+            &binary,
             &directory.join("tor"),
+            Default::default(),
         )?)
     } else {
         None
@@ -122,10 +119,15 @@ fn open_wallet(
     let submenu = Submenu::with_items(app, "Settings", true, &[&item])?;
     let menu = Menu::with_items(app, &[&submenu])?;
     let mut builder = local_window(app, "main", "index.html")
-        .title("Arket · Private Mutinynet preview")
+        .title("Arket · Mutinynet")
         .inner_size(1080.0, 760.0)
-        .min_inner_size(360.0, 520.0)
-        .menu(menu);
+        .min_inner_size(360.0, 520.0);
+    #[cfg(target_os = "macos")]
+    app.set_menu(menu)?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.menu(menu);
+    }
     if let Some((_, endpoint)) = &proxy {
         builder = builder
             .proxy_url(format!("socks5://{endpoint}").parse()?)
@@ -137,7 +139,8 @@ fn open_wallet(
     Ok(proxy.map(|(process, _)| process))
 }
 
-#[tauri::command]
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> (&'static str, &'static str) {
     let state = state.runtime.lock().unwrap();
     let saved = state.choice.map(Choice::name).unwrap_or("");
@@ -152,7 +155,8 @@ fn connection_choice(state: State<'_, Connection>, app: AppHandle) -> (&'static 
 }
 
 // The startup screen's only source: Arti's report, or nothing without Tor.
-#[tauri::command]
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 fn tor_progress(state: State<'_, Connection>) -> (u8, String, bool) {
     let runtime = state.runtime.lock().unwrap();
     match &runtime.tor {
@@ -163,15 +167,19 @@ fn tor_progress(state: State<'_, Connection>) -> (u8, String, bool) {
 
 // Logout hands the installation back to its connection choice. No wallet
 // page stays open, and the previous choice is not reused for the next wallet.
-#[tauri::command]
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 fn leave_wallet(window: WebviewWindow, state: State<'_, Connection>) -> Result<(), &'static str> {
     if window.label() != "main" {
         return Err("Open the wallet first.");
     }
     let mut runtime = state.runtime.lock().unwrap();
+    #[cfg(not(windows))]
+    open_connection(window.app_handle()).map_err(|_| "Could not open Connection settings.")?;
     runtime.tor.take();
+    #[cfg(not(windows))]
     if let Some(main) = window.app_handle().get_webview_window("main") {
-                main.close().map_err(|_| "Could not close the wallet.")?;
+        main.close().map_err(|_| "Could not close the wallet.")?;
     }
     match fs::remove_file(state.directory.join("connection")) {
         Ok(()) => (),
@@ -179,11 +187,13 @@ fn leave_wallet(window: WebviewWindow, state: State<'_, Connection>) -> Result<(
         Err(_) => return Err("Could not clear the saved connection preference."),
     }
     runtime.choice = None;
-    let _ = open_connection(window.app_handle());
+    #[cfg(windows)]
+    window.app_handle().request_restart();
     Ok(())
 }
 
-#[tauri::command]
+#[cfg_attr(windows, tauri::command(async))]
+#[cfg_attr(not(windows), tauri::command)]
 fn set_connection(
     choice: String,
     window: WebviewWindow,
@@ -198,7 +208,7 @@ fn set_connection(
             return Err("Open Connection settings in the wallet window.");
         }
         if runtime.choice != Some(choice) {
-            save_choice(&state.directory, choice)
+            connection::save_choice(&state.directory, choice.name())
                 .map_err(|_| "Could not save the connection preference.")?;
             app.request_restart();
         } else if retry && choice == Choice::Tor {
@@ -206,9 +216,15 @@ fn set_connection(
         }
         return Ok(());
     }
-    save_choice(&state.directory, choice)
+    connection::save_choice(&state.directory, choice.name())
         .map_err(|_| "Could not save the connection preference.")?;
     runtime.choice = Some(choice);
+    // WebView2 owns proxy arguments for the life of a browser environment.
+    // Restart with the saved choice so the wallet keeps the same storage profile.
+    if cfg!(windows) {
+        app.request_restart();
+        return Ok(());
+    }
     runtime.tor = open_wallet(&app, choice, &state.directory).map_err(|_| {
         if choice == Choice::Tor {
             "Could not start Arti. Arket has not switched to Direct."
@@ -233,16 +249,18 @@ pub fn run() {
         })
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&directory)?;
-            let lock = File::options()
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder.recursive(true).create(&directory)?;
+            let mut options = File::options();
+            #[cfg(unix)]
+            options.mode(0o600);
+            let lock = options
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .mode(0o600)
                 .open(directory.join("instance.lock"))?;
             match lock.try_lock() {
                 Ok(()) => (),
@@ -272,7 +290,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to start the Arket desktop preview")
+        .expect("failed to start Arket")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 let state = app.state::<Connection>();

@@ -28,8 +28,7 @@ func MatchProofBytes(tradeID string, p MatchProof) []byte {
 
 func (a *Authority) SignMatch(ctx context.Context, tradeID string, window, matchedAt int64) (MatchProof, error) {
 	p := MatchProof{Window: window, MatchedAt: matchedAt}
-	digest := sha256.Sum256(MatchProofBytes(tradeID, p))
-	signature, err := a.Identity.SignMessage(ctx, digest[:])
+	signature, err := a.signMessage(ctx, MatchProofBytes(tradeID, p))
 	p.Signature = signature
 	return p, err
 }
@@ -58,8 +57,7 @@ func TimingProofBytes(tradeID, generation string, p TimingProof) []byte {
 
 func (a *Authority) SignTiming(ctx context.Context, tradeID, generation string, window, readyAt int64) (TimingProof, error) {
 	p := TimingProof{Window: window, ReadyAt: readyAt, Deadline: readyAt + window}
-	digest := sha256.Sum256(TimingProofBytes(tradeID, generation, p))
-	signature, err := a.Identity.SignMessage(ctx, digest[:])
+	signature, err := a.signMessage(ctx, TimingProofBytes(tradeID, generation, p))
 	p.Signature = signature
 	return p, err
 }

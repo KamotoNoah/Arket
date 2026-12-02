@@ -29,6 +29,7 @@ components:
         service: { type: string, pattern: '^[0-9a-f]{64}$' }
         network: { type: string, enum: [mutinynet] }
         relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
+        expirationRelays: { type: array, maxItems: 3, items: { type: string }, description: Configured routes advertising NIP-40 in NIP-11 }
     ServiceRequest:
       type: object
       required: [protocol, network, service, id, operation, digest, reply, expires, payload]
@@ -483,6 +484,14 @@ components:
       required: [phase, signed]
       properties:
         phase: { type: string, enum: [prepare, return] }
+        refresh:
+          type: object
+          additionalProperties: false
+          required: [proof, message, forfeits]
+          properties:
+            proof: { type: string }
+            message: { type: string }
+            forfeits: { type: array, minItems: 1, maxItems: 2, items: { type: string } }
         signed: { $ref: "#/components/schemas/SignedTradeCommand" }
     TradeDetailRequest:
       type: object

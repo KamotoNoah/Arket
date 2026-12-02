@@ -339,6 +339,10 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			reject("the direct take differs from its exact contribution or return authorization.")
 			return
 		}
+		if _, err := market.SettlementAmounts(candidate); err != nil {
+			failure = &applicationError{409, "take_expired", "The current rate leaves a settlement output below 330 sats. Check the saved return."}
+			return
+		}
 		if t.State != "listed" || market.OfferExpired(d, time.Now().Unix()) ||
 			market.VerifyRate(*take.Rate, d.Arbiter, true) != nil {
 			failure = &applicationError{409, "take_expired", "This take can no longer match. Check the saved return."}
@@ -368,6 +372,10 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			var coins []types.Vtxo
 			coins, err = ark.ExactFundingGroup(observed, taker)
 			if err == nil {
+				if slices.ContainsFunc(coins, func(v types.Vtxo) bool { return v.IsRecoverable() }) {
+					failure = &applicationError{409, "take_expired", "The swept contribution requires its saved return."}
+					return
+				}
 				takeObservedUntil, err = fundingExpiry(coins, time.Time{}, false)
 			}
 		}
@@ -664,7 +672,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		d.ReleaseConsent = &signed
 		t.State = "withdrawing"
 	case "cancel_early", "return_cancelled":
-		if p.Payout == nil || p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.MakerTimeout && (p.SellerDefault || c.Action != "cancel_early") {
+		if (p.Payout == nil) == (p.Refresh == nil) || p.Refresh != nil && c.Action != "return_cancelled" || p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.MakerTimeout && (p.SellerDefault || c.Action != "cancel_early") {
 			reject("review this trade's exact contributions before cancelling or returning funds.")
 			return
 		}
@@ -684,6 +692,20 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		if _, exists := d.EarlyCancellation.Returns[c.Actor]; exists {
 			reject("resume the original exact return instead of authorizing another.")
 			return
+		}
+		if p.Refresh != nil {
+			plan, err := market.EarlyReturnPlan(t, d, c.Actor)
+			if err != nil || p.SellerDefault || market.ValidateDisputeRefresh(t, plan, plan.Locks, c.Actor, *p.Refresh) != nil {
+				reject("batch return differs from the exact independent contribution.")
+				return
+			}
+			coins, err := a.observedFunding(ctx, t, plan, plan.Locks)
+			if err != nil || !slices.ContainsFunc(coins, func(v types.Vtxo) bool { return v.IsRecoverable() }) {
+				reject("the contribution is not recoverable in a batch.")
+				return
+			}
+			d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Batch: true}
+			break
 		}
 		d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Payout: *p.Payout}
 		plan, err := market.EarlyReturnPlan(t, d, c.Actor)
@@ -787,6 +809,11 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return a.TradeAuthority.SignBitcoinSettlement(ctx, next.Bitcoin)
 		}
 	case "complete":
+		if d.MakerBondPaired && d.PairingConsent != nil && c.ExpectedRevision != t.Revision &&
+			slices.ContainsFunc(d.Locks, func(l market.Lock) bool { return l.Role == "maker_bond" && l.Txid == p.Operation && l.Vout == 0 }) {
+			failure = &applicationError{409, "revision_changed", "The offer deposit pairing has already been recorded. Check the current trade."}
+			return
+		}
 		if d.Outcome == "early_refund" {
 			if t.State != "refunding" || d.EarlyCancellation == nil {
 				reject("early return is not pending.")
@@ -831,7 +858,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			t.State = "resolved"
 			break
 		}
-		if t.State == "matched" && d.Outcome == "pairing" && c.Actor == t.Maker && d.Released != nil {
+		if t.State == "matched" && d.Outcome == "pairing" && market.Role(t, c.Actor) != "" && d.Released != nil {
 			tx, err := market.ParsePSBT(d.Released.SignedArkTx)
 			if err != nil || p.Operation != tx.UnsignedTx.TxHash().String() {
 				reject("completion refers to another bond pairing.")
@@ -845,8 +872,15 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 				return
 			}
 			lock := market.Lock{Role: "maker_bond", Txid: p.Operation, Vout: 0, Value: tx.UnsignedTx.TxOut[0].Value, Script: hex.EncodeToString(pk)}
-			if _, e := a.checkLocks(ctx, t, paired, []market.Lock{lock}, time.Time{}, false); e != nil {
-				reject("paired deposit is awaiting exact Ark observation.")
+			if a.Ark == nil {
+				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
+				return
+			}
+			point := types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}
+			snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}})
+			coin, found := snapshot[point]
+			if err != nil || !found || coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0 {
+				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
 				return
 			}
 			for i := range d.Locks {

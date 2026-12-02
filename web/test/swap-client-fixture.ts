@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type {TestContext} from "node:test";
 import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
  MnemonicIdentity,SingleKey,HDDescriptorProvider,resolveDescriptorSigner,DefaultContractHandler,VHTLCV2ContractHandler,Transaction,identityDescriptor,
- type ArkadeInfo,type ExtendedContractVtxo,collectContracts} from "@arkade-os/sdk";
+ type ArkadeInfo,type ExtendedContractVtxo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,getSwapLockedOutpoints,type SwapClient,type CorridorSwapRecord,type SwapRecord} from "@arkade-os/swap";
 import {lightningReceiveContract} from "@arkade-os/swap/protocol";
 import {sha256} from "@noble/hashes/sha2.js";

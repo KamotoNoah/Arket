@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"github.com/arkade-os/arkd/pkg/client-lib/types"
+	"slices"
 	"time"
 
 	"arket/server/internal/market"
@@ -45,6 +47,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	}
 	switch request.Phase {
 	case "prepare":
+		_, settlementErr := market.SettlementAmounts(candidate)
 		window, refusal := a.privateStanding(c, payload.Standing)
 		if window != nil {
 			window.WriterKey = market.TradeWriterKey(recovery.Account, c.TradeId, d.Generation)
@@ -60,9 +63,12 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		receipt, err = a.Store.PrepareTake(ctx, c, *payload.Rate, payload.Standing, receipt, window,
+		receipt, err = a.Store.PrepareTake(ctx, c, *payload.Rate, payload.Standing, receipt, window, settlementErr == nil,
 			store.TakeWriterGrant{Actor: c.Actor, Funding: payload.Operation, Return: returnTx.UnsignedTx.TxID()})
 		if errors.Is(err, store.ErrTakeAdmission) {
+			if settlementErr != nil {
+				return nil, &applicationError{409, "take_admission", settlementErr.Error()}
+			}
 			return nil, &applicationError{409, "take_admission", "The listing or standing pass is no longer available."}
 		}
 		if err != nil {
@@ -81,18 +87,49 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		if saved != nil {
-			return saved, nil
+		if saved == nil {
+			coins, err := a.observedFunding(ctx, candidate, d, payload.Locks)
+			if err != nil {
+				return nil, &applicationError{409, "take_unobserved", "The original contribution is unavailable."}
+			}
+			var expiry time.Time
+			var refresh *market.DisputeRefresh
+			if slices.ContainsFunc(coins, func(v types.Vtxo) bool { return v.IsRecoverable() }) {
+				if request.Refresh == nil {
+					return nil, &applicationError{409, "take_batch_required", "The original contribution requires batch recovery."}
+				}
+				refresh = &market.DisputeRefresh{Proof: request.Refresh.Proof, Message: request.Refresh.Message, Forfeits: request.Refresh.Forfeits}
+			} else {
+				expiry, err = fundingExpiry(coins, time.Now().Add(30*time.Second), false)
+				if err != nil {
+					return nil, &applicationError{409, "take_unobserved", "The contribution lacks escrow coverage."}
+				}
+			}
+			approved, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, expiry, a.TradeAuthority, refresh)
+			if err != nil {
+				return nil, &applicationError{409, "take_return", "Only a losing take may use this return authorization."}
+			}
+			saved = &approved
 		}
-		expiry, err := a.checkLocks(ctx, candidate, d, payload.Locks, time.Now().Add(30*time.Second), false)
+		if saved.Receipt != nil {
+			return saved.Receipt, nil
+		}
+		if saved.Refresh == nil {
+			return saved.Submission, nil
+		}
+		d.Outcome, d.ReleaseConsent = "take_return", &signed
+		_, status, err := a.reviewEscrowBatch(ctx, candidate, d, saved.Refresh)
 		if err != nil {
-			return nil, &applicationError{409, "take_unobserved", "Take funding is not independently observed, is spent or differs, or lacks escrow coverage."}
+			return nil, internalError(err)
 		}
-		payout, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, expiry, a.TradeAuthority)
+		if status != "" {
+			return nil, &applicationError{409, "take_batch_pending", status}
+		}
+		receipt, err := a.Store.FinishTakeBatch(ctx, candidate, d, payload.Operation, *saved)
 		if err != nil {
-			return nil, &applicationError{409, "take_return", "Only a losing take may use this return authorization."}
+			return nil, internalError(err)
 		}
-		return payout, nil
+		return receipt, nil
 	default:
 		return nil, &applicationError{400, "take_phase", "Invalid direct take phase."}
 	}

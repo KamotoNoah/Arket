@@ -7,7 +7,7 @@ import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {hex,unhex,paymentAmount} from "../protocol";
 import {MUTINYNET} from "./ark";
-import {financialPSBT,selectedInputs} from "./financial";
+import {financialPSBT, selectedInputs} from "./psbt";
 import {lightningInvoice} from "./invoice";
 import {decodeRecovery} from "./recovery";
 import {localRecovery,queueRecovery,recoveryDigest,recoveryRecord,sameRecoveryValue} from "./recovery-store";

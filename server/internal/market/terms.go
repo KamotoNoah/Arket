@@ -62,6 +62,31 @@ func Bond(t wire.Trade, role string) int64 {
 	n, _ := Decimal(t.PrincipalSats)
 	return Deposit(n)
 }
+
+// SettlementAmounts is ordered buyer, seller, coordinator.
+func SettlementAmounts(t wire.Trade) ([3]int64, error) {
+	var amounts [3]int64
+	principal, err := Decimal(t.PrincipalSats)
+	if err != nil {
+		return amounts, err
+	}
+	makerFee, takerFee, err := Fees(principal)
+	if err != nil {
+		return amounts, err
+	}
+	buyerNet := Bond(t, "maker_bond") - makerFee
+	sellerNet := Bond(t, "taker_bond") - takerFee
+	if t.MakerRole == "seller" {
+		buyerNet, sellerNet = sellerNet, buyerNet
+	}
+	amounts = [3]int64{principal + buyerNet, sellerNet, makerFee + takerFee}
+	for _, amount := range amounts {
+		if amount < 330 {
+			return amounts, errors.New("the current rate leaves a settlement output below 330 sats")
+		}
+	}
+	return amounts, nil
+}
 func splitContribution(total int64, a Shares) ([3]int64, error) {
 	shares := []int64{a.BuyerBps, a.SellerBps, a.ArbiterBps}
 	var result [3]int64

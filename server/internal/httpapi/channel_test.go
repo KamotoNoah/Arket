@@ -36,7 +36,7 @@ func wrapService(value any, secret nostr.SecretKey, recipient nostr.PubKey) ([]n
 	}
 	events := make([]nostr.Event, 0, message.count())
 	for index := 0; index < message.count(); index++ {
-		frame, err := message.frame(secret, recipient, key, index)
+		frame, err := message.frame(secret, recipient, key, index, true)
 		if err != nil {
 			return nil, err
 		}
@@ -424,7 +424,7 @@ func TestServiceStablePartialFramesAndMaximumMessage(t *testing.T) {
 	var decoded []byte
 	var total int
 	for index := message.count() - 1; index >= 0; index-- {
-		frame, err := message.frame(secret, recipient.Public(), key, index)
+		frame, err := message.frame(secret, recipient.Public(), key, index, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -637,4 +637,27 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 		t.Fatal("write after channel shutdown")
 	}
 	t.Logf("fixture retained_results=%d retained_encoded_bytes=%d stalled_publications_at_admission=%d shutdown_remaining=0", count, retained, stalledDuringAdmission)
+}
+
+func TestServiceRelayExpirationAdvertisement(t *testing.T) {
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{`{"supported_nips":[1,40,42]}`, true},
+		{`{"supported_nips":[1,42]}`, false},
+		{"not a relay information document", false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Accept") != "application/nostr+json" {
+				t.Error("missing NIP-11 request header")
+			}
+			_, _ = w.Write([]byte(test.body))
+		}))
+		got := advertisesExpiration(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"))
+		server.Close()
+		if got != test.want {
+			t.Errorf("expiration for %q = %t", test.body, got)
+		}
+	}
 }

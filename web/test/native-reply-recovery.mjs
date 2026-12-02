@@ -12,6 +12,10 @@ const web = await createServer({
 });
 let browser;
 try {
+  web.middlewares.use("/__native_reply_fixture", (_request, response) => {
+    response.setHeader("Content-Type", "text/html");
+    response.end("<!doctype html><title>Relay reply fixture</title>");
+  });
   await web.listen();
   const address = web.httpServer.address();
   if (!address || typeof address === "string") throw new Error("No fixture server address.");
@@ -19,8 +23,23 @@ try {
     (!existsSync(chromium.executablePath()) && existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined);
   browser = await chromium.launch({ executablePath });
   const page = await browser.newPage();
+  let reads = 0, events = 0, bytes = 0;
+  const subscriptions = new Set();
+  page.on("websocket", socket => {
+    socket.on("framesent", ({payload}) => {
+      const frame = JSON.parse(payload.toString());
+      if (frame[0] === "REQ" && frame.slice(2).some(filter => filter["#X"])) {
+        reads++; subscriptions.add(frame[1]);
+      }
+    });
+    socket.on("framereceived", ({payload}) => {
+      const frame = JSON.parse(payload.toString());
+      if (frame[0] === "EVENT" && subscriptions.has(frame[1])) {
+        events++; bytes += Buffer.byteLength(payload);
+      }
+    });
+  });
   const fixtureURL = `http://127.0.0.1:${address.port}/__native_reply_fixture`;
-  await page.route(fixtureURL, route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Relay reply fixture</title>" }));
   await page.goto(fixtureURL);
   const request = await page.evaluate(async descriptor => {
     const { CoordinatorChannel } = await import("/src/service.ts");
@@ -41,8 +60,10 @@ try {
   }, connection);
   process.stdout.write(JSON.stringify(request) + "\n");
   await once(process.stdin, "data");
-  const bounds = await page.evaluate(() => window.readStoredReply());
-  process.stdout.write("restored unique reply\n" + JSON.stringify(bounds) + "\n");
+  const bounds = await page.evaluate(() => window.readStoredReply()).catch(error => {
+    throw new Error(`Stored reply failed after ${reads} reads, ${events} events, ${bytes} bytes`, {cause:error});
+  });
+  process.stdout.write("restored unique reply\n" + JSON.stringify({...bounds,reads,events,bytes}) + "\n");
 } finally {
   process.stdin.pause();
   try { await browser?.close(); } finally { await web.close(); }

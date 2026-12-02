@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip44"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -70,7 +71,7 @@ func (b *browser) fixtureTakeOperation(trade string) string {
 
 // fundFixtureTake supplies exact signed return material and synthetic provider
 // observations. The normal coordinator call admits standing and saves recovery.
-func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeIndexer, fiat string, rate *market.RateQuote) market.TradePayload {
+func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeIndexer, fiat string, rate *market.RateQuote, batch ...bool) market.TradePayload {
 	t.Helper()
 	d, err := market.ReadDetails(trade)
 	if err != nil {
@@ -94,9 +95,9 @@ func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeI
 	}
 	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e",
 		`import {takeReturnFixture} from './web/test/trade-fixture.ts';
-		const [offer, actor, operation, fiat, rate, checkpoint]=process.argv.slice(1);
-		console.log(JSON.stringify(await takeReturnFixture(JSON.parse(offer),actor,operation,fiat,JSON.parse(rate),checkpoint)));`,
-		string(offer), b.actor, operation, fiat, string(encoded), b.api.TradeAuthority.CheckpointScript)
+		const [offer, actor, operation, fiat, rate, checkpoint,batch]=process.argv.slice(1);
+		console.log(JSON.stringify(await takeReturnFixture(JSON.parse(offer),actor,operation,fiat,JSON.parse(rate),checkpoint,batch==="true")));`,
+		string(offer), b.actor, operation, fiat, string(encoded), b.api.TradeAuthority.CheckpointScript, fmt.Sprint(len(batch) > 0 && batch[0]))
 	cmd.Dir = "../../.."
 	raw, err := cmd.CombinedOutput()
 	if err != nil {

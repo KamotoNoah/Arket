@@ -10,8 +10,8 @@ import {verifyBitcoinDispute,sealBitcoinDispute,openBitcoinDispute,observeBitcoi
 import {deriveKeys,newPhrase,signTrade,escrowKey} from "./keys";
 import {localRecovery,queueRecovery,recoveryRecord,saveRecovery,recoveryDigest} from "./recovery-store";
 import {decodeRecovery,recoveryHeads,terminalRecoveryRecord,type RecoveryRecord} from "./recovery";
-import {financialPSBT,localFinancialReservations} from "./financial";
-import {withholdCheckpoints} from "./payment";
+import {financialPSBT, withholdCheckpoints} from "./psbt";
+import {localFinancialReservations} from "./financial";
 import {checkpointTrade,ownedPayouts,binding,participant} from "../trade/model";
 import {escrowContract} from "./contracts";
 import {feeChild,executeSavedExit,executeBitcoinDispute} from "./bitcoin-recovery";

@@ -20,7 +20,6 @@ test("the shell stays anonymous: only trades carry faces", async ({ browser }) =
     await expect(page.locator(".shell-topbar .identity")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Create offer", exact: true }).click();
-    const offer = page.getByRole("dialog", { name: "Create an offer", exact: true });
     await prepareOfferReview(page);
     await confirmOffer(page);
     const room = page.getByRole("complementary", { name: "Trade room" });

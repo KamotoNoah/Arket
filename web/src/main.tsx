@@ -40,12 +40,12 @@ const BitcoinDisputeImport=lazy(()=>import("./wallet/BitcoinDispute").then(modul
 import {BackupIndicator} from "./wallet/BackupStatus";
 const TradeRoom=lazy(()=>import("./trade/TradeRoom").then(module=>({default:module.TradeRoom})));
 import { TradeNavigation } from "./trade/TradeNavigation";
-import {MarketOffers,OwnedOffers,TradeList,useOfferAvailability,type OfferFilter,type MarketFilter} from "./trade/TradeLists";
+import {MarketOffers,OwnedOffers,TradeList,useOfferAvailability,defaultMarketFilter,type OfferFilter,type MarketFilter} from "./trade/TradeLists";
 import { timings } from "./wallet/timings";
 import { closedTrade, tradeStatus, tradePeople } from "./trade/view";
 import {Brand} from "./ui/Brand";
 import {TorConnection} from "./ui/TorConnection";
-import {androidShell,ConnectionSettings} from "./ConnectionChoice";
+import {mobileShell,ConnectionSettings} from "./ConnectionChoice";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
 import {fetchRate} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
@@ -64,7 +64,7 @@ const browserOnline = () => navigator.onLine;
 
 function App() {
   const online = useSyncExternalStore(watchNetwork, browserOnline);
-  const [marketFilter,setMarketFilter]=useState<MarketFilter>({direction:"all",method:"",premium:""});
+  const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const [settingsSection,setSettingsSection]=useState<"wallet"|"recovery"|"preferences">("wallet");
   const [networkLabel,setNetworkLabel]=useState<"checking"|"unverified"|"simulation"|"mutinynet">("checking");
   const [networkCheck,recheckNetwork]=useState(0);
@@ -331,7 +331,7 @@ function App() {
           </div>
         )}
       </header>
-      {import.meta.env.MODE==="native"&&!androidShell&&<ConnectionSettings nativeMenu/>}
+      {import.meta.env.MODE==="native"&&!mobileShell&&<ConnectionSettings nativeMenu/>}
       {unlocked && (
         <aside className="shell-sidebar">
           <nav
@@ -395,7 +395,6 @@ function App() {
             state={identity}
             view={route === "Home"?"wallet":route === "Settings"?"settings":undefined}
             settingsSection={settingsSection} onSettings={openSettingsScreen}
-            onTrade={market.upsert}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
             onCreateOffer={openOffer}
             liveTrades={homeTrades}

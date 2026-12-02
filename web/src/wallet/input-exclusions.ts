@@ -1,6 +1,7 @@
 import {collectIntents} from "@arkade-os/sdk";
 import type { IntentRepository, Outpoint } from "@arkade-os/sdk";
-import { selectedInputs, financialPSBT, type FinancialOperation, type Submit } from "./financial";
+import {selectedInputs, financialPSBT, type Submit} from "./psbt";
+import {type FinancialOperation} from "./financial";
 import { hex } from "../protocol";
 import {FinancialPending} from "./types";
 

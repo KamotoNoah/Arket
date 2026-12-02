@@ -1,6 +1,7 @@
 import {collectIntents,collectScriptVtxos,getAllNormalizedVtxos,Transaction,TxType,isContractVtxoEvent,type IntentRepository,type ArkTransaction,type Wallet} from "@arkade-os/sdk";
 import {type AssetSwapRepository,type SwapRecord} from "@arkade-os/swap";
-import {financialDisplay,financialPSBT,type FinancialOperation} from "./financial";
+import {financialDisplay, type FinancialOperation} from "./financial";
+import {financialPSBT} from "./psbt";
 import {fromBase64} from "../protocol";
 import {paymentOutput} from "./payment";
 import type {LocalDispatch} from "./recovery-store";

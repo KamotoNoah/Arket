@@ -117,32 +117,44 @@ func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTrade
 	if err != nil || d.Arbiter != a.PublicKey {
 		return t, d, p, errors.New("take return has no authenticated contribution")
 	}
-	pk, err := AddressScript(d.Taker.Address, d.Operator)
+	outputs, err := takeReturnOutputs(d)
 	if err != nil {
 		return t, d, p, err
+	}
+	executor := Role(t, signed.Command.Actor)
+	err = validatePayout(t, d, *p.Payout, a.CheckpointScript, outputs, len(d.Locks), executor, d.Taker.Key)
+	return t, d, p, err
+}
+
+func takeReturnOutputs(d TradeDetails) ([]*btcwire.TxOut, error) {
+	if d.Taker == nil || len(d.Locks) < 1 || len(d.Locks) > 2 {
+		return nil, errors.New("missing take return contribution")
+	}
+	pk, err := AddressScript(d.Taker.Address, d.Operator)
+	if err != nil {
+		return nil, err
 	}
 	var amount int64
 	for _, l := range d.Locks {
 		amount += l.Value
 	}
-	executor := Role(t, signed.Command.Actor)
-	err = validatePayout(t, d, *p.Payout, a.CheckpointScript, []*btcwire.TxOut{btcwire.NewTxOut(amount, pk)},
-		len(d.Locks), executor, d.Taker.Key)
-	return t, d, p, err
+	return []*btcwire.TxOut{btcwire.NewTxOut(amount, pk)}, nil
 }
 
 // losingTake checks whether the signed attempt can still win this generation.
 // The caller serializes this decision with match and observes the outputs first.
-func losingTake(current wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload, observedExpiry, now time.Time) bool {
+func losingTake(current, candidate wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload, coversMatch bool, now time.Time) bool {
 	revision, revErr := Decimal(current.Revision)
 	expected, expectedErr := Decimal(signed.Command.ExpectedRevision)
 	if revErr != nil || expectedErr != nil || revision < expected || d.Generation != p.Generation ||
-		d.DirectFunding == nil || observedExpiry.Before(now.Add(30*time.Second)) {
+		d.DirectFunding == nil {
 		return false
 	}
 	if revision == expected && current.State == "listed" && !OfferExpired(d, now.Unix()) &&
-		VerifyRate(*p.Rate, d.Arbiter, true) == nil && TakeCoversMatch(d, observedExpiry.Unix(), now.Unix()) {
-		return false
+		VerifyRate(*p.Rate, d.Arbiter, true) == nil && coversMatch {
+		if _, err := SettlementAmounts(candidate); err == nil {
+			return false
+		}
 	}
 	if current.Taker != nil {
 		var accepted TradePayload
@@ -156,16 +168,30 @@ func losingTake(current wire.Trade, d TradeDetails, signed wire.SignedTradeComma
 	return true
 }
 
+func (a *Authority) ValidateSweptTakeReturn(current wire.Trade, signed wire.SignedTradeCommand, refresh DisputeRefresh, now time.Time) error {
+	actual, err := ReadDetails(current)
+	if err != nil {
+		return err
+	}
+	candidate, d, p, err := a.ValidateTakeReturn(current, signed)
+	// A swept contribution cannot cover a new match window.
+	if err != nil || !losingTake(current, candidate, actual, signed, p, false, now) {
+		return errors.New("take cannot be returned")
+	}
+	d.Outcome = "take_return"
+	return ValidateDisputeRefresh(candidate, d, d.Locks, signed.Command.Actor, refresh)
+}
+
 func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade, signed wire.SignedTradeCommand, observedExpiry, now time.Time) (Submission, error) {
 	actual, err := ReadDetails(current)
 	if err != nil {
 		return Submission{}, err
 	}
-	_, _, p, err := a.ValidateTakeReturn(current, signed)
+	candidate, _, p, err := a.ValidateTakeReturn(current, signed)
 	if err != nil {
 		return Submission{}, err
 	}
-	if !losingTake(current, actual, signed, p, observedExpiry, now) {
+	if observedExpiry.Before(now.Add(30*time.Second)) || !losingTake(current, candidate, actual, signed, p, TakeCoversMatch(actual, observedExpiry.Unix(), now.Unix()), now) {
 		return Submission{}, errors.New("only a losing take may use this return authorization")
 	}
 	return a.signPayout(ctx, *p.Payout)

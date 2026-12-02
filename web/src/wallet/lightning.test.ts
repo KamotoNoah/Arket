@@ -1,4 +1,3 @@
-import {collectContracts} from "@arkade-os/sdk";
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -7,13 +6,12 @@ import {Wallet,SingleKey,MnemonicIdentity,InMemoryWalletRepository,InMemoryContr
   RestArkProvider,RestIndexerProvider,CSVMultisigTapscript,Transaction,OnchainWallet,serializeExitPackage,ChainTxType,
   ArkAddress,type OnchainProvider,type VirtualCoin,type ArkadeInfo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,restoreSwapRecord,type SwapClient,type CorridorSwapRecord} from "@arkade-os/swap";
-import {identityDescriptor,VHTLCV2ContractHandler} from "@arkade-os/sdk";
 import {lightningInvoice} from "./invoice";
 import {lightningExitTerms} from "./lightning";
 import {hex} from "../protocol";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly,arkBalanceView,MUTINYNET} from "./ark";
-import {receiveKeys,requireClaimWindow,CLAIM_MARGIN_SECONDS} from "./lightning";
+import {receiveKeys} from "./lightning";
 import {lightningExitPolicy,prepareCombinedClaim} from "./lightning";
 import {executeSavedExit} from "./bitcoin-recovery";
 import {localRecovery,recoveryRecord,saveRecovery,recoveryDigest,queueRecovery,acknowledgeRecovery} from "./recovery-store";

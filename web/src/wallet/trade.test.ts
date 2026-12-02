@@ -1,14 +1,26 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
-import {validatePayoutBundle,signPayout,payoutTemplate,psbtString,verifyReleaseConsent} from "./trade";
-import {financialPSBT,verifySubmissionResponse} from "./financial";
-import {validatePayment,withholdCheckpoints} from "./payment";
+import {
+  validatePayoutBundle,
+  payoutTemplate,
+  verifyReleaseConsent,
+  checkpointTrade,
+  details,
+  payouts,
+  payoutAmounts,
+  validateTradePolicy,
+  ownedPayouts,
+  selectTradeAmount,
+  fundingTargets,
+  settlementPlan,
+  verifyRefundConsent,
+} from "../trade/model";
+import {signPayout} from "./trade";
+import {psbtString, financialPSBT, verifySubmissionResponse, withholdCheckpoints} from "./psbt";
+import {validatePayment} from "./payment";
 import {MultisigTapscript,verifyTapscriptSignatures,combineTapscriptSigs} from "@arkade-os/sdk";
 import {hex} from "../protocol";
-import {checkpointTrade,details,payouts,payoutAmounts,validateTradePolicy,ownedPayouts,selectTradeAmount,fundingTargets,settlementPlan} from "../trade/model";
-import {verifyRefundConsent} from "./trade";
-import {depositSats,MIN_PRINCIPAL} from "../trade/terms";
 
 test("range funding keeps the maximum maker bond separate from the selected taker bond",async()=>{
  const f=await tradeCryptoFixture("buyer");try{

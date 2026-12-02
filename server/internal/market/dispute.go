@@ -221,8 +221,7 @@ func RulingSelectionBytes(t wire.Trade, d TradeDetails, p RulingSelection) []byt
 }
 func (a *Authority) SelectRuling(ctx context.Context, t wire.Trade, d TradeDetails, consent wire.SignedTradeCommand) (*RulingSelection, error) {
 	p := &RulingSelection{ConsentDigest: RulingDigest(consent)}
-	digest := sha256.Sum256(RulingSelectionBytes(t, d, *p))
-	signature, err := a.Identity.SignMessage(ctx, digest[:])
+	signature, err := a.signMessage(ctx, RulingSelectionBytes(t, d, *p))
 	p.Signature = signature
 	return p, err
 }
@@ -279,6 +278,24 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		if err != nil || actor != t.Maker || count != 1 || d.MakerBondPaired || !slices.Equal(locks, d.Locks) {
 			return errors.New("batch withdrawal requires the exact unmatched maker bond")
 		}
+	} else if d.Outcome == "take_return" {
+		if d.Taker == nil || actor != d.Taker.Actor || !slices.Equal(locks, d.Locks) {
+			return errors.New("batch requires the original taker")
+		}
+		var err error
+		outputs, err = takeReturnOutputs(d)
+		if err != nil {
+			return err
+		}
+	} else if d.Outcome == "early_refund" {
+		if d.EarlyCancellation == nil || d.EarlyCancellation.SellerDefault || actor == d.EarlyCancellation.Consent.Command.Actor || role != d.Executor || !slices.Equal(locks, d.Locks) {
+			return errors.New("batch return requires the independent contributor")
+		}
+		var err error
+		outputs, err = earlyReturnOutputs(t, d)
+		if err != nil || len(outputs) != 1 {
+			return errors.New("batch return requires one exact wallet output")
+		}
 	} else if !d.MakerBondPaired || (role != "buyer" && role != "seller") || count != 3 {
 		return errors.New("dispute refresh requires a paired participant and three locks")
 	}
@@ -287,15 +304,19 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 	if sponsored {
 		batchSize++
 	}
-	if t.PolicyId != PolicyID || refresh.FeeSats < 0 || sponsored && withdrawal || len(refresh.Forfeits) != batchSize {
+	if t.PolicyId != PolicyID || refresh.FeeSats < 0 || sponsored && outputs != nil || len(refresh.Forfeits) != batchSize {
 		return errors.New("invalid escrow batch authorization")
 	}
 	wantMessage := `{"type":"register","onchain_output_indexes":[],"valid_at":0,"expire_at":0,"cosigners_public_keys":["02` + d.Arbiter + `"]}`
 	if refresh.Message != wantMessage {
 		return errors.New("dispute refresh register message differs")
 	}
+	outputCount := batchSize
+	if outputs != nil {
+		outputCount = len(outputs)
+	}
 	proof, err := ParsePSBT(refresh.Proof)
-	if err != nil || len(proof.Inputs) != batchSize+1 || len(proof.UnsignedTx.TxOut) != batchSize {
+	if err != nil || len(proof.Inputs) != batchSize+1 || len(proof.UnsignedTx.TxOut) != outputCount {
 		return errors.New("dispute refresh proof differs")
 	}
 	requiredKeys := append([]string{Person(t, d, role).Key}, required...)
@@ -325,7 +346,11 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		if e != nil {
 			return e
 		}
-		wantLeaf, _ := contract.Closures[leafIndex].Script()
+		index := leafIndex
+		if locked.Role == "maker_bond" && !d.MakerBondPaired {
+			index = 0
+		}
+		wantLeaf, _ := contract.Closures[index].Script()
 		in := proof.Inputs[i+1]
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || !bytes.Equal(in.TaprootLeafScript[0].Script, wantLeaf) || in.SighashType != txscript.SigHashAll {
@@ -337,13 +362,11 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 				return errors.New("dispute refresh proof commitment input differs")
 			}
 		}
-		out := proof.UnsignedTx.TxOut[i]
-		expectedScript := locked.Script
-		if withdrawal {
-			expectedScript = hex.EncodeToString(outputs[i].PkScript)
-		}
-		if out.Value != locked.Value || hex.EncodeToString(out.PkScript) != expectedScript {
-			return errors.New("escrow batch proof output differs")
+		if outputs == nil {
+			out := proof.UnsignedTx.TxOut[i]
+			if out.Value != locked.Value || hex.EncodeToString(out.PkScript) != locked.Script {
+				return errors.New("escrow batch proof output differs")
+			}
 		}
 		forfeit, e := ParsePSBT(refresh.Forfeits[i])
 		if e != nil || forfeit.UnsignedTx.Version != 3 || forfeit.UnsignedTx.LockTime != 0 || len(forfeit.Inputs) != 1 || len(forfeit.UnsignedTx.TxOut) != 2 {
@@ -365,6 +388,12 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		}
 		if _, e := script.VerifyTapscriptSigs(forfeit, txscript.NewMultiPrevOutFetcher(map[btcwire.OutPoint]*btcwire.TxOut{fPoint: fIn.WitnessUtxo}), script.WithSkipPublicKeys(skipKeys...)); e != nil {
 			return e
+		}
+	}
+	for i, expected := range outputs {
+		out := proof.UnsignedTx.TxOut[i]
+		if out.Value != expected.Value || !bytes.Equal(out.PkScript, expected.PkScript) {
+			return errors.New("escrow batch payout differs")
 		}
 	}
 	if sponsored {
@@ -520,11 +549,7 @@ func (a *Authority) SignDisputeRefresh(ctx context.Context, t wire.Trade, d Trad
 	if d.Arbiter != a.PublicKey {
 		return refresh, nil, errors.New("dispute refresh authority differs")
 	}
-	validate := ValidateDisputeRefresh
-	if refresh.FeeSats > 0 {
-		validate = ValidateSponsoredDisputeRefresh
-	}
-	if err := validate(t, d, locks, actor, refresh); err != nil {
+	if err := validateDisputeRefresh(t, d, locks, actor, refresh); err != nil {
 		return refresh, nil, err
 	}
 	proof, err := a.Identity.SignTransaction(ctx, refresh.Proof, nil)
@@ -543,16 +568,28 @@ func (a *Authority) SignDisputeRefresh(ctx context.Context, t wire.Trade, d Trad
 		}
 	}
 	signed := DisputeRefresh{Proof: proof, Message: refresh.Message, Forfeits: forfeits, FeeSats: refresh.FeeSats}
-	if err := validate(t, d, locks, actor, signed, d.Arbiter); err != nil {
-		return refresh, nil, err
-	}
-	seedHex, err := a.Identity.Dump(ctx)
+	key, err := a.DisputeBatchSigner(ctx, t, d, locks, actor, signed)
 	if err != nil {
 		return refresh, nil, err
 	}
+	return signed, key, nil
+}
+
+// DisputeBatchSigner verifies the stored co-signed authorization before joining the batch.
+func (a *Authority) DisputeBatchSigner(ctx context.Context, t wire.Trade, d TradeDetails, locks []Lock, actor string, signed DisputeRefresh) (*btcec.PrivateKey, error) {
+	if d.Arbiter != a.PublicKey {
+		return nil, errors.New("dispute refresh authority differs")
+	}
+	if err := validateDisputeRefresh(t, d, locks, actor, signed, d.Arbiter); err != nil {
+		return nil, err
+	}
+	seedHex, err := a.Identity.Dump(ctx)
+	if err != nil {
+		return nil, err
+	}
 	raw, err := hex.DecodeString(seedHex)
 	if err != nil || len(raw) != 32 {
-		return refresh, nil, errors.New("arbiter key unavailable")
+		return nil, errors.New("arbiter key unavailable")
 	}
 	priv, pub := btcec.PrivKeyFromBytes(raw)
 	clear(raw)
@@ -561,13 +598,12 @@ func (a *Authority) SignDisputeRefresh(ctx context.Context, t wire.Trade, d Trad
 		neg.Set(&priv.Key).Negate()
 		priv = btcec.PrivKeyFromScalar(&neg)
 	}
-	return signed, priv, nil
+	return priv, nil
 }
 
 func (a *Authority) SignDisputeRefreshProof(ctx context.Context, t wire.Trade, d TradeDetails, commitmentTxid string, locks []Lock, refreshedAt int64) (*DisputeRefreshProof, error) {
 	p := &DisputeRefreshProof{CommitmentTxid: commitmentTxid, Locks: locks, RefreshedAt: refreshedAt}
-	digest := sha256.Sum256(DisputeRefreshProofBytes(t, d, *p))
-	sig, err := a.Identity.SignMessage(ctx, digest[:])
+	sig, err := a.signMessage(ctx, DisputeRefreshProofBytes(t, d, *p))
 	if err != nil {
 		return nil, err
 	}

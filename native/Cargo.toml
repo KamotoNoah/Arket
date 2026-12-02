@@ -20,3 +20,6 @@ tauri = { version = "=2.12.7", default-features = false, features = ["wry", "com
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri = { version = "=2.12.7", default-features = false, features = ["x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "=2.12.7", default-features = false, features = ["macos-proxy"] }

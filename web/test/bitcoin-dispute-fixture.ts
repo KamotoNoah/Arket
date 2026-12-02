@@ -1,11 +1,10 @@
 import {OnchainWallet,P2A,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
 import {disputeCryptoFixture,ruleFixture} from "./trade-fixture";
 import {deriveKeys,newPhrase,escrowKey,signTrade} from "../src/wallet/keys";
-import {binding,rulingDigest,tradeCommandBytes,type TradeCommand} from "../src/trade/model";
+import {binding, rulingDigest, tradeCommandBytes, type TradeCommand, payoutTemplate} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {contributionRoles,type Allocation} from "../src/trade/terms";
-import {arbiterCommand} from "../src/wallet/dispute";
-import {payoutTemplate,psbtString} from "../src/wallet/trade";
+import {psbtString} from "../src/wallet/psbt";
 import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,type BitcoinDisputePackage} from "../src/wallet/bitcoin-dispute";
 import {assembleEscrowExit} from "../src/wallet/escrow-exit";
 import {hex,NETWORK,COORDINATOR,POLICY} from "../src/protocol";
@@ -94,7 +93,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
  const opening={...f.data.dispute!.command,payload:JSON.stringify({generation:f.data.generation,previousState:"payment_sent",locks:f.data.locks})};
  f.data.dispute={command:opening,signature:signTrade(tradeCommandBytes(opening),f.buyer,f.trade.id)};
  f.trade.details=JSON.stringify(f.data);
- const {template:ark,approved}=await ruleFixture(f,allocation,executor,executor,true);
+ const {approved}=await ruleFixture(f,allocation,executor,executor,true);
  const sponsor=await OnchainWallet.create(f[executor].bitcoin,"mutinynet",arkOnly);let coin=new Transaction();
  coin.addInput({txid:"02".repeat(32),index:0});coin.addOutput({script:sponsor.onchainP2TR.script!,amount:10000n});
  if(fund)coin=await fund([{script:sponsor.onchainP2TR.script!,amount:10000n}]);

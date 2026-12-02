@@ -85,7 +85,7 @@ node scripts/relay.mjs --config-only --config /etc/arket/strfry.conf \
 Use the operator's real hostname. A TLS reverse proxy
 should forward that hostname directly to port 8196, including WebSocket upgrades.
 Use the coordinator’s `-service-relays` flag or `ARKET_SERVICE_RELAYS` environment
-variable to configure its relay endpoints. `-relay-proxy` serves the first loopback
+variable in the deployment .env to configure its relay endpoints. Select two or three routes offering NIP-40 expiry, NIP-42 authentication and storage for protected NIP-78 backups. One route suffices for coordinator traffic. `-relay-proxy` serves the first loopback
 route at the app's `/relay`. Keep the relay database out of application
 packages, back it up consistently, monitor free disk and verify recovery after restart.
 Public hosting still needs tested capacity and abuse controls. No retention SLA is
@@ -98,7 +98,7 @@ the installed WebView. Go continues to use its existing route to the same relay.
 Build with the additional public route using:
 
 ```sh
-ARKET_NATIVE_TOR_RELAY='wss://<v3-onion-host>/relay,wss://relay.primal.net,wss://relay.ditto.pub' \
+ARKET_NATIVE_TOR_RELAY='wss://<v3-onion-host>/relay,wss://relay-b.example.org,wss://relay-c.example.org' \
   bash scripts/native-linux.sh /path/to/trusted-service.json
 ```
 
@@ -144,7 +144,7 @@ means the preferred installed relay for the selected mode, not the local assets
 origin. Retained backup routes are unchanged. Android offers Direct when the
 descriptor lists Direct routes and Tor when the bundled proxy is available.
 An Arket deployment can serve browser and installed clients through the same relay.
-Primal and Ditto may carry encrypted coordinator messages and recovery records.
+All configured relays may carry encrypted coordinator messages and recovery records.
 In Tor mode, the header onion
 lights green when the relay responds and opens live relay status, connection debug details and **Reset Tor connection**.
 Reset stops the current Arti process; reopen Arket on Android to start a fresh
@@ -164,9 +164,10 @@ coordinator advertises `/relay`, it becomes WS on loopback or WSS on an HTTPS ap
 retain their original relay locations. Use Recovery settings and verified replacement
 to change those locations; a default change does not move their records.
 
-The supplied relay configuration permits reads without AUTH. Payloads remain encrypted
-and authenticated by the application. The public envelope's recipient and traffic
-metadata are visible. Existing recipient-scoped AUTH support still works on replicas
+The supplied relay permits public reads of gift wraps. Kind 78 backups require
+owner authentication for both storage and retrieval. Payloads remain encrypted
+and authenticated by the application. A gift wrap exposes the recipient and
+traffic metadata. Dispute delivery supports recipient-scoped AUTH on replicas
 that require it. AUTH neither authorizes spending nor proves that a backup was saved.
 
 ## Terms used in the guides

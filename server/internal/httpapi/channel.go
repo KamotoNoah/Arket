@@ -218,6 +218,25 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 						failure = internalError(err)
 					}
 				}
+				if failure == nil && progress && v.State == "refunding" {
+					d, err := market.ReadDetails(v)
+					if err == nil && d.EarlyCancellation != nil {
+						for actor, leg := range d.EarlyCancellation.Returns {
+							if !leg.Batch || leg.Observed != "" || !slices.Contains(session.Actors, actor) {
+								continue
+							}
+							var plan market.TradeDetails
+							plan, err = market.EarlyReturnPlan(v, d, actor)
+							if err == nil {
+								v, _, err = a.reviewEscrowFunding(ctx, v, plan)
+							}
+							break
+						}
+					}
+					if err != nil {
+						failure = internalError(err)
+					}
+				}
 				if failure == nil && renewal && (v.State == "disputed" || v.State == "adjudicating") {
 					d, err := market.ReadDetails(v)
 					if err == nil && d.Dispute != nil {

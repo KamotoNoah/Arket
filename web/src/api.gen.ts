@@ -45,6 +45,8 @@ export interface components {
             /** @enum {string} */
             network: "mutinynet";
             relays: string[];
+            /** @description Configured routes advertising NIP-40 in NIP-11 */
+            expirationRelays?: string[];
         };
         ServiceRequest: {
             /** @enum {string} */
@@ -391,6 +393,11 @@ export interface components {
         TakeRequest: {
             /** @enum {string} */
             phase: "prepare" | "return";
+            refresh?: {
+                proof: string;
+                message: string;
+                forfeits: string[];
+            };
             signed: components["schemas"]["SignedTradeCommand"];
         };
         TradeDetailRequest: {

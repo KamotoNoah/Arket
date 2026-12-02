@@ -14,17 +14,28 @@ func main() {
 	out := json.NewEncoder(os.Stdout)
 	for in.Scan() {
 		var request struct {
-			Type  string `json:"type"`
-			Event struct {
-				ID   string `json:"id"`
-				Kind int    `json:"kind"`
+			Authed string `json:"authed"`
+			Type   string `json:"type"`
+			Event  struct {
+				ID     string     `json:"id"`
+				Kind   int        `json:"kind"`
+				PubKey string     `json:"pubkey"`
+				Tags   [][]string `json:"tags"`
 			} `json:"event"`
 		}
 		if json.Unmarshal(in.Bytes(), &request) != nil || request.Type != "new" || len(request.Event.ID) != 64 {
 			os.Exit(1)
 		}
 		action, message := "reject", "blocked: this relay stores Arket backups and gift wraps only"
-		if request.Event.Kind == 8724 || request.Event.Kind == 1059 {
+		// strfry supplies authed after NIP-70 has checked the protected
+		// publication. Exclude recipient tags so kind 78 reads stay owner-only.
+		backup := request.Event.Kind == 78 && len(request.Authed) == 64 && request.Authed == request.Event.PubKey
+		for _, tag := range request.Event.Tags {
+			if len(tag) > 0 && tag[0] == "p" {
+				backup = false
+			}
+		}
+		if backup || request.Event.Kind == 1059 {
 			action, message = "accept", ""
 		}
 		if out.Encode(struct {

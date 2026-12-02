@@ -6,7 +6,7 @@ import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas} from "./recovery";
-import {CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,ServiceAssembly,ServiceBackpressure,openService,wrapService,digest,savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,type ServiceRequest,type ServiceResponse} from "../service";
+import {CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,ServiceAssembly,ServiceBackpressure,openService,wrapService,replyToken,digest,savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,type ServiceRequest,type ServiceResponse} from "../service";
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(check:()=>boolean,ms=1000)=>{for(let i=0;i<ms/10&&!check();i++)await wait(10);assert.ok(check());};
 
@@ -162,7 +162,7 @@ test("an exact or restored retry reads the retained reply when native-style dupl
   await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{retained:true});
   assert.equal((await sent).status,200);
   const replies=[...f.relay.records.values()].filter(event=>openService(event,f.channel.secret,f.channel.connection.service)?.part.r===attempt.request.id);
-  f.relay.beforeRead=async filter=>{if(filter["#e"]?.includes(digest(attempt.request.id)))for(const event of replies)f.relay.publish(event);};
+  f.relay.beforeRead=async filter=>{if(filter["#X"]?.includes(replyToken(attempt.request.id,0)))for(const event of replies)f.relay.publish(event);};
   const ids=new Set(f.relay.writes);
   f.relay.beforeMessage=async message=>message[0]==="EVENT"&&ids.has((message[1] as {id:string}).id)?false:undefined;
   const before=f.requests.length;
@@ -216,7 +216,7 @@ test("a hint arriving during a failed cursor read retains one immediate follow-u
 test("close during an exact reply read rejects the owner and ignores the late result",async()=>{
  const f=await fixture();let release!:()=>void,entered!:()=>void,reads=0;
  const gate=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve);
- f.relay.beforeRead=async filter=>{if(filter["#e"]){reads++;entered();await gate;}};
+ f.relay.beforeRead=async filter=>{if(filter["#X"]){reads++;entered();await gate;}};
  try{
   const attempt={...f.channel.prepare("configuration",{}),retry:true as const},pending=f.channel.send(attempt);const rejected=assert.rejects(pending,/session closed/);
   await started;f.channel.close();release();await rejected;
@@ -460,7 +460,7 @@ for(const financial of [false,true])test(`partial Go ${financial?"original comma
    if(await previous?.(message)===false)return false;
    if(message[0]!=="EVENT")return;
    const event=message[1] as import("nostr-tools/pure").Event;
-   if(event.tags.find(tag=>tag[0]==="e")?.[1]!==digest(attempt.request.id)||!channel.secret.some(byte=>byte!==0))return;
+   if(!event.tags.some(tag=>tag[0]==="X")||!channel.secret.some(byte=>byte!==0))return;
    const opened=openService(event,channel.secret,channel.connection.service);
    if(!opened||opened.part.r!==attempt.request.id)return;
    const target=second?retry:original;target.push({event,part:opened.part});
@@ -654,4 +654,17 @@ test("an expired raw command session invalidates only its own token and never re
   f.channel.session="old";const old=f.channel.send(f.channel.prepare("command",{}));await until(()=>f.requests.length===2);f.channel.session="new";
   f.reply(f.requests[1]!,{code:"session_required"},{status:401});await old;assert.equal(f.channel.session,"new");assert.equal(f.requests.length,2);
  }finally{await f.close();}
+});
+
+test("transient wraps expose coarse expiry only on a supporting route", async () => {
+  const f = await fixture();
+  try {
+    const attempt = f.channel.prepare("configuration", {});
+    for (const supported of [true, false]) {
+      const [event] = serviceAttemptEvents(attempt, f.channel.secret, supported);
+      const expiry = event!.tags.filter(tag => tag[0] === "expiration");
+      assert.deepEqual(expiry, supported ? [["expiration", String(Math.ceil(attempt.request.expires / 300) * 300)]] : []);
+      assert.ok(!event!.tags.some(tag => tag[0] === "e"));
+    }
+  } finally { await f.close(); }
 });

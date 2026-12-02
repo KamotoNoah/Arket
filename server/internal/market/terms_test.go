@@ -92,3 +92,20 @@ func TestRangeSelectionRetainsMakerMaximumDeposit(t *testing.T) {
 		}
 	}
 }
+
+func TestRepricedSellerMakerSettlementDust(t *testing.T) {
+	maximum := "22000"
+	trade := wire.Trade{MakerRole: "seller", MaximumSats: &maximum, PrincipalSats: "160000"}
+	if amounts, err := SettlementAmounts(trade); err == nil || amounts[1] != 300 {
+		t.Fatalf("accepted a 300-sat seller payout: %v %v", amounts, err)
+	}
+	trade.PrincipalSats = "154000"
+	if amounts, err := SettlementAmounts(trade); err != nil || amounts[1] != 330 {
+		t.Fatalf("rejected a 330-sat seller payout: %v %v", amounts, err)
+	}
+	trade.MakerRole = "buyer"
+	trade.PrincipalSats = "160000"
+	if _, err := SettlementAmounts(trade); err != nil {
+		t.Fatalf("a buyer's bond and principal share an output: %v", err)
+	}
+}

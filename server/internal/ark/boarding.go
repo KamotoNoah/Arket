@@ -184,10 +184,23 @@ func RefreshEscrowBatch(
 	count := len(coins)
 	proofPacket, err := psbt.NewFromRawBytes(strings.NewReader(proof), true)
 	sponsored := checkpoints.FeeSats > 0
-	validCount := sponsored && count == 4 || checkpoints.FeeSats == 0 && (count == 1 || count == 3)
-	if err != nil || !validCount || len(proofPacket.Inputs) != count+1 || len(proofPacket.UnsignedTx.TxOut) != count || len(forfeits) != count ||
+	if err != nil {
+		return "", "", err
+	}
+	outputs := proofPacket.UnsignedTx.TxOut
+	validShape := sponsored && count == 4 && len(outputs) == 4 ||
+		checkpoints.FeeSats == 0 && ((count == 1 || count == 3) && len(outputs) == count || count == 2 && len(outputs) == 1)
+	if !validShape || len(proofPacket.Inputs) != count+1 || len(forfeits) != count ||
 		checkpoints.IntentID == "" && (checkpoints.BeforeRegistration == nil || checkpoints.Registered == nil) || checkpoints.BeforeSigning == nil {
-		return "", "", errors.New("invalid dispute refresh batch inputs")
+		return "", "", errors.New("invalid escrow batch inputs or outputs")
+	}
+	if count == 2 {
+		// The caller authorizes the exact recipient. The ceremony must
+		// return the entire combined contribution in a single output.
+		amount := outputs[0].Value
+		if amount < 330 || coins[0].Amount == 0 || coins[0].Amount >= uint64(amount) || coins[1].Amount != uint64(amount)-coins[0].Amount {
+			return "", "", errors.New("combined return must preserve the full contribution")
+		}
 	}
 	if sponsored {
 		if err := checkSponsoredRefresh(proofPacket, coins, checkpoints.FeeSats); err != nil {
@@ -345,13 +358,12 @@ func RefreshEscrowBatch(
 					return "", "", err
 				}
 				for _, leaf := range vtxoTree.Leaves() {
-					if len(leaf.UnsignedTx.TxOut) != count+1 || leaf.UnsignedTx.TxOut[count].Value != 0 || !bytes.Equal(leaf.UnsignedTx.TxOut[count].PkScript, txutils.ANCHOR_PKSCRIPT) {
+					if len(leaf.UnsignedTx.TxOut) != len(outputs)+1 || leaf.UnsignedTx.TxOut[len(outputs)].Value != 0 || !bytes.Equal(leaf.UnsignedTx.TxOut[len(outputs)].PkScript, txutils.ANCHOR_PKSCRIPT) {
 						continue
 					}
 					matched := true
-					for i := 0; i < count; i++ {
+					for i, want := range outputs {
 						got := leaf.UnsignedTx.TxOut[i]
-						want := proofPacket.UnsignedTx.TxOut[i]
 						if got.Value != want.Value || !bytes.Equal(got.PkScript, want.PkScript) {
 							matched = false
 							break

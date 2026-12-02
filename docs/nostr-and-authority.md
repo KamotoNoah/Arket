@@ -60,8 +60,7 @@ to their actions. There is no public consensus over the coordinator database.
 The browser initially loads the application and fetches same-origin
 `/service.json`. That file supplies the network, service public key and relay
 routes. A relative `/relay` route becomes same-origin WS or WSS. Recovery configuration
-uses the same explicit route convention and saves absolute URLs. New recovery defaults
-are the configured Arket relay, Primal and Ditto. The owned relay runs as the separate
+uses the same explicit route convention and saves absolute URLs. Set `ARKET_SERVICE_RELAYS` in the deployment’s `.env`. With two or three routes the wallet uses the same list for backups by default. A single route enables coordinator traffic only by default. The owned relay runs as the separate
 stock `strfry` process. Public hosting can proxy directly to it so backups remain
 available when the coordinator is offline.
 
@@ -119,7 +118,7 @@ seal, kind 13
   encrypted contents
       |
       v
-application rumor, kind 24133
+application rumor, kind 58724
   one bounded part of the service request or response
 ```
 
@@ -254,7 +253,7 @@ Source: [tradeCipher](../web/src/wallet/trade.ts),
 
 The wallet derives a dedicated recovery key from its phrase, separate from
 wallet spending and trade chat keys. Recovery records use NIP-44 encryption
-to that key and signed events of kind `8724`, with the application domain
+to that key and signed events of kind `78`, with the application domain
 `arket.recovery.v2`.
 
 This is a different format from service gift wraps. Large records use a
@@ -275,7 +274,7 @@ Unlock uses validated saved routes or the app's advertised configuration. Withou
 local recovery records stay available and remote work waits for configuration. Browser
 resume wakes the existing unlocked session once; focus does not start a wallet or replay
 a command. Relay-only jitter and backoff remain separate from financial retry authority.
-The worker owns the public connection pool; recovery and service subscriptions borrow it.
+The worker uses a dedicated recovery connection per relay for owner authentication. Service traffic uses the coordinator pool.
 Authenticated trade-recipient connections remain isolated.
 Pending resume work can check an established route with a bounded empty query. A real
 relay response keeps the connection while the coordinator finishes; silence replaces only
@@ -367,7 +366,7 @@ market action can happen without a coordinator.
 ## 9. What relays can see and what they can disrupt
 
 Relays see event sizes, arrival times, subscriptions, connection metadata and
-public routing tags. Service responses also use an opaque request-correlation
+public routing tags. Service responses also use an opaque per-part lookup
 tag. Recovery manifests expose their part references, and the recovery
 author key can link those backup events.
 

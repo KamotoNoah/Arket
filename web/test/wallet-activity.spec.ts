@@ -1,6 +1,6 @@
 import {openDisclosure} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
-import {test,expect,type Browser,type Page} from "@playwright/test";
+import {test,expect,type Browser} from "@playwright/test";
 import {arkFixture} from "./ark-fixture";
 import {createWallet,navigate,connectWallet,unlockWallet} from "./helpers";
 import {boardingFixture} from "./boarding-fixture";
@@ -8,7 +8,7 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {observeWallet,runWalletJourney} from "../../scripts/live-lightning";
 import {activityPage,type ActivityRequest,type WalletActivity as Entry,type WalletActivityPage} from "../src/wallet/activity";
 import type {WalletState} from "../src/wallet/types";
-import type {Snapshot,Trade} from "../src/protocol";
+import type {Trade} from "../src/protocol";
 
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
 const pending=(count:number)=>Array.from({length:count},(_,i):Entry=>({id:`entry-${i}`,kind:"Ark transfer",direction:"out",

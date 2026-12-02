@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"github.com/joho/godotenv"
 	"log/slog"
 	"net"
 	"net/http"
@@ -80,11 +81,19 @@ func main() {
 	// rejects the flag.
 	fixtureClockOffset := flag.Int64("fixture-clock-offset", 0, "fixture only: seconds to shift the coordinator business clock")
 	arbiterKey := flag.String("arbiter-key", "", "private persistent test arbiter key file; required for funded trades")
-	serviceRelays := flag.String("service-relays", os.Getenv("ARKET_SERVICE_RELAYS"), "one to three coordinator and recovery relay URLs, comma separated")
+	envFile := flag.String("env-file", ".env", "deployment environment file")
+	serviceRelays := flag.String("service-relays", "", "one to three coordinator and recovery relay URLs, comma separated")
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
 	relayProxy := flag.String("relay-proxy", "", "optional HTTP proxy target for the first loopback relay")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	flag.Parse()
+	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
+		slog.Error("cannot load deployment environment file", "path", *envFile)
+		os.Exit(1)
+	}
+	if *serviceRelays == "" {
+		*serviceRelays = os.Getenv("ARKET_SERVICE_RELAYS")
+	}
 	// Per-class trade window overrides: ARKET_WINDOW_<CLASS> and
 	// ARKET_CEIL_<CLASS> in seconds (instant/fast/standard/slow).
 	market.ApplyWindowEnv(os.Getenv)

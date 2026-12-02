@@ -1,10 +1,10 @@
 import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from "react";
-import {ChevronDown,Filter} from "lucide-react";
+import {ArrowDownLeft,ArrowUpRight,ChevronDown,ChevronRight,Settings2} from "lucide-react";
 import type {Trade} from "../protocol";
 import {fiat,sats} from "../protocol";
 import {Button,Dialog,Empty,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
-import {paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
+import {currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {MethodAsset} from "./PaymentMethod";
 import {useNow,timeLeft} from "../ui/time";
@@ -86,15 +86,31 @@ function offerFiat(trade:Trade){
   const range=minimumFiat&&minimumFiat!==trade.maximum_fiat_minor;
   return `${range?`${fiat(minimumFiat!,trade.fiat_currency)}–`:""}${fiat(trade.maximum_fiat_minor??trade.fiat_minor,trade.fiat_currency)}`;
 }
-function OfferAmount({trade,compact=false}:{trade:Trade;compact?:boolean}){
+function OfferAmount({trade}:{trade:Trade}){
   const {premiumBps,methods}=offerDisplay(trade);
   return <div className="offer-summary">
     <strong>{offerFiat(trade)} <small>{trade.fiat_currency}</small></strong>
     <small className="offer-fiat">{premiumPercent(premiumBps)}</small>
-    <span className="offer-method" title={methods.map(id=>paymentMethod(id)?.name).join(" · ")}>{compact?<><MethodAsset id={methods[0]}/><span>{paymentMethod(methods[0])?.name}{methods.length>1?` +${methods.length-1}`:""}</span></>:methods.map(id=><span className="payment-method-label" key={id}><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}</span>
+    <span className="offer-method" title={methods.map(id=>paymentMethod(id)?.name).join(" · ")}>{methods.map(id=><span className="payment-method-label" key={id}><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}</span>
   </div>;
 }
-export type MarketFilter = { direction: "all" | "buy" | "sell"; method: string; premium: string };
+
+const marketSorts = {
+  listed: "Listing order",
+  expiry: "Expiring soon",
+  premiumLow: "Lowest premium",
+  premiumHigh: "Highest premium",
+};
+type MarketSort = keyof typeof marketSorts;
+export type MarketFilter = {
+  direction: "all" | "buy" | "sell";
+  currency: string;
+  method: string;
+  premium: string;
+  sort: MarketSort;
+};
+export const defaultMarketFilter: MarketFilter = { direction: "all", currency: "", method: "", premium: "", sort: "listed" };
+
 export function MarketOffers({
   trades,
   actorFor,
@@ -118,118 +134,109 @@ export function MarketOffers({
   onFilter: (filter: MarketFilter) => void;
   at?: number;
 }) {
-  const { direction, method, premium } = filter;
-  const setMethod = (method: string) => onFilter({ ...filter, method });
-  const setPremium = (premium: string) => onFilter({ ...filter, premium });
+  const { direction, currency, method, premium, sort } = filter;
   const clock = useNow(at === undefined ? 30000 : 0);
   const now = at ?? clock;
-  const ceiling = premium === "" ? Infinity : Number(premium) * 100;
-  const shown = trades.filter((trade) => {
+  const ceiling = premium === "" ? Infinity : Math.round(Number(premium) * 100);
+  const filtered = direction !== "all" || !!currency || !!method || premium !== "";
+  const shown = trades.flatMap(trade => {
     const view = offerDisplay(trade);
-    return (
-      (direction==="all" || tradeTitle(trade,actorFor(trade)).toLowerCase().startsWith(direction)) &&
-      !expiredOffer(trade, now, view) &&
-      (!method || view.methods.includes(method)) &&
-      (view.premiumBps ?? 0) <= ceiling
-    );
+    const actor = actorFor(trade);
+    const title = tradeTitle(trade, actor);
+    const side = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
+    if ((direction !== "all" && side !== direction) || (currency && trade.fiat_currency !== currency) ||
+        expiredOffer(trade, now, view) || (method && !view.methods.includes(method)) ||
+        (view.premiumBps ?? 0) > ceiling) return [];
+    return [{trade, view, side, own:actor === trade.maker}];
   });
+  if (sort === "expiry") shown.sort((a,b) => (a.view.publicUntil ?? Infinity) - (b.view.publicUntil ?? Infinity));
+  if (sort === "premiumLow" || sort === "premiumHigh") {
+    const sign = sort === "premiumLow" ? 1 : -1;
+    shown.sort((a,b) => sign * ((a.view.premiumBps ?? 0) - (b.view.premiumBps ?? 0)));
+  }
   return (
-    <section aria-label="Offers" className="trade-index">
-      <div className="list-heading">
-        <h2>Open offers</h2>
-        <Button variant="quiet" onClick={onOwnOffers}>
-          Your offers
-        </Button>
+    <section aria-label="Open offers" className="trade-index">
+      <div className="market-toolbar">
+        <div className="market-directions" role="group" aria-label="Trade direction">
+          {(["all","buy","sell"] as const).map(value => <Button key={value} variant="quiet" aria-pressed={direction === value}
+            onClick={() => onFilter({ ...filter, direction:value })}>{value === "all" ? "All offers" : value === "buy" ? "Buy BTC" : "Sell BTC"}</Button>)}
+        </div>
+        <Button variant="quiet" className="market-own-offers" onClick={onOwnOffers}>Your offers</Button>
       </div>
-      <div className="market-directions" role="group" aria-label="Trade direction">
-        {(["all","buy","sell"] as const).map(value=><Button key={value} variant="quiet" aria-pressed={direction===value}
-          onClick={()=>onFilter({ ...filter, direction:value })}>{value==="all"?"All offers":value==="buy"?"Buy BTC":"Sell BTC"}</Button>)}
-      </div>
-      <div className="market-filters" role="group" aria-label="Filter offers">
-        <div className="filter-field">
-          <span className="filter-field-label">Payment method</span>
-          <div className="filter-select">
-            <Filter className="filter-select-icon" aria-hidden="true" />
-            <select
-              aria-label="Filter payment method"
-              value={method}
-              onChange={(e) => setMethod(e.target.value)}
-            >
-              <option value="">All methods</option>
-              {paymentMethods.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
+      <div className="market-filters" role="group" aria-label="Filter and sort offers">
+        <label className="market-filter-field">Currency
+          <span className="market-select">
+            <select aria-label="Filter currency" value={currency} onChange={e => onFilter({ ...filter, currency:e.target.value })}>
+              <option value="">All currencies</option>
+              {currencies.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
             </select>
-            <ChevronDown className="filter-select-chevron" aria-hidden="true" />
-          </div>
-        </div>
-        <div className="filter-field filter-field-compact">
-          <span className="filter-field-label">Max premium</span>
-          <div className="filter-premium">
-            <input
-              aria-label="Maximum premium (%)"
-              type="number"
-              min="-99.99"
-              max="999"
-              step="0.01"
-              placeholder="Any"
-              value={premium}
-              onChange={(e) => setPremium(e.target.value)}
-            />
-            <span className="filter-unit" aria-hidden="true">%</span>
-          </div>
-        </div>
-        {(method || premium !== "") && (
-          <Button variant="quiet" className="filter-clear" onClick={() => onFilter({ ...filter, method: "", premium: "" })}>
-            Clear filters
-          </Button>
-        )}
+            <ChevronDown aria-hidden="true" />
+          </span>
+        </label>
+        <label className="market-filter-field">Payment method
+          <span className="market-select">
+            <select aria-label="Filter payment method" value={method} onChange={e => onFilter({ ...filter, method:e.target.value })}>
+              <option value="">All methods</option>
+              {paymentMethods.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+            <ChevronDown aria-hidden="true" />
+          </span>
+        </label>
+        <label className="market-filter-field">Max premium
+          <span className="market-premium-input">
+            <input aria-label="Maximum premium (%)" type="number" min="-99.99" max="999" step="0.01" placeholder="Any"
+              value={premium} onChange={e => onFilter({ ...filter, premium:e.target.value })} />
+            <span aria-hidden="true">%</span>
+          </span>
+        </label>
+        <label className="market-filter-field">Sort by
+          <span className="market-select">
+            <select aria-label={page.next ? "Sort loaded offers" : "Sort offers"} value={sort}
+              onChange={e => onFilter({ ...filter, sort:e.target.value as MarketSort })}>
+              {Object.entries(marketSorts).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <ChevronDown aria-hidden="true" />
+          </span>
+        </label>
       </div>
-      {!page.loaded && page.loading && <p role="status">Loading offers…</p>}
-      {page.loaded && (
-        <p className="caption">
-          {shown.length} {page.next ? "matching offers loaded" : "matching offers"}
+      <div className="market-results">
+        <p role="status" className="caption">
+          {!page.loaded && page.loading ? "Loading offers…" : page.loaded ?
+            `${shown.length} ${filtered ? "matching " : ""}${shown.length === 1 ? "offer" : "offers"}${page.next ? " loaded" : ""}` : ""}
         </p>
-      )}
-      <div className="offer-list">
-        {shown.map((trade) => {
-          return (
-            <article
-              className="offer-row"
-              key={trade.id}
-              data-offer-id={trade.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`${tradeTitle(trade, actorFor(trade))}. ${offerFiat(trade)} ${trade.fiat_currency}`}
-              onClick={() => onOpen(trade)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onOpen(trade);
-                }
-              }}
-            >
-              <strong className="offer-direction">
-                {tradeTitle(trade, actorFor(trade)).replace("Bitcoin", "BTC")}
-              </strong>
-              <OfferAmount trade={trade} compact />
-              <small className="offer-public-time" title="Public timer">
-                {timeLeft(offerDisplay(trade).publicUntil, now)}
-              </small>
-            </article>
-          );
-        })}
+        {filtered && <Button variant="quiet" onClick={() => onFilter({ ...defaultMarketFilter, sort })}>Clear filters</Button>}
       </div>
+      {shown.length > 0 && <div className="market-book">
+        <div className="market-columns" aria-hidden="true">
+          <span>Side</span><span>Fiat amount</span><span>Payment method</span><span>Premium</span><span>Expires</span>
+        </div>
+        {shown.map(({trade,view,side,own}) => {
+          const DirectionIcon = side === "buy" ? ArrowDownLeft : side === "sell" ? ArrowUpRight : Settings2;
+          const amount = `${offerFiat(trade)} ${trade.fiat_currency}`;
+          const methods = method && view.methods.includes(method) ? [method, ...view.methods.filter(id => id !== method)] : view.methods;
+          const methodNames = methods.map(id => paymentMethod(id)?.name).filter(Boolean);
+          const remaining = timeLeft(view.publicUntil, now);
+          return <article key={trade.id} data-offer-id={trade.id}>
+            <button type="button" className="market-row" data-side={side} onClick={() => onOpen(trade)}>
+              <span className="market-side"><DirectionIcon aria-hidden="true" />{side === "manage" ? "Manage" : side === "buy" ? "Buy" : "Sell"}<span className="sr-only">{side === "manage" ? " offer" : " Bitcoin"}</span></span>
+              <strong className="market-amount">{amount}</strong>
+              <span className="market-method" title={methodNames.join(" · ")}>
+                {methodNames.length ? <>
+                  <span className="market-method-marks" aria-hidden="true">{methods.map(id => <MethodAsset key={id} id={id} />)}</span>
+                  <span className={methodNames.length === 1 ? "market-method-name" : "market-method-names"}>{methodNames.join(", ")}</span>
+                </> : "—"}
+              </span>
+              <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>
+              <span className="market-expiry">{remaining ? <><span className="sr-only">Expires </span>{remaining}</> : "—"}</span>
+              {own && side !== "manage" && <span className="sr-only">Manage offer</span>}
+              <ChevronRight className="market-review" aria-hidden="true" />
+            </button>
+          </article>;
+        })}
+      </div>}
       {!shown.length && page.loaded && !page.error && (
-        <Empty
-          title={method || premium !== "" ? "No matching offers" : "No open offers"}
-          action={<Button onClick={onCreate}>Create offer</Button>}
-        >
-          {page.next
-            ? "Load more offers to check the remaining results."
-            : "Try other filters or create your own offer."}
+        <Empty title={filtered ? "No matching offers" : "No open offers"} action={<Button onClick={onCreate}>Create offer</Button>}>
+          {page.next ? "Load more offers to check the remaining results." : filtered ? "Try other filters or create your own offer." : "Create an offer to get started."}
         </Empty>
       )}
       <ListContinuation page={page} onMore={onMore} label="offers" />

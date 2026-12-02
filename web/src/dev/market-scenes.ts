@@ -27,7 +27,7 @@ export function marketDataset(selection:LabSelection){
       const id=`lab-${hex(bytes(`${selection.seed}:${group}:${index}`)).slice(0,24)}`;
       const own=person(`${selection.seed}:${id}:own`),peer=person(`${selection.seed}:${id}:peer`);
       d.maker=group==="public"?peer:own;if(d.taker)d.taker=peer;
-      d.paymentMethod=paymentMethods[index%paymentMethods.length].id;d.paymentMethods=[d.paymentMethod];
+      d.paymentMethod=paymentMethods[index%paymentMethods.length].id;d.paymentMethods=scene==="listed"&&index===0?[d.paymentMethod,"wise","revolut","paypal"]:[d.paymentMethod];
       if(index%3===0){trade.maximum_sats="200000";trade.maximum_fiat_minor="20000";trade.maker_bond_sats="10000";d.locks=d.locks.map(lock=>lock.role==="maker_bond"?{...lock,value:10000}:lock);}
       d.premiumBps=[0,250,-300][index%3];
       const price=(sats:string)=>currencyMinor(fiatForSats(sats,rate,d.premiumBps),rate.currency);

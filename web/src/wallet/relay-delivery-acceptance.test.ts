@@ -22,7 +22,7 @@ const runtime = globalThis as typeof globalThis & { Go: new () => { importObject
 const go = new runtime.Go();
 void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm", import.meta.url)), go.importObject)).instance);
 
-const arbiter = generateSecretKey(), arbiterPub = getPublicKey(arbiter);
+const arbiter = generateSecretKey();
 const recipient = generateSecretKey(), recipientPub = getPublicKey(recipient);
 const deliveryFor = (over: Partial<BitcoinDisputeDelivery> = {}): BitcoinDisputeDelivery => ({
   format: "arket.bitcoin-dispute-delivery.v1", trade: crypto.randomUUID(),
@@ -278,7 +278,7 @@ test("stock relay restores backups and imports a genuine dispute package without
  const {DeliveryAssembly,unwrapDeliveryWrap,assembleDelivery}=await import("./relay-delivery");
  const native=process.env.ARKET_SERVICE_RELAYS!.split(",")[0]!,secondary=await relayFixture();secondary.requireAuth=true;
  const f=await bitcoinDisputeFixture("buyer","buyer"),own=tradeKeys(f.seller,f.trade.id),route=[native,secondary.url];
- const replicas=new RecoveryReplicas(route),assembly=new DeliveryAssembly();
+ const replicas=new RecoveryReplicas(route,undefined,f.seller.recovery),assembly=new DeliveryAssembly();
  const originalFetch=globalThis.fetch;let fetches=0,stop:(()=>void)|undefined,received=0,imported=false,failed:unknown;
  await clearOperatorStore();
  try{
@@ -302,7 +302,7 @@ test("stock relay restores backups and imports a genuine dispute package without
   assert.equal((await localRecovery(f.seller.accountID)).filter(record=>record.entity.startsWith("bitcoin-outcome:")).length,1);
   assert.ok(secondary.auths.length>0);assert.ok(secondary.auths.every(auth=>auth.event.pubkey===own.chatPublicKey));
   replicas.close();
-  const reopened=new RecoveryReplicas(route);
+  const reopened=new RecoveryReplicas(route,undefined,f.seller.recovery);
   try{
    const heads=await reopened.restore(f.seller.recovery);
    assert.equal((heads.get(`trade-context:${f.trade.id}`)!.record.payload.trade as {id:string}).id,f.trade.id);

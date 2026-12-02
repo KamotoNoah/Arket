@@ -20,7 +20,7 @@ func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			// Cross-language fixture uses the pinned browser SDK. Output contains public
 			// transaction/signature bytes only; all generated private keys stay in RAM.
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {escrowSigner,psbtString} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);try{const wrong=f.template.arkTx.clone();wrong.updateOutput(0,{script:wrong.getOutput(1).script});const wrongRecipient={...f.early,signedArkTx:psbtString(await signer.sign(wrong))};process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient,checkpoint:f.checkpointTapscript}));}finally{raw.fill(0);f.close();}`, role, authority.PublicKey)
+			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {escrowSigner} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);try{const wrong=f.template.arkTx.clone();wrong.updateOutput(0,{script:wrong.getOutput(1).script});const wrongRecipient={...f.early,signedArkTx:psbtString(await signer.sign(wrong))};process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient,checkpoint:f.checkpointTapscript}));}finally{raw.fill(0);f.close();}`, role, authority.PublicKey)
 			cmd.Dir = "../../.."
 			raw, e := cmd.Output()
 			if e != nil {
@@ -100,7 +100,7 @@ import {SingleKey} from '@arkade-os/sdk';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 import {binding,bondPairingTrade,details} from './web/src/trade/model.ts';
 import {escrowContract} from './web/src/wallet/contracts.ts';
-import {escrowSigner,payoutTemplate,psbtString} from './web/src/wallet/trade.ts';
+import {escrowSigner} from './web/src/wallet/trade.ts';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';
 import {hex} from './web/src/protocol.ts';
 const role=process.argv[1], f=await tradeCryptoFixture(role,process.argv[2],undefined,undefined,false);
 const {raw,signer}=escrowSigner(f[role],role==='buyer'?f.buyerMember:f.sellerMember);
@@ -164,7 +164,7 @@ try {
 }
 
 func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout,psbtString} from './web/src/wallet/trade.ts';import {financialPSBT} from './web/src/wallet/financial.ts';const f=await tradeCryptoFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[2],signed[0],signed[1]]}));}finally{f.close();}`)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[2],signed[0],signed[1]]}));}finally{f.close();}`)
 	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
@@ -568,6 +568,10 @@ try {
 	}
 	if err := ValidateSponsoredDisputeRefresh(fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh); err != nil {
 		t.Fatal(err)
+	}
+	if key, err := authority.DisputeBatchSigner(t.Context(), fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh); err == nil {
+		key.Zero()
+		t.Fatal("resumed a participant-only authorization as a co-signed batch")
 	}
 	cosigned, key, err := authority.SignDisputeRefresh(t.Context(), fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh)
 	if err != nil {

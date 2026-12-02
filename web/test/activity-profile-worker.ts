@@ -182,7 +182,7 @@ self.onmessage=async({data:{id,command}})=>{try{
       operations.push({id:tx.id,status:"uncertain",backupPending:false,submitDigest:undefined,finalizeDigest:undefined,exitTargets:[],stages:new Map([["submit",{
         stage:"submit",request:{signedArkTx:encoded,checkpointTxs:[]},payment:{destination:"fixture",owned:[]},
       }]])});
-      records.push({entity,event:{id:tx.id,pubkey:"",sig:"",kind:8724,tags:[],created_at:1800000000-i,content:"x".repeat(16384)},
+      records.push({entity,event:{id:tx.id,pubkey:"",sig:"",kind:78,tags:[],created_at:1800000000-i,content:"x".repeat(16384)},
         digest:"fixture-display-only",pending:0,dispatch:{state:"prepared"}});
     }
     // Synthetic local display records only: never installed as authority, signed,

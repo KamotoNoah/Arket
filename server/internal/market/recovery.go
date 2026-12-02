@@ -52,7 +52,6 @@ func ValidateRecovery(r wire.CoordinatorRecovery, authority string) error {
 }
 
 func (a *Authority) RecoveryReceipt(ctx context.Context, r wire.CoordinatorRecovery) (wire.StoredCoordinatorRecovery, error) {
-	h := sha256.Sum256(RecoveryBytes(r))
-	signature, err := a.Identity.SignMessage(ctx, h[:])
+	signature, err := a.signMessage(ctx, RecoveryBytes(r))
 	return wire.StoredCoordinatorRecovery{Recovery: r, Signature: signature}, err
 }

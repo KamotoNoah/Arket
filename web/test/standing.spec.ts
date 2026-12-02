@@ -3,7 +3,7 @@ import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 import {decrypt,getConversationKey} from "nostr-tools/nip44";
 import { ArkAddress } from "@arkade-os/sdk";
 import { hex } from "../src/protocol";
-import { financialPSBT } from "../src/wallet/financial";
+import {financialPSBT} from "../src/wallet/psbt";
 import { boardingFixture } from "./boarding-fixture";
 import {observeWallet} from "../../scripts/live-lightning";
 import { confirmOffer,prepareOfferReview, confirmTradeAction } from "./helpers";

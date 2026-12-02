@@ -7,7 +7,8 @@ import { hex, unhex } from "../protocol";
 import { decodeRecovery, type RecoveryRecord } from "./recovery";
 import { recoveryRecord, recoveryDigest, queueRecovery,recoveryByOutput } from "./recovery-store";
 import type { RecoveryOutbox } from "./recovery-outbox";
-import { selectedInputs, type Submit, type FinancialRecord } from "./financial";
+import {selectedInputs, type Submit} from "./psbt";
+import {type FinancialRecord} from "./financial";
 import {validateEscrowExit, prepareEscrowExit, signedExitAncestors, captureExitAncestors} from "./escrow-exit";
 import {escrowContract, type EscrowBinding, type EscrowExitRequest} from "./contracts";
 

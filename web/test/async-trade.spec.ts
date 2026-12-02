@@ -7,7 +7,7 @@ import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
 import {createWallet,connectWallet,restoreWallet,unlockWallet,navigate,openSavedTrade,prepareOfferReview,confirmOffer,confirmTradeAction,observeMarketMessages} from "./helpers";
 import {details} from "../src/trade/model";
-import {financialPSBT} from "../src/wallet/financial";
+import {financialPSBT} from "../src/wallet/psbt";
 import {deriveKeys} from "../src/wallet/keys";
 import {decodeRecovery} from "../src/wallet/recovery";
 import {sameRecoveryValue,type SavedRecord} from "../src/wallet/recovery-store";

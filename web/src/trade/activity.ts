@@ -25,7 +25,10 @@ function inspectTradeBindings(trade:Trade):CachedTradeBinding|undefined{
  try{
   for(const lock of parsed.locks)covered.push(lock.txid);
   if(parsed.pairingConsent){const saved=JSON.parse(parsed.pairingConsent.command.payload),p=saved.payout;if(p)covered.push(financialPSBT(p.signedArkTx).id);for(const lock of saved.locks??[])covered.push(lock.txid);}
-  const candidates=parsed.earlyCancellation?Object.values(parsed.earlyCancellation.returns).map(leg=>leg.payout):parsed.outcome==="pairing"?[]:[submittedPayout(trade,parsed)].filter(value=>!!value);
+  const candidates=parsed.earlyCancellation?Object.values(parsed.earlyCancellation.returns).filter(leg=>!leg.batch).map(leg=>leg.payout):parsed.outcome==="pairing"?[]:[submittedPayout(trade,parsed)].filter(value=>!!value);
+  for(const leg of Object.values(parsed.earlyCancellation?.returns??{})){
+    if(leg.batch&&leg.observed){covered.push(leg.observed);ids.push(leg.observed);}
+  }
   for(const payout of candidates){const id=financialPSBT(payout.signedArkTx).id;covered.push(id);ids.push(id);
    const checkpoints=payout.checkpointTxs.map(financialPSBT);
    spends.push({id,trade:trade.id,inputs:checkpoints.map(tx=>{const input=tx.getInput(0);return {txid:hex(input.txid??new Uint8Array()),vout:input.index!,script:hex(input.witnessUtxo?.script??new Uint8Array()),spender:tx.id};})});
@@ -61,7 +64,9 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
   if(d.earlyCancellation){
    let unresolved=false;
    for(const [owner,leg]of Object.entries(d.earlyCancellation.returns)){
-    const id=financialPSBT(leg.payout.signedArkTx).id,amount=received(trade,leg.payout,role,d);
+    if(leg.batch&&owner!==actor)continue;
+    const id=leg.batch?leg.observed:financialPSBT(leg.payout.signedArkTx).id,amount=leg.batch?contributed:received(trade,leg.payout,role,d);
+    if(!id){unresolved=true;continue;}
     if(owner!==actor&&!amount)continue;
     txid??=id;
     if(!evidence.has(id)){unresolved=true;continue;}

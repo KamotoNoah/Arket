@@ -1,9 +1,27 @@
-import {expect,type Page} from "@playwright/test";
+import {expect,type Locator,type Page} from "@playwright/test";
+import {fiatForSats} from "../web/src/trade/catalog";
 import type {WalletState} from "../web/src/wallet/types";
 
 // Activity retains hidden progress space to preserve scroll. Only visible
 // progress blocks a runner; this helper never retries a financial command.
 export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
+
+export async function chooseOfferCurrency(dialog:Locator,code:string){
+ await dialog.getByRole("button",{name:/^Currency /}).click();
+ await dialog.getByRole("listbox",{name:"Currencies",exact:true}).getByRole("option",{name:new RegExp(`^${code} `)}).click();
+}
+
+export async function replaceOfferMethod(dialog:Locator,method:string){
+ const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
+ const selected=dialog.getByRole("listbox",{name:"Payment methods",exact:true}).getByRole("option",{selected:true});
+ await trigger.click();
+ while(await selected.count()){
+  await selected.first().click();
+  await trigger.click();
+ }
+ await dialog.getByLabel("Search payment methods").fill(method);
+ await dialog.getByRole("option",{name:method,exact:true}).click();
+}
 
 // Drive the same draft-only steps as a user. Funding still needs its own exact
 // confirmation through confirmTradeAction; this helper never locks funds.
@@ -11,31 +29,22 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
  await dialog.getByRole("radio",{name:options.role==="seller"?"Sell Bitcoin":"Buy Bitcoin",exact:false}).check();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- if(options.currency)await dialog.getByLabel("Currency",{exact:true}).selectOption(options.currency);
- if(options.method){
-  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
-  const selected=await dialog.getByRole("listbox",{name:"Payment methods",exact:true}).getByRole("option",{selected:true}).all();for(const option of selected)await option.click();
-  await dialog.getByLabel("Search payment methods").fill(options.method);
-  await dialog.getByRole("option",{name:options.method,exact:true}).click();
-  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
- }else{
-  // Nothing is preselected in the UI. Pick a method so Continue can proceed.
-  const triggerText=await dialog.getByRole("button",{name:"Payment methods",exact:true}).textContent();
-  if(triggerText?.includes("Select payment methods")){
-    await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
-    await dialog.getByLabel("Search payment methods").fill("SEPA transfer");
-    await dialog.getByRole("option",{name:"SEPA transfer",exact:true}).click();
-    await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
-  }
- }
+ if(options.currency)await chooseOfferCurrency(dialog,options.currency);
+ const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
+ if(options.method)await replaceOfferMethod(dialog,options.method);
+ else if((await trigger.textContent())?.includes("Select payment methods"))await replaceOfferMethod(dialog,"SEPA transfer");
  await expect(dialog.getByRole("button",{name:"Continue",exact:true})).toBeEnabled();
- await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  const currency=options.currency??"USD";
- if(options.maximum){
-  await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
-  if(options.minimum)await dialog.getByLabel(`Minimum amount (${currency})`,{exact:true}).fill(options.minimum);
-  await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
- }else if(options.minimum)await dialog.getByLabel(`Amount (${currency})`,{exact:true}).fill(options.minimum);
+ if(options.maximum)await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
+ const minimum=dialog.getByLabel(`${options.maximum?"Minimum amount":"Amount"} (${currency})`,{exact:true});
+ if(options.minimum!==undefined)await minimum.fill(options.minimum);
+ else if(!await minimum.inputValue()){
+  const quote=await dialog.getByText(/^1 BTC = [\d,.]+ /).textContent();
+  const rate=quote?.match(/^1 BTC = ([\d,.]+) /)?.[1].replaceAll(",","");
+  if(!rate)throw new Error("Could not read the offer rate to enter a test amount.");
+  await minimum.fill(fiatForSats("100000",{currency,rate}));
+ }
+ if(options.maximum)await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  await expect(dialog.getByLabel("Chat timer",{exact:true})).toBeVisible();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();

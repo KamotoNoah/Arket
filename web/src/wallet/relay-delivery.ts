@@ -1,4 +1,5 @@
-import { verifyEvent, type Event } from "nostr-tools/pure";
+import {ARKET_RUMOR_KIND, matchesRumor, rumorTags} from "../arket-rumor";
+import { getPublicKey, verifyEvent, type Event } from "nostr-tools/pure";
 import { createRumor, createSeal, createWrap } from "nostr-tools/nip59";
 import { decrypt, getConversationKey } from "nostr-tools/nip44";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -13,7 +14,7 @@ import type { BitcoinDisputeDelivery } from "./bitcoin-dispute";
 // bytes are bounded before any clone, signature check or decryption. Public
 // tags carry routing alone; nothing here signs or broadcasts financial
 // material, discovers keys or adds a second messaging framework.
-const RUMOR_KIND = 14, SEAL_KIND = 13, WRAP_KIND = 1059;
+const SEAL_KIND = 13, WRAP_KIND = 1059;
 export const DELIVERY_CHUNK_CHARS = 16000;
 export const MAX_DELIVERY_CHUNKS = 96;
 export const MAX_DELIVERY_BYTES = MAX_RECOVERY_BYTES - 1024;
@@ -46,7 +47,7 @@ export function wrapDisputeDelivery(delivery: BitcoinDisputeDelivery, arbiterSec
   for (let index = 0; index < count; index++) {
     const text = plaintext.slice(index * DELIVERY_CHUNK_CHARS, (index + 1) * DELIVERY_CHUNK_CHARS);
     const rumor = createRumor({
-      kind: RUMOR_KIND, tags: [],
+      kind: ARKET_RUMOR_KIND, tags: rumorTags("dispute"),
       content: JSON.stringify({ g: group, i: index, n: count, t: text }),
     }, arbiterSecret);
     const seal = createSeal(rumor, arbiterSecret, recipientChat);
@@ -69,7 +70,7 @@ export function unwrapDeliveryWrap(wrap: Event, chatSecret: Uint8Array, arbiter:
   if (eventBytes(wrap) > MAX_RECOVERY_EVENT_BYTES) return undefined;
   if (wrap.kind !== WRAP_KIND || !verifyEvent(JSON.parse(JSON.stringify(wrap)))) return undefined;
   const tags = wrap.tags.filter(tag => tag[0] === "p");
-  if (tags.length !== 1 || !/^[0-9a-f]{64}$/.test(tags[0][1] ?? "")) return undefined;
+  if (tags.length !== 1 || tags[0][1] !== getPublicKey(chatSecret)) return undefined;
   let sealText: string;
   try { sealText = decrypt(wrap.content, getConversationKey(chatSecret, wrap.pubkey)); } catch { return undefined; }
   let seal: Event;
@@ -78,9 +79,9 @@ export function unwrapDeliveryWrap(wrap: Event, chatSecret: Uint8Array, arbiter:
     !verifyEvent(JSON.parse(JSON.stringify(seal)))) return undefined;
   let rumorText: string;
   try { rumorText = decrypt(seal.content, getConversationKey(chatSecret, seal.pubkey)); } catch { return undefined; }
-  let rumor: { kind?: number; content?: string };
-  try { rumor = JSON.parse(rumorText); } catch { return undefined; }
-  if (rumor.kind !== RUMOR_KIND || typeof rumor.content !== "string") return undefined;
+  let rumor: Event;
+  try { rumor = JSON.parse(rumorText); if (!matchesRumor(rumor, arbiter, "dispute")) return undefined; } catch { return undefined; }
+  if (typeof rumor.content !== "string") return undefined;
   let chunk: { g?: unknown; i?: unknown; n?: unknown; t?: unknown };
   try { chunk = JSON.parse(rumor.content); } catch { return undefined; }
   const { g, i, n, t } = chunk;

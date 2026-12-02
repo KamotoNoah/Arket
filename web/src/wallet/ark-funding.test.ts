@@ -8,7 +8,8 @@ import {hex} from "../protocol";
 import {details,fundingTargets} from "../trade/model";
 import {MUTINYNET,PinnedArkProvider} from "./ark";
 import {escrowContract} from "./contracts";
-import {FinancialJournal,finalizationObserved,journaledOffchainProvider,validateFunding,verifySubmissionResponse} from "./financial";
+import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
+import {verifySubmissionResponse} from "./psbt";
 import {ProviderConfirmationRequired,WalletRefusal} from "./types";
 
 for(const action of ["publish","take","lock"] as const)

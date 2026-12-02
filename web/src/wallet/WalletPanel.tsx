@@ -1,6 +1,6 @@
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
-import {androidShell,ConnectionSettings} from "../ConnectionChoice";
+import {androidShell,mobileShell,ConnectionSettings} from "../ConnectionChoice";
 import {BackupDetails} from "./BackupStatus";
 import {recoveryMessage,RecoveryFailure,FinancialPending} from "./types";
 import {
@@ -16,9 +16,6 @@ import {
   ArrowUpRight,
   Check,
   Copy,
-  ShieldCheck,
-  Shield,
-  Lock,
   LogOut,
   RefreshCw,
   Eye,
@@ -78,7 +75,6 @@ export function WalletPanel({
   settingsSection: settingsTab = "wallet",
   onMarket,
   onCreateOffer,
-  onTrade,
   liveTrades,
   onOpenTrade,
   onAllTrades,
@@ -89,7 +85,6 @@ export function WalletPanel({
   settingsSection?: "wallet"|"recovery"|"preferences";
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
-  onTrade?: (trade: Trade) => void;
   // Live contracts are the only work Home speaks of; each row links to its room.
   liveTrades?: { trade: Trade; actor?: string }[];
   onOpenTrade?: (trade: Trade) => void;
@@ -531,7 +526,7 @@ export function WalletPanel({
                 <Persona key={face} publicKey={face} name={false} />
               ))}
             </div>
-            <h2>Sell and buy Bitcoin non-custodially, with people.</h2>
+            <h2>Sell and buy Bitcoin non‑custodially, with people.</h2>
           </aside>
         )}
         <section
@@ -735,7 +730,7 @@ export function WalletPanel({
           )}
           {state.status !== "loading" && feedback("setup")}
           {(state.status==="locked"||state.status==="empty"&&mode==="choose")&&<>
-            {androidShell&&<ConnectionSettings/>}
+            {mobileShell&&<ConnectionSettings/>}
           </>}
         </section>
       </div>
@@ -1243,7 +1238,7 @@ export function WalletPanel({
         <section hidden={settingsTab!=="preferences"} className="settings-group" aria-labelledby="preferences-group">
           <h2 className="sr-only" id="preferences-group">Preferences</h2>
         <Section title="Connection">
-          {androidShell&&<ConnectionSettings/>}
+          {mobileShell&&<ConnectionSettings/>}
         </Section>
         {deviceAccess&&(deviceAccess.available||deviceAccess.enabled)&&(
           <Section title="Biometric unlock" description="Unlock the saved wallet with this device’s biometrics. This does not approve payments. Your wallet password still works.">

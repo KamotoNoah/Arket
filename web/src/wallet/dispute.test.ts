@@ -1,16 +1,31 @@
 import {readTradeChat} from "./trade-runtime";
-import {rulingConsent,rulingSigner,rulingUsesBitcoin,disputeRefreshProofBytes,originalDisputeLocks,verifyDispute} from "../trade/model";
+import {
+  rulingConsent,
+  rulingSigner,
+  rulingUsesBitcoin,
+  disputeRefreshProofBytes,
+  originalDisputeLocks,
+  verifyDispute,
+  payouts,
+  participant,
+  checkpointTrade,
+  ownedPayouts,
+  tradeCommandBytes,
+  payoutExecutor,
+  type TradeCommand,
+  validatePayoutBundle,
+  payoutTemplate,
+} from "../trade/model";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {approveFixtureRuling,disputeCryptoFixture,preparedPayoutFixture,ruleFixture} from "../../test/trade-fixture";
 import {verifyRuling,encryptEvidence,decryptEvidence,arbiterCommand,chatCommitment,chatTranscriptDigest,type SelectedEvidence} from "./dispute";
-import {payouts,participant,checkpointTrade,ownedPayouts,tradeCommandBytes,payoutExecutor,payoutPeer,rulingDigest,type TradeCommand} from "../trade/model";
 import {allocateContributions,contributionRoles,returnContributions,type Shares} from "../trade/terms";
-import {signDisputeRefresh,signPayout,psbtString,validatePayoutBundle,payoutTemplate} from "./trade";
+import {signDisputeRefresh, signPayout} from "./trade";
+import {psbtString, financialPSBT, withholdCheckpoints} from "./psbt";
 import {sha256} from "@noble/hashes/sha2.js";
 import {hex,NETWORK,COORDINATOR} from "../protocol";
-import {financialPSBT} from "./financial";
-import {validatePayment,withholdCheckpoints} from "./payment";
+import {validatePayment} from "./payment";
 import {signTrade,tradeKeys} from "./keys";
 import {SingleKey} from "@arkade-os/sdk";
 import {encrypt,getConversationKey} from "nostr-tools/nip44";

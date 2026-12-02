@@ -1,3 +1,4 @@
+import {bytesToHex} from "@noble/hashes/utils.js";
 export type VaultEnvelope = {
   format: "arket.vault.v2";
   network: "mutinynet";
@@ -89,7 +90,7 @@ export async function decryptPhrase(vault: VaultEnvelope, password: string): Pro
 // An enrollment is valid for this exact vault, not for the same phrase after restore.
 export function vaultDeviceBinding(vault:VaultEnvelope){
   checkVault(vault);
-  return `${vault.accountID}${[...vault.salt,...vault.iv].map(byte=>byte.toString(16).padStart(2,"0")).join("")}`;
+  return `${vault.accountID}${bytesToHex(vault.salt)}${bytesToHex(vault.iv)}`;
 }
 export async function exportDeviceVaultKey(vault:VaultEnvelope,password:string){
   checkVault(vault);

@@ -5,9 +5,11 @@ type Route = "direct" | "tor";
 type Connection = [Route | "", "first" | "running" | "offline" | "starting", boolean?, boolean?];
 const native = globalThis as typeof globalThis & {
   arketAndroidShell?: true;
+  arketMobileShell?: true;
   __TAURI__?: { core: { invoke<T>(command: string, args?: object): Promise<T> } };
 };
 export const androidShell=import.meta.env?.MODE==="native"&&native.arketAndroidShell===true;
+export const mobileShell=androidShell||(import.meta.env?.MODE==="native"&&native.arketMobileShell===true);
 const shell=native.__TAURI__;
 async function change(choice:Route,retry=false,lock=false){
   const apply=()=>shell!.core.invoke<void>("set_connection",{choice,retry});
@@ -72,7 +74,7 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
   return <>
     {!onDone&&<header>
       <h1>{running?"Connection settings":"How should Arket connect?"}</h1>
-      <p>{directOnly?"Tor is unavailable on this installation. Arket will not connect directly without your choice.":`This choice applies only to this installation. You can change it in ${androidShell?"Settings → Preferences":"Settings → Connection"}.`}</p>
+      <p>{directOnly?"Tor is unavailable on this installation. Arket will not connect directly without your choice.":`This choice applies only to this installation. You can change it in ${mobileShell?"Settings → Preferences":"Settings → Connection"}.`}</p>
     </header>}
     <form className="connection-options" onSubmit={event=>{event.preventDefault();submit();}}>
       <fieldset disabled={!connection||busy}>

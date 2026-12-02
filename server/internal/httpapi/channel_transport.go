@@ -11,6 +11,7 @@ import (
 	"fiatjaf.com/nostr/nip44"
 	"fiatjaf.com/nostr/nip59"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -24,7 +25,7 @@ const servicePartChars = 16000
 const serviceMessageChars = 12 << 20
 const serviceEventBytes = 128 << 10
 const serviceBufferChars = 64 << 20
-const serviceKind nostr.Kind = 24133
+const serviceKind nostr.Kind = 58724
 
 type servicePart struct {
 	Group   string `json:"g"`
@@ -38,8 +39,8 @@ type servicePart struct {
 // Retain one encoded result. Chunk metadata follows its original request lifetime;
 // ciphertext is produced one frame at a time, independently on each ready route.
 type serviceMessage struct {
-	text, group, reply string
-	expires            int64
+	text, group, reply, messageType string
+	expires                         int64
 }
 
 func newServiceMessage(value any, expires int64) (*serviceMessage, error) {
@@ -51,21 +52,26 @@ func newServiceMessage(value any, expires int64) (*serviceMessage, error) {
 	if len(text) > serviceMessageChars {
 		return nil, errors.New("service message too large")
 	}
-	reply := ""
+	reply, messageType := "", "request"
 	if response, ok := value.(wire.ServiceResponse); ok {
-		reply = response.Id
+		reply, messageType = response.Id, "reply"
+		if response.Operation == "hint" {
+			messageType = "hint"
+		}
 	}
-	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, expires: expires}, nil
+	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, messageType: messageType, expires: expires}, nil
 }
 func (m *serviceMessage) count() int { return (len(m.text) + servicePartChars - 1) / servicePartChars }
-func (m *serviceMessage) frame(secret nostr.SecretKey, recipient nostr.PubKey, key [32]byte, index int) ([]byte, error) {
+func (m *serviceMessage) frame(secret nostr.SecretKey, recipient nostr.PubKey, key [32]byte, index int, expiration bool) ([]byte, error) {
 	content, _ := json.Marshal(servicePart{m.group, index, m.count(), m.text[index*servicePartChars : min((index+1)*servicePartChars, len(m.text))], m.expires, m.reply})
-	rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{}, Content: string(content)}
+	rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{{"t", "arket.v1/" + m.messageType}}, Content: string(content)}
 	rumor.ID = rumor.GetID()
 	event, err := nip59.GiftWrap(rumor, recipient, func(text string) (string, error) { return nip44.Encrypt(text, key) }, func(event *nostr.Event) error { return event.Sign(secret) }, func(event *nostr.Event) {
+		if expiration {
+			event.Tags = append(event.Tags, nostr.Tag{"expiration", strconv.FormatInt((m.expires+299)/300*300, 10)})
+		}
 		if m.reply != "" {
-			event.Tags = append(event.Tags, nostr.Tag{"e", serviceDigest(m.reply)})
-			event.Tags = append(event.Tags, nostr.Tag{"x", serviceDigest(m.reply + ":" + strconv.Itoa(index))})
+			event.Tags = append(event.Tags, nostr.Tag{"X", replyToken(m.reply, index)})
 		}
 	})
 	if err != nil {
@@ -78,9 +84,13 @@ func (m *serviceMessage) frame(secret nostr.SecretKey, recipient nostr.PubKey, k
 	}
 	return encoded, err
 }
-func openService(event nostr.Event, secret nostr.SecretKey) (nostr.PubKey, servicePart, error) {
+func replyToken(id string, index int) string {
+	return serviceDigest("arket.reply.v1:" + id + ":" + strconv.Itoa(index))
+}
+
+func openService(event nostr.Event, secret nostr.SecretKey, expectedType ...string) (nostr.PubKey, servicePart, error) {
 	var part servicePart
-	if len(event.String()) > serviceEventBytes || event.Kind != nostr.KindGiftWrap || !event.VerifySignature() {
+	if len(event.String()) > serviceEventBytes || event.Kind != nostr.KindGiftWrap || !event.CheckID() || !event.VerifySignature() {
 		return nostr.PubKey{}, part, errors.New("invalid wrap")
 	}
 	tags := slices.Collect(event.Tags.FindAll("p"))
@@ -97,14 +107,22 @@ func openService(event nostr.Event, secret nostr.SecretKey) (nostr.PubKey, servi
 		if e == nil && first {
 			first = false
 			var seal nostr.Event
-			if json.Unmarshal([]byte(text), &seal) != nil || seal.Kind != nostr.KindSeal || len(seal.Tags) != 0 {
+			if json.Unmarshal([]byte(text), &seal) != nil || !seal.CheckID() || seal.Kind != nostr.KindSeal || len(seal.Tags) != 0 {
 				return "", errors.New("invalid seal shape")
+			}
+		} else if e == nil {
+			var inner nostr.Event
+			if json.Unmarshal([]byte(text), &inner) != nil || inner.Sig != [64]byte{} || inner.PubKey != other || !inner.CheckID() {
+				return "", errors.New("invalid rumor identity")
 			}
 		}
 		return text, e
 	})
-	if err != nil || rumor.Kind != serviceKind {
+	if err != nil || rumor.Kind != serviceKind || len(rumor.Tags) != 1 || len(rumor.Tags[0]) != 2 || rumor.Tags[0][0] != "t" || !slices.Contains([]string{"arket.v1/request", "arket.v1/reply", "arket.v1/hint"}, rumor.Tags[0][1]) {
 		return nostr.PubKey{}, part, errors.New("invalid seal")
+	}
+	if len(expectedType) > 0 && rumor.Tags[0][1] != "arket.v1/"+expectedType[0] {
+		return nostr.PubKey{}, part, errors.New("unexpected service message type")
 	}
 	if json.Unmarshal([]byte(rumor.Content), &part) != nil || len(part.Group) != 64 || part.Count < 1 || part.Count > (serviceMessageChars+servicePartChars-1)/servicePartChars || part.Index < 0 || part.Index >= part.Count || len(part.Text) < 1 || len(part.Text) > servicePartChars || strings.IndexFunc(part.Text, func(r rune) bool {
 		return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/' || r == '=')
@@ -190,6 +208,7 @@ type ServiceChannel struct {
 }
 
 type serviceRoute struct {
+	expiration          bool
 	url                 string
 	publications, bytes int
 }
@@ -232,13 +251,54 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
 	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{})}
 	channel.Connection = wire.ServiceConnection{Network: "mutinynet", Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
+	// Read relay metadata in parallel once at startup. Unavailable metadata
+	// leaves expiry disabled on that route; service traffic can still proceed.
+	infoCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var probes sync.WaitGroup
 	for _, url := range relays {
-		channel.routes = append(channel.routes, &serviceRoute{url: nostr.NormalizeURL(url)})
+		route := &serviceRoute{url: nostr.NormalizeURL(url)}
+		channel.routes = append(channel.routes, route)
+		probes.Go(func() { route.expiration = advertisesExpiration(infoCtx, route.url) })
 	}
+	probes.Wait()
+	supported := []string{}
+	for i, route := range channel.routes {
+		if route.expiration {
+			supported = append(supported, relays[i])
+		}
+	}
+	channel.Connection.ExpirationRelays = &supported
 	a.Service = channel
 	go channel.run(ctx)
 	go channel.notify(ctx)
 	return channel
+}
+
+func advertisesExpiration(ctx context.Context, route string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.Replace(route, "ws", "http", 1), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Accept", "application/nostr+json")
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var info struct {
+		Supported []json.RawMessage `json:"supported_nips"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) != nil {
+		return false
+	}
+	for _, nip := range info.Supported {
+		if string(nip) == "40" {
+			return true
+		}
+	}
+	return false
 }
 
 // A response may contain up to one maximum message. Reserve its capacity before
@@ -324,7 +384,7 @@ func (s *ServiceChannel) run(ctx context.Context) {
 				return
 			}
 			verifiedAt := time.Now()
-			author, part, err := openService(msg, s.secret)
+			author, part, err := openService(msg, s.secret, "request")
 			s.metrics.verificationMicros.Add(time.Since(verifiedAt).Microseconds())
 			s.metrics.verified.Add(1)
 			if err != nil {
@@ -552,7 +612,7 @@ func (s *ServiceChannel) publish(ctx context.Context, message *serviceMessage, r
 					return
 				}
 				wrappingAt := time.Now()
-				frame, err := message.frame(s.secret, recipient, key, index)
+				frame, err := message.frame(s.secret, recipient, key, index, target.route.expiration)
 				s.metrics.wrappingMicros.Add(time.Since(wrappingAt).Microseconds())
 				if err != nil || call.Err() != nil {
 					return

@@ -2,7 +2,7 @@ import {confirmOffer,prepareOfferReview} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
-import { createWallet, navigate, unlockWallet } from "./helpers";
+import { createWallet, navigate } from "./helpers";
 import { uiCapture, uiReflow } from "./ui-review";
 
 for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activity and opens market actions at ${width}px`, async ({browser}) => {
@@ -73,7 +73,6 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await page.keyboard.press("Escape");
     await navigate(page,"Home");
     await createOffer.click();
-    const offer=page.getByRole("dialog",{name:"Create an offer",exact:true});
     await prepareOfferReview(page);await confirmOffer(page);
     await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
     await expect(page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true})).toBeVisible();

@@ -30,8 +30,14 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
   const linuxPath = write(join(directory, "linux.json"), linux);
   const webPath = write(join(directory, "web.json"), web);
   const androidPath = join(directory, "android.json");
-  const check = descriptor => run("--check-alignment", webPath, linuxPath, write(androidPath, descriptor));
-  assert.equal(check(android).status, 0);
+  const checks = descriptor => {
+    write(androidPath, descriptor);
+    return [
+      run("--check-alignment", webPath, linuxPath, androidPath),
+      run("--check-installed", webPath, androidPath),
+    ];
+  };
+  for (const result of checks(android)) assert.equal(result.status, 0, result.stderr);
   for (const [descriptor, expectedError] of [
     [{ ...android, service: "c".repeat(64) }, /same network and coordinator/],
     [{ ...android, network: "bitcoin" }, /Mutinynet/],
@@ -41,9 +47,10 @@ test("coordinated builds require aligned Mutinynet identity and usable route opt
     [{ ...android, relays: ["ws://127.0.0.1:8196/relay"] }, /non-loopback WSS/],
     [{ ...android, torRelays: [] }, /requires Tor/],
   ]) {
-    const result = check(descriptor);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, expectedError);
+    for (const result of checks(descriptor)) {
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, expectedError);
+    }
   }
 
   const result = run("--check-alignment", webPath, write(linuxPath, { ...linux, torRelays: [] }), write(androidPath, android));

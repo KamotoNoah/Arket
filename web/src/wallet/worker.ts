@@ -1,6 +1,6 @@
 import {escrowCoverage} from "../trade/terms";
-import {rulingUsesBitcoin,rulingDigest,rulingConsent} from "../trade/model";
-import {coordinator as rawCoordinator,coordinatorPool,resumeCoordinator,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
+import {rulingUsesBitcoin, rulingDigest, rulingConsent, details, binding, roleOf, type TradeMember} from "../trade/model";
+import {coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
 import {PaymentAmountError,type Trade} from "../protocol";
@@ -48,7 +48,14 @@ import {
 import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, MUTINYNET } from "./ark";
 import { standingOwner, type StandingOwner } from "./standing-store";
 import {assertSdkOutpointsUnlocked} from "./input-exclusions";
-import { FinancialJournal, financialDisplay,financialOperations,localFinancialReservations,selectedInputs,financialPSBT,type FinancialOperation } from "./financial";
+import {
+  FinancialJournal,
+  financialDisplay,
+  financialOperations,
+  localFinancialReservations,
+  type FinancialOperation,
+} from "./financial";
+import {selectedInputs, financialPSBT} from "./psbt";
 import { paymentRecipient } from "./payment";
 import {withdrawalDetails,withdrawalSession} from "./withdrawal";
 import { ReceivingSession, lightningExitPolicy, lightningExitTerms, prepareCombinedClaim } from "./lightning";
@@ -64,7 +71,6 @@ import {tradeFollowUp,tradeRetention,retainTradeFeedback,retainTradeContext as s
 import {tradeSession,tradeCommands,savedMatchPayload,type SavedCommand} from "./trade-runtime";
 import {recipientRecoveryRequired} from "./trade";
 import {installTradeMember} from "./trade";
-import {details,binding,roleOf,checkpointTrade,type TradeMember} from "../trade/model";
 import {hasPayoutPreparation} from "../trade/lifecycle";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
@@ -83,7 +89,7 @@ async function exitArchive(relays:string[]){
  if(!keys)throw new Error("Unlock this wallet first.");
     const urls = validateReplicas(relays);
     const same = replicas?.matches(urls);
-    const reader = same ? replicas! : new RecoveryReplicas(urls,coordinatorPool());
+    const reader = same ? replicas! : new RecoveryReplicas(urls,coordinatorPool(),keys.recovery);
     try {
       const records = await reader.read(keys.recovery,(await localRecovery(keys.accountID)).flatMap(record=>[record.event,...record.parts??[]]));
       const destination = await onchainAddress(keys.bitcoin);
@@ -480,7 +486,7 @@ async function adopt(phrase: string) {
       useCachedWalletNetwork(savedNetwork.config,()=>keys===next,()=>{if(keys===next)void refreshConfigurationView(next);});
     const saved=settings.walletSnapshot?.accountID===next.accountID?settings.walletSnapshot:undefined;
     const relays=settings.replicas===undefined?MUTINYNET.recoveryRelays:validateReplicas(settings.replicas);
-    if(relays)replicas=new RecoveryReplicas(relays,coordinatorPool());
+    if(relays)replicas=new RecoveryReplicas(relays,coordinatorPool(),keys.recovery);
     const journal=new FinancialJournal(next.accountID,next.recovery,replicas,recovered,
       ()=>{if(financialJournal===journal)publishFinancialRecovery();},()=>outbox?.wake());
     journal.retainInputs(retained);
@@ -547,7 +553,7 @@ function attachReplicas(){
   if(!keys||!financialJournal)return;
   if(!replicas&&MUTINYNET.recoveryRelays){
     const urls=validateReplicas(MUTINYNET.recoveryRelays);
-    replicas=new RecoveryReplicas(urls,coordinatorPool());financialJournal.configureReplicas(replicas);
+    replicas=new RecoveryReplicas(urls,coordinatorPool(),keys.recovery);financialJournal.configureReplicas(replicas);
     state={...state,relays:urls};
   }
   if(!outbox&&replicas){outbox=createOutbox(keys,financialJournal,replicas);outbox.wake();}
@@ -1259,7 +1265,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(!original&&!choice?.parts&&!choice?.material?.claim)throw new Error("Review original boarding inputs or Lightning fragments first.");
       await receiving?.pending;
       await exitCollector?.close();exitCollector=undefined;
-      const account=keys.accountID,reader=replicas?.matches(urls)?replicas:new RecoveryReplicas(urls,coordinatorPool()),temporary=reader!==replicas;
+      const account=keys.accountID,reader=replicas?.matches(urls)?replicas:new RecoveryReplicas(urls,coordinatorPool(),keys.recovery),temporary=reader!==replicas;
       bitcoinExit=abort;
       try{
         await checkExitConflict();
@@ -1317,7 +1323,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(state.writer&&!state.writer.owned&&(!state.writer.leaseExpired||state.writer.activeOperation))throw new Error("Bitcoin recovery refuses this stale device while a different wallet writer is active.");
     };
     await authority();
-    const reader=replicas?.matches(urls)?replicas:new RecoveryReplicas(urls,coordinatorPool()),temporary=reader!==replicas;
+    const reader=replicas?.matches(urls)?replicas:new RecoveryReplicas(urls,coordinatorPool(),keys.recovery),temporary=reader!==replicas;
     const key=keys.recovery.slice();bitcoinExit=abort;
     state={...state,bitcoinRecovery:{packages,feeAddress:feeWallet.address,feeRate,outpoint:material.outpoint,phase:"running",stage:"Validating saved Bitcoin material and current spend status"}};
     // SDK owns iteration/broadcast order. This is detached only to keep pause
@@ -1425,7 +1431,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     await financialJournal?.run(async()=>{});
     const relays = validateReplicas(command.relays);
     const sameRelays = replicas?.matches(relays);
-    const candidate = sameRelays ? replicas! : new RecoveryReplicas(relays,coordinatorPool());
+    const candidate = sameRelays ? replicas! : new RecoveryReplicas(relays,coordinatorPool(),keys.recovery);
     const original=await loadReplicas();
     const replacing=original&&!candidate.matches(original);
     await exitCollector?.close();

@@ -3,10 +3,17 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {tradeCryptoFixture,refundCryptoFixture,disputeCryptoFixture,ruleFixture,preparedPayoutFixture} from '../../test/trade-fixture';
 import {contributionRoles} from '../trade/terms';
-import {checkpointTrade,details,ownedPayouts,tradeCommandBytes,verifyTradeConsent} from '../trade/model';
-import {FinancialJournal,financialPSBT,selectedInputs} from './financial';
-import {preparePeerPayout,recoverRecipientPayouts,verifyPayoutPreparation,recipientRecoveryRequired,signPayout,psbtString} from './trade';
-import {withholdCheckpoints} from './payment';
+import {
+  checkpointTrade,
+  details,
+  ownedPayouts,
+  tradeCommandBytes,
+  verifyTradeConsent,
+  verifyPayoutPreparation,
+} from "../trade/model";
+import {FinancialJournal} from "./financial";
+import {financialPSBT, selectedInputs, withholdCheckpoints} from "./psbt";
+import {preparePeerPayout, recoverRecipientPayouts, recipientRecoveryRequired} from "./trade";
 import {recoveryRecord,recoveryDigest,saveRecovery} from './recovery-store';
 import {coordinatorRecovery,coordinatorRecoveryBytes,restoreCoordinatorHistory} from './coordinator-recovery';
 import {sha256} from '@noble/hashes/sha2.js';

@@ -1,0 +1,95 @@
+name: Native Tor interruption
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - 'native/**'
+      - 'web/src/wallet/**'
+      - 'web/src/ConnectionChoice.tsx'
+      - 'scripts/native-*.sh'
+      - '.github/workflows/native*.yml'
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  route:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows, macos, ios]
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || 'macos-15' }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Prepare local test origin
+        run: |
+          python native/tests/route/prepare.py "${{ matrix.platform }}"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -sha256 -config native/tests/route/cert.cnf \
+            -keyout "$RUNNER_TEMP/route.key" -out "$RUNNER_TEMP/route.crt"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content "$env:WINDIR/System32/drivers/etc/hosts" "`n127.0.0.1 route.arket.test"
+          Import-Certificate -FilePath "$env:RUNNER_TEMP/route.crt" -CertStoreLocation Cert:/CurrentUser/Root
+      - if: runner.os == 'macOS'
+        run: |
+          echo '127.0.0.1 route.arket.test' | sudo tee -a /etc/hosts
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/route.crt"
+      - name: Build desktop wallet shell
+        if: matrix.platform != 'ios'
+        working-directory: native
+        run: |
+          npm install --prefix tools --no-audit --no-fund @tauri-apps/cli@2.12.6
+          tools/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
+          mkdir -p icons tools/bin
+          binary=arti
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=arti.exe; fi
+          go build -o "tools/bin/$binary" tests/route/sidecar.go
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            tools/node_modules/.bin/tauri build --debug --no-bundle
+          else
+            tools/node_modules/.bin/tauri build --debug --bundles app
+          fi
+      - name: Build and install simulator wallet shell
+        if: matrix.platform == 'ios'
+        run: |
+          command -v xcodegen || brew install xcodegen
+          device=$(xcrun simctl list devices available -j | python -c 'import json,sys; print(next(d["udid"] for group in reversed(list(json.load(sys.stdin)["devices"].values())) for d in group if d["name"].startswith("iPhone")))')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl keychain "$device" add-root-cert "$RUNNER_TEMP/route.crt"
+          echo "SIMULATOR=$device" >> "$GITHUB_ENV"
+          cd native/ios
+          xcrun --sdk iphonesimulator clang -arch "$(uname -m)" -mios-simulator-version-min=17.0 -c ../tests/route/arti.c -o "$RUNNER_TEMP/arti.o"
+          xcrun ar rcs "$RUNNER_TEMP/libarti_mobile.a" "$RUNNER_TEMP/arti.o"
+          xcodegen generate
+          xcodebuild -scheme Arket -configuration Debug -sdk iphonesimulator -destination "id=$device" -derivedDataPath build \
+            LIBRARY_SEARCH_PATHS="$RUNNER_TEMP" CODE_SIGNING_ALLOWED=NO build
+          xcrun simctl install "$device" build/Build/Products/Debug-iphonesimulator/Arket.app
+      - name: Exercise Direct, interrupt SOCKS, and observe both transports
+        run: |
+          python -u native/tests/route/server.py &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            [[ -f "$RUNNER_TEMP/route-ready" ]] && break
+            kill -0 "$server" || exit 1
+            sleep 1
+          done
+          test -f "$RUNNER_TEMP/route-ready"
+          case "${{ matrix.platform }}" in
+            windows) native/target/debug/arket-desktop.exe & ;;
+            macos) open native/target/debug/bundle/macos/Arket.app ;;
+            ios) xcrun simctl launch "$SIMULATOR" org.arket.wallet ;;
+          esac
+          wait "$server"

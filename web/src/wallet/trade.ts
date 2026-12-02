@@ -21,7 +21,6 @@ import {
   participant,
   payoutExecutor,
   payoutTemplate,
-  psbtString,
   roleOf,
   rulingBundle,
   rulingConsent,
@@ -29,37 +28,26 @@ import {
   rulingUsesBitcoin,
   settlementPlan,
   takeReturnTemplate,
-  tradeInputs,
   validateDisputeRefresh,
   validatePayoutBundle,
   verifyPayoutPreparation,
   verifyRefundConsent,
   verifyReleaseConsent,
   verifyRuling,
-  withholdCheckpoints,
   type DisputeRefresh,
   type EscrowRenewalSponsor,
   type Payout,
   type LockedOutput,
-  type PayoutPreparation,
   type TradeInput,
   type TradeMember,
 } from "../trade/model";
+import {psbtString, withholdCheckpoints, financialPSBT, verifySubmissionResponse} from "./psbt";
 import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
 import {hasPayoutPreparation} from "../trade/lifecycle";
-import {financialPSBT,verifySubmissionResponse,type FinancialJournal} from "./financial";
+import {type FinancialJournal} from "./financial";
 import {validatePayment} from "./payment";
 import {MAX_RECOVERY_BYTES} from "./recovery";
 import {timings} from "./timings";
-export {
-  psbtString,
-  tradeInputs,
-  payoutTemplate,
-  validatePayoutBundle,
-  verifyReleaseConsent,
-  verifyRefundConsent,
-  verifyPayoutPreparation,
-} from "../trade/model";
 
 const installedContracts = new WeakMap<Wallet, Set<string>>();
 function rememberInstalledContract(wallet: Wallet, key: string) {

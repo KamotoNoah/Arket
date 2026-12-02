@@ -23,7 +23,7 @@ import {paymentRecipient,validatePayment,requireFreshInputs,type SelectedEligibi
 async function paymentConsent(wallet: import("@arkade-os/sdk").Wallet, request: Parameters<typeof validatePayment>[0], address: string, amount: string): Promise<Payment> {
   const operator = hex(wallet.arkServerPublicKey);
   const recipient = (await import("./destination")).paymentAddress(address,operator,wallet.network.hrp);
-  const tx = (await import("./financial")).financialPSBT(request.signedArkTx), output = tx.getOutput(0);
+  const tx = (await import("./psbt")).financialPSBT(request.signedArkTx), output = tx.getOutput(0);
   if (!output.script || hex(output.script) !== hex(recipient.pkScript) || output.amount !== BigInt(Number(amount)))
     throw new Error("The SDK transaction differs from the exact approved recipient and amount.");
   const owned: number[] = [];
@@ -46,7 +46,7 @@ import { RecoveryReplicas, recoveryHeads } from "./recovery";
 import { queueRecovery, acknowledgeRecovery, localRecovery, recoveryRecord, recoveryDigest, saveRecovery } from "./recovery-store";
 
 test("saved input observation checks exact eligibility without selecting its own reserved coins",async()=>{
-  const {offchainFixture}=await import("../../test/offchain-fixture"),{selectedInputs}=await import("./financial");
+  const {offchainFixture}=await import("../../test/offchain-fixture"),{selectedInputs}=await import("./psbt");
   const sdk=await offchainFixture(),inputs=selectedInputs(sdk.request);
   const original=inputs.map(input=>({txid:input.txid,vout:input.vout,script:input.script,value:Number(input.value),
     createdAt:new Date(),status:{confirmed:true},isPreconfirmed:false,isSpent:false,isSwept:false,isUnrolled:false})) as VirtualCoin[];
@@ -308,7 +308,7 @@ for(const interruption of ["submit","finalize"] as const) test(`phrase-only paym
     for(const [entity,{record,event}] of heads) await saveRecovery(account,{entity,event,digest:recoveryDigest(record.payload),pending:0});
     const journal=new FinancialJournal(account,f.key,f.replicas,financialOperations(heads));
     const restored=journaledOffchainProvider({
-      async submitTx(){throw new Error("must not repeat submit");},async finalizeTx(txid,cps){
+      async submitTx(){throw new Error("must not repeat submit");},async finalizeTx(txid){
         f.setLostFinalize(false);await f.transport.finalizeTx(txid);
       }},journal,async()=>{},async()=>f.response(),f.observe,undefined,
       (coin,transactions,roots,destination)=>prepareSavedOwnedExit(f.sender,coin,transactions,roots,destination));

@@ -1,7 +1,8 @@
+import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
 import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
-import {generateSecretKey,getPublicKey,verifyEvent,type Event} from "nostr-tools/pure";
-import {createRumor,createSeal,createWrap} from "nostr-tools/nip59";
+import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} from "nostr-tools/pure";
+import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {SimplePool} from "nostr-tools/pool";
 import {normalizeURL} from "nostr-tools/utils";
@@ -20,7 +21,26 @@ const MAX_EVENT_BYTES = 128 * 1024;
 // Receivers reject expiries more than 120s ahead of their own clock.
 // Leave room for skew when preparing new attempts, without touching saved seals.
 const NEW_REQUEST_LIFETIME_SECONDS = 110;
-const KIND = 24133;
+function messageType(value: unknown): MessageType {
+  const response = value as Partial<ServiceResponse>;
+  if (response?.operation === "hint") return "hint";
+  return typeof response?.status === "number" ? "reply" : "request";
+}
+
+export const replyToken = (id: string, index: number) => digest(`arket.reply.v1:${id}:${index}`);
+
+function wrapServiceSeal(seal: Event, recipient: string, expires: number | undefined, token?: string) {
+  const ephemeral = generateSecretKey();
+  try {
+    const tags = [["p", recipient]];
+    if (expires !== undefined) tags.push(["expiration", String(Math.ceil(expires / 300) * 300)]);
+    if (token) tags.push(["X", token]);
+    return finalizeEvent({
+      kind: 1059, tags, created_at: Math.floor(Date.now()/1000 - Math.random()*172800),
+      content: encrypt(JSON.stringify(seal), getConversationKey(ephemeral, recipient)),
+    }, ephemeral);
+  } finally { ephemeral.fill(0); }
+}
 
 export const digest = (value: string) => hex(sha256(new TextEncoder().encode(value)));
 export const serviceRequestDigest = (
@@ -79,7 +99,7 @@ function* serviceSeals(
       e,
       ...replyID,
     };
-    const rumor = createRumor({ kind: KIND, tags: [], content: JSON.stringify(part) }, secret);
+    const rumor = createRumor({ kind: ARKET_RUMOR_KIND, tags: rumorTags(messageType(value)), content: JSON.stringify(part) }, secret);
     yield createSeal(rumor, secret, recipient);
   }
 }
@@ -88,10 +108,10 @@ export function wrapService(
   value: unknown,
   secret: Uint8Array,
   recipient: string,
-  expires?: number,
+  expires = (value as Partial<ServiceRequest>)?.expires ?? Math.floor(Date.now()/1000) + 120,
 ): Event[] {
-  return Array.from(serviceSeals(value, secret, recipient, expires), (seal) =>
-    createWrap(seal, recipient),
+  return Array.from(serviceSeals(value, secret, recipient, expires), (seal, index) =>
+    wrapServiceSeal(seal, recipient, expires, messageType(value) === "reply" ? replyToken((value as ServiceResponse).id, index) : undefined),
   );
 }
 
@@ -111,6 +131,7 @@ export function protectedServiceSeals(
 export function* serviceAttemptEvents(
   attempt: ServiceAttempt,
   secret: Uint8Array,
+  expiration = false,
 ): Generator<Event> {
   const key = getConversationKey(secret, getPublicKey(secret));
   for (const cipher of attempt.seals) {
@@ -127,7 +148,7 @@ export function* serviceAttemptEvents(
         "The saved service attempt could not be opened. Reconcile the original command.",
       );
     }
-    const event = createWrap(seal, attempt.route.service);
+    const event = wrapServiceSeal(seal, attempt.route.service, expiration ? attempt.request.expires : undefined);
     const elapsed=performance.now()-started;timings.serviceWrapMs+=elapsed;
     if(elapsed>=50)diagnosticStage("service.wrap",started,{bytes:event.content.length});
     yield event;
@@ -138,7 +159,7 @@ export function openService(
   event: Event,
   secret: Uint8Array,
   author?: string,
-): { author: string; part: Part } | undefined {
+): { author: string; part: Part; type: MessageType } | undefined {
   if (
     new TextEncoder().encode(JSON.stringify(event)).length > MAX_EVENT_BYTES ||
     event.kind !== 1059 ||
@@ -159,7 +180,7 @@ export function openService(
     )
       return;
     const rumor = JSON.parse(decrypt(seal.content, getConversationKey(secret, seal.pubkey)));
-    if (rumor.kind !== KIND) return;
+
     const part: Part = JSON.parse(rumor.content);
     const now = Math.floor(Date.now() / 1000);
     const maxParts = Math.ceil(MAX_MESSAGE_CHARS / PART_CHARS);
@@ -181,16 +202,11 @@ export function openService(
       !/^[A-Za-z0-9+/]+={0,2}$/.test(part.t)
     )
       return;
-    const positions = event.tags.filter((tag) => tag[0] === "x");
-    const replies = event.tags.filter((tag) => tag[0] === "e");
-    if (
-      positions.length > 1 ||
-      (positions.length === 1 && positions[0]![1] !== digest(`${part.r}:${part.i}`)) ||
-      replies.length > 1 ||
-      (replies.length === 1 && replies[0]![1] !== digest(part.r ?? ""))
-    )
-      return;
-    return { author: seal.pubkey, part };
+    const type = rumor.tags?.[0]?.[1] === "arket.v1/hint" ? "hint" : part.r ? "reply" : "request";
+    if (!matchesRumor(rumor, seal.pubkey, type)) return;
+    const positions = event.tags.filter(tag => tag[0] === "X");
+    if (part.r ? positions.length !== 1 || positions[0]![1] !== replyToken(part.r, part.i) : positions.length !== 0) return;
+    return { author: seal.pubkey, part, type };
   } catch {
     return;
   }
@@ -341,15 +357,14 @@ export class CoordinatorChannel{
  // probe every idle socket so a connection lost while suspended is replaced.
  wake(){if(this.closed)return;this.stop?.wake();for(const hint of this.hints.keys())hint();if(this.pending.size)this.stop?.check();}
  private receive(event:Event){
-  if(this.closed)return;
-  const routed=event.tags.filter(tag=>tag[0]==="e");if(routed.length>1||routed.length===1&&![...this.pending.keys()].some(id=>digest(id)===routed[0]![1]))return;
+  if(this.closed || (!this.pending.size && event.tags.some(tag=>tag[0]==="X")))return;
   const started=performance.now();
   const opened=openService(event,this.secret,this.connection.service);
   const verifiedAt=performance.now(),verifyMs=verifiedAt-started;
   timings.serviceVerifyMs+=verifyMs;
   // A slow device shows up here before any network wait: unwrap and seal checks.
   if(verifyMs>=50)diagnosticStage("service.verify",started,{kind:opened?"accepted":"other",bytes:event.content.length});
-  if(!opened)return;
+  if(!opened || opened.type==="request")return;
   const replyID=opened.part.r;
   if(replyID&&!this.pending.has(replyID)||!replyID&&opened.part.n!==1)return;
   const probe=replyID?this.pending.get(replyID)?.probe:undefined;
@@ -359,6 +374,7 @@ export class CoordinatorChannel{
   if(!value)return;
   for(const [id,pending]of this.pending)if(pending.deferred){pending.deferred=false;this.readReply(id);}
   if(value.protocol!=="arket.service.v1"||value.network!==NETWORK||value.service!==this.connection.service)return;
+  if(messageType(value)!==opened.type)return;
   if(value.operation==="hint"){for(const hint of this.hints.keys())hint();return;}
   const pending=this.pending.get(value.id);if(!pending||value.digest!==pending.binding||value.operation!==pending.request.operation)return;
   pending.resolve(value);
@@ -377,13 +393,13 @@ export class CoordinatorChannel{
     try{sub=relay.subscribe(filters,{eoseTimeout:6000,oneose:finish,onclose:finish,onevent:event=>{if(owned()&&++count<=limit){timings.serviceReplyEvents++;events++;this.receive(event);}else finish();}});if(!owned())finish();}
     catch{finish();}
    });
-   await read([{kinds:[1059],"#p":[this.publicKey],"#e":[digest(id)],limit:1}],1);
+   await read([{kinds:[1059],"#p":[this.publicKey],"#X":[replyToken(id,0)],limit:1}],1);
    // Fresh wrappers may fill a page with the same logical chunks. Query only
    // missing positions: one result per indexed position, in bounded batches.
    const missing=this.assembly.missing(this.connection.service,id);
    for(let i=0;i<missing.length&&owned();i+=32){
     const positions=missing.slice(i,i+32);
-    await read(positions.map(index=>({kinds:[1059],"#p":[this.publicKey],"#e":[digest(id)],"#x":[digest(`${id}:${index}`)],limit:1})),positions.length);
+    await read(positions.map(index=>({kinds:[1059],"#p":[this.publicKey],"#X":[replyToken(id,index)],limit:1})),positions.length);
    }
   })).catch(()=>{}).finally(()=>{pending.reading=false;diagnosticStage("service.replyRead",started,{op:pending.request.operation,events});if(pending.again&&owned()){pending.again=false;this.readReply(id);}});
  }
@@ -438,7 +454,7 @@ export class CoordinatorChannel{
     published.set(url,relay);
     void(async()=>{
      let index=0;
-     for(const event of serviceAttemptEvents(attempt,this.secret)){
+     for(const event of serviceAttemptEvents(attempt,this.secret,this.connection.expirationRelays?.some(route=>normalizeURL(route)===normalizeURL(url)))){
       if(!owned()||route.connection!==relay||!relay.connected)return;
       try{beforeSend?.();}catch(error){this.finish(probe,"aborted");reject(error instanceof Error?error:new Error("Service request interrupted."));abortPublication.abort();return;}
       const frame=JSON.stringify(["EVENT",event]);
@@ -550,6 +566,7 @@ export async function fetchServiceConnection(base:string,proxiedTor=false):Promi
    if(relay!=="/relay"||!localRelay)throw new Error("Invalid same-origin service relay route.");
    return new URL(relay,localRelay).href;
  });
+ if(config.expirationRelays)config.expirationRelays=config.expirationRelays.map(url=>url==="/relay"&&localRelay?localRelay:new URL(url).href);
  if(proxiedTor&&torRelays?.length){
    if(torRelays.length>3)throw new Error("Too many installed Tor relays.");
    config.relays=torRelays.map(value=>{
@@ -609,7 +626,6 @@ export function coordinator(torRoute?:(ready:boolean)=>void):Promise<Coordinator
  if(!currentChannel){const pool=coordinatorPool();const pending=serviceConnection(!!torRoute).then(c=>{if(currentPool!==pool)throw new Error("Service session closed.");return new CoordinatorChannel(c,pool,false,torRoute&&((ready)=>{if(currentChannel===pending)torRoute(ready);}));}).catch(e=>{if(currentChannel===pending)currentChannel=undefined;throw e;});currentChannel=pending;}
  return currentChannel;
 }
-export function resumeCoordinator(){const previous=currentChannel;void previous?.then(c=>{if(currentChannel===previous)c.resume();},()=>{});}
 export function wakeCoordinator(){const previous=currentChannel;void previous?.then(c=>{if(currentChannel===previous)c.wake();},()=>{});}
 export function closeCoordinator(){const previous=currentChannel;currentChannel=undefined;void previous?.then(c=>c.close(),()=>{});}
 

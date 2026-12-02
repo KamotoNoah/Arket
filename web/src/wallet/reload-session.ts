@@ -1,3 +1,4 @@
+import {bytesToHex} from "@noble/hashes/utils.js";
 import {clearSessionCapsule,saveSessionCapsule,takeSessionCapsule} from "./vault";
 
 // An unlocked session is sealed under a fresh random ticket. The capsule lives
@@ -58,7 +59,7 @@ export async function invalidateSavedSession(){
   await clearSessionCapsule();
 }
 export const validTicket=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{64}$/.test(value);
-export const reloadTicket=()=>[...crypto.getRandomValues(new Uint8Array(32))].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+export const reloadTicket=()=>bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
 
 type SessionCapsule={ticket:string;capsule:ReloadCapsule};
 let currentTicket:string|undefined;

@@ -446,7 +446,7 @@ test("multi-output exit material over 512 KiB keeps exact two-replica checkpoint
 
 test("compressed recovery rejects forged lengths before installing any record",()=>{
  const key=generateSecretKey(),packed=gzipSync(new TextEncoder().encode(JSON.stringify(base))),pub=getPublicKey(key);
- const eventFor=(bytes:Uint8Array)=>finalizeEvent({kind:8724,created_at:1,tags:[["d","arket.recovery.v2"]],
+ const eventFor=(bytes:Uint8Array)=>finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],
   content:encrypt("gzip:"+Buffer.from(bytes).toString("base64"),getConversationKey(key,pub))},key);
  new DataView(packed.buffer).setUint32(packed.length-4,1,true);
  assert.throws(()=>decodeRecovery(key,eventFor(packed)),/compressed recovery size/);
@@ -457,7 +457,7 @@ test("compressed recovery rejects forged lengths before installing any record",(
 
 test("authenticated transaction references reject missing entries, malformed raw data and expansion overflow",()=>{
  const key=generateSecretKey(),pub=getPublicKey(key),conversation=getConversationKey(key,pub);
- const eventFor=(value:unknown)=>finalizeEvent({kind:8724,created_at:1,tags:[["d","arket.recovery.v2"]],
+ const eventFor=(value:unknown)=>finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],
    content:encrypt("gzip-refs:"+Buffer.from(gzipSync(new TextEncoder().encode(JSON.stringify(value)))).toString("base64"),conversation)},key);
  try{
   const text=JSON.stringify({...base,payload:{graph:"~arket.tx.0~~arket.tx.0~"}});

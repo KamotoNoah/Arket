@@ -3,8 +3,8 @@ import {mkdirSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {dirname, join} from "node:path";
 
 const [platform, destination] = process.argv.slice(2);
-if (!["desktop", "android"].includes(platform) || !destination)
-  throw new Error("Usage: node scripts/native-icons.mjs desktop|android output-directory");
+if (!["desktop", "android", "ios"].includes(platform) || !destination)
+  throw new Error("Usage: node scripts/native-icons.mjs desktop|android|ios output-directory");
 
 const fox = readFileSync(new URL("../web/public/assets/brand/fox.svg", import.meta.url), "utf8");
 const background = "#121214";
@@ -15,12 +15,15 @@ function render(path, pixels, viewport, markHeight, circle = false) {
   // The nested viewBox preserves the original aspect ratio.
   const mark = fox.replace(/<svg\b[^>]*\bviewBox="([^"]+)"[^>]*>/, (_, viewBox) =>
     `<svg x="${inset}" y="${inset}" width="${markHeight}" height="${markHeight}" viewBox="${viewBox}">`);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels}" height="${pixels}" viewBox="0 0 ${viewport} ${viewport}">${disc}${mark}</svg>`;
+  const plate = platform === "ios" ? `<rect width="100%" height="100%" fill="${background}"/>` : disc;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels}" height="${pixels}" viewBox="0 0 ${viewport} ${viewport}">${plate}${mark}</svg>`;
   mkdirSync(dirname(path), {recursive:true});
   execFileSync("rsvg-convert", ["-o", path], {input:svg});
 }
 
-if (platform === "desktop") {
+if (platform === "ios") {
+  render(join(destination, "AppIcon.png"), 1024, 72, 55);
+} else if (platform === "desktop") {
   render(join(destination, "icon.png"), 128, 72, 55, true);
 } else {
   for (const [density, scale] of Object.entries({mdpi:1, hdpi:1.5, xhdpi:2, xxhdpi:3, xxxhdpi:4})) {

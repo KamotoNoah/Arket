@@ -263,13 +263,24 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 
 // A return receipt fences its exact contribution against every subsequent match
 // command. Keep signature issuance and match under the same offer row lock.
-func (s *Store) SavedTakeReturn(ctx context.Context, c wire.TradeCommand, operation, authority string) (*market.Submission, error) {
+type BatchReturnReceipt struct {
+	Returned   string `json:"returned"`
+	Commitment string `json:"commitment"`
+}
+
+type TakeReturn struct {
+	Receipt *BatchReturnReceipt `json:"receipt,omitempty"`
+	market.Submission
+	Refresh *market.DisputeRefresh `json:"refresh,omitempty"`
+}
+
+func (s *Store) SavedTakeReturn(ctx context.Context, c wire.TradeCommand, operation, authority string) (*TakeReturn, error) {
 	return savedTakeReturn(ctx, s.Pool, c, operation, authority)
 }
 
 func savedTakeReturn(ctx context.Context, reader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, c wire.TradeCommand, operation, authority string) (*market.Submission, error) {
+}, c wire.TradeCommand, operation, authority string) (*TakeReturn, error) {
 	var previous string
 	var raw []byte
 	err := reader.QueryRow(ctx, `SELECT digest,result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`,
@@ -283,12 +294,12 @@ func savedTakeReturn(ctx context.Context, reader interface {
 	if previous != market.TradeDigest(c) {
 		return nil, errors.New("take return belongs to different signed bytes")
 	}
-	var payout market.Submission
+	var payout TakeReturn
 	return &payout, json.Unmarshal(raw, &payout)
 }
 
-func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation string, observedExpiry time.Time, authority *market.Authority) (market.Submission, error) {
-	var payout market.Submission
+func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation string, observedExpiry time.Time, authority *market.Authority, refresh *market.DisputeRefresh) (TakeReturn, error) {
+	var payout TakeReturn
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return payout, err
@@ -317,7 +328,12 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 	if accepted {
 		return payout, errors.New("the exact contribution already won")
 	}
-	payout, err = authority.SignLosingTakeReturn(ctx, current, signed, observedExpiry, time.Now())
+	if refresh == nil {
+		payout.Submission, err = authority.SignLosingTakeReturn(ctx, current, signed, observedExpiry, time.Now())
+	} else {
+		err = authority.ValidateSweptTakeReturn(current, signed, *refresh, time.Now())
+		payout.Refresh = refresh
+	}
 	if err != nil {
 		return payout, err
 	}
@@ -342,6 +358,33 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 		return payout, err
 	}
 	return payout, tx.Commit(ctx)
+}
+
+// The coordinator has observed the saved batch retirement and return output.
+func (s *Store) FinishTakeBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, operation string, approved TakeReturn) (*BatchReturnReceipt, error) {
+	attempt, err := s.DisputeRefreshAttempt(ctx, t, d)
+	if err != nil {
+		return nil, err
+	}
+	if attempt == nil || attempt.Leaf == "" || attempt.Commitment == "" {
+		return nil, errors.New("missing bound take batch")
+	}
+	approved.Receipt = &BatchReturnReceipt{Returned: attempt.Leaf, Commitment: attempt.Commitment}
+	raw, err := json.Marshal(approved)
+	if err != nil {
+		return nil, err
+	}
+	// A take has one immutable return reservation. Concurrent observers
+	// write the same receipt, independently of the winning trade revision.
+	tag, err := s.Pool.Exec(ctx, `UPDATE arket_v1.commands SET result=$4 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=200`,
+		d.Arbiter, "take-return:"+operation, market.TradeDigest(d.ReleaseConsent.Command), raw)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, errors.New("missing take return reservation")
+	}
+	return approved.Receipt, nil
 }
 
 // Dispatch holds these same input locks from admission through transport.
@@ -600,7 +643,7 @@ func (s *Store) Standing(ctx context.Context, c wire.TradeCommand,
 // The internal receipt is scoped to one signed renewal authorization. Its
 // namespaced command ID cannot be requested as a signed trade command UUID.
 func escrowRenewalConsent(d market.TradeDetails) *wire.SignedTradeCommand {
-	if d.Outcome == "withdrawal" {
+	if d.Outcome == "withdrawal" || d.Outcome == "early_refund" || d.Outcome == "take_return" {
 		return d.ReleaseConsent
 	}
 	if d.Renewal != nil {
@@ -610,7 +653,10 @@ func escrowRenewalConsent(d market.TradeDetails) *wire.SignedTradeCommand {
 }
 
 func escrowRenewalID(t wire.Trade, d market.TradeDetails) string {
-	if d.Renewal == nil && d.Outcome != "withdrawal" {
+	if d.Outcome == "take_return" {
+		return "take-refresh:" + d.Locks[0].Txid
+	}
+	if d.Renewal == nil && d.Outcome != "withdrawal" && d.Outcome != "early_refund" {
 		return "refresh:" + t.Id
 	}
 	return "refresh:" + t.Id + ":" + escrowRenewalConsent(d).Command.CommandId
@@ -743,8 +789,17 @@ func (s *Store) startSponsoredRefresh(ctx context.Context, t wire.Trade, d marke
 }
 
 // SaveDisputeRefreshRegistration holds the returned ID until SQL records it or
-// the batch deadline expires. An unsuccessful write may have committed.
+// its save deadline expires. An unsuccessful write may have committed.
 func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, intentID string) error {
+	// A late Ark reply still needs time to reach SQL. Preserve a longer batch
+	// budget and give persistence its own deadline without extending signing.
+	deadline := time.Now().Add(30 * time.Second)
+	if batchDeadline, ok := ctx.Deadline(); ok && batchDeadline.After(deadline) {
+		deadline = batchDeadline
+	}
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+
 	previous := RefreshAttempt{Signed: signed}
 	next := RefreshAttempt{Signed: signed, IntentID: intentID}
 	before, err := json.Marshal(previous)
@@ -841,18 +896,45 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	validState := !withdrawal && (current.State == "disputed" && d.Executor == "" || accepted) && proof != nil ||
 		withdrawal && current.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
 	consent := escrowRenewalConsent(d)
-	if !validState || consent == nil || d.Generation != source.Generation || !slices.Equal(d.Locks, source.Locks) ||
+	early := source.Outcome == "early_refund"
+	originalLocks := d.Locks
+	if early && d.EarlyCancellation != nil && source.ReleaseConsent != nil {
+		actor := source.ReleaseConsent.Command.Actor
+		leg := d.EarlyCancellation.Returns[actor]
+		if leg.Batch && leg.Observed == leaf {
+			return current, nil
+		}
+		plan, e := market.EarlyReturnPlan(current, d, actor)
+		validState = e == nil && current.State == "refunding" && leg.Batch && leg.Observed == "" && leg.Preparation == nil
+		originalLocks = plan.Locks
+		consent = plan.ReleaseConsent
+	}
+	if !validState || consent == nil || d.Generation != source.Generation || !slices.Equal(originalLocks, source.Locks) ||
 		market.RulingDigest(*consent) != market.RulingDigest(*escrowRenewalConsent(source)) {
 		return wire.Trade{}, errors.New("escrow changed before batch completion")
 	}
-	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET status=200 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND convert_from(result,'UTF8')::jsonb->>'Commitment'=$4 AND convert_from(result,'UTF8')::jsonb->>'Leaf'=$5`, d.Arbiter, escrowRenewalID(current, d), market.RulingDigest(*consent), commitment, leaf)
+	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET status=200 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND convert_from(result,'UTF8')::jsonb->>'Commitment'=$4 AND convert_from(result,'UTF8')::jsonb->>'Leaf'=$5`, d.Arbiter, escrowRenewalID(current, source), market.RulingDigest(*consent), commitment, leaf)
 	if err != nil {
 		return wire.Trade{}, err
 	}
 	if tag.RowsAffected() != 1 {
 		return wire.Trade{}, errors.New("observed batch differs from saved renewal")
 	}
-	if withdrawal {
+	if early {
+		actor := consent.Command.Actor
+		leg := d.EarlyCancellation.Returns[actor]
+		leg.Observed = leaf
+		d.EarlyCancellation.Returns[actor] = leg
+		complete := true
+		for _, l := range d.Locks {
+			if d.EarlyCancellation.Returns[market.Person(current, d, market.LockOwner(current, l.Role)).Actor].Observed == "" {
+				complete = false
+			}
+		}
+		if complete {
+			current.State = "refunded"
+		}
+	} else if withdrawal {
 		current.State = "withdrawn"
 	} else {
 		if accepted {
@@ -876,7 +958,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	if err != nil {
 		return wire.Trade{}, err
 	}
-	if withdrawal {
+	if withdrawal || early && current.State == "refunded" {
 		if err = applyStandingWindowOutcomes(ctx, tx, updated); err != nil {
 			return wire.Trade{}, err
 		}

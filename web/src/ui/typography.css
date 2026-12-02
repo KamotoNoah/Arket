@@ -1,0 +1,101 @@
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./fonts/source-sans-3.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./fonts/source-sans-3-italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 200 900;
+  font-display: swap;
+}
+
+:root {
+  --type-family: "Source Sans 3", system-ui, "Segoe UI", sans-serif;
+  --type-family-code: ui-monospace, "Cascadia Mono", "Liberation Mono", monospace;
+  --type-weight-regular: 400;
+  --type-weight-medium: 500;
+  --type-weight-semibold: 600;
+
+  --type-size-meta: .75rem;
+  --type-size-label: .875rem;
+  --type-size-body: .9375rem;
+  --type-size-reading: 1rem;
+  --type-size-section: 1.25rem;
+  --type-size-summary: 1.5rem;
+  --type-size-title: clamp(1.5rem, 1.375rem + .65vw, 1.875rem);
+  --type-size-amount: clamp(1.625rem, 1.45rem + .85vw, 2rem);
+  --type-size-balance: clamp(2.25rem, 1.5rem + 4.5vw, 3.75rem);
+
+  --type-leading-display: 1.12;
+  --type-leading-heading: 1.24;
+  --type-leading-ui: 1.4;
+  --type-leading-reading: 1.5;
+  --type-tracking-display: -.02em;
+  --type-tracking-heading: -.012em;
+  /* Keep the concealed phrase placeholders visually distinct. */
+  --type-tracking-mask: .12em;
+
+  --type-measure: 64ch;
+  --type-paragraph-gap: .75rem;
+  --type-figures-text: lining-nums proportional-nums;
+  /* Source Sans 3 has tabular lining digits by default and proportional alternates. */
+  --type-figures-data: lining-nums tabular-nums;
+
+  font-family: var(--type-family);
+  font-kerning: normal;
+  font-synthesis: none;
+  font-optical-sizing: auto;
+  font-variant-numeric: var(--type-figures-text);
+}
+
+body {
+  font-size: var(--type-size-body);
+  font-weight: var(--type-weight-regular);
+  line-height: var(--type-leading-ui);
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-leading-heading);
+  text-wrap: balance;
+}
+h1 {
+  font-size: var(--type-size-title);
+  letter-spacing: var(--type-tracking-display);
+}
+h2 {
+  font-size: var(--type-size-section);
+  letter-spacing: var(--type-tracking-heading);
+}
+h3 { font-size: var(--type-size-reading); }
+h4 { font-size: var(--type-size-label); }
+
+p {
+  margin: 0;
+  line-height: var(--type-leading-reading);
+}
+small, .caption {
+  font-size: var(--type-size-meta);
+  line-height: var(--type-leading-ui);
+}
+strong, b { font-weight: var(--type-weight-semibold); }
+
+code, pre, kbd, samp {
+  font-family: var(--type-family-code);
+  font-variant-ligatures: none;
+  font-variant-numeric: normal;
+}
+
+:where(.dialog-heading, .empty-state, .onboarding-intro, .tor-splash-details, .evidence-transcript) p {
+  max-inline-size: var(--type-measure);
+  text-wrap: pretty;
+}
+:where(.dialog-heading, .empty-state, .onboarding-intro, .tor-splash-details) p + p {
+  margin-block-start: var(--type-paragraph-gap);
+}

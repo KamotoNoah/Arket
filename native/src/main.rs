@@ -1,10 +1,11 @@
 #[cfg(target_os = "android")]
 fn main() {}
 
-#[cfg(target_os = "linux")]
-mod linux;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[path = "linux.rs"]
+mod desktop;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn main() {
-    linux::run();
+    desktop::run();
 }

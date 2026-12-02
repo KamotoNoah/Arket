@@ -1,15 +1,26 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
-import {canCancelEarly,details,earlyReturnSummary,earlyReturnTrade,payouts,ownedPayouts,checkpointTrade,verifyTradeConsent,roleOf,settlementPlan} from "../trade/model";
-import {signPayout,validatePayoutBundle,payoutTemplate} from "./trade";
-import {validatePayment,withholdCheckpoints} from "./payment";
-import {financialPSBT} from "./psbt";
+import {
+  canCancelEarly,
+  details,
+  earlyReturnSummary,
+  earlyReturnTrade,
+  payouts,
+  ownedPayouts,
+  checkpointTrade,
+  verifyTradeConsent,
+  settlementPlan,
+  validatePayoutBundle,
+  payoutTemplate,
+} from "../trade/model";
+import {signDisputeRefresh,signPayout} from "./trade";
+import {validatePayment} from "./payment";
+import {withholdCheckpoints, financialPSBT, psbtString} from "./psbt";
 import "fake-indexeddb/auto";
 import {FinancialJournal,financialOperations} from "./financial";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
 import {localRecovery} from "./recovery-store";
-import {psbtString} from "./trade";
 import {requireTradeIdle} from "./trade-runtime";
 
 // Exercise the production admission owner with actual SDK requests.
@@ -127,4 +138,30 @@ test("only an observed exact early return retires the interrupted buyer approval
   // old reservation on restore, even though the cancellation is authenticated.
   assert.throws(()=>financialOperations(new Map(rows.filter(row=>row.entity!==`financial:${id}:observed`).map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]))),/exact observed/);
  }finally{replicas.close();f.close();}
+});
+
+
+for(const peer of ["buyer","seller"] as const)
+test(`swept independent return verifies after reload for the unpaired ${peer} maker`,async()=>{
+ const canceller=peer==="buyer"?"seller":"buyer";
+ const f=await earlyCancelFixture(peer,canceller,false);
+ try{
+  const member=f[`${peer}Member`],plan=settlementPlan(f.cancelled,{outcome:"early_refund",actor:member.actor});
+  const refresh=await signDisputeRefresh(f[peer],member,plan);
+  const proof=financialPSBT(refresh.proof);
+  assert.equal(proof.inputsLength,plan.locks.length+1);
+  assert.equal(proof.outputsLength,1);
+  assert.equal(proof.getOutput(0).amount,plan.locks.reduce((sum,l)=>sum+BigInt(l.value),0n));
+  const d=details(f.cancelled);
+  const payload={generation:d.generation,locks:d.locks,refresh};
+  const consent=f.signed(peer,"return_cancelled",payload,f.cancelled.revision);
+  const leg=d.earlyCancellation!.returns[member.actor]={batch:true,consent,payout:{signedArkTx:"",pendingProof:"",checkpointTxs:[]}};
+  const restored=()=>({...f.cancelled,details:JSON.stringify(d)});
+  verifyTradeConsent(restored(),undefined,{wallet:f.wallet});
+  assert.equal(settlementPlan(restored(),{outcome:"early_refund",actor:member.actor}).details.released,undefined);
+  const wrong=financialPSBT(refresh.proof);
+  wrong.updateOutput(0,{amount:proof.getOutput(0).amount!-1n},true);
+  leg.consent=f.signed(peer,"return_cancelled",{...payload,refresh:{...refresh,proof:psbtString(wrong)}},f.cancelled.revision);
+  assert.throws(()=>verifyTradeConsent(restored()),/proof differs/);
+ }finally{f.close();}
 });

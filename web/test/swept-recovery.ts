@@ -2,15 +2,14 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,OnchainWallet,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,VtxoManager,ArkAddress,
+import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,VtxoManager,ArkAddress,
   SingleKey,Transaction,Intent,collectIntents,contractHandlers,verifyTapscriptSignatures,SettlementEventType,type ContractHandler,type Contract,type VtxoScript,type ExtendedCoin} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {newPhrase,escrowKey} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
 import type {BatchRequest} from "../src/wallet/boarding";
 import {disputeCryptoFixture} from "./trade-fixture";
-import {binding,participant} from "../src/trade/model";
-import {tradeInputs} from "../src/wallet/trade";
+import {binding, participant, tradeInputs} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {durableSdkIntents} from "../src/wallet/sdk-maintenance";
 import {assertSdkOutpointsUnlocked} from "../src/wallet/input-exclusions";

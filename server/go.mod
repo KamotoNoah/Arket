@@ -20,6 +20,7 @@ require (
 	github.com/coder/websocket v1.8.13
 	github.com/fasthttp/websocket v1.5.12
 	github.com/jackc/pgx/v5 v5.11.0
+	github.com/joho/godotenv v1.5.1
 	google.golang.org/grpc v1.83.2
 )
 

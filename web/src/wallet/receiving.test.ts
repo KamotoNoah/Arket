@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import {ReceivingSession} from "./lightning";
 import {FinancialPending,type WalletState} from "./types";
 import {fixtureSwap} from "../../test/swap-record";
-import type {CorridorSwapRecord} from "@arkade-os/swap";
 
 type Options=ConstructorParameters<typeof ReceivingSession>[0];
 function fixture(record=fixtureSwap("lightning_receive","selected","settled")){

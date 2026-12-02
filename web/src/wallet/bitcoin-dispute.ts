@@ -10,10 +10,10 @@ import {escrowContract} from "./contracts";
 import type {EscrowExitMaterial} from "./escrow-exit";
 import {mergeExitRoots,verifyBitcoinRoot,verifyExitGraph} from "./exit";
 import {verifyRuling} from "./dispute";
-import {financialPSBT} from "./financial";
+import {financialPSBT} from "./psbt";
 import {tradeKeys,type WalletKeys} from "./keys";
 import {MAX_RECOVERY_BYTES,decodeRecovery,recoveryBundle,type RecoveryRecord} from "./recovery";
-import {admitRecoveryRecord,recoveryDigest,recoveryRecord,recoveryRecordKeys,sameRecoveryValue} from "./recovery-store";
+import {admitRecoveryRecord,recoveryDigest,recoveryRecord,sameRecoveryValue} from "./recovery-store";
 
 // Read-only policy verification and encrypted delivery. No wallet owner or
 // financial signing/broadcast path; construction and script checks reuse SDK/VM.

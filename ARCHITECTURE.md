@@ -391,7 +391,7 @@ one reauthorized private-read retry, while mutations retain receipt-first recove
 transport coalesces identical authenticated in-flight requests across relays and retains
 completed responses with stable chunk identity, count and expiry across retries.
 
-Multipart envelopes use bounded 16,000-character ASCII base64 chunks (`kind 24133` rumors
+Multipart envelopes use bounded 16,000-character ASCII base64 chunks (`kind 58724` rumors
 inside NIP-59 seals/gift wraps) and reserve completion capacity before admission:
 application events are capped at 128 KiB, messages at 12 MiB encoded, Go business payloads
 at 8 MiB, partial assembly at 64 MiB across at most 64 groups, Go execution at four effect
@@ -408,8 +408,7 @@ deferred wake for the unlocked worker. For pending work at resume or the request
 `relayHints` coalesces one on-demand zero-match query per established connection: a real
 `EOSE` within six seconds confirms a responsive socket, while silence closes only that
 socket. Relay failure deadlines sample 0–20% positive jitter once per route failure
-window, capped at 60 seconds. The worker session owns one public relay pool borrowed by
-channel and recovery consumers, while per-trade NIP-42 AUTH pools remain separate.
+window, capped at 60 seconds. The worker session owns a public relay pool for coordinator traffic. Wallet backups authenticate on a dedicated pool; trade recipients keep separate NIP-42 connections.
 
 Trade updates use the authenticated `changes` operation: public listing hints carry
 listing data only, while private rows project committed action, state, sequence, time and
@@ -421,7 +420,7 @@ encrypted read-through sequences (`tradeUpdateRead` in `web/src/wallet/storage.t
 The production relay is stock `strfry`, pinned with its source/submodule commits,
 compiler/library packages and static-library sources in `relay/strfry.json` and verified
 or built on the artifact disk by `scripts/prepare-strfry.mjs`. `server/cmd/relay-policy`
-enforces only the kind-`8724`/`1059` write policy; SQL owns market receipts.
+enforces owner-authenticated kind-`78` backup writes and accepts kind-`1059` envelopes; SQL owns market receipts.
 
 The service retry contract separates three identities:
 
@@ -468,7 +467,9 @@ points (`0.5%`/`1%`) of the accepted principal, deducted from each bond on compl
 coordinator's share is one payout output, so the minimum trade is 22,000 sats on the offer
 floor and the accepted amount, in the wallet and the coordinator: below it that output would
 fall under the 330-sat dust limit and the provider refuses the whole settlement
-(`TestCoordinatorFeeOutputNeverFallsBelowDust`).
+(`TestCoordinatorFeeOutputNeverFallsBelowDust`). Before funding a take, both the
+wallet and coordinator also apply that floor to the final settlement outputs
+calculated from the fixed maker bond and the fees at the accepted rate.
 
 `draft → listed → matched → funded → payment_sent → releasing → completed`
 
@@ -513,7 +514,10 @@ outputs into the same 2-of-3 scripts and amounts, naming the arbiter as batch co
 ruling requires all three current outputs to cover another 48 hours; reviewing an expiring
 dispute starts the authorized zero-fee batch while keeping the case open for evidence,
 retaining the registration ID and replacement outpoints in a durable SQL receipt and
-waiting for active batches during planned shutdown. Before the signing checkpoint,
+waiting for active batches during planned shutdown. Saving a returned registration ID
+has at least 30 seconds of its own, even when the three-minute batch deadline expires.
+Allow four minutes for the coordinator to stop gracefully when configuring a service
+manager. Before the signing checkpoint,
 a restarted coordinator can rejoin a saved registration when the provider announces
 it on the new stream. Stock Arkade requeues unconfirmed intents and can reject
 another registration for those inputs. If the provider accepts confirmation and
@@ -660,7 +664,7 @@ distinct trade personas.
 | Exact provider/indexer outcome | Advance funding/settlement according to the existing operation policy. |
 
 `RecoveryReplicas.replicate` (`web/src/wallet/recovery.ts`) reports each complete verified
-`arket.recovery.v2` (kind `8724`) bundle to `RecoveryOutbox` (`web/src/wallet/recovery-outbox.ts`),
+`arket.recovery.v2` (kind `78`) bundle to `RecoveryOutbox` (`web/src/wallet/recovery-outbox.ts`),
 and `retainRecoveryReplica` (`web/src/wallet/recovery-store.ts`) atomically merges that
 route's metadata before slower routes finish. After a background acknowledgement timeout,
 the next retry checks the original event IDs on that relay first, committing a complete
@@ -705,7 +709,7 @@ verification, maturity and fee consent:
   intent UUID from the saved proof or resume the random MuSig signing session. Fresh
   restore therefore keeps those inputs excluded without retry, replacement or unlocking.
 - **Nostr dispute-package delivery.** `web/src/wallet/operator-delivery.ts` and
-  `web/src/wallet/relay-delivery.ts` wrap bounded delivery parts with NIP-59 (`kind 14`
+  `web/src/wallet/relay-delivery.ts` wrap bounded delivery parts with NIP-59 (`kind 58724`
   rumors, pinned-arbiter `kind 13` seals and `kind 1059` outer wraps per
   [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) and
   [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md)), committing the

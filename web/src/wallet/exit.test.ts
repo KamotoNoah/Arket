@@ -6,7 +6,7 @@ import { Transaction,
   SingleKey,type Wallet, type NormalizedExtendedVirtualCoin } from "@arkade-os/sdk";
 import { requireExitCoverage,mergeExitRoots,savedExit,savedExitMaterials,exitCollectionReader,verifyExitMaterial,verifyExitGraph } from "./exit";
 import { arkOnly } from "./ark";
-import { selectedInputs } from "./financial";
+import {selectedInputs} from "./psbt";
 import { offchainFixture,encodePSBT,decodePSBT } from "../../test/offchain-fixture";
 import { queueRecovery,acknowledgeRecovery,saveRecovery,recoveryRecord,recoveryDigest } from "./recovery-store";
 import { recoveryEvent, recoveryHeads, RecoveryReplicas } from "./recovery";

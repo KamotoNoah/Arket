@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { readFile,writeFile,rm } from "node:fs/promises";
 import { bitcoinDisputeFixture } from "./bitcoin-dispute-fixture";
 import { boardingFixture } from "./boarding-fixture";
@@ -157,7 +157,7 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
     // Saving the canonical package also queues its ordinary encrypted backup.
     // Attribute that independent outbox work instead of calling it a resend.
     const background=[a,b].flatMap((relay,index)=>relay.writes.slice(writeOffsets[index]).map(id=>relay.records.get(id)?.kind));
-    expect(background.every(kind=>kind===8724)).toBe(true);
+    expect(background.every(kind=>kind===78)).toBe(true);
     console.info(JSON.stringify({fixture:"duplicate delivery with background backups",deliveryPublications:0,backgroundBackupPublications:background.length}));
     // The blocked coordinator stays blocked: the file import still works and
     // coalesces with the relay delivery into the same canonical record.

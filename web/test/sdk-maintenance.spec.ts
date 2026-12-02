@@ -3,7 +3,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,connectWallet,navigate,unlockWallet,password} from "./helpers";
+import {createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
 import {uiCapture} from "./ui-review";
 
 test("manual renewal explains when eligible funds cannot form a batch",async({browser})=>{

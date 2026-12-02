@@ -6,14 +6,19 @@ import {DEFAULT_FUNDING_WINDOW,validFundingWindow} from "../trade/terms";
 import {canRecoverOnchain,canSpendOffchain,collectContracts,contractSigner,Estimator,identityDescriptor,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
-import {COORDINATOR,NETWORK,POLICY,sats,hex,unhex,sessionActorBytes,type Trade,type Receipt} from "../protocol";
+import {COORDINATOR,NETWORK,POLICY,hex,unhex,sessionActorBytes,type Trade,type Receipt} from "../protocol";
 import {
   canCancelEarly,
-  fundingClosurePlan,postMatchPairing,sellerPrincipalApproved,
+  fundingClosurePlan,
+  postMatchPairing,
+  sellerPrincipalApproved,
   chatCommitment,
   chatTranscriptDigest,
   checkpointTrade,
-  details,retiredTradeHeld,currentEscrowRenewal,sameEscrowLocks,
+  details,
+  retiredTradeHeld,
+  currentEscrowRenewal,
+  sameEscrowLocks,
   fundingTargets,
   originalDisputeLocks,
   ownedPayouts,
@@ -21,7 +26,6 @@ import {
   payoutExecutor,
   payoutPeer,
   payoutTemplate,
-  psbtString,
   roleOf,
   rulingConsent,
   rulingDigest,
@@ -38,7 +42,6 @@ import {
   verifyReleaseConsent,
   verifyRuling,
   verifyTradeConsent,
-  withholdCheckpoints,
   type Payout,
   type DisputeRefresh,
   type EscrowRenewalSponsor,
@@ -47,6 +50,7 @@ import {
   type TradeInput,
   type TradeMember,
 } from "../trade/model";
+import {psbtString, withholdCheckpoints, financialPSBT, selectedInputs} from "./psbt";
 import {read,writeCommand,writeMember,pendingCommands,commandReceipts,exclusive,retainRestoredCommand} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
 import type {StandingOwner,StandingNotification} from "./standing-store";
@@ -65,7 +69,7 @@ import {
   tradeMembers
 } from "./trade";
 import {closedTrade,contributionProgress} from "../trade/view";
-import {financialPSBT,selectedInputs,FundingAdmissionRefused,type FinancialOperation,type SubmitRecord,type FinancialJournal} from "./financial";
+import {FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, type FinancialJournal} from "./financial";
 import {queueRecovery,measured,recoveryDigest,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {coordinatorRecovery,openCoordinatorRecovery,verifyCoordinatorReceipt,type CoordinatorRecovery,type StoredCoordinatorRecovery} from "./coordinator-recovery";
 import type {RecoveryOutbox} from "./recovery-outbox";
@@ -78,7 +82,7 @@ import {WriterSession} from "./writer";
 import {loadRetainedEscrowInputs} from "./boarding";
 import {decodeRecovery} from "./recovery";
 
-export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;sponsorRefused?:true};
+export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;sponsorRefused?:true;takeRefresh?:DisputeRefresh};
 export function savedMatchPayload(command:TradeCommand):{take?:unknown;directFunding?:unknown;operation?:string}|undefined{
   if(command.action!=="match")return undefined;
   try{
@@ -234,7 +238,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     const c=saved.signed.command;
     if(!saved.transport&&!(c.action==="match"&&JSON.parse(c.payload).take)&&
       !(saved.signed.recovery&&(c.action==="standing"&&JSON.parse(c.payload).standing?.window||
-        (c.action==="withdraw"||c.action==="renew_escrow")&&JSON.parse(c.payload).refresh)))return undefined;
+        (c.action==="withdraw"||c.action==="renew_escrow"||c.action==="return_cancelled")&&JSON.parse(c.payload).refresh)))return undefined;
     let receipt:Receipt;
     try{receipt=await call<Receipt>("receipt",saved.signed,saved.signed.recovery);}
     catch(error){if((error as {status?:number}).status===404)return undefined;throw error;}
@@ -270,7 +274,8 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     const response=sent.response,result=JSON.parse(response.payload);
     if(response.status>=400){
       const error=Object.assign(new Error("Financial trade: "+result.message),{code:result.code,status:response.status});
-      if(error.code==="take_unobserved"&&savedMatchPayload(saved.signed.command)?.take){
+      if(error.code==="take_unobserved"&&savedMatchPayload(saved.signed.command)?.take||
+        error.code==="pairing_unobserved"&&saved.signed.command.action==="complete"){
         // Authenticated refusal happened before SQL admission; keep the command
         // pending but persist a new transport attempt before the next disclosure.
         await writeCommand({...saved,transport:undefined},guard);guard();
@@ -310,7 +315,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     return saveCommand(trade,"chat",payload,JSON.stringify(payload),`${trade.id}:chat:${crypto.randomUUID()}`);
   }
   async function send(saved:SavedCommand){return (await sendReceipt(saved)).trade;}
-  async function resumeBatchApproval(trade:Trade,action:"renew_escrow"|"withdraw"){
+  async function resumeBatchApproval(trade:Trade,action:"renew_escrow"|"withdraw"|"return_cancelled"){
     const scope={trade:trade.id,actor:tradeActor(keys,trade.id),action};
     const revision=BigInt(trade.revision);
     const receipts=await commandReceipts<Receipt>(scope);
@@ -362,7 +367,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
         original.released&&financialPSBT(original.released.signedArkTx).id===operation&&latest.locks.some(lock=>lock.role==="maker_bond"&&lock.txid===operation&&lock.vout===0))return current;
       if(original.outcome==="early_refund"&&latest.outcome==="early_refund"){
         const actor=tradeActor(keys,trade.id),leg=latest.earlyCancellation?.returns[actor],before=original.earlyCancellation?.returns[actor];
-        if(leg&&before&&recoveryDigest(leg.consent)===recoveryDigest(before.consent)&&financialPSBT(leg.payout.signedArkTx).id===operation){if(leg.observed===operation)return current;return post(current,"complete",payload);}
+        if(leg&&!leg.batch&&before&&recoveryDigest(leg.consent)===recoveryDigest(before.consent)&&financialPSBT(leg.payout.signedArkTx).id===operation){if(leg.observed===operation)return current;return post(current,"complete",payload);}
       }
       if(latest.outcome!==original.outcome||
         !latest.released||!original.released||
@@ -932,7 +937,11 @@ export function tradeSession(s:Session){
       let receipt:Receipt|null|undefined,releaseIdleWriter:(()=>Promise<unknown>)|undefined;
       try{
         const createdAndObserved=createdHere&&journal.operations.get(operation)?.status==="observed";
-        receipt=await matchReceipt(saved,createdAndObserved,async fresh=>{
+        // A known winner or saved batch already explains why this wallet is
+        // checking the return. Replaying the funding phase could stall a
+        // restored payer whose local finalize reply was lost.
+        const returning=saved.takeRefresh||trade.taker&&trade.taker!==member.actor;
+        receipt=returning?await lookupReceipt(saved):await matchReceipt(saved,createdAndObserved,async fresh=>{
           const writer=writerFor(snapshot);
           await writer.waitReconcile();guard();
           const local=fresh?undefined:await journal.phase(operation,"submit");guard();
@@ -966,7 +975,7 @@ export function tradeSession(s:Session){
         });
         if(receipt===null)return trade;
       }catch(error){
-        if(!["revision_changed","take_expired","offer_expired","trade_state"].includes((error as {code?:string}).code??""))throw error;
+        if(!["revision_changed","take_expired","offer_expired","trade_state","take_unobserved"].includes((error as {code?:string}).code??""))throw error;
       }
       if(receipt){
         verifyTerms(receipt.trade);
@@ -981,16 +990,47 @@ export function tradeSession(s:Session){
       }
       const returnID=financialPSBT(payout.signedArkTx).id;
       if(!await journal.observe(returnID,observeArkFinalization,undefined,guard)){
-        const approval=await call<Payout>("take",{phase:"return",signed:saved.signed});
-        if(financialPSBT(approval.signedArkTx).id!==returnID)throw new Error("The platform returned a different take payout.");
-        // Keep the prospective trade private to the payer's journal.
-        emitProgress(trade.id,"Returning your contribution",true,true);
-        if(!await authority(snapshot,returnID))throw new Error("Continue the saved return on its active device.");
-        const returned=await journal.saved(returnID,"submit");
-        guard();
-        if(returned)await connection.resume(returnID);
-        else await connection.tradePayout(member,snapshot,approval,operation);
-        if(!await journal.observe(returnID,observeArkFinalization,undefined,guard))throw new Error("Waiting for the exact Ark return.");
+        async function ordinaryReturn(approval?:Payout){
+          emitProgress(trade.id,"Returning your contribution",true,true);
+          if(!await authority(snapshot,returnID))throw new Error("Continue the saved return on its active device.");
+          if(approval)await connection.tradePayout(member,snapshot,approval,operation);
+          else await connection.resume(returnID);
+          if(!await journal.observe(returnID,observeArkFinalization,undefined,guard))throw new Error("Waiting for the exact Ark return.");
+        }
+        const retained=await journal.saved(returnID,"submit");guard();
+        if(retained)await ordinaryReturn();
+        else{
+          type ReturnReply=Payout|{returned:string;commitment:string};
+          const requestReturn=()=>call<ReturnReply>("take",{phase:"return",signed:saved.signed,...(saved.takeRefresh?{refresh:saved.takeRefresh}:{})});
+          let approval:ReturnReply;
+          try{approval=await requestReturn();}
+          catch(error){
+            if((error as {code?:string}).code!=="take_batch_required"||saved.takeRefresh)throw error;
+            const locks=contributionLocks(operation,submit,submit.funding!);
+            const plan=settlementPlan(snapshot,{locks,outcome:"early_refund",executor:roleOf(snapshot,member.actor)});
+            const coins=await observedLocks(plan,true);
+            if(!coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()})))throw error;
+            const refresh=await signDisputeRefresh(keys,member,plan);
+            saved={...saved,takeRefresh:refresh};
+            await writeCommand(saved,guard);
+            approval=await requestReturn();
+          }
+          if("returned" in approval){
+            const locks=contributionLocks(operation,submit,submit.funding!);
+            const {returned,commitment}=approval;
+            if(!/^[0-9a-f]{64}$/.test(returned)||!/^[0-9a-f]{64}$/.test(commitment))throw new Error("Invalid batch return receipt.");
+            const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints:[...locks.map(({txid,vout})=>({txid,vout})),{txid:returned,vout:0}]});
+            const expected=financialPSBT(payout.signedArkTx).getOutput(0);
+            if(page&&page.current<page.total||vtxos.length!==locks.length+1||
+              !locks.every(l=>vtxos.some(v=>v.txid===l.txid&&v.vout===l.vout&&v.script===l.script&&v.value===l.value&&v.settledBy===commitment))||
+              !vtxos.some(v=>v.txid===returned&&v.vout===0&&v.script===hex(expected.script!)&&BigInt(v.value)===expected.amount&&!v.assets?.length&&v.commitmentTxIds?.includes(commitment)))
+              throw new Error("Waiting for the original batch return.");
+          }else{
+            if(financialPSBT(approval.signedArkTx).id!==returnID)throw new Error("The platform returned a different take payout.");
+            // Keep the prospective trade private to the payer's journal.
+            await ordinaryReturn(approval);
+          }
+        }
       }
       await writeCommand({...saved,status:"rejected"},guard);
       await s.standing.reject({trade:trade.id,role:"taker"});
@@ -1252,6 +1292,13 @@ export function tradeSession(s:Session){
     if(activePlan.outcome==="early_refund"){
       const leg=activePlan.details.earlyCancellation?.returns[member.actor];
       if(!leg||leg.observed)return trade;
+      if(leg.batch){
+        await grant(trade.id);
+        const updated=await call<Trade>("trade",{id:trade.id,withdrawal_progress:true});
+        verifyTerms(updated);
+        if(details(updated).earlyCancellation?.returns[member.actor]?.observed)void s.refresh().catch(()=>{});
+        return updated;
+      }
       activePlan=settlementPlan(trade,{outcome:"early_refund",actor:member.actor,parsed:activePlan.details});
       trade=activePlan.snapshot();
     }
@@ -1465,6 +1512,16 @@ export function tradeSession(s:Session){
       }
     }
     if(action==="publish"||action==="lock")return funding(trade,member,action);
+    if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
+      const d=details(trade);
+      if(d.outcome==="pairing"&&d.released){
+        const paired=await completeArk(trade,financialPSBT(d.released.signedArkTx).id);
+        guard();
+        verifyTerms(paired);
+        s.capture(paired,member);
+        return paired;
+      }
+    }
     if(action==="dispute"){
       trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);
       trade=await settleFunding(trade,member);requireIdle(trade);
@@ -1511,7 +1568,16 @@ export function tradeSession(s:Session){
         throw new Error("Early cancellation or return is unavailable for this trade.");
       if(!await authority(trade))throw new Error("Continue this trade on its active device.");
       const plan=closure??settlementPlan(trade,{outcome:"early_refund",actor:member.actor,parsed:d});
-      await observedLocks(plan);
+      if(action==="return_cancelled"){
+        const retained=await resumeBatchApproval(trade,action);
+        if(retained)return sync(retained,member);
+      }
+      const coins=await observedLocks(plan,action==="return_cancelled");
+      if(action==="return_cancelled"&&coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()}))){
+        const refresh=await signDisputeRefresh(keys,member,plan);
+        const accepted=await post(trade,action,{generation:d.generation,previousState:trade.state,locks:d.locks,refresh});
+        return sync(accepted,member);
+      }
       if(closure){
         const {makerTimeout,sellerDefault}=closure.details;
         const payout=makerTimeout?JSON.parse(d.takerConsent!.command.payload).payout as Payout:await signPayout(wallet,keys,member,plan);

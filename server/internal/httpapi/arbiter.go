@@ -170,11 +170,16 @@ func (a *API) WaitDisputeRenewals() {
 }
 
 func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.TradeDetails) (wire.Trade, string, error) {
+	return a.reviewEscrowBatch(ctx, t, d, nil)
+}
+
+func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, takeRefresh *market.DisputeRefresh) (wire.Trade, string, error) {
 	const observing = "Escrow renewal is awaiting confirmation from Ark. Review the case again to check progress."
 	if a.Ark == nil {
 		return t, "Escrow funding could not be checked.", nil
 	}
 	withdrawal := t.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
+	returnBatch := withdrawal || d.Outcome == "early_refund" || takeRefresh != nil
 	attempt, err := a.Store.DisputeRefreshAttempt(ctx, t, d)
 	if err != nil {
 		return t, "", err
@@ -186,15 +191,19 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 		var coins []types.Vtxo
 		var authorization market.TradePayload
 		var actor string
-		if withdrawal {
-			if d.ReleaseConsent == nil || json.Unmarshal([]byte(d.ReleaseConsent.Command.Payload), &authorization) != nil ||
+		if returnBatch {
+			if takeRefresh != nil {
+				authorization.Refresh = takeRefresh
+			} else if d.ReleaseConsent == nil || json.Unmarshal([]byte(d.ReleaseConsent.Command.Payload), &authorization) != nil ||
 				authorization.Refresh == nil {
 				return t, "", errors.New("missing batch withdrawal consent")
 			}
-			actor = t.Maker
+			actor = d.ReleaseConsent.Command.Actor
 			coins, err = a.observedFunding(ctx, t, d, d.Locks)
-			if err != nil || len(coins) != 1 || !coins[0].IsRecoverable() {
-				return t, "The maker bond is awaiting Ark recovery.", nil
+			// Admission already reserved this batch. A revised expiry can change
+			// which inputs need forfeits, while the exact return stays authorized.
+			if err != nil {
+				return t, "The original contribution is awaiting Ark recovery.", nil
 			}
 		} else {
 			var needed bool
@@ -221,7 +230,15 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 		if !ok {
 			return t, "The escrow needs renewal before a ruling. The Ark connection is unavailable. Review the case again after it reconnects.", nil
 		}
-		signed, key, err := a.TradeAuthority.SignDisputeRefresh(ctx, t, d, d.Locks, actor, *authorization.Refresh)
+		var signed market.DisputeRefresh
+		var key *btcec.PrivateKey
+		var savedIntentID string
+		if attempt == nil {
+			signed, key, err = a.TradeAuthority.SignDisputeRefresh(ctx, t, d, d.Locks, actor, *authorization.Refresh)
+		} else {
+			signed, savedIntentID = attempt.Signed, attempt.IntentID
+			key, err = a.TradeAuthority.DisputeBatchSigner(ctx, t, d, d.Locks, actor, signed)
+		}
 		if err != nil {
 			return t, "The saved escrow renewal authorization could not be verified.", nil
 		}
@@ -233,20 +250,20 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 			}
 			coins = append(coins, sponsor)
 		}
-		if !a.beginDisputeRenewal(t.Id) {
+		flight := t.Id
+		if takeRefresh != nil {
+			flight = "take:" + d.Locks[0].Txid
+		}
+		if !a.beginDisputeRenewal(flight) {
 			key.Zero()
 			return t, observing, nil
-		}
-		var savedIntentID string
-		if attempt != nil {
-			savedIntentID, signed = attempt.IntentID, attempt.Signed
 		}
 		// A public batch can outlast a review request. The command row owns
 		// the attempt while subsequent reviews continue to serve the evidence.
 		claimed := make(chan struct{})
 		done := make(chan error, 1)
 		go func(t wire.Trade, d market.TradeDetails) {
-			defer a.endDisputeRenewal(t.Id)
+			defer a.endDisputeRenewal(flight)
 			defer key.Zero()
 			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 			defer cancel()
@@ -342,7 +359,7 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 		locks[i].Vout = uint32(i)
 	}
 	var observed []types.Vtxo
-	if withdrawal {
+	if returnBatch {
 		outputs, err := market.PayoutOutputs(t, d)
 		if err != nil {
 			return t, "", err
@@ -381,8 +398,11 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 			return t, observing, nil
 		}
 	}
+	if takeRefresh != nil {
+		return t, "", nil
+	}
 	var refreshed *market.DisputeRefreshProof
-	if !withdrawal {
+	if !returnBatch {
 		refreshed, err = a.TradeAuthority.SignDisputeRefreshProof(ctx, t, d, attempt.Commitment, locks, a.now())
 		if err != nil {
 			return t, "", err
@@ -392,7 +412,7 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 	if err != nil {
 		return t, "", err
 	}
-	if withdrawal {
+	if returnBatch {
 		return current, "", nil
 	}
 	for _, v := range observed {

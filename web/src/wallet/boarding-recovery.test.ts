@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,InMemoryContractRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,Intent,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
+import {DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,Intent,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly} from "./ark";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery} from "./boarding-recovery";

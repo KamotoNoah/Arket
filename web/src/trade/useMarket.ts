@@ -423,7 +423,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           // projection below grants at most ten additional personas.
           for(let offset=0;offset<Math.max(1,ids.length)&&!disposed;offset+=4){
             const batch=ids.slice(offset,offset+4),results=await grantBatch(batch);
-            results.forEach((result,i)=>{if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));});
+            results.forEach(result=>{if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));});
             if(disposed)return;
             await loadPage("active",true);if(disposed)return;setOwnReady(true);
           }

@@ -19,13 +19,15 @@ import (
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
 
+	"errors"
+	"github.com/arkade-os/arkd/pkg/client-lib/identity"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 )
 
 func earlyProposal(t *testing.T, f cancellationFixture, trade wire.Trade, actor string) market.Submission {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"trade": trade, "actor": actor, "checkpoint": f.authority.CheckpointScript})
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import fs from 'node:fs';import {CSVMultisigTapscript} from '@arkade-os/sdk';import {earlyReturnTrade} from './web/src/trade/model.ts';import {payoutTemplate,psbtString} from './web/src/wallet/trade.ts';const f=JSON.parse(fs.readFileSync(0,'utf8'));const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Buffer.from(f.checkpoint,'hex'))};const x=payoutTemplate(wallet,earlyReturnTrade(f.trade,f.actor));process.stdout.write(JSON.stringify({signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}));`)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import fs from 'node:fs';import {CSVMultisigTapscript} from '@arkade-os/sdk';import {earlyReturnTrade} from './web/src/trade/model.ts';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=JSON.parse(fs.readFileSync(0,'utf8'));const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Buffer.from(f.checkpoint,'hex'))};const x=payoutTemplate(wallet,earlyReturnTrade(f.trade,f.actor));process.stdout.write(JSON.stringify({signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}));`)
 	cmd.Dir = "../../.."
 	cmd.Stdin = strings.NewReader(string(raw))
 	out, err := cmd.CombinedOutput()
@@ -417,5 +419,104 @@ func TestEarlyCancellationRejectsReadinessAndPendingContributions(t *testing.T) 
 	out, err := f.db.ApplyTrade(context.Background(), tradeSigned(f.seller, f.trade, "cancel_early", payload).Command, next, nil, time.Time{}, nil, func(*market.TradeDetails) error { called = true; return nil })
 	if err != nil || out.Status != 409 || called {
 		t.Fatal("locked cancellation guard failed", out.Status, err, called)
+	}
+}
+
+type resumeOnlyIdentity struct{ identity.Identity }
+
+func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]string) (string, error) {
+	return "", errors.New("resume must reuse the saved proof and forfeits")
+}
+
+func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
+	f := fundedCancellationFixture(t, "buyer", "matched", "seller", "maker_bond", "taker_bond", "principal")
+	f.reader.filterPoints = true
+	d, _ := market.ReadDetails(f.trade)
+	payout := earlyProposal(t, f, f.trade, f.buyer.actor)
+	var receipt wire.Receipt
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "cancel_early", market.TradePayload{Generation: d.Generation, PreviousState: "matched", Locks: d.Locks, Payout: &payout}), 200, &receipt)
+	for i := range f.reader.coins {
+		if f.reader.coins[i].Txid != d.Locks[0].Txid {
+			f.reader.coins[i].Swept = true
+		}
+	}
+	approval := tradeSigned(f.seller, receipt.Trade, "return_cancelled", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Refresh: f.refresh})
+	f.seller.call(t, "command", approval, 200, &receipt)
+	accepted, _ := market.ReadDetails(receipt.Trade)
+	plan, err := market.EarlyReturnPlan(receipt.Trade, accepted, f.seller.actor)
+	if err != nil || plan.Released != nil {
+		t.Fatal("batch must exclusively reserve this return", err)
+	}
+	outputs, err := market.PayoutOutputs(receipt.Trade, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mock := &mockDisputeRefresher{reader: f.reader, locks: []market.Lock{{Script: hex.EncodeToString(outputs[0].PkScript), Value: outputs[0].Value}}, stopAfterRegistration: true, commitmentTxid: strings.Repeat("ab", 32), leafTxid: strings.Repeat("cd", 32)}
+	api := f.seller.api
+	api.Offchain = mock
+	request := map[string]any{"id": f.trade.Id, "withdrawal_progress": true}
+	for pass := range 3 {
+		if pass == 1 {
+			api.TradeAuthority.Identity = resumeOnlyIdentity{api.TradeAuthority.Identity}
+		}
+		var current wire.Trade
+		f.seller.call(t, "trade", request, 200, &current)
+		api.WaitDisputeRenewals()
+	}
+	final, _ := market.ReadDetails(f.current())
+	if mock.calls != 1 || mock.resumes != 1 || final.EarlyCancellation.Returns[f.seller.actor].Observed != mock.leafTxid || final.EarlyCancellation.Returns[f.buyer.actor].Observed != "" {
+		t.Fatal("independent return did not reconcile just its own batch", mock.calls, mock.resumes)
+	}
+}
+
+func TestSweptLosingTakeResumesRegisteredBatch(t *testing.T) {
+	api, _, taker, listed, _, reader := listedOffer(t, "buyer", &wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow})
+	p := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil, true)
+	refresh := p.Refresh
+	p.Refresh = nil
+	signed := taker.prepareFixtureTake(t, listed, p)
+	for i := range reader.coins {
+		if reader.coins[i].Txid == p.Operation {
+			reader.coins[i].Swept = true
+		}
+	}
+	taker.call(t, "command", signed, 409, nil)
+	request := map[string]any{"phase": "return", "signed": signed}
+	result := taker.invoke("take", request)
+	if result.Status != 409 || !strings.Contains(result.Payload, "take_batch_required") {
+		t.Fatal(result)
+	}
+	proof, err := market.ParsePSBT(refresh.Proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := proof.UnsignedTx.TxOut[0]
+	mock := &mockDisputeRefresher{reader: reader, locks: []market.Lock{{Script: hex.EncodeToString(output.PkScript), Value: output.Value}}, lateRegistrationReply: true, stopAfterRegistration: true, commitmentTxid: strings.Repeat("ab", 32), leafTxid: strings.Repeat("cd", 32)}
+	api.Offchain = mock
+	request["refresh"] = refresh
+	result = taker.invoke("take", request)
+	if result.Status != 409 || !strings.Contains(result.Payload, "take_batch_pending") {
+		t.Fatal(result)
+	}
+	api.WaitDisputeRenewals()
+	// Model a provider revising its sweep classification after registration.
+	// The return reservation and exact unspent outpoints still hold.
+	for i := range reader.coins {
+		reader.coins[i].Swept = false
+	}
+	delete(request, "refresh")
+	for range 2 {
+		var reply map[string]string
+		taker.call(t, "take", request, 200, &reply)
+		if reply["returned"] != mock.leafTxid || reply["commitment"] != mock.commitmentTxid {
+			t.Fatal(reply)
+		}
+	}
+	if mock.calls != 1 || mock.resumes != 1 {
+		t.Fatal("duplicate take batch", mock.calls, mock.resumes)
+	}
+	current, err := api.Store.PublicTrade(t.Context(), listed.Id)
+	if err != nil || current.Revision != listed.Revision || current.Taker != nil {
+		t.Fatal("return changed the offer", err)
 	}
 }

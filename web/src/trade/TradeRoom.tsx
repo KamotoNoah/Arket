@@ -686,6 +686,7 @@ function ReadyTradeRoom({
                                   ? role==="seller"?"Releasing Bitcoin. This page will show when it arrives.":"Waiting for confirmation of your Bitcoin payment."
                                   : "Your trade is complete.";
   const waitingOnMaker=waitingForMakerPairing&&actor===trade.taker&&!fundingWindowClosed;
+  const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.released;
   const actionStatus = waitingOnMaker?"Waiting for maker approval":
     continuingSellerPrincipal && !fundingWindowClosed && !pendingFunding ? waiting :
     busy ? progress?.pending ? progress.stage : working : waiting;
@@ -1181,11 +1182,11 @@ const amounts = (
             tone={actionError && !checking ? "danger" : "caution"}
             role={actionError && !checking ? "alert" : "status"}
           >
-            <p>{actionError||checking ? failure.message : workerFailure??"Arket couldn’t check this trade’s progress."}</p>
+            <p>{actionError||checking||reconcilePairing ? failure.message : workerFailure??"Arket couldn’t check this trade’s progress."}</p>
             {fundingBlocked ? <>
               <Button onClick={onWallet}>{fundingBlocked==="wallet-payment"?"Check wallet payment":"Open wallet"}</Button>
               <Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>{fundingBlocked==="funds"?"Check funds again":"Check progress"}</Button>
-            </> : failure instanceof WalletPaymentPending ? <Button onClick={onWallet}>Check wallet payment</Button> : (actionError||checking||approvedFunding) && !needsRulingConsent && (
+            </> : failure instanceof WalletPaymentPending ? <Button onClick={onWallet}>Check wallet payment</Button> : (actionError||checking||approvedFunding||reconcilePairing) && !needsRulingConsent && (
               <Button
                 disabled={busy}
                 onClick={() => retryEarly?ask(retryEarly):retryAcceptance?ask("match"):
@@ -1198,7 +1199,7 @@ const amounts = (
             )}
           </Notice>
         )}
-        {trade.state==="withdrawing"&&actor===trade.maker&&!d.released&&!failure&&(
+        {!failure&&(trade.state==="withdrawing"&&actor===trade.maker&&!d.released||earlyLeg?.batch&&!earlyLeg.observed||reconcilePairing)&&(
           <Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>Check progress</Button>
         )}
         {helpActions}

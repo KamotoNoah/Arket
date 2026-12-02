@@ -35,7 +35,7 @@ test("known consumed standing awaiting outcome must not be redeclared New",async
  await assert.rejects(owner.admit({trade:crypto.randomUUID(),role:"taker"}),/standing|unresolved|pending/i);
 });
 test("retry discovers a consumed admission even before its first replacement attempt",async()=>{
- const {keys,owner,trade}=await setup();
+ const {keys,trade}=await setup();
  const reopened=standingOwner(keys,keys.accountID,issuer,async()=>false);
  assert.deepEqual(await reopened.pendingTrades(),[trade]);
  await assert.rejects(reopened.admit({trade:crypto.randomUUID(),role:"maker"}),{code:"standing_pending"});

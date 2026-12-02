@@ -8,12 +8,15 @@ import {timings} from "./timings";
 import { relayFixture } from "../../test/relay-fixture";
 import { offchainFixture, encodePSBT, decodePSBT } from "../../test/offchain-fixture";
 import {
-  FinancialJournal, financialOperations,localFinancialReservations, journaledOffchainProvider,
+  FinancialJournal,
+  financialOperations,
+  localFinancialReservations,
+  journaledOffchainProvider,
   finalizationObserved,
   resumeFinancial,
-  type PendingTx,
   type FinancialOperation,
 } from "./financial";
+import {type PendingTx} from "./psbt";
 import { RecoveryOutbox } from "./recovery-outbox";
 import { RecoveryReplicas, recoveryEvent } from "./recovery";
 import { FinancialPending, ProviderConfirmationRequired } from "./types";

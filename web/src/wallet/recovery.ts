@@ -17,7 +17,7 @@ import {deserializeExitPackage} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {hex,toBase64,fromBase64} from "../protocol";
 
-const KIND = 8724;
+const KIND = 78;
 const DOMAIN = "arket.recovery.v2";
 const PART_DOMAIN = `${DOMAIN}.part`;
 const PART_SIZE = 30 * 1024;
@@ -161,7 +161,7 @@ function encodeRecord(record: RecoveryRecord) {
   return plaintext;
 }
 function signedEvent(key:Uint8Array,conversation:Uint8Array,plaintext:string,tags:string[][]) {
-  return finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags,content:encrypt(plaintext,conversation)},key);
+  return finalizeEvent({kind:KIND,created_at:Math.floor(Date.now()/1000),tags:[...tags,["-"]],content:encrypt(plaintext,conversation)},key);
 }
 export function recoveryEvent(key: Uint8Array, record: RecoveryRecord): Event {
   const plaintext=encodeRecord(record),pubkey = getPublicKey(key);
@@ -398,9 +398,18 @@ export class RecoveryReplicas {
     this.known.add(event.id);
     if (this.known.size > 512) this.known.delete(this.known.values().next().value!);
   }
-  constructor(relays: string[],pool?:SimplePool) {
+  private readonly backupPool: SimplePool;
+  private readonly signBackup?: AuthSigner;
+  constructor(relays: string[],pool?:SimplePool, backupKey?: Uint8Array) {
     this.relays = validateReplicas(relays);
     this.pool=pool??new SimplePool({enablePing:false,enableReconnect:false});this.ownsPool=!pool;
+    // A NIP-42 identity belongs to its socket. Keep the backup author off
+    // service and trade-recipient connections, including live subscriptions.
+    this.backupPool = backupKey ? new SimplePool({enablePing:false,enableReconnect:false}) : this.pool;
+    if (backupKey) this.signBackup = async event => {
+      if (this.closed || event.kind !== 22242) throw new Error("Invalid recovery authentication request.");
+      return finalizeEvent(event, backupKey);
+    };
     activeReplicas.add(this);
   }
   drainNow(){if(!this.closed)this.drain();}
@@ -428,6 +437,7 @@ export class RecoveryReplicas {
     clearTimeout(this.retryTimer);
     for (const stop of this.stops) stop();
     for (const job of this.jobs.splice(0)) job.cancel();
+    if(this.backupPool!==this.pool)this.backupPool.destroy();
     if(this.ownsPool)this.pool.destroy();
   }
   private drain() {
@@ -501,8 +511,8 @@ export class RecoveryReplicas {
   }
   // One reconnect owner for live hints; bounded history uses the read owner.
   private hints(filter:(state:{since:number})=>Filter|Filter[],onEvent:(event:Event)=>void,onGap:((relay:string)=>void)|undefined,onDisconnect:((relay:string)=>void)|undefined,seen?:Set<string>,onReady?:(relay:string)=>void,
-    route?:{pool:SimplePool;relay:string;authenticate?:HintRetry["authenticate"];authRequired?:HintRetry["authRequired"]}){
-    const close=relayHints(route?.pool??this.pool,route?[route.relay]:this.relays,()=>this.closed,filter,event=>{
+    route?:{pool:SimplePool;relay?:string;authenticate?:HintRetry["authenticate"];authRequired?:HintRetry["authRequired"]}){
+    const close=relayHints(route?.pool??this.pool,route?.relay?[route.relay]:this.relays,()=>this.closed,filter,event=>{
       if(seen){if(seen.has(event.id))return;this.remember(event);}onEvent(event);
     },onGap,onDisconnect,onReady,undefined,{after:this.retryAfter,failed:this.failed,ready:this.communicated,...route});
     const stop=Object.assign(()=>{close();this.stops.delete(stop);},{resume:close.resume,wake:close.wake});this.stops.add(stop);return stop;
@@ -512,7 +522,7 @@ export class RecoveryReplicas {
     // echoes and reconnects never look like remote changes.
     return this.hints(
       state => ({ authors: [author], kinds: [KIND], "#d": [DOMAIN], since: state.since, limit: PAGE_SIZE }),
-      onEvent, onGap, onDisconnect, this.known);
+      onEvent, onGap, onDisconnect, this.known, undefined, {pool:this.backupPool, authenticate:this.signBackup ? (_url, connection)=>connection.auth(this.signBackup!) : undefined});
   }
   // Bounded delivery receiving for every known trade recipient: one stable
   // live hint stream plus one bounded historical traversal per relay through
@@ -700,7 +710,9 @@ export class RecoveryReplicas {
     // before TLS/websocket setup gave a six-second handshake only five seconds
     // to finish, leaving healthy replicas with no actual readback window.
     let connection;
-    try{connection=await (route?.pool??this.pool).ensureRelay(relay,{connectionTimeout:6000});}
+    const backup = !route && filter.kinds?.length === 1 && filter.kinds[0] === KIND;
+    const sign = route?.sign ?? (backup ? this.signBackup : undefined);
+    try{connection=await (route?.pool??(backup ? this.backupPool : this.pool)).ensureRelay(relay,{connectionTimeout:6000});}
     catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
     if(this.closed||route?.closed?.())throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
     const started=performance.now();timings.relayReads++;
@@ -753,7 +765,7 @@ export class RecoveryReplicas {
             onclose: reason => {
               if(finished)return;
               if(authenticationRequired(reason)){
-                if(route?.sign&&!authenticated){authenticated=true;void connection.auth(route.sign).then(subscribe,()=>{
+                if(sign&&!authenticated){authenticated=true;void connection.auth(sign).then(subscribe,()=>{
                   finish(new RecoveryFailure("unavailable","Recovery relay authentication failed.",relay));connection.close();
                 });return;}
                 route?.authRequired();
@@ -769,9 +781,11 @@ export class RecoveryReplicas {
   private async acknowledgeAt(relay: string, event: Event): Promise<void> {
     const started=performance.now();timings.relayPublications++;
     timings.backupBytes+=new TextEncoder().encode(JSON.stringify(event)).length;
-    const [accepted] = this.pool.publish([relay], event, { maxWait: 5000 });
+    const backup = event.kind === KIND;
+    const [accepted] = (backup ? this.backupPool : this.pool).publish([relay], event, { maxWait: 5000, onauth:backup ? this.signBackup : undefined });
     try{
-      await accepted;
+      const reason = await accepted;
+      if (reason.startsWith("connection failure:")) throw new Error(reason);
       recordRecoveryCheck?.(relay,{outcome:"acknowledged",elapsedMs:performance.now()-started});
     }catch(error){
       const timedOut=error instanceof Error&&error.message==="publish timed out";
@@ -787,7 +801,7 @@ export class RecoveryReplicas {
     const missing:Event[]=[];
     for(let offset=0;offset<events.length;offset+=PAGE_SIZE){
       const batch=events.slice(offset,offset+PAGE_SIZE);
-      const matches=await this.query(relay,{ids:batch.map(event=>event.id),limit:batch.length}).catch(error=>{
+      const matches=await this.query(relay,{ids:batch.map(event=>event.id),...(batch.every(event=>event.kind===KIND)?{kinds:[KIND],authors:[batch[0]!.pubkey]}:{}),limit:batch.length}).catch(error=>{
         recordRecoveryCheck?.(relay,{outcome:"read-failed",expected:batch.length});
         throw error;
       });
@@ -937,7 +951,7 @@ export class RecoveryReplicas {
     const ids=[...new Set([...events.values()].flatMap(event=>partIDs(authenticate(author,event))))];
     for(let offset=0;offset<ids.length;offset+=PAGE_SIZE){
       const batch=ids.slice(offset,offset+PAGE_SIZE);
-      const parts=await this.schedule(relay,()=>this.query(relay,{ids:batch,limit:batch.length})).result;
+      const parts=await this.schedule(relay,()=>this.query(relay,{ids:batch,kinds:[KIND],authors:[author],limit:batch.length})).result;
       for(const part of parts)if(!events.has(part.id)){
         bytes+=new TextEncoder().encode(JSON.stringify(part)).length;
         if(bytes>MAX_ARCHIVE_BYTES)throw new Error("Recovery archive exceeds the local audit budget.");

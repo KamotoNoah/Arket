@@ -1,3 +1,4 @@
+import {bytesToHex} from "@noble/hashes/utils.js";
 import {deviceKey,tradeActor,type WalletKeys} from "./keys";
 import {standingWindowState,type StandingWindowState,type WindowDeclaration} from "./standing-window";
 import {deviceScope,getSecret,putSecrets,listSecrets,secretKeys} from "./storage";
@@ -27,7 +28,6 @@ type Pending = { trade: string; actor: string; count: number; blinded: string; i
 type Done = { outcome: "replaced" | "forfeited" | "none"; count: number };
 
 const enc = new TextEncoder();
-const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 const admitKey = (trade: string) => `standing:admit:${trade}`;
 const pendingKey = (trade: string) => `standing:pending:${trade}`;
 const redeemedKey = (trade: string) => `standing:redeemed:${trade}`;
@@ -63,7 +63,7 @@ export type StandingOwner = {
 export function standingOwner(keys: WalletKeys, account: string, issuer: StandingKeys,
   accepted: ((join: StandingJoin) => Promise<boolean | "rejected">)|undefined,
   windowOptions?:{service:()=>Promise<string>;current:()=>void}): StandingOwner {
-  const context = crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(issuer))).then(digest => hex(new Uint8Array(digest)));
+  const context = crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(issuer))).then(digest => bytesToHex(new Uint8Array(digest)));
   let secret: Promise<CryptoKey> | undefined;
   const key = () => (secret ??= (async () =>
     crypto.subtle.importKey("raw", new Uint8Array(deviceKey(keys, await deviceScope(account))), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]))());

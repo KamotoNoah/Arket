@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,10 +113,6 @@ func ValidBrowserOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil && origin == u.Scheme+"://"+u.Host && validRequestHost(u.Host)
 }
-func loopbackHost(host string) bool {
-	u, err := url.Parse("http://" + host)
-	return err == nil && (strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
-}
 func originHost(host, scheme string) string {
 	u, _ := url.Parse(scheme + "://" + host)
 	port := u.Port()
@@ -172,6 +169,15 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 		}
 		connection := a.Service.Connection
 		connection.Relays = a.browserRelayRoutes()
+		if connection.ExpirationRelays != nil {
+			supported := []string{}
+			for i, raw := range a.Service.Connection.Relays {
+				if i < len(connection.Relays) && slices.Contains(*connection.ExpirationRelays, raw) {
+					supported = append(supported, connection.Relays[i])
+				}
+			}
+			connection.ExpirationRelays = &supported
+		}
 		writeJSON(w, 200, connection)
 	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "not_found", "Endpoint not found.") })

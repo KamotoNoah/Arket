@@ -8,13 +8,6 @@ import {
   type PendingTx,
   type Submit,
 } from "./psbt";
-export {
-  financialPSBT,
-  selectedInputs,
-  verifySubmissionResponse,
-  type PendingTx,
-  type Submit,
-} from "./psbt";
 import {
   Transaction,
   assertSubmittedArkTxid,
@@ -45,7 +38,7 @@ import {escrowOutput} from "./contracts";
 import {validateBoarding,type BoardingRecord,type BoardingObserver} from "./boarding";
 import {timings} from "./timings";
 import {ProviderConfirmationRequired} from "./types";
-import {details,originalDisputeLocks,roleOf,participant} from "../trade/model";
+import {details,originalDisputeLocks,roleOf} from "../trade/model";
 import {sha256} from "@noble/hashes/sha2.js";
 
 type Finalize = { arkTxid: string; finalCheckpointTxs: string[] };

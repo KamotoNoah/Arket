@@ -1,8 +1,15 @@
-import {financialPSBT} from "../src/wallet/psbt";
+import {financialPSBT, psbtString} from "../src/wallet/psbt";
 import {tradeCryptoFixture} from "./trade-fixture";
-import {earlyReturnTrade,details,tradeCommandBytes,type TradeCommand,type Payout,type TradeDetails} from "../src/trade/model";
+import {
+  earlyReturnTrade,
+  details,
+  tradeCommandBytes,
+  type TradeCommand,
+  type Payout,
+  type TradeDetails,
+  payoutTemplate,
+} from "../src/trade/model";
 import {signTrade} from "../src/wallet/keys";
-import {payoutTemplate,psbtString} from "../src/wallet/trade";
 import {COORDINATOR,NETWORK,type Trade} from "../src/protocol";
 
 export async function earlyCancelFixture(maker:"buyer"|"seller",canceller:"buyer"|"seller",paired=false,roles?:TradeDetails["locks"][number]["role"][]){
@@ -33,5 +40,5 @@ export async function earlyCancelFixture(maker:"buyer"|"seller",canceller:"buyer
   return {...trade,state:"refunding" as const,revision:String(BigInt(trade.revision)+1n),details:JSON.stringify(next)};
  };
  const unsigned=proposal(initial,canceller),cancelled=await approve(initial,canceller,unsigned);
- return {...f,initial,cancelled,unsigned,proposal,approve};
+ return {...f,initial,cancelled,unsigned,proposal,approve,signed};
 }

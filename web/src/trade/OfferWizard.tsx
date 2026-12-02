@@ -1,14 +1,14 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
 import {fetchWindowPolicies,type WindowPolicy} from "./client";
 import {formatWindow} from "../ui/time";
-import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Search} from "lucide-react";
+import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {Persona,freshPersonaAppearance} from "../ui/Persona";
 import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,MIN_PRINCIPAL} from "./terms";
 import {DEFAULT_FUNDING_WINDOW,FUNDING_WINDOW_STEP,MAX_FUNDING_WINDOW,MIN_FUNDING_WINDOW,MIN_WINDOW} from "./terms";
-import {currencies,currencyInfo,currencyName,currencyMinor,paymentMethods,paymentMethod,fiatForSats,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {currencies,currencyInfo,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import {fetchRate} from "./client";
 import {MethodAsset} from "./PaymentMethod";
 
@@ -21,14 +21,57 @@ export function CurrencyAsset({code}:{code:string}) {
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. It covers payment and confirmation. When time runs out, funds stay locked; you can still report or confirm payment.";
 const fundingHelp="Starts at the verified match and sets the time to secure the remaining Bitcoin. The chat timer starts separately.";
-export function DurationPicker({label,help,min,max,step,value,onChange,presets,format=formatWindow}:{label:string;help:string;min:number;max:number;step:number;value:number;onChange:(n:number)=>void;presets:number[];format?:(n:number)=>string}){
- return <fieldset className="duration-picker"><legend>{label} <HelpTip label={label.toLowerCase()}>{help}</HelpTip></legend>
-  <div className="duration-value"><Button aria-label={`Shorter ${label.toLowerCase()}`} disabled={value<=min} onClick={()=>onChange(Math.max(min,value-step))}>−</Button><output>{format(value)}</output><Button aria-label={`Longer ${label.toLowerCase()}`} disabled={value>=max} onClick={()=>onChange(Math.min(max,value+step))}>+</Button></div>
-  <input type="range" aria-label={label} min={min} max={max} step={step} value={value} aria-valuetext={format(value)} onChange={event=>onChange(Number(event.target.value))}/>
-  <div className="duration-presets">{[...new Set([min,...presets,max])].filter(n=>n>=min&&n<=max).map(n=><Button key={n} variant="quiet" aria-pressed={n===value} onClick={()=>onChange(n)}>{format(n)}</Button>)}</div>
+function DurationPicker({label,help,min,max,step,value,onChange,presets}:{label:string;help:string;min:number;max:number;step:number;value:number;onChange:(n:number)=>void;presets:number[]}){
+ const duration=formatWindow(value);
+ return <fieldset className="duration-picker">
+   <legend>{label}</legend>
+   <div className="duration-track">
+     <input type="range" aria-label={label} min={min} max={max} step={step} value={value} aria-valuetext={duration} onChange={event=>onChange(Number(event.target.value))}/>
+     <div className="duration-value">
+       <Button variant="quiet" aria-label={`Shorter ${label.toLowerCase()}`} disabled={value<=min} onClick={()=>onChange(Math.max(min,value-step))}>−</Button>
+       <output>{duration}</output>
+       <Button variant="quiet" aria-label={`Longer ${label.toLowerCase()}`} disabled={value>=max} onClick={()=>onChange(Math.min(max,value+step))}>+</Button>
+     </div>
+     <HelpTip label={label.toLowerCase()}>{help}</HelpTip>
+   </div>
+   <div className="duration-presets">{[...new Set([min,...presets,max])].filter(n=>n>=min&&n<=max).map(n=><Button key={n} variant="quiet" aria-pressed={n===value} onClick={()=>onChange(n)}>{formatWindow(n)}</Button>)}</div>
  </fieldset>;
 }
-const formatPercent=(n:number)=>`${n>0?"+":""}${Number.isInteger(n)?n:n.toFixed(1)}%`;
+
+function CurrencyPicker({value,onChange}:{value:string;onChange:(code:string)=>void}) {
+ const [open,setOpen]=useState(false);
+ const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),listID=useId();
+ useEffect(()=>{
+   if(!open)return;
+   const close=(event:MouseEvent)=>{if(!root.current?.contains(event.target as Node))setOpen(false);};
+   document.addEventListener("click",close);
+   return()=>document.removeEventListener("click",close);
+ },[open]);
+ useLayoutEffect(()=>{if(open)root.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({preventScroll:true});},[open]);
+ function close(){setOpen(false);trigger.current?.focus({preventScroll:true});}
+ function navigate(event:KeyboardEvent<HTMLDivElement>){
+   if(event.key==="Escape"&&open){event.preventDefault();event.stopPropagation();close();return;}
+   if(event.key!=="ArrowDown"&&event.key!=="ArrowUp")return;
+   event.preventDefault();
+   if(!open){setOpen(true);return;}
+   const options=Array.from(root.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')??[]);
+   const index=options.indexOf(document.activeElement as HTMLButtonElement);
+   options[(index+(event.key==="ArrowDown"?1:-1)+options.length)%options.length]?.focus();
+ }
+ return <div className="currency-picker" ref={root} onKeyDown={navigate}>
+   <span id={`${listID}-label`}>Currency</span>
+   <button type="button" className="currency-trigger" ref={trigger} aria-labelledby={`${listID}-label ${listID}-value`} aria-haspopup="listbox"
+     aria-expanded={open} aria-controls={listID} onClick={()=>open?close():setOpen(true)}>
+     <CurrencyAsset code={value}/><span id={`${listID}-value`}>{value}</span><ChevronDown aria-hidden="true"/>
+   </button>
+   {open&&<div className="currency-options" id={listID} role="listbox" aria-label="Currencies">
+     {currencies.map(({code})=><button type="button" key={code} role="option" aria-selected={value===code}
+       onClick={()=>{if(code!==value)onChange(code);close();}}>
+       <CurrencyAsset code={code}/><strong>{code}</strong><span>{currencyName(code)}</span>
+     </button>)}
+   </div>}
+ </div>;
+}
 function MethodPicker({value,onChange}:{value:string[];onChange:(next:string[])=>void}) {
  const [open,setOpen]=useState(false),[query,setQuery]=useState("");
  const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null),searchBox=useRef<HTMLInputElement>(null),listID=useId();
@@ -43,9 +86,9 @@ function MethodPicker({value,onChange}:{value:string[];onChange:(next:string[])=
  },[open]);
  useEffect(()=>{if(open){requestAnimationFrame(()=>searchBox.current?.focus());}},[open]);
  const selected=value.map(id=>paymentMethod(id)?.name).join(", ");
- function close(){setOpen(false);trigger.current?.focus();}
+ function close(){setOpen(false);setQuery("");trigger.current?.focus({preventScroll:true});}
  function keyDown(event:KeyboardEvent<HTMLDivElement>){
-   if(event.key==="Escape"&&open){event.preventDefault();close();return;}
+   if(event.key==="Escape"&&open){event.preventDefault();event.stopPropagation();close();return;}
    if(event.key!=="ArrowDown"&&event.key!=="ArrowUp")return;
    event.preventDefault();
    if(!open){setOpen(true);return;}
@@ -56,7 +99,7 @@ function MethodPicker({value,onChange}:{value:string[];onChange:(next:string[])=
    items[next]?.focus();
  }
  return <div className={`method-select${open?" method-select-open":""}`} onKeyDown={keyDown} ref={root}>
-   <button type="button" className="method-trigger" ref={trigger} aria-haspopup="listbox" aria-expanded={open} aria-controls={listID} aria-label="Payment methods" onClick={()=>setOpen(current=>!current)}>
+   <button type="button" className="method-trigger" ref={trigger} aria-haspopup="listbox" aria-expanded={open} aria-controls={listID} aria-label="Payment methods" onClick={()=>open?close():setOpen(true)}>
      <span className="method-trigger-assets" aria-hidden="true">{value.slice(0,2).map(id=><MethodAsset key={id} id={id}/>)}</span>
      <span className="method-trigger-text"><strong>{selected||"Select payment methods"}</strong><small>{value.length?`${value.length} of 8 selected`:"Choose one to eight"}</small></span>
      <ChevronDown className="method-chev" aria-hidden="true"/>
@@ -69,7 +112,7 @@ function MethodPicker({value,onChange}:{value:string[];onChange:(next:string[])=
      <ul className="method-options" role="listbox" id={listID} aria-label="Payment methods" aria-multiselectable="true">
        {filtered.map(item=>{const active=value.includes(item.id);return <li key={item.id}>
          <button type="button" role="option" aria-selected={active} disabled={!active&&value.length>=8} className={active?"method-option is-active":"method-option"}
-           onClick={()=>{onChange(active?value.filter(id=>id!==item.id):[...value,item.id]);feedbackCue("selection");}}>
+           onClick={()=>{onChange(active?value.filter(id=>id!==item.id):[...value,item.id]);close();feedbackCue("selection");}}>
            <MethodAsset id={item.id}/><span className="method-name">{item.name}</span>{active&&<Check className="method-check" aria-hidden="true"/>}
          </button>
        </li>})}
@@ -78,11 +121,12 @@ function MethodPicker({value,onChange}:{value:string[];onChange:(next:string[])=
    </div>}
  </div>;
 }
-const steps=["Side","Payment","Amount","Timer","Review","Persona"];
+const SIDE=0,PAYMENT=1,TIMERS=2,REVIEW=3,PERSONA=4;
+const steps=["Side","Payment","Timers","Review","Persona"];
 export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,listingLimit}:{listingLimit?:(deposit:number,window:number)=>Promise<number|undefined>;open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
  const formID=useId();
- const [step,setStep]=useState(0),[reviewEdit,setReviewEdit]=useState(false),[role,setRole]=useState<"buyer"|"seller">("buyer"),[appearance,setAppearance]=useState(freshPersonaAppearance);
- useEffect(()=>{if(open&&step>=4)void onPrepare?.().catch(()=>{});},[open,step>=4,account,onPrepare]);
+ const [step,setStep]=useState(SIDE),[reviewEdit,setReviewEdit]=useState(false),[role,setRole]=useState<"buyer"|"seller">("buyer"),[appearance,setAppearance]=useState(freshPersonaAppearance);
+ useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
  const [currency,setCurrency]=useState("USD"),[methods,setMethods]=useState<string[]>([]),[range,setRange]=useState(false),[minimum,setMinimum]=useState(""),[maximum,setMaximum]=useState("");
  const [premium,setPremium]=useState("0");
  const [publicDuration,setPublicDuration]=useState(86400);
@@ -107,17 +151,20 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  const heading=useRef<HTMLHeadingElement>(null),moved=useRef(false);
  useLayoutEffect(()=>{if(moved.current){heading.current?.focus({preventScroll:true});heading.current?.scrollIntoView({block:"nearest",behavior:"instant"});moved.current=false;}},[step]);
  useEffect(()=>{
-   if(!open||step<1||step>=4)return;
+   if(!open||step<PAYMENT||step>=REVIEW)return;
    if(rate?.currency===currency&&Date.now()-Date.parse(rate.as_of)<=15*60000&&Date.parse(rate.as_of)<=Date.now()+120000&&refresh===rateRefresh.current)return;
    const abort=new AbortController();setLoading(true);setRateError("");
-   fetchRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;setMinimum(current=>current||fiatForSats("100000",value));setMaximum(current=>current||fiatForSats("100000",value));}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
+   fetchRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
    return ()=>abort.abort();
- // Moving between payment/amount/timer preserves one observation; Review freezes it.
- },[open,currency,refresh,step>=1&&step<4]);
+ // Moving between payment and timers preserves one observation; Review freezes it.
+ },[open,currency,refresh,step>=PAYMENT&&step<REVIEW]);
  let terms:OfferTerms|undefined,amountError="",premiumBps=0;
  try { premiumBps=parsePremium(premium);
+   if(premiumBps < -1000 || premiumBps > 5000)throw new Error("Enter a premium from −10% to 50%.");
    if(!methods.length)throw new Error("Choose at least one payment method.");
    if(!rate||rate.currency!==currency)throw new Error("Choose a currency and load its live rate.");
+   if(!minimum.trim())throw new Error(range?"Enter the minimum amount.":"Enter an amount.");
+   if(range&&!maximum.trim())throw new Error("Enter the maximum amount.");
    const min=currencyMinor(minimum,currency),max=currencyMinor(range?maximum:minimum,currency);
    if(BigInt(min)>BigInt(max))throw new Error("The minimum must not exceed the maximum.");
    const minSats=satsForFiat(min,rate,premiumBps),maxSats=satsForFiat(max,rate,premiumBps);
@@ -132,17 +179,16 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  useEffect(()=>{
    let active=true;
    setLimit(undefined);
-   if(open && step===3 && deposit && selectedWindow && listingLimit)
+   if(open && step===TIMERS && deposit && selectedWindow && listingLimit)
      void listingLimit(deposit,selectedWindow+fundingWindow).then(result=>{if(active)setLimit(result);}).catch(()=>{});
    return ()=>{active=false;};
  },[open,step,deposit,selectedWindow,fundingWindow,listingLimit,account]);
  const windowValid=selectedWindow!==undefined&&Number.isInteger(selectedWindow/3600)&&selectedWindow>=MIN_WINDOW&&selectedWindow<=(windowPolicy?.ceil??0);
  function edit(next:number){setReviewEdit(true);goTo(next);}
  function next(){
-   if(step===1&&!methods.length){setValidation("Choose at least one payment method.");return;}
-   if(step>=3&&!windowValid){setValidation("Choose a chat timer within the available hours.");return;}
-   if(step===2&&!terms){setValidation(amountError);return;}
-   if(reviewEdit&&terms&&windowValid){setReviewEdit(false);goTo(4);}
+   if(step===PAYMENT&&!terms){setValidation(amountError);return;}
+   if(step>=TIMERS&&!windowValid){setValidation("Choose a chat timer within the available hours.");return;}
+   if(reviewEdit&&terms&&windowValid){setReviewEdit(false);goTo(REVIEW);}
    else goTo(step+1);
  }
  function applyPreset(value:OfferPreset){
@@ -155,9 +201,9 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    setRange(value.range);setMinimum(value.minimum);setMaximum(value.maximum);setPremium(String(premiumValue));setWindow(value.window);
    setFundingWindow(value.fundingWindow??DEFAULT_FUNDING_WINDOW);
    if(rate?.currency!==value.currency)setRate(undefined);
-   setAppearance(freshPersonaAppearance());setReviewEdit(false);goTo(0);
+   setAppearance(freshPersonaAppearance());setReviewEdit(false);goTo(SIDE);
  }
- const presetDraft=step===4&&terms&&windowValid&&selectedWindow!==undefined
+ const presetDraft=step===REVIEW&&terms&&windowValid&&selectedWindow!==undefined
    ?{role,currency,methods,publicDuration,range,minimum,maximum,premiumBps,window:selectedWindow,fundingWindow}
    :undefined;
  const side=role==="buyer"?"Buy":"Sell";
@@ -167,13 +213,13 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
     onClose={onClose}
     title="Create an offer"
     description={
-      step>=4&&terms
+      step>=REVIEW&&terms
         ? `Next, review your ${sats(String(depositSats(BigInt(terms.principal))))}-sat deposit. Nothing is locked yet.`
         : "Choose your terms. Locking your deposit comes next."
     }
     footer={
       <div className="offer-wizard-actions">
-        {step>0&&(
+        {step>SIDE&&(
           <Button disabled={creating} onClick={()=>{setReviewEdit(false);goTo(step-1);}}>
             <ArrowLeft aria-hidden="true"/>Back
           </Button>
@@ -184,25 +230,25 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
           form={formID}
           disabled={
             creating ||
-            (step===1&&(!rate||loading||!!rateError||!methods.length)) ||
-            (step>=4&&(!terms||!windowValid)) ||
-            (step===3&&!windowValid)
+            (step===PAYMENT&&(!rate||loading||!!rateError||!methods.length)) ||
+            (step>=REVIEW&&(!terms||!windowValid)) ||
+            (step===TIMERS&&!windowValid)
           }
         >
-          {step===5?(creating?"Preparing your offer…":"Create offer draft"):step===4?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
-          {step<4&&<ArrowRight aria-hidden="true"/>}
+          {step===PERSONA?(creating?"Preparing your offer…":"Create offer draft"):step===REVIEW?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
+          {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>
     }
   >
-    {open&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===0||step===4}
-      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset}/>}
+    {open&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
+      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(PAYMENT):undefined}/>}
     <form
       id={formID}
       className="offer-wizard"
       onSubmit={event=>{
         event.preventDefault();
-        if(step<5)next();
+        if(step<PERSONA)next();
         else if(terms&&windowValid&&!creating)void onCreate(terms);
       }}
     >
@@ -213,7 +259,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
               type="button"
               disabled={creating||i>=step}
               aria-label={i<step?`Revisit ${label.toLowerCase()}`:label}
-              onClick={()=>step>=4&&i<4?edit(i):goTo(i)}
+              onClick={()=>step>=REVIEW&&i<REVIEW?edit(i):goTo(i)}
             >
               <span>{i<step?<Check aria-hidden="true"/>:i+1}</span>
               <small>{label}</small>
@@ -224,12 +270,12 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       <section
         key={step}
         className="offer-step"
-        aria-label={["Offer side","Offer payment","Offer amount","Offer timer","Offer review","Offer persona"][step]}
+        aria-label={["Offer side","Offer payment","Offer timer","Offer review","Offer persona"][step]}
       >
         <h3 id="offer-step-heading" ref={heading} tabIndex={-1}>
-          {["What would you like to do?","Choose your currency and payment method","How much would you like to trade?","Set your timers","Review your offer","Your persona for this trade"][step]}
+          {["What would you like to do?","Payment and amount","Set your timers","Review your offer","Your persona for this trade"][step]}
         </h3>
-        {step===0&&(
+        {step===SIDE&&(
           <fieldset className="offer-side">
             <legend className="sr-only">Your offer</legend>
             {(["buyer","seller"] as const).map(value=>(
@@ -244,61 +290,45 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             ))}
           </fieldset>
         )}
-        {step===1&&(
-          <>
-            <div className="currency-select">
-              <CurrencyAsset code={currency}/>
-              <Field label="Currency">
-                <select value={currency} onChange={event=>{setCurrency(event.target.value);setMinimum("");setMaximum("");setRate(undefined);setValidation("");}}>
-                  {currencies.map(c=><option key={c.code} value={c.code}>{c.code} · {currencyName(c.code)}</option>)}
-                </select>
-              </Field>
-            </div>
-            <MethodPicker value={methods} onChange={next=>{setMethods(next);setValidation("");}}/>
-            <p className="caption">Choose up to eight. The taker selects one before accepting.</p>
-          </>
-        )}
-        {step===2&&(
+        {step===PAYMENT&&(
           <>
             <div className="offer-amount-mode" role="group" aria-label="Amount type">
               <Button aria-pressed={!range} onClick={()=>setRange(false)}>Fixed amount</Button>
               <Button aria-pressed={range} onClick={()=>setRange(true)}>Amount range</Button>
             </div>
-            <div className={range?"offer-range-fields":""}>
+            <div className="offer-money-fields">
+              <CurrencyPicker value={currency} onChange={code=>{
+                setCurrency(code);setMinimum("");setMaximum("");setRate(undefined);setValidation("");
+              }}/>
               <Field label={`${range?"Minimum amount":"Amount"} (${currency})`}>
                 <input inputMode={currencyInfo(currency)?.decimals?"decimal":"numeric"} value={minimum} onChange={event=>{setMinimum(event.target.value);setValidation("");}} autoComplete="off"/>
               </Field>
-              {range&&(
-                <Field label={`Maximum amount (${currency})`}>
-                  <input inputMode="decimal" value={maximum} onChange={event=>{setMaximum(event.target.value);setValidation("");}} autoComplete="off"/>
-                </Field>
-              )}
+              {range&&<Field label={`Maximum amount (${currency})`}>
+                <input inputMode={currencyInfo(currency)?.decimals?"decimal":"numeric"} value={maximum} onChange={event=>{setMaximum(event.target.value);setValidation("");}} autoComplete="off"/>
+              </Field>}
             </div>
-            <DurationPicker label="Premium" help="Positive is above the market price of Bitcoin. Negative is below. Platform fees are separate." min={-10} max={50} step={0.5} value={Number(premium)||0} onChange={value=>{setPremium(String(value));setValidation("");}} presets={[0,5,10,20]} format={formatPercent}/>
-            {terms&&<p className="offer-estimate">≈ {sats(terms.minimum)}{terms.minimum!==terms.principal?`–${sats(terms.principal)}`:""} <small>sats</small></p>}
-            <p className="caption">The currency amount stays fixed. The Bitcoin amount and the other trader's 5% deposit are set when they accept.</p>
+            <MethodPicker value={methods} onChange={next=>{setMethods(next);setValidation("");}}/>
+            <div className="offer-price-fields">
+              <Field label="Premium (%)">
+                <input inputMode="decimal" value={premium} onChange={event=>{setPremium(event.target.value);setValidation("");}} autoComplete="off" aria-describedby={`${formID}-premium`}/>
+              </Field>
+              <p className="caption" id={`${formID}-premium`}>−10% to 50%. Positive is above the market price.</p>
+            </div>
+            <div className="offer-rate" aria-live="polite">
+              <div>
+                {loading?<span className="loading-status">Getting the live rate…</span>:rateError?<span>{rateError}</span>:rate?.currency===currency&&<>
+                  <strong>1 BTC = {Number(adjustedRate(rate,terms?premiumBps:0)).toLocaleString("en-US",{maximumFractionDigits:8})} {currency}</strong>
+                  <small>{terms?premiumLabel(premiumBps):"Market price"} · Yadio</small>
+                </>}
+                {terms&&<small className="offer-estimate">≈ {sats(terms.minimum)}{terms.minimum!==terms.principal?`–${sats(terms.principal)}`:""} sats</small>}
+              </div>
+              <Button variant="quiet" disabled={loading} onClick={()=>setRefresh(n=>n+1)}>
+                {rateError?"Try again":"Update rate"}
+              </Button>
+            </div>
           </>
         )}
-        {(step===1||step===2)&&(
-          <div className="offer-rate" aria-live="polite">
-            <div>
-              {loading?(
-                <span className="loading-status">Getting the live rate…</span>
-              ):rateError?(
-                <span>{rateError}</span>
-              ):rate?.currency===currency?(
-                <>
-                  <strong>1 BTC = {Number(adjustedRate(rate,step===2?premiumBps:0)).toLocaleString("en-US",{maximumFractionDigits:8})} {currency}</strong>
-                  <small>{step===2?premiumLabel(premiumBps):"Market price"} · Yadio</small>
-                </>
-              ):null}
-            </div>
-            <Button variant="quiet" disabled={loading} onClick={()=>setRefresh(n=>n+1)}>
-              {rateError?"Try again":"Update rate"}
-            </Button>
-          </div>
-        )}
-        {step===3&&(
+        {step===TIMERS&&(
           <>
             <DurationPicker label="Public timer" help="Starts when your funded offer is published. It stops new matches when it ends, including while paused. Your deposit stays locked until you close the offer and return it." min={600} max={86400} step={60} value={publicDuration} onChange={setPublicDuration} presets={[3600,10800,21600,43200]}/>
             {limit!==undefined && publicDuration>limit && <p role="status">{limit>=600?
@@ -314,44 +344,43 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             )}
           </>
         )}
-        {step===4&&terms&&(
+        {step===REVIEW&&terms&&(
           <>
-            <div className="offer-review-item">
+            <section className="offer-review-group" aria-labelledby={`${formID}-review-payment`}>
+              <header className="offer-review-heading">
+                <h4 id={`${formID}-review-payment`}>Payment</h4>
+                <Button variant="quiet" className="icon-button" aria-label="Edit payment and amount" title="Edit payment and amount" onClick={()=>edit(PAYMENT)}>
+                  <Pencil aria-hidden="true"/>
+                </Button>
+              </header>
               <div className="offer-review-amount">
                 <span>{side} Bitcoin for</span>
-                <strong>{fiat(terms.minimumFiat,currency)}{terms.minimumFiat!==terms.fiat?`–${fiat(terms.fiat,currency)}`:""} <small>{currency}</small></strong>
+                <strong>{fiat(terms.minimumFiat,currency)}{terms.minimumFiat!==terms.fiat?`–${fiat(terms.fiat,currency)}`:""} <small title={currencyName(currency)}><CurrencyAsset code={currency}/>{currency}</small></strong>
               </div>
-              <Button variant="quiet" aria-label="Change amount" onClick={()=>edit(2)}>Change</Button>
-            </div>
-            <div className="offer-review-item">
-              <span>Public timer: {formatWindow(publicDuration)}</span>
-              <Button variant="quiet" aria-label="Change public timer" onClick={()=>edit(3)}>Change</Button>
-            </div>
-            <div className="offer-review-item">
-              <span className="help-label">Funding window · {formatWindow(fundingWindow)}<HelpTip label="funding window">{fundingHelp}</HelpTip></span>
-              <Button variant="quiet" aria-label="Change funding window" onClick={()=>edit(3)}>Change</Button>
-            </div>
-            {terms.window&&(
-              <div className="offer-review-item">
-                <span className="help-label">Chat timer: {formatWindow(terms.window)}<HelpTip label="chat timer">{timerHelp}</HelpTip></span>
-                <Button variant="quiet" aria-label="Change timer" onClick={()=>edit(3)}>Change</Button>
-              </div>
-            )}
-            <div className="offer-review-item">
               <div className="offer-review-method">
-                <CurrencyAsset code={currency}/>
-                <span>{currencyName(currency)}</span>
                 {methods.map(id=><span className="payment-method-label" key={id}><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}
               </div>
-              <Button variant="quiet" aria-label="Change payment" onClick={()=>edit(1)}>Change</Button>
-            </div>
-            <dl className="value-list">
-              <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
-              <div><dt>Platform fee</dt><dd>0.5% of the trade amount</dd></div>
-            </dl>
+              <dl className="value-list offer-review-pricing">
+                <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
+                <div><dt>Platform fee</dt><dd>0.5% of the trade amount</dd></div>
+              </dl>
+            </section>
+            <section className="offer-review-group" aria-labelledby={`${formID}-review-timing`}>
+              <header className="offer-review-heading">
+                <h4 id={`${formID}-review-timing`}>Timing</h4>
+                <Button variant="quiet" className="icon-button" aria-label="Edit timers" title="Edit timers" onClick={()=>edit(TIMERS)}>
+                  <Pencil aria-hidden="true"/>
+                </Button>
+              </header>
+              <dl className="offer-review-timing">
+                <div><dt>Public timer</dt><dd>{formatWindow(publicDuration)}</dd></div>
+                <div><dt>Funding window <HelpTip label="funding window">{fundingHelp}</HelpTip></dt><dd>{formatWindow(fundingWindow)}</dd></div>
+                {terms.window&&<div><dt>Chat timer <HelpTip label="chat timer">{timerHelp}</HelpTip></dt><dd>{formatWindow(terms.window)}</dd></div>}
+              </dl>
+            </section>
           </>
         )}
-        {step===5&&terms&&(
+        {step===PERSONA&&terms&&(
           <section className="offer-persona-choice" aria-label="Your name and picture for this offer">
             <Persona publicKey={account??appearance} appearance={appearance} size={96}/>
             <div className="offer-persona-copy">

@@ -497,6 +497,9 @@ func ContractScript(t wire.Trade, d TradeDetails, role string) ([]byte, error) {
 	return script.P2TRScript(key)
 }
 func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
+	if d.Outcome == "take_return" {
+		return takeReturnOutputs(d)
+	}
 	if d.Outcome == "early_refund" {
 		return earlyReturnOutputs(t, d)
 	}
@@ -596,24 +599,11 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	if d.Outcome != "" {
 		return nil, errors.New("unsupported trade outcome")
 	}
-	sats, e := Decimal(t.PrincipalSats)
-	if e != nil {
-		return nil, e
-	}
-	mf, tf, feeError := Fees(sats)
-	if feeError != nil {
-		return nil, feeError
-	}
-	bf, sf := mf, tf
-	if t.MakerRole == "seller" {
-		bf, sf = tf, mf
+	amounts, err := SettlementAmounts(t)
+	if err != nil {
+		return nil, err
 	}
 	dest := []string{Person(t, d, "buyer").Address, Person(t, d, "seller").Address, d.FeeAddress}
-	bb, sb := Bond(t, "maker_bond"), Bond(t, "taker_bond")
-	if t.MakerRole == "seller" {
-		bb, sb = sb, bb
-	}
-	amounts := []int64{sats + bb - bf, sb - sf, mf + tf}
 	out := make([]*btcwire.TxOut, 3)
 	for i, a := range dest {
 		pk, e := AddressScript(a, d.Operator)
@@ -865,6 +855,11 @@ type Authority struct {
 	Identity         sdkidentity.Identity
 	PublicKey        string
 	CheckpointScript string
+}
+
+func (a *Authority) signMessage(ctx context.Context, message []byte) (string, error) {
+	digest := sha256.Sum256(message)
+	return a.Identity.SignMessage(ctx, digest[:])
 }
 
 func NewAuthority(path string) (*Authority, error) {

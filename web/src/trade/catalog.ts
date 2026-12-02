@@ -1,10 +1,11 @@
 import catalog from "../../../server/internal/market/catalog.json" with {type:"json"};
 export const currencies=catalog.currencies;
 export const paymentMethods=catalog.methods;
-export const currencyInfo=(code:string)=>currencies.find(currency=>currency.code===code);
-export type PaymentMethodEntry={id:string;name:string;class:string;asset:string};
-export type StandingWire={count:number;serial:string;signature:string};
-export const paymentMethod=(id:string)=>paymentMethods.find(method=>method.id===id);
+const currenciesByCode=new Map(currencies.map(currency=>[currency.code,currency]));
+export const currencyInfo=(code:string)=>currenciesByCode.get(code);
+export type PaymentMethodEntry=(typeof paymentMethods)[number];
+const methodsByID=new Map(paymentMethods.map(method=>[method.id,method]));
+export const paymentMethod=(id:string)=>methodsByID.get(id);
 export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-methods/${method.asset}`;
 const names=new Intl.DisplayNames(["en"],{type:"currency"});
 export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;
@@ -52,7 +53,7 @@ export function adjustedRate(quote:ExchangeRate,premiumBps=0):string {
  const tail=(raw%scale).toString().padStart(fraction.length+4,"0").replace(/0+$/,"");
  return `${raw/scale}${tail?"."+tail:""}`;
 }
-export function fiatForSats(sats:string,quote:ExchangeRate,premiumBps=0):string {
+export function fiatForSats(sats:string,quote:Pick<ExchangeRate,"currency"|"rate">,premiumBps=0):string {
  const decimals=currencyInfo(quote.currency)?.decimals;
  if(decimals===undefined||!/^\d{1,18}(?:\.\d{1,12})?$/.test(quote.rate))throw new Error("Invalid exchange rate.");
  const [whole,fraction=""]=quote.rate.split("."),numerator=BigInt(whole+fraction)*BigInt(sats)*10n**BigInt(decimals)*premiumFactor(premiumBps),denominator=100_000_000n*10n**BigInt(fraction.length)*10000n;

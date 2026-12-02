@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -134,11 +133,11 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 			created = nostr.Now() - 1
 		}
 		part, _ := json.Marshal(servicePart{message.group, index, message.count(), message.text[index*servicePartChars : min((index+1)*servicePartChars, len(message.text))], message.expires, message.reply})
-		rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{}, Content: string(part)}
+		rumor := nostr.Event{PubKey: secret.Public(), CreatedAt: nostr.Now(), Kind: serviceKind, Tags: nostr.Tags{{"t", "arket.v1/reply"}}, Content: string(part)}
 		rumor.ID = rumor.GetID()
 		event, e := nip59.GiftWrap(rumor, recipient, func(text string) (string, error) { return nip44.Encrypt(text, key) }, func(event *nostr.Event) error { return event.Sign(secret) }, func(event *nostr.Event) {
 			event.CreatedAt = created
-			event.Tags = append(event.Tags, nostr.Tag{"e", serviceDigest(request.Id)}, nostr.Tag{"x", serviceDigest(request.Id + ":" + strconv.Itoa(index))})
+			event.Tags = append(event.Tags, nostr.Tag{"X", replyToken(request.Id, index)})
 		})
 		if e != nil {
 			t.Fatal(e)
@@ -155,7 +154,7 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	sub, err := writer.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{1059}, Tags: nostr.TagMap{"e": {serviceDigest(request.Id)}}, Limit: 1024}, nostr.SubscriptionOptions{})
+	sub, err := writer.Subscribe(ctx, nostr.Filter{Kinds: []nostr.Kind{1059}, Tags: nostr.TagMap{"p": {request.Reply}}, Limit: 1024}, nostr.SubscriptionOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +165,7 @@ page:
 		select {
 		case event := <-sub.Events:
 			rows++
-			if event.Tags.Find("x")[1] != serviceDigest(request.Id+":0") {
+			if event.Tags.Find("X")[1] != replyToken(request.Id, 0) {
 				t.Fatal("fixture did not crowd unique positions")
 			}
 		case eose := <-sub.EndOfStoredEvents:
@@ -193,6 +192,10 @@ page:
 	}
 	if !scanner.Scan() {
 		t.Fatal("Chromium did not report the recovered reply bounds")
+	}
+	var bounds struct{ Reads, Events, Bytes int }
+	if err := json.Unmarshal(scanner.Bytes(), &bounds); err != nil || bounds.Reads != 1+(message.count()-1+31)/32 || bounds.Events != message.count() || bounds.Bytes > message.count()*serviceEventBytes {
+		t.Fatalf("unexpected reply recovery budget: %s", scanner.Text())
 	}
 	t.Log(scanner.Text())
 	if err := in.Close(); err != nil {

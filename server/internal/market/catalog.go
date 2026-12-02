@@ -12,37 +12,22 @@ import (
 //
 //go:embed catalog.json
 var catalogJSON []byte
-var catalog = func() struct {
+var catalog struct {
 	Currencies []struct {
-		Code     string `json:"code"`
-		Decimals int    `json:"decimals"`
-		Flag     string `json:"flag"`
-	} `json:"currencies"`
-	Methods []struct {
-		ID    string  `json:"id"`
-		Name  string  `json:"name"`
-		Class string  `json:"class"`
-		Asset *string `json:"asset"`
-	} `json:"methods"`
-} {
-	var value struct {
-		Currencies []struct {
-			Code     string `json:"code"`
-			Decimals int    `json:"decimals"`
-			Flag     string `json:"flag"`
-		} `json:"currencies"`
-		Methods []struct {
-			ID    string  `json:"id"`
-			Name  string  `json:"name"`
-			Class string  `json:"class"`
-			Asset *string `json:"asset"`
-		} `json:"methods"`
+		Code     string
+		Decimals int
 	}
-	if err := json.Unmarshal(catalogJSON, &value); err != nil {
+	Methods []struct {
+		ID    string
+		Class string
+	}
+}
+
+func init() {
+	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
 		panic(err)
 	}
-	return value
-}()
+}
 
 func CurrencyDecimals(code string) (int, bool) {
 	for _, currency := range catalog.Currencies {
@@ -53,14 +38,7 @@ func CurrencyDecimals(code string) (int, bool) {
 	return 0, false
 }
 func ValidPaymentMethod(method string) bool {
-	return slices.ContainsFunc(catalog.Methods, func(value struct {
-		ID    string  `json:"id"`
-		Name  string  `json:"name"`
-		Class string  `json:"class"`
-		Asset *string `json:"asset"`
-	}) bool {
-		return value.ID == method
-	})
+	return MethodClass(method) != ""
 }
 
 // MethodClass reads a method's settlement-speed class from the shared
