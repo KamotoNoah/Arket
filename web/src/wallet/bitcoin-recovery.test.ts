@@ -220,7 +220,9 @@ test("root publication waits for exact readback from both replicas, then recheck
 test("SDK sponsorship previews exact fee inputs before consent and preserves root/escrow bytes",async t=>{
  const f=await fixture(true,true,true);try{
   const original=JSON.stringify(f.material),start=performance.now(),options=f.options();
-  const preview=await prepareFeeSponsorship(options,f.source.root.id),prepared=performance.now();
+  const {sponsorships: preview, feeBalance} = await prepareFeeSponsorship(options, f.source.root.id);
+  const prepared = performance.now();
+  assert.deepEqual(feeBalance, {confirmed: 0, pending: 0, reserved: 100000});
   assert.equal(preview.length,1);assert.equal(preview[0].parent,f.source.root.id);assert.ok(preview[0].inputs.length>=2);
   assert.equal(preview[0].inputs[0],`${f.source.root.id}:1`);assert.equal(preview[0].destination,f.feeWallet.address);
   assert.equal(f.broadcasts.length,0);assert.equal(f.signatures,1);
@@ -244,7 +246,8 @@ test("sponsorship replica failure, phrase restore and a lost accepted reply reta
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const material=recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial;
   const options={...f.options(account),material,records:recovered};
-  const preview=await prepareFeeSponsorship(options,f.source.root.id);assert.equal(f.signatures,1);
+  const {sponsorships: preview} = await prepareFeeSponsorship(options, f.source.root.id);
+  assert.equal(f.signatures,1);
   const before=JSON.stringify((await localRecovery(account)).map(value=>value.event.id));f.lose();
   await assert.rejects(executeSavedExit({...options,sponsorships:preview.map(value=>value.child)}),/response lost/);
   assert.equal(f.broadcasts.length,1);assert.equal(JSON.stringify((await localRecovery(account)).map(value=>value.event.id)),before);
@@ -259,7 +262,8 @@ test("an already published unconfirmed parent is sponsored through the same SDK 
   f.records.set(source.entity,{event:source.event,parts:source.parts,record:{...record,payload:f.material}});
   const parent=readExitPackage(f.material).steps[0];assert.equal(parent.kind,"bump");if(parent.kind!=="bump")throw new Error("fixture parent missing");
   f.raws.set(parent.parentTxid,tx(parent.parentHex));f.status.add(parent.parentTxid);f.unconfirmed.add(parent.parentTxid);
-  const options={...f.options(),feeRate:1},preview=await prepareFeeSponsorship(options,parent.parentTxid);
+  const options={...f.options(),feeRate:1};
+  const {sponsorships: preview} = await prepareFeeSponsorship(options, parent.parentTxid);
   await executeSavedExit({...options,sponsorships:preview.map(value=>value.child)});
   assert.equal(f.broadcasts[0][0],parent.parentHex);assert.equal(f.broadcasts.length,2);assert.equal(f.signatures,2);
  }finally{await f.close();}
@@ -268,7 +272,9 @@ test("an already published unconfirmed parent is sponsored through the same SDK 
 test("sponsorship refuses changed consent, stale writers, cap resets, spent inputs and fee replacement",async()=>{
  for(const mode of ["stale","budget","spent","rate","unconfirmed"] as const){
   const f=await fixture(true,true,true);try{
-   const options=f.options(),preview=await prepareFeeSponsorship(options,f.source.root.id),before=(await localRecovery(f.account)).map(value=>value.event.id);
+   const options=f.options();
+   const {sponsorships: preview} = await prepareFeeSponsorship(options, f.source.root.id);
+   const before=(await localRecovery(f.account)).map(value=>value.event.id);
    const consent={...options,sponsorships:preview.map(value=>value.child)};
    if(mode==="stale")consent.authority=async()=>{throw new Error("stale writer");};
    if(mode==="budget")consent.maxFee=0;
@@ -309,7 +315,7 @@ test("sponsorship rejects altered SDK parents, foreign fee inputs and foreign ch
 
 test("prepared recoveries reserve fee inputs through the existing journal before SDK selection",async()=>{
  const f=await fixture(true,true,true);try{
-  const first=await prepareFeeSponsorship(f.options(),f.source.root.id);
+  const {sponsorships: first} = await prepareFeeSponsorship(f.options(), f.source.root.id);
   const account=crypto.randomUUID(),recovered=await f.replicas.read(f.key);
   for(const [entity,{event,record,parts}]of recovered)await saveRecovery(account,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
   const restored={...f.options(account),material:recovered.get(`exit:${f.material.outpoint}`)!.record.payload as ExitMaterial,records:recovered};
@@ -321,7 +327,7 @@ test("prepared recoveries reserve fee inputs through the existing journal before
   await assert.rejects(prepareFeeSponsorship(options,second.root.id),/Available: 0 confirmed sats.*Reserved for saved fee transactions: 100000 sats/);
   const fund=new Transaction({version:2});fund.addInput({txid:"bd".repeat(32),index:0});fund.addOutput({script:f.feeWallet.onchainP2TR.script!,amount:100000n});
   f.raws.set(fund.id,fund);f.status.add(fund.id);
-  const next=await prepareFeeSponsorship(options,second.root.id);
+  const {sponsorships: next} = await prepareFeeSponsorship(options, second.root.id);
   assert.equal(next.length,1);assert.ok(!first[0].inputs.slice(1).some(point=>next[0].inputs.includes(point)));
   await executeSavedExit({...restored,sponsorships:first.map(value=>value.child)});
   await executeSavedExit({...options,sponsorships:next.map(value=>value.child)});

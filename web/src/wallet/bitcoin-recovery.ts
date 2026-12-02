@@ -49,8 +49,8 @@ type BitcoinBroadcast={kind:"bitcoin-broadcast";outpoint:string;packageID:string
 export type FeeSponsorship={parent:string;child:string;fee:number;feeRate:number;inputs:string[];destination:string};
 const packageIDFor=(material:ExitMaterial)=>recoveryDigest({package:material.package,roots:material.roots});
 const hasAnchor=(tx:Transaction)=>Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).some(output=>hex(output.script!)===hex(P2A.script));
-export function feeSponsorshipParents(material:ExitMaterial){
- return [...new Set([...Object.values(material.roots),...readExitPackage(material).steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])]
+function feeSponsorshipParents(material: ExitMaterial, steps: ReturnType<typeof readExitPackage>["steps"]) {
+ return [...new Set([...Object.values(material.roots),...steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])]
   .map(raw).filter(hasAnchor).map(tx=>tx.id))];
 }
 function validateBitcoinBroadcast(value:BitcoinBroadcast){
@@ -270,8 +270,10 @@ function packageFees(values:BitcoinBroadcast[],material:ExitMaterial){
  if(retained.some(value=>value.outpoint!==material.outpoint))throw new Error("Bitcoin recovery fee journal output differs.");
  return retained;
 }
-export async function savedFeeSponsorships(account:string,key:Uint8Array,destination:string){
- return (await feeRecords(account,key,destination)).filter(value=>value.sponsorship).map(value=>{
+type SavedFeeSponsorship = FeeSponsorship & {outpoint: string; packageID: string};
+
+function feeSponsorships(records: BitcoinBroadcast[]): SavedFeeSponsorship[] {
+ return records.filter(value=>value.sponsorship).map(value=>{
   const child=raw(value.child);
   return {packageID:value.packageID,outpoint:value.outpoint,parent:raw(value.parent).id,child:child.id,fee:value.fee,feeRate:value.feeRate,destination:value.destination,
    inputs:Array.from({length:child.inputsLength},(_,i)=>{const input=child.getInput(i);return `${hex(input.txid!)}:${input.index}`;})};
@@ -427,8 +429,8 @@ function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
   }));
 }
 
-export async function reviewFeeBalance(account:string,key:Uint8Array,feeWallet:OnchainWallet) {
- const reserved=reservedFeeCoins(await feeRecords(account,key,feeWallet.address));
+async function reviewFeeBalance(records: BitcoinBroadcast[], feeWallet: OnchainWallet) {
+ const reserved = reservedFeeCoins(records);
  const coins=await feeWallet.getCoins();
  return coins.reduce((balance,coin)=>{
   if(reserved.has(`${coin.txid}:${coin.vout}`)) balance.reserved+=coin.value;
@@ -437,6 +439,14 @@ export async function reviewFeeBalance(account:string,key:Uint8Array,feeWallet:O
   return balance;
  },{confirmed:0,pending:0,reserved:0});
 }
+export async function readBitcoinFees(account: string, key: Uint8Array, wallet: OnchainWallet) {
+  const records = await feeRecords(account, key, wallet.address);
+  return {
+    sponsorships: feeSponsorships(records),
+    balance: () => reviewFeeBalance(records, wallet).catch(() => undefined),
+  };
+}
+
 async function prepareFeeChild(o:Options,parent:string,manual=false){
  const {account,key,provider}=o,destination=o.feeWallet.address,id=raw(parent).id;
  o.abort.signal.throwIfAborted();await o.authority();o.abort.signal.throwIfAborted();
@@ -587,7 +597,10 @@ export async function prepareFeeSponsorship(o:Options,parentID:string){
  const heads=[...backups];
  for(let i=0;i<heads.length;i+=4)await Promise.all(heads.slice(i,i+4).map(head=>o.replicas.checkpoint(head.event,head.parts)));
  await feeChild(o,parent,true);
- return (await savedFeeSponsorships(o.account,o.key,pkg.sweepAddress)).filter(value=>value.packageID===packageIDFor(o.material)&&value.outpoint===o.material.outpoint);
+ const fees = await readBitcoinFees(o.account, o.key, o.feeWallet);
+ const packageID = packageIDFor(o.material);
+ const sponsorships = fees.sponsorships.filter(value => value.packageID === packageID && value.outpoint === o.material.outpoint);
+ return { sponsorships, feeBalance: await fees.balance() };
 }
 
 // One exact review for an exceptional multi-package recovery. Only fee
@@ -787,16 +800,38 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  return {preserved:material.kind==="escrow",fees:packageFees(await feeRecords(account,key,pkg.sweepAddress),material).reduce((sum,value)=>sum+value.fee,0)};
 }
 
+type RecoveryView = NonNullable<import("./types").WalletState["bitcoinRecovery"]>;
+type RecoveryOutput = RecoveryView["packages"][number];
+
+export function bitcoinRecoveryReview(
+  packages: RecoveryOutput[], feeAddress: string, feeRate: number, feeBalance: RecoveryView["feeBalance"], stage: string,
+): RecoveryView {
+  return { packages, feeAddress, feeRate, feeBalance, phase: "review", stage };
+}
+
+export function savedBitcoinOutput(material: ExitMaterial, kind: string, sponsorships: SavedFeeSponsorship[] = []): RecoveryOutput {
+  const {steps} = readExitPackage(material);
+  const sweep = steps.find(step => step.kind === "sweep");
+  const sweepFee = sweep ? material.value - Number(raw(sweep.hex).getOutput(0).amount) : 0;
+  const savedFees = sponsorships.filter(value => value.outpoint === material.outpoint);
+  const packageID = savedFees.length ? packageIDFor(material) : undefined;
+  return {
+    outpoint: material.outpoint, kind, value: material.value, sweepFee,
+    feeParents: feeSponsorshipParents(material, steps),
+    sponsorships: savedFees.filter(value => value.packageID === packageID),
+  };
+}
+
 export async function bitcoinRecoveryPackages(
   exitPackages: ExitMaterial[],
   records: Map<string, { record: RecoveryRecord }>,
   identity: MnemonicIdentity,
-  sponsorships: Awaited<ReturnType<typeof savedFeeSponsorships>>,
+  sponsorships: SavedFeeSponsorship[],
   boardingInputs: Map<string, import("./boarding-recovery").BoardingInput>,
   operations: Iterable<FinancialOperation> = [],
 ) {
-  const choices = new Map<string, { material?: ExitMaterial; parts?: ExitMaterial[]; blocked?: string }>();
-  const groups = new Map<string, ExitMaterial[]>();
+  const choices = new Map<string, { material?: ExitMaterial; kind?: string; parts?: ExitMaterial[]; blocked?: string }>();
+  const groups = new Map<string, {parts: ExitMaterial[]; expectedAmount: number}>();
   const covered = new Set<string>(), seen = new Set<string>();
   for (const material of exitPackages)
     for (const input of material.inputs ?? []) {
@@ -805,60 +840,44 @@ export async function bitcoinRecoveryPackages(
       covered.add(input.outpoint);
     }
   for (const material of exitPackages) {
-    if (material.inputs) { choices.set(material.outpoint, { material }); continue; }
-    if (covered.has(material.outpoint) || seen.has(material.outpoint)) continue;
+    if (!material.inputs && (covered.has(material.outpoint) || seen.has(material.outpoint))) continue;
     seen.add(material.outpoint);
     const policy = await lightningExitPolicy(material, records, identity);
-    if (policy?.kind === "claim" && material.value < policy.expectedAmount!) {
-      const group = groups.get(policy.entity) ?? [];
-      group.push(material);
+    if (!material.inputs && policy?.kind === "claim" && material.value < policy.expectedAmount!) {
+      const group = groups.get(policy.entity) ?? {parts: [], expectedAmount: policy.expectedAmount!};
+      group.parts.push(material);
       groups.set(policy.entity, group);
-    } else choices.set(material.outpoint, { material });
+    } else choices.set(material.outpoint, { material, kind: policy ? `lightning-${policy.kind}` : material.kind });
   }
-  for (const [entity, parts] of groups) {
+  for (const [entity, {parts, expectedAmount}] of groups) {
     parts.sort((a, b) => a.outpoint.localeCompare(b.outpoint));
-    const policy = await lightningExitPolicy(parts[0], records, identity);
     const total = parts.reduce((sum, value) => sum + value.value, 0);
     choices.set(parts[0].outpoint, {
       parts,
       blocked: records.has(`exit-combined:${entity.slice(4)}`)
         ? "Retain later fragments; resume the exact saved combined claim first."
-        : parts.length < 2 || total < policy!.expectedAmount!
+        : parts.length < 2 || total < expectedAmount
           ? "More saved fragments are required to cover this invoice before disclosing its secret."
           : undefined,
     });
   }
-  const packages: NonNullable<import("./types").WalletState["bitcoinRecovery"]>["packages"] = await Promise.all(
-    [...choices].map(async ([outpoint, choice]) => {
-      const material = choice.material;
-      if (!material)
-        return {
-          outpoint,
-          kind: "lightning-fragments",
-          value: choice.parts!.reduce((sum, value) => sum + value.value, 0),
-          blocked: choice.blocked,
-        };
-      const sweep = readExitPackage(material).steps.find((step) => step.kind === "sweep");
-      const sweepFee = sweep ? material.value - Number(raw(sweep.hex).getOutput(0).amount) : 0;
-      const conditional = await lightningExitPolicy(material, records, identity);
-      const savedFees = sponsorships.filter((value) => value.outpoint === material.outpoint);
-      const feePackageID = savedFees.length
-        ? recoveryDigest({ package: material.package, roots: material.roots })
-        : "";
+  const packages: RecoveryOutput[] = [...choices].map(([outpoint, choice]) => {
+    const material = choice.material;
+    if (!material) {
       return {
-        outpoint: material.outpoint,
-        kind: conditional ? `lightning-${conditional.kind}` : material.kind,
-        value: material.value,
-        sweepFee,
-        feeParents: feeSponsorshipParents(material),
-        sponsorships: savedFees.filter((value) => value.packageID === feePackageID),
+        outpoint,
+        kind: "lightning-fragments",
+        value: choice.parts!.reduce((sum, value) => sum + value.value, 0),
+        blocked: choice.blocked,
+        needsPreparation: true,
       };
-    }),
-  );
+    }
+    return savedBitcoinOutput(material, choice.kind!, sponsorships);
+  });
   for (const [outpoint, input] of boardingInputs) {
     const existing = packages.find((value) => value.outpoint === outpoint);
     if (existing) existing.blocked = input.blocked;
-    else packages.push({ outpoint, kind: "boarding", value: input.value, blocked: input.blocked });
+    else packages.push({ outpoint, kind: "boarding", value: input.value, blocked: input.blocked, needsPreparation: true });
   }
   const conflict = retainedBitcoinInputs(records, operations);
   for (const output of packages) {

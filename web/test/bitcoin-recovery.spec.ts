@@ -184,6 +184,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
    await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
   }
   await expect(recovery.getByText("Fee sponsorship saved on both replicas. Review its exact inputs, fee and wallet destination before execution.",{exact:true})).toBeVisible();
+  await expect(recovery.locator("dl div").filter({hasText: "Reserved by saved fee transactions"}).locator("dd")).toHaveText("10,000 sats");
   const prepareMs=performance.now()-prepared,preview=recovery.locator('[aria-label="Saved fee sponsorships"]');
   const child=(await preview.locator("code").first().textContent())!;expect(child).toMatch(/^[a-f0-9]{64}$/);
   expect(f.calls.bitcoinBroadcast).toBe(0);await expect(recovery.getByRole("checkbox")).not.toBeChecked();

@@ -414,9 +414,7 @@ export function BitcoinRecovery({
                         running ||
                         !approved ||
                         !output ||
-                        ["boarding", "lightning-fragments"].includes(
-                          output.kind,
-                        ) ||
+                        output.needsPreparation ||
                         !!output.blocked
                       }
                       onClick={() => void run("execute")}
