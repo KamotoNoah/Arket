@@ -1033,7 +1033,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         ? {messages:await trades().chat(command.trade)}
         : {chatSaved:await trades().sendChat(command.trade,command.text)};
       if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
-      const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure);
+      const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure,command.acceptedDescription);
       if(keys===owner)matchedFollowUp?.update(trade);
       return {trade};
     }catch(error){

@@ -27,7 +27,9 @@ export type TradeReview=ReturnType<typeof captureTradeReview>;
 
 export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined){
  return review.trade.id===trade.id&&review.trade.revision===trade.revision
-  &&review.actor===actor&&review.session===session&&(review.action!=="release"||!closedTrade(trade));
+  &&review.actor===actor&&review.session===session&&(review.action!=="release"||!closedTrade(trade))
+  &&(review.action!=="match"||(review.terms.contractDescription===details(trade).contractDescription&&
+    review.terms.makerConsent?.signature===details(trade).makerConsent?.signature));
 }
 
 const platform={label:"Platform",platform:true} as const;

@@ -198,7 +198,7 @@ export type WalletCommand =
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
-  | {method:"tradeAction";trade:import("../protocol").Trade;action:"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean}
+  | {method:"tradeAction";trade:import("../protocol").Trade;action:"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
   | {method:"tradeChat";trade:import("../protocol").Trade;text?:string}
   | {method:"tradeObserved";trade:import("../protocol").Trade}

@@ -58,9 +58,10 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	d.Maker.Actor = maker.actor
 	d.Taker.Actor = taker.actor
 	var receipt wire.Receipt
+	const description = "Use the agreed account.\nLeave the reference blank."
 	draft := tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
 		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation,
-		Person: &d.Maker, Window: 14400,
+		Person: &d.Maker, Window: 14400, ContractDescription: description,
 	})
 	maker.call(t, "command", draft, 200, &receipt)
 	listed0 := receipt.Trade
@@ -81,6 +82,11 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	receipt = publishFixtureOffer(t, maker, listed0, locked)
 	listed := receipt.Trade
 	payload := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+	for _, acceptance := range []string{"", blockedSignature} {
+		payload.AcceptedDescription = acceptance
+		taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signFixtureTrade(taker, listed, "match", payload)}, 409, nil)
+	}
+	payload.AcceptedDescription = draft.Signature
 	for _, window := range []int64{0, 3600} {
 		wrong := payload
 		wrong.Window = window
@@ -98,6 +104,9 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	m, err := market.ReadDetails(matched)
 	if err != nil {
 		t.Fatal("invalid matched details")
+	}
+	if m.ContractDescription != description {
+		t.Fatalf("matched instructions changed: %q", m.ContractDescription)
 	}
 	if m.MatchedAt < before || m.Window != 14400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
 		t.Fatalf("matched terms %#v, want match history only and no payment clock", m)

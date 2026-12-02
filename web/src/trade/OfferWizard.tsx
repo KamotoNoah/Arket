@@ -8,7 +8,7 @@ import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,MIN_PRINCIPAL} from "./terms";
 import {DEFAULT_FUNDING_WINDOW,FUNDING_WINDOW_STEP,MAX_FUNDING_WINDOW,MIN_FUNDING_WINDOW,MIN_WINDOW} from "./terms";
-import {currencies,currencyInfo,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {currencies,currencyInfo,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 import {fetchRate} from "./client";
 import {MethodAsset} from "./PaymentMethod";
 
@@ -128,6 +128,11 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  const [step,setStep]=useState(SIDE),[reviewEdit,setReviewEdit]=useState(false),[role,setRole]=useState<"buyer"|"seller">("buyer"),[appearance,setAppearance]=useState(freshPersonaAppearance);
  useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
  const [currency,setCurrency]=useState("USD"),[methods,setMethods]=useState<string[]>([]),[range,setRange]=useState(false),[minimum,setMinimum]=useState(""),[maximum,setMaximum]=useState("");
+ const [description,setDescription]=useState("");
+ const descriptionInput=useRef<HTMLTextAreaElement>(null),editDescription=useRef(false);
+ const contractDescription=description.replace(/^[ \t\n]+|[ \t\n]+$/g,"");
+ const descriptionLength=Array.from(contractDescription).length;
+ const descriptionValid=validContractDescription(contractDescription);
  const [premium,setPremium]=useState("0");
  const [publicDuration,setPublicDuration]=useState(86400);
  const [fundingWindow,setFundingWindow]=useState(DEFAULT_FUNDING_WINDOW);
@@ -149,7 +154,11 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  const [rate,setRate]=useState<ExchangeRate>(),[rateError,setRateError]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[validation,setValidation]=useState("");
  const rateRefresh=useRef(-1);
  const heading=useRef<HTMLHeadingElement>(null),moved=useRef(false);
- useLayoutEffect(()=>{if(moved.current){heading.current?.focus({preventScroll:true});heading.current?.scrollIntoView({block:"nearest",behavior:"instant"});moved.current=false;}},[step]);
+ useLayoutEffect(()=>{if(moved.current){
+   const target=editDescription.current?descriptionInput.current:heading.current;
+   target?.focus({preventScroll:true});target?.scrollIntoView({block:"nearest",behavior:"instant"});
+   moved.current=false;editDescription.current=false;
+ }},[step]);
  useEffect(()=>{
    if(!open||step<PAYMENT||step>=REVIEW)return;
    if(rate?.currency===currency&&Date.now()-Date.parse(rate.as_of)<=15*60000&&Date.parse(rate.as_of)<=Date.now()+120000&&refresh===rateRefresh.current)return;
@@ -169,7 +178,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    if(BigInt(min)>BigInt(max))throw new Error("The minimum must not exceed the maximum.");
    const minSats=satsForFiat(min,rate,premiumBps),maxSats=satsForFiat(max,rate,premiumBps);
    if(BigInt(minSats)<MIN_PRINCIPAL||BigInt(maxSats)>5000000n)throw new Error("For this beta, choose an amount worth 22,000–5,000,000 sats at your offer price.");
-   terms={role,minimum:minSats,principal:maxSats,minimumFiat:min,fiat:max,currency,paymentMethod:methods[0],paymentMethods:methods,publicDuration,appearance,rate,premiumBps,
+   if(!descriptionValid)throw new Error("Enter a plain-text contract description of up to 1,000 characters.");
+   terms={contractDescription:contractDescription||undefined,role,minimum:minSats,principal:maxSats,minimumFiat:min,fiat:max,currency,paymentMethod:methods[0],paymentMethods:methods,publicDuration,appearance,rate,premiumBps,
      window:window??windowPolicy?.default,fundingWindow};
  } catch(e){amountError=e instanceof Error?e.message:"Check your amount.";}
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
@@ -200,6 +210,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    setRole(value.role);setCurrency(value.currency);setMethods(value.methods);setPublicDuration(value.publicDuration);
    setRange(value.range);setMinimum(value.minimum);setMaximum(value.maximum);setPremium(String(premiumValue));setWindow(value.window);
    setFundingWindow(value.fundingWindow??DEFAULT_FUNDING_WINDOW);
+   setDescription("");
    if(rate?.currency!==value.currency)setRate(undefined);
    setAppearance(freshPersonaAppearance());setReviewEdit(false);goTo(SIDE);
  }
@@ -326,6 +337,12 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
                 {rateError?"Try again":"Update rate"}
               </Button>
             </div>
+            <Field label="Contract description (optional)"
+              hint={<>Tell the taker what they need to do for this trade. These instructions are public. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
+              <textarea ref={descriptionInput} rows={3} value={description}
+                aria-invalid={!descriptionValid||undefined}
+                onChange={event=>{setDescription(event.target.value);setValidation("");}} />
+            </Field>
           </>
         )}
         {step===TIMERS&&(
@@ -365,6 +382,16 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
                 <div><dt>Platform fee</dt><dd>0.5% of the trade amount</dd></div>
               </dl>
             </section>
+            {terms.contractDescription&&<section className="offer-review-group contract-description" aria-labelledby={`${formID}-review-description`}>
+              <header className="offer-review-heading">
+                <h4 id={`${formID}-review-description`}>Contract description</h4>
+                <Button variant="quiet" className="icon-button" aria-label="Edit contract description" title="Edit contract description"
+                  onClick={()=>{editDescription.current=true;edit(PAYMENT);}}>
+                  <Pencil aria-hidden="true"/>
+                </Button>
+              </header>
+              <p className="contract-description-text">{terms.contractDescription}</p>
+            </section>}
             <section className="offer-review-group" aria-labelledby={`${formID}-review-timing`}>
               <header className="offer-review-heading">
                 <h4 id={`${formID}-review-timing`}>Timing</h4>

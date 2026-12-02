@@ -77,6 +77,18 @@ func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		!slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
 		return offer, d, p, errors.New("invalid signed take contribution")
 	}
+	// The taker signs the maker's draft signature when instructions are present.
+	// That signature commits to the exact description, trade and generation.
+	expectedAcceptance := ""
+	if d.ContractDescription != "" {
+		expectedAcceptance = d.MakerConsent.Signature
+		if expectedAcceptance == "" {
+			return offer, d, p, errors.New("maker instructions are missing signed consent")
+		}
+	}
+	if p.AcceptedDescription != expectedAcceptance {
+		return offer, d, p, errors.New("the taker must accept the maker instructions")
+	}
 	d.AcceptedRate, d.PaymentMethod = p.Rate, p.PaymentMethod
 	PutDetails(&offer, d)
 	candidate, err := SelectAmount(offer, p.Fiat)

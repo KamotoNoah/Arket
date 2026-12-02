@@ -1,5 +1,5 @@
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
-import {type OfferTerms,type ExchangeRate} from "../trade/catalog";
+import {validContractDescription,type OfferTerms,type ExchangeRate} from "../trade/catalog";
 import {verifyRate} from "../trade/rates";
 import {fullySecuredMatch} from "../trade/lifecycle";
 import {DEFAULT_FUNDING_WINDOW,validFundingWindow} from "../trade/terms";
@@ -850,9 +850,11 @@ export function tradeSession(s:Session){
       }
       let created=false;
       if(!exact){
+        // A new take reaches this saved snapshot only after explicit acceptance in action().
         const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
           paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
-          policy:POLICY,window:d.window,directFunding:d.directFunding,standing:funding.standing,generation:d.generation,locks,operation:id,
+          policy:POLICY,window:d.window,directFunding:d.directFunding,
+          acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined,standing:funding.standing,generation:d.generation,locks,operation:id,
           take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address},
           payout:await signTakeReturn(wallet,keys,member,candidate,locks)};
         guard();
@@ -1428,8 +1430,9 @@ export function tradeSession(s:Session){
     }return canonical;
   }
   async function start(terms:OfferTerms){
- const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,window,fundingWindow=DEFAULT_FUNDING_WINDOW}=terms;
- verifyRate(rate,MUTINYNET.arbiter,true);
+    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
+    if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
+    verifyRate(rate,MUTINYNET.arbiter,true);
     if(!validFundingWindow(fundingWindow))throw new Error("Choose a funding window between one and eight hours, in five-minute steps.");
     if(!MUTINYNET.arbiter)throw new Error("The marketplace platform is unavailable.");
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before starting a trade.");
@@ -1439,7 +1442,7 @@ export function tradeSession(s:Session){
     const draft={id,revision:"0"} as Trade;
     try{
       const result=await post(draft,"draft",{makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,rate,premiumBps,policy:POLICY,generation,window,
-        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},person:await person(member,appearance)});
+        directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},contractDescription:contractDescription||undefined,person:await person(member,appearance)});
       if(reviewing===review)reviewing=undefined;return result;
     }finally{emitProgress(id,"Preparing your offer",false);}
   }
@@ -1464,7 +1467,7 @@ export function tradeSession(s:Session){
     }
     throw new Error("The exact take is saved. Continue it to verify the winning match.");
   }
-  async function action(trade:Trade,action:"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync",appearance?:string,fiat?:string,rate?:ExchangeRate,method?:string,fundingClosure=false):Promise<Trade>{
+  async function action(trade:Trade,action:"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync",appearance?:string,fiat?:string,rate?:ExchangeRate,method?:string,fundingClosure=false,acceptedDescription?:string):Promise<Trade>{
     if(retiredTradeHeld(trade))throw new FinancialPending("This saved trade is read-only. Its original records are retained.");
     let member:TradeMember;
     if(action==="match"){
@@ -1479,6 +1482,9 @@ export function tradeSession(s:Session){
       if(!rate)throw new Error("Review the current exchange rate before accepting.");
       verifyRate(rate,d.arbiter,true);
       if(!method||!d.paymentMethods.includes(method))throw new Error("Choose one of this offer’s payment methods.");
+      if(d.contractDescription&&acceptedDescription!==d.makerConsent.signature)
+        throw new Error("Read and accept the maker’s instructions before locking funds.");
+      verifyTerms(trade);
       const selected=selectTradeAmount(trade,fiat??trade.fiat_minor,rate,d);
       const candidate=reviewMember(trade),review=reviewing;member=await candidate;
       const [,,takerPerson]=await Promise.all([remember(member),observedLocks(trade),person(member,appearance)]);

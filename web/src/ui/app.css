@@ -1069,33 +1069,50 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   column-gap: var(--s2);
   padding: var(--s3) var(--s4);
 }
-.home-market-heading p {
-  grid-column: 1 / -1;
-  font-size: var(--type-size-label);
-}
 .home-market-heading .button {
   padding-inline: var(--s2);
   border-color: var(--control);
   background: transparent;
 }
 .wallet-market-actions {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border-block-start: 1px solid var(--border);
+}
+.wallet-market-actions::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+  transition: background var(--fast) var(--ease);
+}
+.wallet-market-actions:has(.home-market-action:is(:hover, :focus-visible))::after {
+  background: var(--control);
 }
 .home-market-action.button {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--s1) var(--s2);
-  padding: var(--s3);
+  padding: var(--s3) var(--s4);
   color: var(--text);
   border-radius: 0;
   font-size: var(--type-size-body);
   text-align: start;
 }
-.home-market-action + .home-market-action { border-inline-start-color: var(--border); }
-.home-market-action + .home-market-action:hover:not(:disabled) { border-inline-start-color: var(--border); }
-.home-market-action:focus-visible { outline-offset: -2px; }
+.home-market-action.button:is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
+  background: var(--hover);
+  border-color: transparent;
+}
+.home-market-action.button:active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--border);
+  transform: none;
+}
+.home-market-action:focus-visible { outline-offset: -3px; }
+.home-market-action > svg { width: 16px; height: 16px; }
 .home-market-action small { grid-column: 2; font-weight: var(--type-weight-regular); }
 .home-market-buy { color: var(--positive); }
 .home-market-sell { color: var(--negative); }
@@ -1546,9 +1563,10 @@ body:has(dialog[open]) {
 .market-review { grid-area: review; color: var(--faint); }
 .market-row:is(:hover,:focus-visible) .market-review { color: var(--text); }
 @media (prefers-reduced-motion: no-preference) {
-  .market-row[data-side="buy"] { --market-nudge: -2px, 2px; --market-tilt: -10deg; }
-  .market-row[data-side="sell"] { --market-nudge: 2px, -2px; --market-tilt: 10deg; }
-  .market-row:not([data-side="manage"]):is(:hover,:focus-visible,:active) .market-side > svg {
+  :is(.market-row, .home-market-action)[data-side="buy"] { --market-nudge: -2px, 2px; --market-tilt: -10deg; }
+  :is(.market-row, .home-market-action)[data-side="sell"] { --market-nudge: 2px, -2px; --market-tilt: 10deg; }
+  .market-row:not([data-side="manage"]):is(:hover,:focus-visible,:active) .market-side > svg,
+  .home-market-action:is(:hover,:focus-visible,:active) > svg {
     animation: market-side-nudge 340ms ease-out;
   }
   @keyframes market-side-nudge {
@@ -2610,7 +2628,7 @@ body:has(dialog[open]) {
   }
 }
 @media (max-width: 350px) {
-  .home-market-heading {
+  .home-market-heading, .home-market-action.button {
     padding-inline: var(--s3);
   }
   .home-market-heading h2 { font-size: var(--type-size-reading); }
@@ -2981,6 +2999,31 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
  .signing-block-heading > :first-child:not(:last-child) { margin-inline-end: var(--s1); vertical-align: middle; }
  .outpoint-button { min-height: 44px; }
 }
+.contract-description-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.contract-description:not(.offer-review-group) {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  padding-block-start: var(--s3);
+  border-block-start: 1px solid var(--border);
+}
+.contract-description h3 {
+  margin: 0;
+  font-size: var(--type-size-label);
+  font-weight: var(--type-weight-semibold);
+}
+.contract-description-consent {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  font-size: var(--type-size-label);
+  cursor: pointer;
+}
+.contract-description-consent input { flex-shrink: 0; }
 .trade-signing-review.form-stack { gap: var(--s3); }
 .signing-review-actions { display: flex; flex-direction: column; gap: var(--s2); }
 .trade-signing-review .taker-persona-choice { display: flex; align-items: center; justify-content: space-between; padding: var(--s2) 0; border: 0; gap: var(--s2); text-align: left; }

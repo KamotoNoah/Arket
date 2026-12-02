@@ -883,16 +883,15 @@ export function WalletPanel({
               <Plus aria-hidden="true" />
               Create offer
             </Button>
-            <p>Trade Bitcoin with other people.</p>
           </header>
           <div className="wallet-market-actions">
-            <Button variant="quiet" className="home-market-action" onClick={()=>onMarket("buy")}
+            <Button variant="quiet" className="home-market-action" data-side="buy" onClick={()=>onMarket("buy")}
               aria-labelledby="home-market-buy" aria-describedby="home-market-sellers">
               <ArrowDownLeft className="home-market-buy" aria-hidden="true" />
               <span id="home-market-buy">Buy Bitcoin</span>
               <small id="home-market-sellers">Find a seller</small>
             </Button>
-            <Button variant="quiet" className="home-market-action" onClick={()=>onMarket("sell")}
+            <Button variant="quiet" className="home-market-action" data-side="sell" onClick={()=>onMarket("sell")}
               aria-labelledby="home-market-sell" aria-describedby="home-market-buyers">
               <ArrowUpRight className="home-market-sell" aria-hidden="true" />
               <span id="home-market-sell">Sell Bitcoin</span>

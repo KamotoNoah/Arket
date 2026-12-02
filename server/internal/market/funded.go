@@ -229,6 +229,7 @@ type TradeDetails struct {
 	DiscardedAt             int64                              `json:"discardedAt,omitempty"`
 	EarlyCancellation       *EarlyCancellation                 `json:"earlyCancellation,omitempty"`
 	PremiumBps              int64                              `json:"premiumBps,omitempty"`
+	ContractDescription     string                             `json:"contractDescription,omitempty"`
 	MinimumFiat             string                             `json:"minimumFiat"`
 	Rate                    RateQuote                          `json:"rate"`
 	AcceptedRate            *RateQuote                         `json:"acceptedRate,omitempty"`
@@ -329,6 +330,9 @@ type TradePayload struct {
 	Standing         *StandingPresentation    `json:"standing,omitempty"`
 	Blinded          string                   `json:"blinded,omitempty"`
 	Window           int64                    `json:"window,omitempty"`
+
+	ContractDescription string `json:"contractDescription,omitempty"`
+	AcceptedDescription string `json:"acceptedDescription,omitempty"`
 }
 
 func TradeCommandBytes(c wire.TradeCommand) []byte {

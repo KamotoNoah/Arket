@@ -25,7 +25,7 @@ export async function replaceOfferMethod(dialog:Locator,method:string){
 
 // Drive the same draft-only steps as a user. Funding still needs its own exact
 // confirmation through confirmTradeAction; this helper never locks funds.
-export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"seller";minimum?:string;maximum?:string;currency?:string;method?:string}={}){
+export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"seller";minimum?:string;maximum?:string;currency?:string;method?:string;contractDescription?:string}={}){
  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
  await dialog.getByRole("radio",{name:options.role==="seller"?"Sell Bitcoin":"Buy Bitcoin",exact:false}).check();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
@@ -45,6 +45,8 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
   await minimum.fill(fiatForSats("100000",{currency,rate}));
  }
  if(options.maximum)await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
+ if(options.contractDescription!==undefined)
+  await dialog.getByLabel("Contract description (optional)",{exact:true}).fill(options.contractDescription);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  await expect(dialog.getByLabel("Chat timer",{exact:true})).toBeVisible();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();

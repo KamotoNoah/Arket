@@ -140,6 +140,7 @@ function ReadyTradeRoom({
   const currentOfferAvailability=useRef(offerAvailable);
   currentOfferAvailability.current=offerAvailable;
   const [confirmation,setConfirmation]=useState<TradeReview>();
+  const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
   const [defaultReview,setDefaultReview]=useState<{consent:TradeReview;makerTimeout:boolean}>();
   const currentActor=useRef(actor);
   currentActor.current=actor;
@@ -403,7 +404,8 @@ function ReadyTradeRoom({
         throw new Error("This trade changed. Review the updated terms before trying again.");
       }
       const reply = review?.action==="match"
-        ? await wallet.tradeAction(current.current,action,review.choice.appearance,before.fiat_minor,review.terms.acceptedRate,review.choice.method)
+        ? await wallet.tradeAction(current.current,action,review.choice.appearance,before.fiat_minor,review.terms.acceptedRate,review.choice.method,undefined,
+          acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined)
         : await wallet.tradeAction(before,action,undefined,undefined,undefined,undefined,fundingClosure);
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
@@ -625,6 +627,8 @@ function ReadyTradeRoom({
   const reviewedRole=confirmation&&roleOf(confirmation.trade,confirmation.actor);
   const reviewedCompensation=reviewedEarlyReturn&&reviewedRole?reviewedEarlyReturn[reviewedRole==="buyer"?"seller":"buyer"]:0n;
   const reviewChanged=confirmation&&!tradeReviewIsCurrent(confirmation,trade,actor,state.sessionActor);
+  const instructionsReview=confirmation?.action==="match"&&confirmation.terms.contractDescription?confirmation:undefined;
+  const instructionsAccepted=!instructionsReview||!reviewChanged&&acceptedReview===instructionsReview;
   const cancellationRequester = d.cancellation?.command.actor === actor;
   const cancellationWaiting = !role
     ? "Cancellation requested. Checking who needs to respond."
@@ -982,6 +986,10 @@ const amounts = (
       </header>
       {conversation && chat}
       {!conversation && !d.dispute && (closed ? <Disclosure title="Trade amounts and platform fees">{amounts}</Disclosure> : amounts)}
+      {d.contractDescription&&<section className="contract-description">
+        <h3>Maker’s instructions</h3>
+        <p className="contract-description-text">{d.contractDescription}</p>
+      </section>}
       <section
         ref={actionArea}
         className={`trade-actions ${canChat && chatReady ? "is-conversation" : ""} ${d.dispute && !busy && !failure ? "is-passive" : ""}`}
@@ -1346,13 +1354,14 @@ const amounts = (
         </dl>
       </Dialog>}
       <Dialog open={!!confirmation} onClose={()=>{if(!busy)setConfirmation(undefined);}}
+        focusSelector={instructionsReview?"[data-dialog-heading]":undefined}
         title={reviewedSecure?"Secure trade?":financialReview?`Lock ${sats(String(reviewedAmount))} sats`:
           confirmation?.action==="paid"?"Confirm you sent the payment?":confirmation?.action==="cancel_early"?"Cancel and forfeit your deposit?":confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
           confirmation?.action==="accept_ruling"?"Approve dispute payment?":confirmation?.action==="release"?"Release Bitcoin?":confirmation?.action==="dispute"?"Open a dispute?":"Close this offer?"}
         footer={<div className="signing-review-actions">
-          <Button variant="primary" disabled={busy||reviewChanged||confirmation?.action==="match"&&!offerAvailable||!!financialReview&&(!state.connected||reviewedAmount>BigInt(state.availableSats??"0"))}
+          <Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||confirmation?.action==="match"&&!offerAvailable||!!financialReview&&(!state.connected||reviewedAmount>BigInt(state.availableSats??"0"))}
             onClick={()=>{
-              if(!confirmation||confirmation.action==="match"&&!offerAvailable||!tradeReviewIsCurrent(confirmation,current.current,currentActor.current,recovery.current.sessionActor))return;
+              if(!confirmation||!instructionsAccepted||confirmation.action==="match"&&!offerAvailable||!tradeReviewIsCurrent(confirmation,current.current,currentActor.current,recovery.current.sessionActor))return;
               setConfirmation(undefined);
               void run(confirmation.action,confirmation);
             }}>
@@ -1361,6 +1370,7 @@ const amounts = (
           <Button variant="quiet" onClick={()=>setConfirmation(undefined)}>Back to trade</Button>
         </div>}>
         <div className="form-stack trade-signing-review">
+          {reviewChanged&&<p role="status">This trade changed. Return to the trade to review the updated terms.</p>}
           {confirmation?.action==="paid"&&<p>Confirm that you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller.</p>}
           {confirmation&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
           {financialReview?<>
@@ -1396,6 +1406,15 @@ const amounts = (
               </>}
               {financialReview.trade.state==="draft"&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}
             </Disclosure>
+            {instructionsReview&&<section className="contract-description">
+              <h3>Maker’s instructions</h3>
+              <p className="contract-description-text">{instructionsReview.terms.contractDescription}</p>
+              <label className="contract-description-consent">
+                <input type="checkbox" checked={instructionsAccepted} disabled={busy||!!reviewChanged}
+                  onChange={event=>setAcceptedReview(event.target.checked?instructionsReview:undefined)} />
+                I’ve read and accept the maker’s instructions.
+              </label>
+            </section>}
           </>:confirmation?.action==="cancel_early"?<>
             <p>Cancel before chat opens and forfeit your {sats(String(confirmation.lockedDeposit))}-sat deposit. This cannot be undone.</p>
             <p>The other trader receives {sats(String(reviewedCompensation))} sats and the platform receives {sats(String(reviewedEarlyReturn?.coordinator??0n))} sats.</p>

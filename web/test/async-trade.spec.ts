@@ -70,18 +70,33 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   const [makerContext,takerContext]=contexts,buyerContext=makerRole==="buyer"?makerContext:takerContext,sellerContext=makerRole==="seller"?makerContext:takerContext;
   let maker=pages.get(makerContext)!,taker=pages.get(takerContext)!;
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+  const contractDescription=makerRole==="buyer"&&outcome==="release"
+    ?"Use the agreed account.\nLeave the payment reference blank.":undefined;
+  await prepareOfferReview(maker,{role:makerRole,contractDescription});
+  if(contractDescription)await expect(maker.getByRole("dialog").locator(".contract-description-text")).toHaveText(contractDescription);
+  await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
   const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
   const published=details(await f.trade(id)).locks[0];
   if(parkedChange)expect(f.coins.some(coin=>coin.outpoint.txid===published.txid&&coin.amount==="277"&&coin.script.startsWith("6a20"))).toBe(true);
   await taker.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(taker);
+  if(contractDescription){
+   const dialog=taker.getByRole("dialog");
+   const accept=dialog.getByRole("checkbox",{name:"I’ve read and accept the maker’s instructions."});
+   const lock=dialog.getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/});
+   await expect(dialog.locator(".contract-description-text")).toHaveText(contractDescription);
+   await expect(accept).not.toBeChecked();
+   await expect(lock).toBeDisabled();
+   await accept.focus();await taker.keyboard.press("Space");
+   await expect(lock).toBeEnabled();
+  }
   const beforePairing={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
   await close(makerContext);
   await confirmFundedTake(taker);
   await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(makerRole==="seller"?2:3);
   expect(details(await f.trade(id)).makerBondPaired).toBeFalsy();
+  if(contractDescription)await expect(taker.locator(".contract-description-text")).toHaveText(contractDescription);
   await uiCapture(taker,`async-trades/${makerRole}-${outcome}`,"maker-offline",true);
   await close(takerContext);
   maker=await reopen(makerContext,id);

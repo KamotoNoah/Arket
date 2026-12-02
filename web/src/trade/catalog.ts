@@ -27,7 +27,14 @@ export function minorText(minor:string,code:string) {
  return `${n/unit}${digits?"."+(n%unit).toString().padStart(digits,"0"):""}`;
 }
 export type ExchangeRate=import("../api.gen").components["schemas"]["ExchangeRate"];
-export type OfferTerms={role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;window?:number;fundingWindow?:number};
+export const CONTRACT_DESCRIPTION_LIMIT = 1000;
+export function validContractDescription(text: unknown): text is string {
+  return typeof text === "string" && !/[\u0000\r\uD800-\uDFFF]/u.test(text) &&
+    text === text.replace(/^[ \t\n]+|[ \t\n]+$/g, "") &&
+    Array.from(text).length <= CONTRACT_DESCRIPTION_LIMIT;
+}
+
+export type OfferTerms={contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;window?:number;fundingWindow?:number};
 function premiumFactor(premiumBps:number):bigint {
  if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new Error("Choose a premium between -99.99% and 999%, with up to two decimal places.");
  return BigInt(10000+premiumBps);

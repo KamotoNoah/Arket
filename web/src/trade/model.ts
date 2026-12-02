@@ -26,7 +26,7 @@ import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
 import type {components} from "../api.gen";
 import {allocateContributions,contributionOwner,depositSats,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
 
-import {currencyInfo,paymentMethod,validPaymentMethods,satsForFiat,type ExchangeRate} from "./catalog";
+import {currencyInfo,paymentMethod,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
 import {participantRole,readTradeDetails} from "./lifecycle";
 export type TradeCommand=components["schemas"]["TradeCommand"];
@@ -53,7 +53,7 @@ export type EscrowRenewalSponsor={coin:ExtendedVirtualCoin;script:string;feeSats
 export type DisputeRefreshProof={commitmentTxid:string;locks:LockedOutput[];refreshedAt:number;signature:string};
 // The coordinator's JSON field names are checked against this recorded shape.
 // Settlement plans may attach their own transient choices below.
-type RecordedTradeDetails={minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
+type RecordedTradeDetails={contractDescription?:string;minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
   // The one payment clock: stamped by the verified payout transition that
   // first funds the trade, never by matching, reload or configuration.
   paymentReadyAt?:number;deadline?:number;
@@ -222,7 +222,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // Signed terms/key locators are essential consent. Encrypted exchange,
   // display state and previous PSBT responses are reconstructible elsewhere;
   // copying them here also wastes the bounded recovery budget.
-  return {...trade,details:JSON.stringify({minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
+  return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
     cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
@@ -268,6 +268,11 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       !ed25519.verify(consentBytes(proof.signature),tradeCommandBytes(c),consentBytes(c.actor)))
       throw new Error("Financial trade participant consent is invalid.");
     const p=JSON.parse(c.payload);
+    const description=d.contractDescription??"";
+    if(!validContractDescription(description)||
+      (action==="draft"?(p.contractDescription??"")!==description:
+        (p.acceptedDescription??"")!==(description?d.makerConsent.signature:"")))
+      throw new Error("Maker instructions differ from signed participant consent.");
     const direct=d.directFunding;
     if(direct){
       if(!validFundingWindow(direct.fundingWindow)||

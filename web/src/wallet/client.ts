@@ -442,7 +442,7 @@ export const wallet = {
   prepareTradeExit: (request: import("./contracts").EscrowExitRequest) => rpc({ method:"prepareTradeExit",request }),
   tradeIDs:(display?:(reply:WalletReply)=>void)=>send({method:"tradeIDs"},[],display),
   tradeStart:(terms:import("../trade/catalog").OfferTerms)=>rpc({method:"tradeStart",terms}),
-  tradeAction:(trade:import("../protocol").Trade,action:"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync",appearance?:string,fiat?:string,rate?:import("../trade/catalog").ExchangeRate,paymentMethod?:string,fundingClosure?:boolean)=>rpc({method:"tradeAction",trade,action,appearance,fiat,rate,paymentMethod,fundingClosure}),
+  tradeAction:(trade:import("../protocol").Trade,action:"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync",appearance?:string,fiat?:string,rate?:import("../trade/catalog").ExchangeRate,paymentMethod?:string,fundingClosure?:boolean,acceptedDescription?:string)=>rpc({method:"tradeAction",trade,action,appearance,fiat,rate,paymentMethod,fundingClosure,acceptedDescription}),
   tradeEvidence:(trade:import("../protocol").Trade,statement:string,chatDisclosure:"all"|"none")=>rpc({method:"tradeEvidence",trade,statement,chatDisclosure}),
   tradeChat:(trade:import("../protocol").Trade)=>rpc({method:"tradeChat",trade}),
   async sendTradeChat(trade:import("../protocol").Trade,text:string,notify:(result:import("./types").ChatResult)=>void){

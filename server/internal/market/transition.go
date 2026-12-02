@@ -8,7 +8,9 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"arket/server/internal/wire"
 )
@@ -467,6 +469,11 @@ func bitcoinCompletion(current TradeDetails, next wire.Trade) bool {
 // consuming standing, or moving funds. SQL stamps the draft lifetime.
 func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee string, fixture bool) (t wire.Trade, d TradeDetails, refusal wire.Failure) {
 
+	if strings.ContainsAny(p.ContractDescription, "\x00\r") ||
+		strings.Trim(p.ContractDescription, " \t\n") != p.ContractDescription ||
+		utf8.RuneCountInString(p.ContractDescription) > 1000 {
+		return t, d, wire.Failure{Code: "trade_terms", Message: "Enter a contract description of up to 1,000 characters."}
+	}
 	sats, e := Decimal(p.Principal)
 	fiat, fe := Decimal(p.Fiat)
 	minimum, me := Decimal(p.Minimum)
@@ -500,7 +507,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	t.TakerFeeSats = strconv.FormatInt(tf, 10)
 	t.MakerBondSats = strconv.FormatInt(Deposit(sats), 10)
 	t.TakerBondSats = t.MakerBondSats
-	d = TradeDetails{MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: 2048, Locks: []Lock{}}
+	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: 2048, Locks: []Lock{}}
 	d.PaymentMethods = p.PaymentMethods
 	d.PublicDuration = p.PublicDuration
 	if p.DirectFunding == nil || !ValidFundingWindow(p.DirectFunding.FundingWindow) {
