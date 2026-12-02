@@ -141,7 +141,8 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     await expect(receive.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();
     await expect(receive.locator("[data-receive-code]")).toBeInViewport({ratio:1});await uiCapture(page,"onboarding","receive");
     await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);
-    await expect(page.getByText("This step locks 5,000 sats.",{exact:false})).toBeVisible();await uiCapture(page,"onboarding","insufficient-trade-funds");
+    await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("This step needs 5,000 sats.");
+    await uiCapture(page,"onboarding","insufficient-trade-funds");
     const peer=await restored.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase);await configureRecovery(peer,[a.url,b.url]);
     await openSettingsSection(peer,"recovery");
     await peer.getByRole("button",{name:"Check again",exact:true}).click();

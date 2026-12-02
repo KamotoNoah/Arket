@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { lightningProvider } from "./src/wallet/lightning-provider.ts";
+import { helpMarkdown } from "./help-markdown.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig(({mode}) => ({
@@ -11,7 +12,7 @@ export default defineConfig(({mode}) => ({
       loadEnv(mode, root, "VITE_ARKET_LIGHTNING_PROVIDER").VITE_ARKET_LIGHTNING_PROVIDER,
     )),
   },
-  plugins: [react(), {
+  plugins: [react(), helpMarkdown(), {
     name: "trade-lab-entry",
     configureServer(server) {
       server.middlewares.use((request, _response, next) => {

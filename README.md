@@ -2,6 +2,8 @@
 
 Arket is a browser-first, noncustodial Ark wallet and Bitcoin marketplace. This development snapshot targets Mutinynet with simulated fiat. The repository also contains experimental Linux and Android clients.
 
+Open **Help → Help Center** in the app to search the trader guides, or start here with [Your first trade](web/src/help/guides/start/first-trade.md).
+
 ## Local development
 
 Use Linux amd64, Node 24.22.1–26, Go 1.26.6 or newer, and Docker with Compose. Browser tests use Chromium. Set a writable artifact directory outside the checkout before installing dependencies.

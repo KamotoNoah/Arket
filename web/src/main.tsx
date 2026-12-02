@@ -1,4 +1,3 @@
-import { createRoot } from "react-dom/client";
 import {
   lazy,
   Suspense,
@@ -17,7 +16,7 @@ import { WalletPanel } from "./wallet/WalletPanel";
 const WalletActivity = lazy(() => import("./wallet/WalletActivity").then(module=>({default:module.WalletActivity})));
 import { Persona, PersonaHallmark, freshPersonaAppearance } from "./ui/Persona";
 import { sats, type Trade } from "./protocol";
-import "./ui/app.css";
+import { HelpMenu } from "./help/HelpMenu";
 import "./connection.css";
 import {
   Home,
@@ -313,11 +312,11 @@ function App() {
         {networkLabel==="unverified"
           ? <Button variant="quiet" className="environment-label" aria-label="Network not verified. Retry network check" onClick={()=>{setNetworkLabel("checking");recheckNetwork(n=>n+1);}}>Retry network check</Button>
           : <span className="environment-label" role="status">{networkLabel==="checking"?"Checking network…":networkLabel==="simulation"?"Simulation":"Mutinynet"}</span>}
-        {(torRoute||unlocked) && (
-          <div className="account-controls">
-            {unlocked&&<BackupIndicator status={identity.backupSync} admitted={!identity.marketRecoveryRequired} tradePending={identity.tradeProgress?.pending} onRetry={()=>{void wallet.retryBackups().catch(()=>{});}} onDetails={()=>openSettingsScreen("recovery")}/>}
-            {torRoute&&<TorConnection route={torRoute} online={online} />}
-            {unlocked&&<>
+        <div className="account-controls">
+          <HelpMenu />
+          {unlocked&&<BackupIndicator status={identity.backupSync} admitted={!identity.marketRecoveryRequired} tradePending={identity.tradeProgress?.pending} onRetry={()=>{void wallet.retryBackups().catch(()=>{});}} onDetails={()=>openSettingsScreen("recovery")}/>}
+          {torRoute&&<TorConnection route={torRoute} online={online} />}
+          {unlocked&&<>
             <TradeUpdates key={identity.sessionActor} {...market.updates} onOpen={openTradeUpdate}/>
             <Button
               variant="quiet"
@@ -327,9 +326,8 @@ function App() {
             >
               <Lock aria-hidden="true" />
             </Button>
-            </>}
-          </div>
-        )}
+          </>}
+        </div>
       </header>
       {import.meta.env.MODE==="native"&&!mobileShell&&<ConnectionSettings nativeMenu/>}
       {unlocked && (
@@ -590,8 +588,9 @@ function App() {
 }
 if(new URLSearchParams(location.search).get('diagnostics')==='1')
   await import('./diagnostics/client').then(module=>module.installDiagnostics());
-createRoot(document.getElementById("root")!).render(
-  ["#admin", "#arbiter"].includes(location.hash) ? (
+const administration = ["#admin", "#arbiter"].includes(location.hash);
+export default function Arket() {
+  return administration ? (
         <Suspense
           fallback={
             <div className="arbiter-page">
@@ -614,7 +613,5 @@ createRoot(document.getElementById("root")!).render(
         >
           <Arbiter />
         </Suspense>
-      ) : (
-        <App />
-  ),
-);
+      ) : <App />;
+}

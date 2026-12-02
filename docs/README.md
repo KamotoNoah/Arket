@@ -1,5 +1,7 @@
 # How Arket works
 
+For help using the app, open **Help → Help Center** or read [Your first trade](../web/src/help/guides/start/first-trade.md).
+
 These guides explain the current browser application. They are intended for a
 reader who wants to understand both the user journey and the code behind it.
 

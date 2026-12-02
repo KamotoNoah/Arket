@@ -117,7 +117,9 @@ fn open_wallet(
         Some("Ctrl+,"),
     )?;
     let submenu = Submenu::with_items(app, "Settings", true, &[&item])?;
-    let menu = Menu::with_items(app, &[&submenu])?;
+    let help_center = MenuItem::with_id(app, "help-center", "Help Center", true, None::<&str>)?;
+    let help = Submenu::with_items(app, "Help", true, &[&help_center])?;
+    let menu = Menu::with_items(app, &[&submenu, &help])?;
     let mut builder = local_window(app, "main", "index.html")
         .title("Arket · Mutinynet")
         .inner_size(1080.0, 760.0)
@@ -241,10 +243,15 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![connection_choice, set_connection, tor_progress, leave_wallet])
         .on_menu_event(|app, event| {
-            if event.id() == "connection-settings" {
-                if let Some(wallet) = app.get_webview_window("main") {
-                    let _ = wallet.eval("window.dispatchEvent(new Event('arket-connection-settings'))");
-                }
+            let script = if event.id() == "connection-settings" {
+                "window.dispatchEvent(new Event('arket-connection-settings'))"
+            } else if event.id() == "help-center" {
+                "window.dispatchEvent(new Event('arket-help-center'))"
+            } else {
+                return;
+            };
+            if let Some(wallet) = app.get_webview_window("main") {
+                let _ = wallet.eval(script);
             }
         })
         .setup(|app| {

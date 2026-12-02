@@ -1,0 +1,106 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { ArrowLeft, ChevronRight, Search, X } from "lucide-react";
+import { Brand } from "../ui/Brand";
+import { Button } from "../ui/controls";
+import { byID, searchGuides, topicGuides, topics, type Guide } from "./library";
+import { returnToArket } from "./navigation";
+import "./help.css";
+
+function GuideLink({ guide, snippet }: { guide: Guide; snippet?: string }) {
+  return <li><a className="guide-link" href={`#help/${guide.id}`}>
+    <span>{guide.title}{snippet && <small>{snippet}</small>}</span>
+    <ChevronRight aria-hidden="true" />
+  </a></li>;
+}
+
+function GuideDirectory({ query, setQuery, heading }: {
+  query: string;
+  setQuery: (value: string) => void;
+  heading: RefObject<HTMLHeadingElement | null>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLUListElement>(null);
+  const searching = Boolean(query.trim());
+  const matches = searching ? searchGuides(query) : [];
+  function clearSearch() {
+    setQuery("");
+    input.current?.focus();
+  }
+
+  return <main className="help-directory">
+    <div className="help-intro" data-searching={searching}>
+      <div>
+        <h1 ref={heading} tabIndex={-1}>How can we help?</h1>
+        <p>Set up your wallet, make your first trade, or check on a payment.</p>
+        <form className="guide-search" role="search" onSubmit={event => {
+          event.preventDefault();
+          results.current?.querySelector("a")?.focus();
+        }}>
+          <Search aria-hidden="true" />
+          <label className="sr-only" htmlFor="guide-query">Search the Help Center</label>
+          <input ref={input} id="guide-query" type="search" placeholder="Search the guides" value={query}
+            autoComplete="off" enterKeyHint="search" onChange={event => setQuery(event.target.value)} />
+          {query && <button type="button" onClick={clearSearch} aria-label="Clear search"><X aria-hidden="true" /></button>}
+        </form>
+      </div>
+      <img className="help-market-art" src="/assets/help/market-ark.webp" width="960" height="480"
+        alt="A fox opens a little market stall aboard an ark while an otter looks on." />
+    </div>
+    <p className="sr-only" role="status" aria-atomic="true">{searching
+      ? `${matches.length} matching ${matches.length === 1 ? "guide" : "guides"}` : ""}</p>
+    {searching ? <section className="help-results" aria-label="Search results">
+      <h2>{matches.length ? "Search results" : "No matching guides"}</h2>
+      {matches.length ? <ul ref={results} className="guide-list">
+        {matches.map(({ guide, snippet }) => <GuideLink key={guide.id} guide={guide} snippet={snippet} />)}
+      </ul> : <><p>Try a shorter search like “deposit”, “recovery phrase” or “timer”.</p>
+        <Button onClick={clearSearch}>Browse all guides</Button></>}
+    </section> : <div className="help-topics">{topics.map(topic => <section key={topic.id}>
+      <h2>{topic.title}</h2>
+      <ul className="guide-list">{topicGuides(topic)
+        .map(guide => <GuideLink key={guide.id} guide={guide} />)}</ul>
+    </section>)}</div>}
+  </main>;
+}
+
+export default function HelpCenter({ route }: { route: string }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [query, setQuery] = useState("");
+  const guide = byID.get(route);
+
+  useLayoutEffect(() => {
+    const surface = dialog.current!;
+    const priorTitle = document.title;
+    surface.showModal();
+    return () => {
+      surface.close();
+      document.title = priorTitle;
+      document.querySelector<HTMLElement>("[data-help-trigger]")?.focus({ preventScroll: true });
+    };
+  }, []);
+  useLayoutEffect(() => {
+    document.title = guide ? `${guide.title} · Arket Help Center` : "Arket Help Center";
+    dialog.current?.scrollTo(0, 0);
+    heading.current?.focus({ preventScroll: true });
+  }, [route, guide]);
+
+  return <dialog ref={dialog} className="help-center" aria-label="Arket Help Center"
+    onCancel={event => { event.preventDefault(); returnToArket(); }}>
+    <header className="help-bar"><div>
+      <a className="help-brand" href="#help" aria-label="Arket Help Center home" onClick={() => setQuery("")}>
+        <Brand /><span>Help Center</span>
+      </a>
+      <Button variant="quiet" onClick={returnToArket}><ArrowLeft aria-hidden="true" />Return to Arket</Button>
+    </div></header>
+    {route === "" ? <GuideDirectory query={query} setQuery={setQuery} heading={heading} /> :
+      <main className="help-reader">
+        <a className="guide-back" href="#help"><ArrowLeft aria-hidden="true" />{query.trim() ? "Back to search results" : "All guides"}</a>
+        {guide ? <article>
+          <h1 tabIndex={-1} ref={heading}>{guide.title}</h1>
+          <p className="guide-intro">{guide.intro}</p>
+          <div className="guide-body" dangerouslySetInnerHTML={{ __html: guide.html }} />
+        </article> : <><h1 tabIndex={-1} ref={heading}>Guide unavailable</h1>
+          <p>Browse all guides or search the Help Center to find what you need.</p></>}
+      </main>}
+  </dialog>;
+}

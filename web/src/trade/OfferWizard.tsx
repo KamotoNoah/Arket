@@ -411,7 +411,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
           <section className="offer-persona-choice" aria-label="Your name and picture for this offer">
             <Persona publicKey={account??appearance} appearance={appearance} size={96}/>
             <div className="offer-persona-copy">
-              <p className="caption">Each trade has his own pseudonymous persona.</p>
+              <p className="caption">Try a few names. The one you keep goes on this offer.</p>
               <Button variant="quiet" disabled={creating} onClick={()=>{setAppearance(freshPersonaAppearance());feedbackCue("selection");}}>Change persona</Button>
             </div>
           </section>
