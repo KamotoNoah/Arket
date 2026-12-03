@@ -1,16 +1,14 @@
 # Receive test Bitcoin
 
-Arket uses Ark to move Bitcoin off-chain. Your available balance on Home shows how many sats you can use for a trade deposit or a sale.
+Ask the sender which network they use, then open Receive to find a method you both support. For a practice trade, ask for test sats.
 
 ## From another Ark wallet
-
-If another tester has a funded Arket wallet on the same network, they can send test sats straight to yours.
 
 1. From **Home**, select **Receive**, then **Ark**.
 
    ![The receiving panel](../../../../public/assets/help/screens/onboarding-receive.webp)
 
-2. Share the receiving address or its QR code with the sender. Both wallets must use the same test network. Your recovery phrase stays private.
+2. Share the receiving address or its QR code with the sender. Both wallets must use the same test network. Keep your recovery phrase private.
 
    ![The Ark receiving address](../../../../public/assets/help/screens/receive-ready.webp)
 
@@ -20,7 +18,7 @@ If another tester has a funded Arket wallet on the same network, they can send t
 
 ## From Bitcoin or Lightning
 
-**Bitcoin** appears when on-chain receiving is available. Give the sender the Bitcoin receiving address shown on that tab. An incoming deposit can show as pending while it confirms and converts into Ark. If the conversion needs a fee, open its review to see how many sats will reach the wallet before approving.
+**Bitcoin** appears when on-chain receiving is available. Share the address on that tab. Your deposit may show as pending while it confirms and converts into Ark. If the conversion needs a fee, open its review to see how many sats will reach the wallet before approving.
 
 ![Bitcoin receiving](../../../../public/assets/help/screens/390-bitcoin-receiving.webp)
 
@@ -28,6 +26,6 @@ If another tester has a funded Arket wallet on the same network, they can send t
 
 ## Why does my balance look smaller?
 
-The available balance excludes funds locked in trades or reserved for unfinished payments. A reported incoming deposit can also be waiting for conversion. Open its details before asking the sender for another payment. See [Check a pending payment](../problems/pending.md).
+Home shows only the sats you can spend. It excludes locked deposits, funds reserved for unfinished payments and incoming funds awaiting conversion. Open the incoming payment’s details before asking the sender to pay again. See [Check a pending payment](../problems/pending.md).
 
 ![Pending](../../../../public/assets/help/screens/bitcoin-conversion-pending.webp)

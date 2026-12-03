@@ -1,7 +1,7 @@
 # System map and responsibilities
 
-Start with the [reading guide](README.md). This document explains the current
-implementation. [Architecture](../ARCHITECTURE.md) describes project policy.
+For the trade walkthrough, see the [reading guide](README.md). [Architecture](../ARCHITECTURE.md)
+defines the wallet and coordinator rules.
 
 ## 1. Where each part runs
 
@@ -30,10 +30,9 @@ Arbitrator's browser
        |-- saved packages ----> recovery relay(s) ---> recipient's worker
 ```
 
-The ordinary wallet and marketplace share the user's SDK wallet. They do not
-have identical dispatch requirements. Ordinary payments use SDK-owned
-execution. Marketplace contributions and payouts also pass through Arket's
-trade-scoped authority and durable command path.
+Ordinary payments and market trades use the same SDK wallet. The SDK executes ordinary payments. For
+trade contributions and payouts, Arket also checks the device’s authority for that trade and records
+the command before submission.
 
 On a cold welcome or locked screen, the client checks for an encrypted vault envelope
 without starting the financial worker. The network label is display-only metadata from
@@ -64,8 +63,8 @@ reads replace those display projections. [Wallet client](../web/src/wallet/clien
 | Bitcoin services | Transaction, spend and chain observations; broadcasting where enabled | Supports actual Bitcoin receiving, withdrawal and recovery. Routine Ark trades do not wait for Bitcoin root scans. |
 | Fiat payment method | Money transfer outside Arket | The buyer pays there and the seller checks receipt there. Current rehearsals simulate this step. |
 
-The coordinator and arbitrator are combined operationally. They remain distinct
-responsibilities in the code. The Ark provider is not that coordinator.
+One Arket service runs both the coordinator and the arbitrator, with separate responsibilities in the
+code. The Ark provider runs separately.
 
 ## 2. What happens when a user clicks
 
@@ -130,18 +129,17 @@ The saved trade room can open from its account's cached projection. Take
 discovery scans saved commands independently. Resuming a contribution or
 return goes through the worker's financial queue.
 
-A market command and a financial phase are separate records. For example,
-"seller approved release" and "provider finalized this exact transaction"
-answer different questions. There can be a pending interval between them.
+The seller’s approval and the provider’s finalization are separate records. A release can still be
+pending after the seller approves it.
 
 For all signatures and stages, see [the escrow walkthrough](../CONTRACTS.md#5-a-normal-trade-step-by-step).
 
 Offer pause/resume uses that same signed command and SQL receipt owner. The unlocked
 worker routes these availability commands before SDK connection and financial queue
 gates. Pause changes metadata only, and resume checks the original deposit.
-A definitive refusal retires the pending attempt, including a refused draft deletion. Your offers
-shows drafts, open and paused offers, while In progress and Activity retain their
-existing active-trade and completed-history roles. The isolated component lab shares
+A definitive refusal retires the pending attempt, including a refused draft deletion. **Your offers**
+shows drafts, open offers and paused offers. Open **In progress** for active trades or **Activity**
+for completed trades. The isolated component lab shares
 these list and receipt views with an in-memory dataset and no wallet or network owners.
 
 ## 3. Who acts during the trade
@@ -149,15 +147,15 @@ these list and receipt views with an in-memory dataset and no wallet or network 
 | Stage | Buyer | Seller | Coordinator/arbitrator | SDK/provider |
 | --- | --- | --- | --- | --- |
 | Offer and acceptance | Reviews terms and standing admission as maker or taker | Same responsibility for their role | Validates signed terms and atomically publishes/matches | Funds the maker deposit when publishing |
-| Take approval and funding | Supplies their deposit as a taker | Supplies deposit and sale principal as a taker, or locks the principal separately as a maker | Retains each maker-signed pairing privately. Commits an observed take under the offer lock and co-signs only the winner’s pairing | Verifies the maker’s retained authorization before charging the taker. The winner submits the exact pairing and observes its replacement deposit |
+| Take approval and funding | As taker, funds the deposit. As maker, authorizes the wallet at publication to move the deposit into escrow once it verifies the match. | As taker, funds the deposit and the Bitcoin for sale together. As maker, approves **Secure trade** after the match. | Commits one funded take under the offer lock. As arbitrator, co-signs the move from the maker’s original deposit into the matched escrow. | The maker’s wallet signs and submits that move. The Ark provider co-signs. Either wallet can record the observed output. A seller-maker then funds the Bitcoin for sale. |
 | Ready for payment | Saves and signs the exact normal payout | Waits for verified readiness | Checks buyer authorization and signs the payment-start proof | Supplies the observed escrow outputs |
 | Fiat payment | Sends externally and signs "paid" | Checks external receipt | Records the buyer's statement without treating it as bank proof | No new Ark payout just because the buyer reported payment |
 | Normal release | Saves returned payout recovery material in the background | Approves release and adds the required Bitcoin signature | Checks exact consent, scoped dispatch and receipts | Co-signs/finalizes the exact transaction |
 | Completion | Observes their resulting funds | Observes their result | Records verified completion and applies standing outcome policy | Supplies payout observations |
 | Dispute | May submit evidence and, if permitted, approve/sign the ruling | Same rights and responsibility | Freezes chat, reviews evidence and signs the exact award | Executes the eligible online award with the first accepted permitted peer |
 
-Maker/taker fees and buyer/seller payouts are different concepts. The
-[amount example](../CONTRACTS.md#4-where-the-money-goes) shows both role arrangements.
+Your fee depends on who listed the offer. Your payout depends on whether you bought or sold Bitcoin.
+The [amount example](../CONTRACTS.md#4-where-the-money-goes) shows both arrangements.
 
 Standing is mandatory marketplace admission for both roles. A pending outcome
 claim retries through its existing owner; it does not pause ordinary wallet
@@ -172,8 +170,6 @@ payments or unrelated durable backup publication.
 | Coordinator PostgreSQL | Accepted trades, command receipts, revisions, authority and encrypted recovery archives | Bitcoin settlement without the corresponding verified observation |
 | Nostr recovery replicas | Encrypted copies of required recovery material | That all history exists, that an input is unspent, or that a payment settled |
 | UI projections | Balance display, progress, loaded trade and activity rows | Permission to sign or release a reservation |
-
-These are not competing balances. Each answers a different question.
 
 The [Activity reader](../web/src/wallet/activity.ts) returns available payments while
 exact trade observations run in the background. Failed metadata reads or display commits
@@ -201,7 +197,7 @@ new selection can proceed.
 | One coordinator-channel relay fails | Another configured route can carry the same authenticated work. No route reaching the service means market requests cannot complete. |
 | Coordinator is unavailable | New market transitions wait. Already loaded information and independently recoverable signed material can remain available. This does not automatically disable unrelated SDK wallet spending. |
 | Ark provider or indexer is unavailable | Required protocol execution or observation waits. Nostr cannot manufacture an Ark result. |
-| Reply is lost after an effect | Retain the original operation and reconcile it through its owner. Do not infer failure from silence. |
+| The connection drops after submission | The wallet keeps the original operation and checks its result with the service that handled it. The payment may have gone through even if the reply never arrived. |
 | Recipient closes during payout | Executor uses the immutable accepted preparation; recipient later restores their original authorization and final phase without signing or submitting. Coordinator retention is required until that copy is saved. |
 | An exact input is uncertain or already spent | Keep its exclusion or reject the conflicting path. Unrelated eligible funds remain separate. |
 | Recovery history is incomplete | Report incompleteness in the relevant recovery/case view. An empty relay response is not proof that no saved work exists. |
@@ -212,7 +208,7 @@ does not cancel a transaction already disclosed to a provider.
 
 ## 6. Where to read the code
 
-Paths in the browser column are relative to `web/src`.
+Browser source files in the table are under `web/src`.
 
 | Question | Main source |
 | --- | --- |
@@ -227,6 +223,5 @@ Paths in the browser column are relative to `web/src`.
 | Who commits the accepted trade? | The [SQL trade owner](../server/internal/store/trade.go) rechecks [market transition policy](../server/internal/market/transition.go) under the row lock and commits the receipt; [scoped writer authority](../server/internal/store/writer.go) remains separate. |
 | What controls communication? | [service.ts](../web/src/service.ts), [Go typed service](../server/internal/httpapi/channel.go), [Go Nostr transport](../server/internal/httpapi/channel_transport.go) |
 
-The directory name `httpapi` reflects the server's history. It does not mean
-the retired marketplace HTTP routes or SSE channel still execute. Current
-market calls use the typed service over Nostr.
+The Go handlers still live in `httpapi`. Current market calls reach them through the typed Nostr
+service. The former HTTP routes and SSE channel are retired.

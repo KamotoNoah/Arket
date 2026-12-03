@@ -2,35 +2,32 @@
 
 For help using the app, open **Help → Help Center** or read [Your first trade](../web/src/help/guides/start/first-trade.md).
 
-These guides explain the current browser application. They are intended for a
-reader who wants to understand both the user journey and the code behind it.
-
-Read them in this order:
-
-1. [System map and responsibilities](system-map.md). Where the wallet, SDK,
-   coordinator, arbitrator, relays and providers run, what each owns, and how
-   a user action crosses them.
-2. [Escrow contracts and the trade lifecycle](../CONTRACTS.md). The spending
-   branches, who signs at each stage, deposits, payouts, disputes and clocks.
-3. [Nostr and coordinator authority](nostr-and-authority.md). Bootstrap,
-   authenticated requests, SQL receipts, chat, recovery and dispute delivery.
+1. [System map and responsibilities](system-map.md) follows a wallet payment and a trade through the
+   services that handle them.
+2. [Escrow contracts and the trade lifecycle](../CONTRACTS.md) explains who signs for each deposit,
+   release and dispute payout, and when the timers start.
+3. [Nostr and coordinator authority](nostr-and-authority.md) follows a request from wallet setup to a
+   signed reply and explains how chat, dispute evidence and recovery records reach their recipients.
 
 [ARCHITECTURE.md](../ARCHITECTURE.md) describes product boundaries and policy.
-The code and pinned manifests are the reference for exact formats and limits.
+The code and pinned manifests give the exact formats and limits.
+
+Arket uses Mutinynet and simulated fiat. Traders can settle a ruling through Ark. The app can deliver
+a Bitcoin recovery package, but direct Bitcoin dispute execution remains disabled in normal services.
 
 ## Record browser performance
 
-Add `?diagnostics=1` to the URL of your local Arket app. This reloads the app; finish any open review first.
-The recorder starts automatically, stays in memory and stops after ten minutes.
+Finish any open review, then add `?diagnostics=1` to your local Arket URL. The app reloads and starts a ten-minute recording in memory.
 Use Home, Market, Activity and trade screens normally. Include a few idle minutes.
-Expand the recording bar and choose **Mark a slow moment** when something feels
-slow or fails. Page changes and selected wallet actions are marked automatically.
+If a screen stalls or an action fails, expand the recording bar and choose **Mark a slow moment**. The
+recorder marks page changes and selected wallet actions automatically.
 
-At the end, the browser attempts to download `arket-diagnostics-*.json`. If it
-blocks that download, use **Download report**. **Finish** ends a recording early;
-**Copy report** copies its JSON after completion. Save before reloading. Nothing
-uploads automatically, and the report contains no phrases, keys, payment amounts,
-chat, request bodies, storage values or raw error messages.
+When recording ends, the browser downloads `arket-diagnostics-*.json`. If the browser blocks the
+download, choose **Download report**. To stop early, choose **Finish**. You can also use
+**Copy report** to copy the finished JSON. Save it before reloading.
+
+The recorder uploads nothing. It excludes phrases, keys, payment amounts, chat, request bodies,
+storage values and raw error messages.
 
 The optional console API is available in that tab:
 
@@ -47,20 +44,19 @@ WebSocket connection errors/close codes, Nostr frame/rejection counts, storage
 request counts, RPC timing histograms and ten-second traffic windows. Backup
 counters separate acknowledged writes, acknowledgement timeouts, other write
 failures, incomplete readbacks and failed queries by relay. Write timings are
-grouped by outcome. Readbacks include expected and returned event counts. No event IDs or encrypted contents are included. Bounded memory-only
-worker spans name local preparation/commit and service waits, without operation or account
-identifiers; nested spans overlap and must not be added. Recovery API read/decode and
-trade allocation counters name actual work, not payment authority. Atomic transaction
-reads are separate from the recovery API counter. Known public
-relay/provider hosts are named; other origins use temporary aliases. Dynamic paths,
-queries and payloads are excluded. The JSON states coverage, dropped counts and
-measurement limits, including unavailable browser metrics and stale worker samples.
-This is not a CPU profile, a complete startup trace, an INP score or proof of faster
-settlement. Ordinary tabs do not load or activate the recorder.
+grouped by outcome. Readbacks include expected and returned event counts and omit event IDs and encrypted contents.
 
-The current product uses Mutinynet and simulated fiat. Ordinary Ark arbitration
-is enabled. Direct Bitcoin dispute execution remains disabled in normal
-services. Recovery-package delivery is not activation of that execution path.
+Wallet-worker timings cover local preparation, commits and waits for services. The recorder keeps a
+bounded set in memory and omits operation and account identifiers. Nested intervals overlap. Adding
+them would count some time twice. Recovery API counters measure reads and decoding. Atomic transaction
+reads have a separate count. Trade allocation counts measure work and say nothing about payment
+authorization.
+
+The report names known public relay and provider hosts, assigns temporary aliases to other origins and
+omits dynamic paths, queries and payloads. Check the coverage and dropped counts for unavailable
+browser metrics or stale worker samples. These timings cannot establish that settlement is faster.
+They do not provide a CPU profile, a full startup trace or an INP score. Tabs opened without
+diagnostics do not load the recorder.
 
 ## Run Arket's relay
 
@@ -152,17 +148,19 @@ origin. Retained backup routes are unchanged. Android offers Direct when the
 descriptor lists Direct routes and Tor when the bundled proxy is available.
 An Arket deployment can serve browser and installed clients through the same relay.
 All configured relays may carry encrypted coordinator messages and recovery records.
-In Tor mode, the header onion
-lights green when the relay responds and opens live relay status, connection debug details and **Reset Tor connection**.
-Reset stops the current Arti process; reopen Arket on Android to start a fresh
-one. Linux restarts automatically. Neither action changes the saved route or
+
+In Tor mode, the onion icon in the header turns green when the relay responds. Select it for relay
+status, connection details or **Reset Tor connection**. Reset stops the current Arti process. Reopen
+Arket on Android to start a fresh one. Linux restarts automatically. Neither action changes the saved
+route or
 clears wallet data. Live trading routes come from the deployment descriptor.
 Manage backup destinations under Recovery & access → Advanced recovery service
 addresses. Editing those destinations does not change how the wallet reaches the
 coordinator.
-Android offers biometric unlock after Create or Restore. It protects a key for the
-existing vault. With biometric unlock enabled, the locked app prompts once per launch.
-The wallet password stays available after cancellation, unavailability or invalidation.
+
+Android offers biometric unlock after Create or Restore. It protects the key that opens the saved
+vault. If you enable it, the locked app prompts once per launch. You can still use your wallet
+password if you cancel the prompt or biometric access stops working.
 Remove biometric unlock under Settings → Preferences.
 [`DeviceVault.kt`](../native/android/DeviceVault.kt) · [`vault.ts`](../web/src/wallet/vault.ts)
 
@@ -179,15 +177,13 @@ that require it. AUTH neither authorizes spending nor proves that a backup was s
 
 ## Terms used in the guides
 
-[GLOSSARY.md](../GLOSSARY.md) owns the vocabulary and defines every term these
-guides use: maker and taker, coordinator, arbitrator, Ark provider, bond, receipt,
-observation and input exclusion, plus the few Ark and Bitcoin protocol words
-(VTXO, outpoint, PSBT, CSV). Each guide uses those words in that sense.
+The [glossary](../GLOSSARY.md) defines the trade roles and terms used in receipts and contracts,
+including bond, observation, input exclusion, VTXO, outpoint, PSBT and CSV.
 
 ## Questions to start with
 
-- Who signs before fiat is sent? See the [normal trade sequence](../CONTRACTS.md#5-a-normal-trade-step-by-step).
-- Can the arbitrator spend alone? See the [escrow branches](../CONTRACTS.md#2-what-the-escrow-contract-actually-is).
-- Why is the coordinator database authoritative? See [authority and HTTP](nostr-and-authority.md#2-authority-does-not-require-a-separate-http-check).
-- Does every wallet payment use Nostr? See [what uses other transports](nostr-and-authority.md#8-what-does-not-use-the-marketplace-nostr-channel).
-- What survives an outage or lost reply? See [failure behavior](system-map.md#5-what-an-outage-means).
+- Who signs before I pay the seller? Both traders sign to lock their own contributions. The buyer then signs the exact payout before the payment step opens. See the [normal trade sequence](../CONTRACTS.md#5-a-normal-trade-step-by-step).
+- Can the arbitrator spend my deposit alone? No. Spending a matched escrow with the arbitrator requires a trader’s signature as well. For an online spend, the Ark provider also signs. See the [escrow branches](../CONTRACTS.md#2-what-the-escrow-contract-actually-is).
+- How does Arket decide who took an offer? The coordinator accepts one verified, funded take and records the match in PostgreSQL. Your wallet checks the coordinator’s authenticated reply. See [authority and HTTP](nostr-and-authority.md#2-authority-does-not-require-a-separate-http-check).
+- Does an ordinary Ark payment go through Nostr? No. Your wallet sends the payment through the Ark SDK and provider. The wallet uses Nostr for marketplace requests and encrypted recovery records. See [what uses other transports](nostr-and-authority.md#8-what-does-not-use-the-marketplace-nostr-channel).
+- What if I lose the connection after approving a payment? Reopen the saved payment to check whether it went through. Sending again could pay the recipient twice. For other outages, see [failure behavior](system-map.md#5-what-an-outage-means).

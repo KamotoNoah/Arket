@@ -156,10 +156,34 @@
   background: var(--accent);
   border-radius: 50%;
 }
-[data-guide="how/behind-a-trade"] .guide-body ol strong {
+[data-guide="how/behind-a-trade"] .guide-body ol li > p:first-child > strong:first-child {
   display: block;
 }
 [data-guide="how/behind-a-trade"] .guide-body td {
   vertical-align: top;
   overflow-wrap: anywhere;
+}
+
+[data-guide="how/behind-a-trade"] .guide-body {
+  container-type: inline-size;
+}
+.guide-body img[src$="/escrow-receipt.svg"] {
+  width: 100%;
+  aspect-ratio: 660 / 252;
+  max-height: none;
+  margin: var(--s5) auto;
+  object-fit: fill;
+}
+@container (max-width: 479px) {
+  .guide-body img[src$="/escrow-receipt.svg"] { aspect-ratio: 320 / 410; }
+}
+@media (min-width: 760px) {
+  @container (min-width: 480px) {
+    .guide-body img[src$="/escrow-receipt.svg"] {
+      width: min(660px, calc(100vw - 80px));
+      max-width: none;
+      margin-inline-start: 50%;
+      transform: translateX(-50%);
+    }
+  }
 }

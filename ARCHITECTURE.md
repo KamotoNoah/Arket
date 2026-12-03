@@ -74,9 +74,10 @@ HTTP/WebSocket executor.
 Android biometric unlock is an optional local vault access method. Explicit password
 enrollment verifies the existing vault in the wallet worker independently of network
 opening and the financial queue. The Android device-vault
-bridge (`native/android/DeviceVault.kt`) wraps the current vault's AES key—never its
-password, phrase or signing keys—using a non-exportable, hardware-backed, strong-biometric,
-auth-per-use Android Keystore key bound to the exact vault instance. No device-PIN
+bridge (`native/android/DeviceVault.kt`) wraps only the current vault’s AES key. The password,
+recovery phrase and signing keys stay outside the bridge. The Android Keystore key is non-exportable,
+hardware-backed and bound to that vault instance. Each use requires strong biometric authentication.
+No device-PIN
 substitution or payment authorization. Enrollment is offered as a step after Create and
 Restore (or by sending the user to Android's own biometric enrollment when none is
 enrolled), and with access enabled the locked screen prompts once per launch and on each
@@ -315,8 +316,9 @@ no provider read, preparation or spending owner.
 ### Publish and accept latency
 
 Publish and accept wait only for connection, reservation admission, exact terms and the
-action's own funding checks—not unrelated SDK/delegate discovery, historical receipt
-observation, backup replication or exit collection. Claiming a trade writer reuses the
+action's own funding checks. They can proceed while unrelated SDK/delegate discovery, historical
+receipt observation, backup replication or exit collection is pending. Claiming a trade writer reuses
+the
 fresh status/fence already read while SQL validates that fence atomically.
 
 In `tradeCommands.sendReceipt`, a newly prepared in-memory service attempt is retained
@@ -357,9 +359,9 @@ remains usable when they leave:
   executor verifies that receipt against its saved finalize phase before dispatch.
 - On unlock, reconnect and fresh restore, recover membership and the original recipient
   authorization, verify the `prepared` material and save the recipient phase in their
-  encrypted journal—including for terminal trades and older memberships outside recent
-  pages, which use bounded authenticated summaries carrying generation and recipient
-  operation locators before requesting full details. Normal release requires the original
+  encrypted journal. This also applies to terminal trades and older memberships outside recent pages.
+  For those memberships, read the generation and recipient operation locators from bounded
+  authenticated summaries before requesting full details. Normal release requires the original
   encrypted buyer authorization; refund, ruling and early-return recipients can import the
   exact signed consent into a non-executable recipient record.
 - **Accepted tradeoff:** temporary dependence on coordinator retention and availability for

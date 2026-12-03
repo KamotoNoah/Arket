@@ -1,11 +1,9 @@
 # Escrow contracts and the trade lifecycle
 
-This guide explains the current implementation. Read [the system map](docs/system-map.md)
-for component ownership and [the Nostr guide](docs/nostr-and-authority.md) for
-communication.
+[The system map](docs/system-map.md) shows where the wallets and services run.
+[The Nostr guide](docs/nostr-and-authority.md) covers the messages they exchange.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) owns policy.
-The current product uses Mutinynet and simulated fiat.
+[ARCHITECTURE.md](ARCHITECTURE.md) defines trade policy. Arket currently uses Mutinynet and simulated fiat.
 
 ## 1. The people and their keys
 
@@ -16,15 +14,12 @@ The current product uses Mutinynet and simulated fiat.
 | Arbitrator, A | Reviews disputes and co-signs the authorized outcome. The combined Arket coordinator/arbitrator service holds this authority. |
 | Ark provider, P | Runs the Ark protocol, co-signs online Ark transactions and supplies protocol observations. This is a different service from Arket. |
 
-**Maker and taker describe how people joined, not what they buy.** The maker
-creates the offer. The taker accepts it. Either can be the buyer.
+The maker creates the offer. The taker accepts it. Either can be the buyer or the seller.
 
 The wallet derives separate keys for ordinary Bitcoin spending, each trade's
 escrow, marketplace commands, chat and recovery. An avatar is a recognition aid,
 not a key or proof of identity. Escrow keys also depend on the funding generation,
 so new funding cannot silently reuse an old contract identity.
-
-There are several different signatures in a trade:
 
 | Signature | What it authorizes or authenticates |
 | --- | --- |
@@ -62,9 +57,8 @@ The fully paired escrow has these six branches:
 | Direct Bitcoin buyer/arbitrator branch | B + A | The output's CSV delay has matured on Bitcoin. |
 | Direct Bitcoin seller/arbitrator branch | S + A | The output's CSV delay has matured on Bitcoin. |
 
-This is the meaning of "2-of-3 escrow" in Arket: two of buyer, seller and
-arbitrator, with the provider also required on the online branches. It is
-implemented as explicit branches, not one unrestricted 3-of-4 rule.
+In Arket, “2-of-3” counts the buyer, seller and arbitrator. Each branch specifies a pair from those
+three. Every online branch also requires the provider’s signature.
 
 The arbitrator alone cannot spend. Neither can the Ark provider alone through
 one of these escrow branches. The provider's separate checkpoint reclaim branch
@@ -97,8 +91,8 @@ Once the taker has locked their deposit, the maker's wallet and arbitrator
 authorize a same-value transaction into the full paired escrow. The provider
 co-signs that transaction. This action is called `pair_bond`.
 
-The old output is spent and a new output is created. Editing the trade's
-database row cannot change the original output's script.
+Pairing spends the original deposit and creates a new output for the same amount. The coordinator
+cannot change the original script by editing the trade in its database.
 
 Pairing matters for disputes. After it completes, either designated trader can
 settle with the arbitrator and provider, including when the other trader is
@@ -199,8 +193,8 @@ deposit and persona, and remain absent from the public market until explicitly r
 The taker reviews the exact amount, rate, fees, window and trade persona.
 For new offers the maker can be offline when the contribution is funded and
 matched. Retired advance-pairing offers are read-only.
-Their persona signs acceptance and mandatory
-standing admission when they confirm funding. Confirmation may reuse
+When the taker confirms funding, their persona signs the acceptance and the required standing
+declaration. Confirmation may reuse
 an SDK payout address prepared during review; preparation admits no participant or funds.
 The worker prepares the exact contribution and a payer-signed full return. The coordinator
 admits the standing declaration and retains the encrypted checkpoint before the scoped
@@ -593,7 +587,7 @@ The original authorizations, pending registration and input exclusions remain
 retained. There is no supported application path that automatically turns
 that failed Bitcoin authorization into a fresh cooperative settlement.
 
-A phrase restores derived keys. It cannot recreate missing signed history,
-a destroyed ephemeral signing session or an already-consumed output. Complete
-recovery therefore depends on the exact saved material and the relevant
-provider and chain capabilities. Registration alone leaves completion unverified.
+The recovery phrase restores derived keys. It cannot recreate missing signed history, a lost one-time
+signing session or an output that has already been spent. Recovery depends on the saved transaction
+material and what the provider and blockchain can still execute. Confirming a registration alone does
+not establish that the payout settled.

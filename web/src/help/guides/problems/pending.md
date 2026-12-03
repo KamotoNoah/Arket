@@ -1,18 +1,18 @@
 # Check a pending payment
 
-If you approved a payment and then lost the connection, start with the saved payment. A missing reply leaves the outcome open. Sending a replacement can pay the recipient twice.
+If the connection dropped after you approved a payment, reopen the original payment. Sending again could pay the recipient twice.
 
 ## For a wallet payment
 
-1. Reopen the same wallet. Look on **Home** for the saved operation, or find the entry under **Activity → Wallet payments**.
+1. Open the same wallet. Look on **Home** or in **Activity → Wallet payments** for the payment you approved.
 
    ![A transfer awaiting confirmation](../../../../public/assets/help/screens/ordinary-send-pending-output-observation.webp)
 
-2. Open its details and read the destination, amount and status. For an Ark send, **Check payment** checks the original transfer. Lightning and Bitcoin operations have their own progress and continuation actions.
+2. Check its destination, amount and status. For an Ark transfer, choose **Check payment**. Lightning and on-chain payments show their own next steps.
 
    ![Transaction details](../../../../public/assets/help/screens/sender-transaction-details.webp)
 
-3. Follow the action on that entry. Keep any reserved funds in place while Arket checks what happened. A submitted transfer, a confirmed receipt and a pending backup copy are three different states.
+3. Leave the funds reserved while the wallet checks the payment. A pending backup copy tells you only that the backup still needs to finish.
 
    ![Wallet activity after checking the transfer](../../../../public/assets/help/screens/ordinary-send-event-converged-empty.webp)
 
@@ -20,7 +20,7 @@ If a Bitcoin deposit is marked **incoming**, open its conversion details. It may
 
 ## For a market trade
 
-Reopen the room under **Trades**. **Waiting for maker approval** means the maker’s wallet still needs to finish securing the match. **I’ve sent** records the buyer’s payment report. Neither status is a completed payout. Look for the trade receipt and the amounts it shows.
+Reopen the room under **Trades**. **Waiting for maker approval** means the maker’s wallet still needs to finish securing the match. When the buyer confirms **I've sent** with the amount and currency shown, the room records their payment report. The trade receipt shows when the Bitcoin payout completes and how much each trader received.
 
 ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
 

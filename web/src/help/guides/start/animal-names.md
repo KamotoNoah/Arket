@@ -1,19 +1,19 @@
 # Why do traders have animal names?
 
-Sir Blue River Fox sounds like someone who inherited a country estate. Here, he’s the fox on the other side of a forty-dollar practice trade.
+Each trader uses an animal name and portrait, called a persona. It lets you recognize the same trader from the offer to the receipt.
 
 ![A red fox in a bow tie admires its reflection in a brass mirror.](../../../../public/assets/help/market-persona.webp)
 
 ## One name for this trade
 
-Your **persona** is the name and portrait the other trader sees for this trade. You’ll meet the full name when you review the offer or open the room. In a list or chat, the same trader might simply appear as **River Fox**.
+The offer review and trade room show your full persona name. In the review pictured here, you’re Mrs Gold Salad Tortoise. In chat, your name appears as Salad Tortoise.
 
 ![The portrait in the acceptance review](../../../../public/assets/help/screens/buyer-taker-persona-review.webp)
 
-When you create an offer, the **Persona** step lets you choose **Change persona** before you create the draft. When you take someone’s offer, you can change your picture in the acceptance review. Once you commit, that name stays with the trade and its receipt. Your next trade can have a different name.
+Choose **Change persona** while drafting your offer or reviewing one you’re about to take. The name stays with this trade and its receipt. You can pick another for the next trade.
 
 ## What can I tell from a portrait?
 
-It helps you recognize the conversation you’re in. A title, a familiar face or a cheerful expression tells you nothing about payment, reputation or identity outside Arket. For the next action, read the status in the trade room.
+The portrait shows which persona you’re talking to. A familiar portrait says nothing about the trader’s reputation or identity outside Arket. Check the trade room for payment status.
 
-Payment details you voluntarily share in chat can identify you. Use made-up details for practice trades. The public offer description is visible to anyone browsing the market.
+Payment details you share in chat can identify you. Use made-up details for practice trades. The public offer description is visible to anyone browsing the market.

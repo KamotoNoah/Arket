@@ -1,30 +1,28 @@
 # Restore a wallet
 
-Use your recovery phrase when moving to a new device or browser. An Arket account also has saved trade records that tell the wallet which funds are already committed.
+On a new device, your recovery words bring back your keys. If you’ve used the wallet in Arket, restore the account to recover its saved trade records as well.
 
 ## I used this wallet in Arket
 
-1. In a browser or app with no wallet set up, choose **Restore wallet**. Under **What are you restoring?**, keep **Restore an Arket account** selected.
+1. Choose **Restore wallet** on a device or browser profile with no wallet set up. Under **What are you restoring?**, select **Restore an Arket account**.
 
-   ![Restore](../../../../public/assets/help/screens/onboarding-restore.webp)
+   Enter the words in order. Set a new device password of at least twelve characters and select **Restore my wallet**.
 
-2. Enter your recovery words in order and choose a new device password of at least twelve characters. Choose **Restore my wallet**.
+   ![Recovery words and new device password](../../../../public/assets/help/screens/onboarding-restore.webp)
 
-   ![Restore](../../../../public/assets/help/screens/onboarding-restore.webp)
-
-3. Let Arket discover funds and recover trade records. You can see funds and browse while checks continue. Spending funds that might already be reserved waits until the relevant checks finish.
+2. You can browse while Arket looks for funds and saved trades. Funds that may belong to an unfinished trade stay reserved during the check.
 
    ![Recovering home](../../../../public/assets/help/screens/account-restore-recovering-home.webp)
 
-4. If recovery pauses, open **Settings → Recovery & access** and read the service details. Use the original backup service addresses you kept with your phrase. Follow the retry action shown for the unfinished check.
+3. If a check pauses, open **Settings → Recovery & access**. Check the backup service addresses against the ones you saved and retry the unfinished check.
 
    ![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
 
-The words derive your keys. Some signed trade records and unfinished payment details also depend on saved copies from the original device, backup services or trade service. If those records are missing, keep the original device and its data while you investigate.
+Keep the original device and its data until you find your unfinished trades and payments. It may still hold signed records missing from your backups.
 
 ## I only used this wallet outside Arket
 
-**Import an ordinary wallet** looks for compatible wallet funds through the provider. It skips Arket trade recovery and may miss old trade reservations. Choose it only when that describes your wallet.
+**Import an ordinary wallet** looks for compatible wallet funds through the provider. It skips Arket trade recovery and may miss existing trade reservations. Choose this option only for a wallet used exclusively outside Arket.
 
 ![Ordinary import confirmed](../../../../public/assets/help/screens/onboarding-ordinary-import-confirmed.webp)
 

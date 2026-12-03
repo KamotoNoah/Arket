@@ -1,9 +1,8 @@
 # Arket
 
-A noncustodial Ark wallet with a human marketplace: traders exchange Bitcoin for fiat
-money outside the app, secured by escrowed collateral. These are the words the product,
-its documents and its code share. This file names things; [ARCHITECTURE.md](ARCHITECTURE.md)
-decides them.
+Arket is a noncustodial Ark wallet and Bitcoin marketplace. Traders lock Bitcoin in escrow and
+exchange fiat outside the app. [ARCHITECTURE.md](ARCHITECTURE.md) defines the financial and recovery
+rules.
 
 ## Language
 

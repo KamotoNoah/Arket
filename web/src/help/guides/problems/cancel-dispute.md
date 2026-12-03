@@ -1,10 +1,10 @@
 # Cancel a trade or open a dispute
 
-First check whether anyone has paid and which funds are locked. Closing an unmatched offer, cancelling a match and asking for a ruling have different consequences.
+Before cancelling, check whether the buyer has sent payment. The trade room shows the locked funds and the cost of cancellation.
 
 ## I have an unmatched offer
 
-In **Trades → Your offers**, choose **Close offer** to review the return of your whole publication deposit. There is no fee for closing an unmatched offer. Pausing it only hides the listing.
+In **Trades → Your offers**, choose **Close offer** to review the return of your full publication deposit. Closing an unmatched offer is free. Pausing it only hides the listing.
 
 ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
 
@@ -16,17 +16,17 @@ Open **Cancel trade** to read the exact amounts. If the review says **Cancel and
 
 ## We both want to cancel
 
-When **Ask to cancel** is available, either trader can propose returning the locked funds. The other trader can agree or decline, and the requester can withdraw the request. An agreed cancellation returns the reviewed contributions with no trading fee or penalty. Agree only when neither trader is still owed a payment.
+Choose **Ask to cancel** to propose the return shown. The other trader can accept or decline. You can withdraw a pending request. If both agree, there’s no trading fee or penalty. Agree only when neither of you is owed a payment.
 
 ![Cancellation review](../../../../public/assets/help/screens/buyer-cancellation-review.webp)
 
 ## We disagree about payment
 
-1. Check the chat and the agreed amount and method. If the issue is unresolved, open **More trade options** (or **Resolve this trade** after the payment window) and choose **Open dispute** when available.
+1. Check the chat for the amount and payment method you agreed on. If the issue is unresolved, open **More trade options** (or **Resolve this trade** after the payment window) and choose **Open dispute** when available.
 
    ![Dispute open](../../../../public/assets/help/screens/buyer-dispute-open.webp)
 
-2. Read the confirmation. Opening a dispute freezes the conversation and closes chat. Each trader gets one final statement.
+2. Read the confirmation. Opening a dispute closes chat. Each trader gets one final statement.
 
    ![Dispute confirmation](../../../../public/assets/help/screens/buyer-dispute-confirmation.webp)
 
@@ -34,6 +34,6 @@ When **Ask to cancel** is available, either trader can propose returning the loc
 
    ![The statement in the dispute room](../../../../public/assets/help/screens/buyer-statement-reviewing.webp)
 
-4. Reopen the room to read the ruling. It shows the buyer’s payout, the seller’s payout, the platform dispute fee and who may approve. A ruling can allocate all of the locked funds to the arbitration fee. There is no additional trading fee. Payment follows the required approval and execution.
+4. Reopen the room to read the ruling. It shows the buyer’s payout, the seller’s payout, the platform dispute fee and who may approve. A ruling can allocate all of the locked funds to the arbitration fee. There is no additional trading fee. The arbitrator and an eligible trader must sign before the Ark provider can complete the payout.
 
    ![The dispute receipt](../../../../public/assets/help/screens/dispute-observed-receipt.webp)

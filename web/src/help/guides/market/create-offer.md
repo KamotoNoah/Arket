@@ -1,26 +1,26 @@
 # Create and manage an offer
 
-Create an offer when you want to set the currency, price, payment methods or time allowed. The person who publishes it is the maker. The person who accepts it is the taker.
+As the maker, you set the amount, premium and payment methods. The trader who accepts your offer is the taker.
 
 ## From draft to market
 
-1. Choose **Create offer** on **Home**. Under **Side**, decide whether you want to buy or sell Bitcoin.
+1. On **Home**, choose **Create offer**. Select buy or sell under **Side**.
 
    ![Choosing which side of the offer to take](../../../../public/assets/help/screens/390-side.webp)
 
-2. In **Payment**, set a currency, a fixed amount or range, and the methods you accept. A positive **Premium** raises the Bitcoin price for either side. At a fixed currency amount, that buys fewer sats. Keep the public description free of private payment details.
+2. In **Payment**, choose a currency, amount or range, and payment methods. A positive **Premium (%)** raises the Bitcoin price, so the same currency amount buys fewer sats. Anyone can read the description.
 
    ![Payment](../../../../public/assets/help/screens/390-payment.webp)
 
-3. In **Timers**, decide how long to list the offer, secure the Bitcoin after a match, and allow for payment and confirmation. [Read about the three timers](../problems/timers.md) if you’re unsure.
+3. Set the [three timers](../problems/timers.md) for listing, funding and payment.
 
    ![Setting the offer timers](../../../../public/assets/help/screens/390-timer.webp)
 
-4. Check **Review**, edit anything that needs changing, then choose your **Persona**. **Create offer draft** saves the terms. The offer is still private and unfunded.
+4. Check **Review**, then pick your **Persona**. **Create offer draft** saves your choices privately.
 
    ![Selecting a trade portrait](../../../../public/assets/help/screens/390-persona.webp)
 
-5. Review and lock the displayed deposit to publish. For a range, the maker’s deposit is based on the maximum. The Bitcoin estimate can change until someone accepts a fresh rate.
+5. Lock the deposit shown to publish. For a range offer, Arket calculates the deposit from the maximum Bitcoin amount. The Bitcoin price can change until someone accepts.
 
    ![Reviewing the publication deposit](../../../../public/assets/help/screens/390-funding-review.webp)
 
@@ -30,10 +30,10 @@ Find your offer in **Trades → Your offers**. **Pause offer** hides an unmatche
 
 ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
 
-**Close offer** reviews the return of the full deposit on an unmatched offer, with no fee. Use it even if the public timer has ended. If someone already matched, open the trade to see its funding or [cancellation options](../problems/cancel-dispute.md).
+Choose **Close offer** to review the full, fee-free return of your deposit on an unmatched offer. You can close it after the public timer ends. If someone already matched, open the trade to see its funding or [cancellation options](../problems/cancel-dispute.md).
 
 ## Why can’t I find an offer?
 
-If Market shows **No matching offers**, widen the currency, payment method or premium filters and load more offers if available. An empty market is also possible. You can create your own offer and choose how long to leave it open. If the screen reports a connection problem, use its retry action to get a current listing.
+**No matching offers** means the current list has no offers that fit your filters. Try another currency or payment method, adjust the maximum premium, or load more offers if available. You can publish your own offer if nobody is offering those terms. If Market reports a connection problem, retry to refresh the list.
 
 ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)

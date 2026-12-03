@@ -31,7 +31,7 @@ function GuideDirectory({ query, setQuery, heading }: {
     <div className="help-intro" data-searching={searching}>
       <div>
         <h1 ref={heading} tabIndex={-1}>How can we help?</h1>
-        <p>Set up your wallet, make your first trade, or check on a payment.</p>
+        <p>You can read and search these guides before opening your wallet.</p>
         <form className="guide-search" role="search" onSubmit={event => {
           event.preventDefault();
           results.current?.querySelector("a")?.focus();
@@ -100,7 +100,7 @@ export default function HelpCenter({ route }: { route: string }) {
           <p className="guide-intro">{guide.intro}</p>
           <div className="guide-body" dangerouslySetInnerHTML={{ __html: guide.html }} />
         </article> : <><h1 tabIndex={-1} ref={heading}>Guide unavailable</h1>
-          <p>Browse all guides or search the Help Center to find what you need.</p></>}
+          <p>This link doesn’t match a guide in this version of Arket.</p></>}
       </main>}
   </dialog>;
 }

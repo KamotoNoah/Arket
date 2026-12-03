@@ -1,6 +1,6 @@
 # Create a wallet
 
-Your wallet holds the keys you’ll use to receive Bitcoin and trade. Set it up once on this device and keep a private copy of its twelve recovery words.
+Set up your wallet somewhere you can write down twelve recovery words in private. You’ll need the words if you lose access to this device.
 
 1. Choose **Create wallet** on the welcome screen. If you already have an Arket recovery phrase, [restore your wallet](../problems/restore.md) instead.
 
@@ -20,6 +20,6 @@ Your wallet holds the keys you’ll use to receive Bitcoin and trade. Set it up 
 
 ## What is the password for?
 
-It unlocks the copy of the wallet saved in this browser or app. On another device you’ll need the recovery phrase and can choose a new password there. Your password alone cannot recover a lost wallet.
+Your password unlocks the wallet saved on this device. To restore on another device, enter your recovery words and choose a new password.
 
-Use **Lock wallet** when you step away. **Settings → Preferences** lets you choose when Arket locks after inactivity. Learn what else to keep in [Back up your wallet and trades](../wallet/backups.md).
+Use **Lock wallet** when you step away. **Settings → Preferences** lets you choose when Arket locks after inactivity. For the backup service addresses you’ll also need, see [Back up your wallet and trades](../wallet/backups.md).

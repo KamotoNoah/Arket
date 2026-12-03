@@ -1,26 +1,22 @@
 # Back up your wallet and trades
 
-Keep your recovery phrase and your backup service addresses. The words recover your keys. Arket also needs encrypted records to pick up unfinished payments and trades.
+Before switching devices, save your twelve recovery words and the original backup service addresses. The words recover your keys. Arket uses the addresses to find encrypted records of unfinished trades.
 
 ## What should I keep?
 
-- Keep the twelve recovery words in order, offline and private. To view them again, open **Settings → Recovery & access → View recovery phrase** and enter your wallet password.
+Keep the twelve recovery words in order, offline and private. To view them again, open **Settings → Recovery & access → View recovery phrase** and enter your wallet password.
 
-  ![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
+In that same settings section, open **Advanced recovery service addresses**. Copy the addresses exactly as shown and keep them with your backup.
 
-- In that same settings section, open **Advanced recovery service addresses**. Keep the original addresses with your backup so you can find the encrypted records on a new device.
+![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
 
-  ![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
-
-- Keep access to your original device while a payment or trade is unfinished, particularly if Arket is still saving backup copies.
-
-  ![Details](../../../../public/assets/help/screens/backup-status-details.webp)
+Keep your original device while a payment or trade is unfinished, especially if backup copies are still pending.
 
 ## What does the cloud mean?
 
-The cloud in the top bar shows progress for encrypted copies. Open it for details. If copies are pending, check the connection and use **Retry pending copies** when offered. **Recovery backups** in Settings shows which locations have copies. A completed archive check covers the records checked there. Restoring the account and confirming a payment each have their own status.
+Open the cloud in the top bar to see which encrypted backup copies have arrived. If any are pending, check your connection and choose **Retry pending copies** when available. In Settings, **Recovery backups** shows which locations have copies. An archive check confirms the backup records. To check a payment, open its receipt.
 
-![Details](../../../../public/assets/help/screens/backup-status-details.webp)
+![Backup copies and their status](../../../../public/assets/help/screens/backup-status-details.webp)
 
 ## Locking, logging out and moving
 

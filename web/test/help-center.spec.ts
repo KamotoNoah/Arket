@@ -44,7 +44,11 @@ test("shared guides and illustrations work on a phone before opening a wallet", 
   await page.goto("/#help/start/animal-names");
   const reader = page.getByRole("dialog", { name: "Arket Help Center" });
   await expect(reader.getByRole("heading", { name: "Why do traders have animal names?" })).toBeVisible();
-  await expect.poll(() => reader.locator("article img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  const illustration = reader.getByRole("img", { name: /a red fox in a bow tie/i });
+  await expect.poll(() => illustration.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await reader.getByText("View screen · The portrait in the acceptance review", { exact: true }).click();
+  const screenshot = reader.getByRole("img", { name: "The portrait in the acceptance review" });
+  await expect.poll(() => screenshot.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await reader.getByRole("link", { name: "All guides", exact: true }).click();
   await expect.poll(() => reader.locator(".help-market-art").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   const search = reader.getByRole("searchbox");

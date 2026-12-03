@@ -1,12 +1,11 @@
 # Nostr and coordinator authority
 
-Start with the [system map](system-map.md) and
-[escrow guide](../CONTRACTS.md). This document explains the current implementation.
+The [system map](system-map.md) identifies the services involved in a trade. The
+[escrow guide](../CONTRACTS.md) explains who can spend the funds.
 
 Arket uses Nostr for its coordinator/arbitrator channel and encrypted recovery
 delivery. It also uses NIP-44 encryption for chat and dispute evidence.
-Nostr transports messages; it does not replace the coordinator's business
-rules, PostgreSQL transactions or Ark settlement.
+The coordinator checks market commands and commits them in PostgreSQL. The Ark provider handles online settlement.
 
 ## 1. The different Nostr uses
 
@@ -39,8 +38,6 @@ execution authority.
 The browser does not connect to PostgreSQL or call a separate HTTP endpoint
 to prove that authority. It sends a Nostr request to the configured service
 and verifies the authenticated reply.
-
-There are three distinct checks:
 
 1. **Service identity.** The encrypted response's signed seal must match the
    configured service public key. Response binding checks tie it to the exact
@@ -237,13 +234,10 @@ Opening a dispute freezes the ordered signed conversation and closes new chat.
 A participant submits one statement and chooses to disclose all of that
 frozen conversation or none. Selected excerpts do not pass the current policy.
 
-The evidence is encrypted to the arbitrator. Shared chat text includes the
+The trader’s wallet encrypts the evidence so the arbitrator can read it. Shared chat text includes the
 private salt openings needed to verify each original signed commitment.
 The shared chat key itself is not disclosed, because it also protects other
 trade material.
-
-The arbitrator can read the submitted evidence. Calling it encrypted does not
-mean it is hidden from its intended reviewer.
 
 Source: [tradeCipher](../web/src/wallet/trade.ts),
 [chat commitments and evidence](../web/src/wallet/dispute.ts),
@@ -359,9 +353,8 @@ Source: [operator-delivery.ts](../web/src/wallet/operator-delivery.ts),
 | Coordinator transaction/receipt commits | Internal PostgreSQL connection |
 | Fiat transfer and confirmation | The external payment method and the humans using it |
 
-The app may need service configuration during setup. Saying an ordinary
-payment has no coordinator lease requirement does not mean every setup or
-market action can happen without a coordinator.
+Ordinary wallet payments do not require a coordinator lease. Setup may still need service
+configuration, and market actions use the coordinator.
 
 ## 9. What relays can see and what they can disrupt
 
@@ -370,9 +363,8 @@ public routing tags. Service responses also use an opaque per-part lookup
 tag. Recovery manifests expose their part references, and the recovery
 author key can link those backup events.
 
-Gift wrapping obscures the inner sender and contents from a relay. It does
-not make the entire application anonymous. The coordinator can associate
-authorized actors within a session and necessarily sees market metadata.
+Gift wrapping hides the inner sender and message contents from the relay. The coordinator can still
+link authorized actors within a session and see market metadata.
 
 Relays can drop, delay, duplicate or withhold messages. A signature prevents
 undetected alteration by a party without the key; it cannot force delivery.
@@ -380,7 +372,3 @@ An acknowledgement does not independently prove recipient import, remote databas
 durability or financial settlement. The [bundled stock strfry runtime](../relay/strfry.json)
 acknowledges after its synchronous LMDB commit. Its [write policy](../server/cmd/relay-policy/main.go)
 only restricts accepted kinds; SQL still owns market effects.
-
-This separation is deliberate: relays deliver, the pinned service applies
-market policy, participants authorize spending, and Ark/Bitcoin observations
-establish the relevant financial result.
