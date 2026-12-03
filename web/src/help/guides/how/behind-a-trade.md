@@ -1,29 +1,52 @@
 # How Arket works
 
-Sir Blue River Fox can open a stall with a name, a price and a deposit. His splendid title carries little weight with Bitcoin. What counts is whose wallet signed, what amount it signed for, and where the money can go.
+Escrow is how Arket locks the Bitcoin for a trade until the right people approve where it goes. The seller puts in the Bitcoin for sale, and both traders put in a deposit. Once the trade is fully funded, no one can move that Bitcoin alone.
 
-## What makes this market different?
+## Follow the sats
 
-Arket puts an Ark wallet and a person-to-person market in the same app. You hold the wallet keys. Each trade has its own animal persona, so you can recognize your counterpart in the room without publishing a permanent trader name. Payment details you choose to share can still identify you. In this preview the Bitcoin is test Bitcoin and the currency payment is simulated.
+1. **Publish · 5,000 sats locked.** The seller lists 100,000 sats for sale and locks a 5,000-sat deposit so the offer can go live.
+2. **Take · another 5,000 sats locked.** A buyer accepts the offer and locks their own 5,000-sat deposit.
+3. **Secure · 110,000 sats in paired escrow.** The seller moves their deposit into the trade and adds the 100,000 sats for sale. The two deposits and the sale amount are now under the same spending rules. Arket checks all three amounts and the buyer’s payout approval before the payment step opens.
+4. **Release · 110,000 sats distributed.** After checking payment, the seller approves release. The buyer receives the 100,000 sats they bought plus 4,000 sats from their deposit. The seller gets 4,500 sats back. The remaining 1,500 sats cover the trading fees.
 
-## Who does what?
+![Deposit review before the trade is funded](../../../../public/assets/help/screens/buyer-deposit-review.webp)
 
-Your wallet checks the proposed transactions and signs the spending instructions you approve. The coordinator publishes offers, records the accepted terms and keeps both traders on the same trade step. The Ark provider helps move Bitcoin off-chain and co-signs online transactions. The platform also acts as arbitrator if the traders disagree. Each has a different job. For example, the coordinator can record that a buyer reported payment, but it cannot see a bank transfer arrive.
+[See how deposits and fees are calculated](../market/deposits-fees.md).
 
-## What is the contract?
+## Who can move the Bitcoin?
 
-An offer sets human terms such as currency, payment method and time allowed. The Bitcoin side has spending rules encoded in a script, often called a contract. **Escrow** is the Bitcoin locked under those rules. The buyer and seller keep their own keys. Once the trade is fully funded, spending the paired escrow requires two signatures from the buyer, seller and arbitrator, plus the Ark provider for the online transaction. The arbitrator alone cannot take the pot.
+In a normal trade, the buyer approves the exact payout ahead of time. The seller adds their approval after checking the payment. The Ark provider adds the signature needed to complete the transaction online.
 
-## Why fund in stages?
+| What happens | Who has to agree |
+| --- | --- |
+| The seller releases the Bitcoin | Buyer and seller |
+| Both traders agree to cancel | Buyer and seller |
+| There’s a dispute | The arbitrator sets the payout and signs with a trader allowed by the ruling |
 
-A maker puts down a deposit to publish an offer, before knowing who will take it. After a match, the taker commits a deposit and the maker’s deposit moves into escrow for this specific pair. The seller supplies the Bitcoin for sale. The buyer also authorizes the agreed payout. Only then does the room open the payment step. While either wallet still has work to do, wait before paying. [Follow a first trade on screen](../start/first-trade.md).
+The Ark provider also signs each of these online spends. The trader and arbitrator approvals come from their own keys.
 
-## How does the Bitcoin get out?
+![The completed release in the trade room](../../../../public/assets/help/screens/buyer-release-observed.webp)
 
-In an ordinary sale, the buyer reports payment and the seller checks receipt before approving release. The buyer receives the purchased Bitcoin. Both traders get their deposits back less their fees. [See a 100,000-sat example](../market/deposits-fees.md).
+## What if a trade stalls?
 
-Closing an unmatched offer returns its deposit. Once matched, a return depends on the stage and the contributions already locked. A timer can make a return available. It does not send the funds by itself. If payment is disputed, the arbitrator reviews statements and decides the allocation. A ruling still needs the required approval and transaction before anyone receives funds. [Read the cancellation and dispute guide](../problems/cancel-dispute.md).
+Before a match, the person who listed the offer can close it and reclaim their deposit. After a match, the funding deadline can open a return path if a trader has yet to finish funding. The trade room shows what can be returned based on which funds actually moved. Once the payment window starts, its expiry still allows payment reporting and release. If there’s a disagreement, follow the room’s resolution steps. Moving any funds still takes a signed transaction. [See cancellation and dispute options](../problems/cancel-dispute.md).
 
-## What if my device disappears?
+## What Bitcoin enforces
 
-Your recovery words recreate your wallet keys. Picking up an unfinished trade also takes its signed records. Arket saves encrypted copies so a restored wallet can check commitments before spending again. Keep the original backup service addresses with your recovery information. [Back up your wallet and trades](../wallet/backups.md).
+**The contract.** Taproot lets a Bitcoin output commit to several spending conditions. The deposit for an unmatched offer has its own rules and requires the maker and arbitrator. Once that deposit moves into the matched trade, all three contributions use the paired escrow rules.
+
+**The six ways to sign.** The paired contract recognizes three pairs of keys. There’s an online and a delayed on-chain version for each pair.
+
+| Pair | Spending through Ark | Spending on Bitcoin |
+| --- | --- | --- |
+| Buyer + seller | Pair signs with the Ark provider | Pair signs after the delay |
+| Buyer + arbitrator | Pair signs with the Ark provider | Pair signs after the delay |
+| Seller + arbitrator | Pair signs with the Ark provider | Pair signs after the delay |
+
+Bitcoin enforces the on-chain delay through **CheckSequenceVerify** (CSV). It counts from confirmation of the output being spent. The payment deadline in the trade room uses a separate clock. Bringing escrow on-chain requires the relevant signed exit transactions, and the two-signature rule still applies. Arket’s ordinary dispute process settles through Ark.
+
+**The exact funds.** While funds are in Ark, each contribution is a virtual transaction output, or **VTXO**. Before signing, the wallet checks which output is being spent by its transaction ID and position, together called its **outpoint**. It checks the amount and locking script against the trade records, and checks where the proposed payout sends the sats. A fresh funding attempt uses new escrow keys.
+
+**Recovery.** Your recovery words recreate your keys. Resuming a trade can also take the signed approvals and transaction records saved in encrypted backups. [See what to back up](../wallet/backups.md).
+
+[Follow your first trade on screen](../start/first-trade.md).

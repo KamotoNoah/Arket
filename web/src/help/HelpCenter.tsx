@@ -95,7 +95,7 @@ export default function HelpCenter({ route }: { route: string }) {
     {route === "" ? <GuideDirectory query={query} setQuery={setQuery} heading={heading} /> :
       <main className="help-reader">
         <a className="guide-back" href="#help"><ArrowLeft aria-hidden="true" />{query.trim() ? "Back to search results" : "All guides"}</a>
-        {guide ? <article>
+        {guide ? <article data-guide={guide.id}>
           <h1 tabIndex={-1} ref={heading}>{guide.title}</h1>
           <p className="guide-intro">{guide.intro}</p>
           <div className="guide-body" dangerouslySetInnerHTML={{ __html: guide.html }} />
