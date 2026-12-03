@@ -397,7 +397,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
 
       if(makerRole==="seller"){
         for(let i=0;i<120;i++)await writeCommand({id:`completed-take-${i}`,status:"done",
-          signed:{command:{action:"match",trade_id:crypto.randomUUID(),actor:recovered.command.actor}}},()=>{});
+          signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",action:"match",trade_id:crypto.randomUUID(),actor:recovered.command.actor}}},()=>{});
         let lookups=0;
         const lookup=IDBIndex.prototype.getAll;
         const indexReads=mock.method(IDBIndex.prototype,"getAll",function(this:IDBIndex,...args:Parameters<IDBIndex["getAll"]>){

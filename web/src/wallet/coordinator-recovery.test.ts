@@ -164,7 +164,7 @@ async function historyFixture(phrase:string,large=false){
 }
 const cursor=(n:number)=>n?n.toString(16).padStart(64,"0"):"";
 function coverage(records:StoredCoordinatorRecovery[]){
- const r=records[0].recovery;return {account:r.account,network:"mutinynet" as const,authority:r.authority,head:cursor(records.length)};
+ const r=records[0].recovery;return {account:r.account,network:"mutinynet" as const,coordinator:"arket-local-v1",authority:r.authority,head:cursor(records.length)};
 }
 function historyPage(records:StoredCoordinatorRecovery[],after:string){
   const offset=after?Number.parseInt(after,16):0,next=Math.min(offset+32,records.length);
@@ -293,8 +293,8 @@ test("SDK delegated trade payouts allocate fresh descriptors and restore their e
 });
 
 test("empty admission rejects foreign or missing coverage and does not discard local reservations",async()=>{
- const keys=deriveKeys(newPhrase()),authority="12".repeat(32),page={account:keys.coordinationPublicKey,network:"mutinynet" as const,authority,head:"",complete:true,records:[],cursor:""};
- for(const invalid of [{account:"13".repeat(32)},{authority:"14".repeat(32)},{network:"bitcoin"},{complete:undefined},{head:cursor(1)}]){
+ const keys=deriveKeys(newPhrase()),authority="12".repeat(32),page={account:keys.coordinationPublicKey,network:"mutinynet" as const,coordinator:"arket-local-v1",authority,head:"",complete:true,records:[],cursor:""};
+ for(const invalid of [{account:"13".repeat(32)},{authority:"14".repeat(32)},{network:"mainnet"},{coordinator:"arket-other"},{complete:undefined},{head:cursor(1)}]){
   await assert.rejects(restoreCoordinatorHistory(keys,authority,async()=>({...page,...invalid}) as typeof page,()=>{},async()=>assert.fail(),async()=>assert.fail()),RecoveryFailure);
  }
  assert.deepEqual(await restoreCoordinatorHistory(keys,authority,async()=>page,()=>{},async()=>assert.fail(),async()=>assert.fail()),{empty:true});

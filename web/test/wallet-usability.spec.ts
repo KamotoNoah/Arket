@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
@@ -75,7 +76,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
     const receive=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true});
     const address=(await page.locator("[data-receive-code]").textContent())!;
-    await receive.getByRole("tab",{name:"Lightning",exact:true}).click();
+    await chooseReceiveFormat(receive,"Lightning");
     await receive.getByLabel("Lightning amount in sats",{exact:true}).fill("1200");
     await expect(receive.getByRole("button",{name:"Create Lightning invoice",exact:true})).toBeEnabled();
     await expect(receive.getByText("Allow receiving on this device",{exact:true})).toHaveCount(0);
@@ -188,7 +189,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await page.getByRole("button",{name:"Resume automatic conversion",exact:true}).click();
     await page.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
     await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
-    await receive.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+    await chooseReceiveFormat(receive,"Bitcoin");
     await expect(receive.getByText("Automatic conversion is paused",{exact:true})).toBeVisible();
     await expect(receive.getByRole("button",{name:"Resume conversion",exact:true})).toBeVisible();
     await uiCapture(page,"usability/receive","conversion-paused",true);

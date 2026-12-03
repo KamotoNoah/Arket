@@ -22,7 +22,7 @@ type MatchProof struct {
 }
 
 func MatchProofBytes(tradeID string, p MatchProof) []byte {
-	return []byte("arket.match.v2|" + Coordinator + "|" + tradeID + "|" +
+	return []byte("arket.match.v3|" + Coordinator + "|" + Network + "|" + tradeID + "|" +
 		strconv.FormatInt(p.Window, 10) + "|" + strconv.FormatInt(p.MatchedAt, 10))
 }
 

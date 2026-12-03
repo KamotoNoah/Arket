@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewRuling} from "../../scripts/live-browser";
 import {reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
 import {confirmTradeAction} from "./helpers";
@@ -122,7 +123,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
       if(maintenance){
-        await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+        await chooseReceiveFormat(page,"Bitcoin");
         await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
       }
       await navigate(page,"Market");
@@ -605,7 +606,7 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
       await expect(restored.getByLabel("Recipient",{exact:true})).toBeVisible();
       await restored.keyboard.press("Escape");
       await restored.getByRole("button",{name:"Receive",exact:true}).click();
-      await restored.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+      await chooseReceiveFormat(restored,"Bitcoin");
       await expect(restored.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
       const bitcoin=(await restored.locator("[data-receive-code]").textContent())!.split("?")[0];
       await restored.keyboard.press("Escape");

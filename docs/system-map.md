@@ -85,13 +85,7 @@ a second payment automatically.
 Lightning, renewal and Bitcoin conversion have their own SDK lifecycles and
 fee/deadline rules. They share exclusions, not a new account-wide trade lock.
 
-Set `VITE_ARKET_LIGHTNING_PROVIDER` in the Vite build environment
-and rebuild to change the provider for new Lightning swaps. The default is `satora`.
-Use `registry` for a deployment with an eligible Lightning solver. Other values fail
-the build. Satora can swap between ordinary Ark balances and Lightning invoices.
-The registry wallet can still check and resume its own saved operations after a
-provider-selection change. Bitcoin boarding and withdrawals use the Arkade SDK
-through Wallet under either setting. Neither wallet rail runs in a marketplace trade.
+The wallet uses SDK solver discovery for Lightning payments. Bitcoin boarding and withdrawals use the Arkade SDK directly.
 
 ### A marketplace action
 

@@ -42,6 +42,7 @@ limit=$((SECONDS + 30))
 until docker exec "$container" pg_isready -h 127.0.0.1 -U arket -d arket_go_check >/dev/null 2>&1; do
   if (( SECONDS >= limit )); then docker logs "$container"; exit 1; fi
 done
+docker exec -i "$container" psql -X -U arket -d arket_go_check < server/db/identity.sql >/dev/null
 port=$(docker port "$container" 5432/tcp)
 export ARKET_TEST_DATABASE_URL="postgres://arket@${port}/arket_go_check?sslmode=disable"
 node scripts/relay.mjs --db "$relay_db" --ready-file "$relay_ready" >"$relay_log" 2>&1 &

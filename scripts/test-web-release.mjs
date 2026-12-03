@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import {mkdtemp,readFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {execFileSync} from "node:child_process";
+import {chromium} from "@playwright/test";
+
+const profiles={
+  mutinynet:{origin:"https://mutynynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
+  mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-test",service:"12".repeat(32)},
+};
+const dir=await mkdtemp(join(tmpdir(),"arket-web-release-"));
+let browser;
+try{
+  for(const profile of Object.values(profiles)){
+    execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",join(dir,profile.network)],{
+      env:{...process.env,ARKET_WEB_RELEASE:JSON.stringify(profile)},stdio:"pipe",
+    });
+  }
+  browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
+  for(const [name,release] of Object.entries(profiles)){
+    const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
+    for(const scenario of ["wrong origin","foreign descriptor","wrong network","offline","wrong key","wrong coordinator","redirect","valid"]){
+      const page=await browser.newPage();
+      let descriptors=0,workers=0;
+      page.on("worker",()=>workers++);
+      await page.addInitScript(()=>{
+        window.vaultReads=0;
+        const open=IDBFactory.prototype.open;
+        IDBFactory.prototype.open=function(...args){window.vaultReads++;return open.apply(this,args);};
+      });
+      const origin=scenario==="wrong origin"?other.origin:release.origin;
+      await page.route("**/*",async route=>{
+        const url=new URL(route.request().url());
+        if(url.origin!==origin)return route.abort();
+        if(url.pathname==="/service.json"){
+          descriptors++;
+          if(scenario==="offline")return route.abort();
+          if(scenario==="redirect")return route.fulfill({status:302,headers:{location:"/other.json"}});
+          const descriptor={...(scenario==="foreign descriptor"?other:release),relays:["/relay"]};
+          if(scenario==="wrong network")descriptor.network=other.network;
+          if(scenario==="wrong key")descriptor.service=other.service;
+          if(scenario==="wrong coordinator")descriptor.coordinator=other.coordinator;
+          return route.fulfill({json:descriptor});
+        }
+        try{
+          await route.fulfill({path:join(dir,name,url.pathname==="/"? "index.html":url.pathname)});
+        }catch{await route.abort();}
+      });
+      try{
+        await page.goto(origin);
+        if(scenario==="valid" && name==="mutinynet"){
+          await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
+        }else{
+          await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
+          assert.equal(workers,0);
+          assert.equal(await page.evaluate(()=>window.vaultReads),0);
+          assert.equal(descriptors,scenario==="wrong origin"?0:1);
+          if(scenario==="valid")assert.match(await page.getByRole("alert").textContent(),/qualification/);
+        }
+        console.log(name,scenario,"passed");
+      }finally{await page.close();}
+    }
+  }
+}finally{await browser?.close();await rm(dir,{recursive:true,force:true});}

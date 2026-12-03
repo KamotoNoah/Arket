@@ -85,7 +85,7 @@ test("worker audits retain local unsent evidence independently of replica acknow
     // The first relay retained the event, while readback/authorization never
     // finished. The unit SDK journey exercises this failure and its exact retry.
     a.records.set(event.id, event);
-    const database = `arket.v2.recovery.${keys.accountID}`;
+    const database = `arket.v2.recovery.mutinynet:arket-local-v1:${keys.accountID}`;
     await page.evaluate(async ({ database, record }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open(database);
@@ -168,7 +168,7 @@ test("browser resumption blocks missing exact input exits without Bitcoin scans 
         const tx=db.transaction("records","readwrite");for(const record of records) tx.objectStore("records").put(record);
         tx.oncomplete=()=>resolve();tx.onabort=()=>reject(new Error("fixture storage failed"));
       });}finally{db.close();}
-    },{name:`arket.v2.recovery.${keys.accountID}`,records});
+    },{name:`arket.v2.recovery.mutinynet:arket-local-v1:${keys.accountID}`,records});
     let executionCalls=0;
     ark.serviceHook(async(request,phase)=>{if(phase!=="request")return;
       if(request.operation==="execute"){executionCalls++;return false;}

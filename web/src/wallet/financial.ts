@@ -19,7 +19,7 @@ import {
   type ArkProvider,
   type IndexerProvider,
 } from "@arkade-os/sdk";
-import { hex, unhex } from "../protocol";
+import { NETWORK, hex, unhex } from "../protocol";
 import { decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryHead, type RecoveryRecord } from "./recovery";
 import {
   queueRecovery,
@@ -43,8 +43,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 
 type Finalize = { arkTxid: string; finalCheckpointTxs: string[] };
 // Phrase/HD restore cannot reproduce unsent consent or its signature bytes.
-export type SubmitRecord = { stage: "submit"; protocol?:"arket.market.v1"; request: Submit; funding?: EscrowFunding; payment?: Payment;
-  satoraPayout?:unknown };
+export type SubmitRecord = { stage: "submit"; protocol?:"arket.market.v1"; request: Submit; funding?: EscrowFunding; payment?: Payment };
 export type FinancialRecord =
   | BoardingRecord
   | SubmitRecord
@@ -53,7 +52,7 @@ export type FinancialRecord =
   | { stage: "finalize"; protocol?:"arket.market.v1"; request: Finalize; response: PendingTx; exits?: ExitMaterial[] }
   // Noncritical receipt: phrase recovery skips completed work even without an
   // operator read for each historical operation. This never blocks an effect.
-  | { stage: "observed"; arkTxid: string; satoraPayout?:true }
+  | { stage: "observed"; arkTxid: string }
   | { stage: "admission-refused"; arkTxid:string; submitDigest:string }
   | { stage: "superseded"; replacement:string };
 export class FundingAdmissionRefused extends Error {
@@ -295,8 +294,7 @@ export async function localFinancialReservations(account:string,key:Uint8Array){
     const id=saved.entity.split(":")[1];
     if(!known.has(`financial:${id}:submit`)&&!known.has(`financial:${id}:boarding`))
       throw new Error("Financial terminal receipt is missing its original operation.");
-    // Ark observation retires the input reservation but not Lightning delivery.
-    if(record.payload.satoraPayout!==true)completed.add(id);
+    completed.add(id);
   }
   const records=await localRecovery(account,entities.filter(entity=>!completed.has(entity.split(":")[1])));
   const heads=new Map(records.map(saved=>[saved.entity,{...saved,record:decodeRecovery(key,saved.event,saved.parts)}]));
@@ -370,7 +368,7 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
   const refusal=stages.get("admission-refused");
   if(refusal?.stage==="admission-refused"&&(!submit.funding?.trade||refusal.arkTxid!==id||refusal.submitDigest!==submitDigest||finalize||observed))
     throw new Error("Funding refusal has no exact unsubmitted trade contribution.");
-  if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id||observed.satoraPayout!== (submit.satoraPayout?true:undefined)))
+  if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
   return {
     id, stages, backupPending: false,submitDigest,finalizeDigest,
@@ -629,7 +627,7 @@ export class FinancialJournal {
     // The SDK needs this response before it signs final checkpoints. Keep an
     // encrypted local receipt; the next phase backs it up with those checkpoints.
     const {event,parts} = recoveryBundle(this.key, {
-      domain: "arket.recovery.v2", network: "mutinynet",
+      domain: "arket.recovery.v2", network: NETWORK,
       entity: `receipt:${id}`, revision: 1, parent: null, payload: { response },
     });
     await saveDispatch(this.accountID, record.entity, record.event.id,
@@ -697,7 +695,7 @@ export class FinancialJournal {
     }
     if (submit?.stage !== "submit" || final?.stage !== "finalize") return false;
     if (!(await observer(submit.request, final.response))) return false;
-    await this.prepare(id, {stage:"observed",arkTxid:id,...(submit.satoraPayout?{satoraPayout:true as const}:{})},current,done);
+    await this.prepare(id, {stage:"observed",arkTxid:id},current,done);
     return true;
   }
   async replicationChanged(acknowledged?: readonly SavedRecord[]) {
@@ -785,7 +783,6 @@ export function journaledOffchainProvider(
         const phase=await journal.phase(id,"submit");
         const saved=phase.value ?? {stage:"submit" as const,request};
         if(saved.stage!=="submit")throw new Error("Invalid financial submission.");
-        if(saved.satoraPayout!==undefined)throw new Error("This retired payout is read-only; its reservations are retained.");
         if(phase.record?.dispatch?.state==="refused"||saved.funding?.trade&&await journal.saved(id,"admission-refused"))
           throw new Error("This exact funding attempt was refused before submission.");
         if(saved.payment?.trade?.purpose==="recipient-approval")
@@ -847,8 +844,6 @@ export function journaledOffchainProvider(
         journal.beginFinalize();
         const [phase,final]=await Promise.all([journal.phase(arkTxid,"submit"),journal.phase(arkTxid,"finalize")]);
         const submit=phase.value;
-        if(submit?.stage==="submit"&&submit.satoraPayout!==undefined)
-          throw new Error("This retired payout is read-only; its reservations are retained.");
         if(submit?.stage==="submit"&&submit.payment?.trade?.purpose==="recipient-approval")
           throw new Error("This saved recipient approval cannot dispatch a financial effect.");
         const response = await journal.response(arkTxid,final);

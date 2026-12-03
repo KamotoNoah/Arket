@@ -1,18 +1,22 @@
+import {COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import type { Trade } from "../protocol";
 import type { SignedTradeCommand } from "./model";
+function requireCommandDeployment(row:{signed?:{command?:{network?:string;coordinator?:string}}}){
+  const command=row.signed?.command;
+  if(command?.network!==NETWORK || command.coordinator!==COORDINATOR)
+    throw new Error("Saved trade command belongs to a different deployment.");
+}
 export type TradeView=Pick<Trade,"id"|"revision"|"state">;
 // Public command/membership indices; vault secrets stay in the wallet worker.
 let database: Promise<IDBDatabase> | undefined;
 function db() {
   return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("arket.v2.market-operations", 6);
+    const request = indexedDB.open(`arket.v2.market-operations:${DEPLOYMENT}`, 1);
     request.onupgradeneeded = () => {
-      if(!request.result.objectStoreNames.contains("members"))request.result.createObjectStore("members",{keyPath:"id"});
-      if(!request.result.objectStoreNames.contains("views"))request.result.createObjectStore("views",{keyPath:"id"});
-      const commands=request.result.objectStoreNames.contains("commands")?request.transaction!.objectStore("commands"):request.result.createObjectStore("commands",{keyPath:"id"});
-      if(commands.indexNames.contains("status"))commands.deleteIndex("status");
-      if(!commands.indexNames.contains("pendingTrade"))commands.createIndex("pendingTrade",["status","signed.command.trade_id","signed.command.actor","id"]);
-      if(commands.indexNames.contains("pendingAction"))commands.deleteIndex("pendingAction");
+      request.result.createObjectStore("members",{keyPath:"id"});
+      request.result.createObjectStore("views",{keyPath:"id"});
+      const commands=request.result.createObjectStore("commands",{keyPath:"id"});
+      commands.createIndex("pendingTrade",["status","signed.command.trade_id","signed.command.actor","id"]);
       commands.createIndex("pendingAction",["status","signed.command.action","signed.command.trade_id","signed.command.actor","id"]);
     };
     request.onsuccess = () => resolve(request.result);
@@ -45,7 +49,7 @@ export async function* pendingCommands<T>(scope:{trade?:string;actor?:string;act
     if(!rows.length)return;
     const last=rows.at(-1)!,command=last.signed.command;
     after=["pending",...(scope.action?[scope.action]:[]),command.trade_id,command.actor,last.id];
-    for(const row of rows)yield row as Awaited<T>;
+    for(const row of rows){requireCommandDeployment(row);yield row as Awaited<T>;}
     if(rows.length<limit)return;
   }
 }
@@ -65,7 +69,12 @@ export async function read<T>(
   const database = await db();
   return new Promise((resolve, reject) => {
     const request = database.transaction(store).objectStore(store).get(key);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess=()=>{
+      try{
+        if(store==="commands" && request.result)requireCommandDeployment(request.result);
+        resolve(request.result);
+      }catch(error){reject(error);}
+    };
     request.onerror = () => reject(request.error);
   });
 }
@@ -104,7 +113,8 @@ export function writeMember(value: unknown): Promise<void> {
   return writeRow("members", value);
 }
 
-export function writeCommand<T extends {id: string; signed: unknown; status: "pending" | "done" | "rejected"}>(value: T, current: () => void): Promise<void> {
+export async function writeCommand<T extends {id: string; signed: {command:{network?:string;coordinator?:string}}; status: "pending" | "done" | "rejected"}>(value: T, current: () => void): Promise<void> {
+  requireCommandDeployment(value);
   return writeRow("commands", value, current);
 }
 
@@ -113,6 +123,7 @@ export function writeCommand<T extends {id: string; signed: unknown; status: "pe
 export async function retainRestoredCommand(id:string,signed:SignedTradeCommand,current:()=>void):Promise<void>{
   const database=await db();
   current();
+  requireCommandDeployment({signed});
   return new Promise((resolve,reject)=>{
     const tx=database.transaction("commands","readwrite",{durability:"strict"});
     const store=tx.objectStore("commands"),present=store.get(id);
@@ -133,6 +144,7 @@ export async function retainRestoredCommand(id:string,signed:SignedTradeCommand,
 
 export async function retainMatchReceipts(rows:{id:string;signed:SignedTradeCommand;receipt:import("../protocol").Receipt}[],current:()=>void):Promise<void>{
   if(!rows.length)return;
+  for(const row of rows)requireCommandDeployment(row);
   const database=await db();current();
   return new Promise((resolve,reject)=>{
     const tx=database.transaction("commands","readwrite",{durability:"strict"}),commands=tx.objectStore("commands");
@@ -169,5 +181,5 @@ export async function exclusive<T>(
   name: string,
   action: () => Promise<T>,
 ): Promise<T> {
-  return await navigator.locks.request(name, action);
+  return await navigator.locks.request(`${DEPLOYMENT}:${name}`, action);
 }

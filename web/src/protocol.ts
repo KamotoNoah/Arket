@@ -6,8 +6,8 @@ export type Receipt = components["schemas"]["Receipt"];
 export type Snapshot = components["schemas"]["Snapshot"];
 export type Session = components["schemas"]["Session"];
 export type Change = components["schemas"]["Change"];
-export const NETWORK = "mutinynet";
-export const COORDINATOR = "arket-local-v1";
+import { NETWORK, COORDINATOR } from "./deployment";
+export { NETWORK, COORDINATOR };
 export const POLICY = "arket-market-v4";
 const encode = (items: string[]) =>
   new TextEncoder().encode(JSON.stringify(items));

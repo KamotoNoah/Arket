@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
     "preview": "vite preview --config web/vite.config.ts",
-    "build": "node scripts/prepare-satora.mjs && npm run check:boundaries && bash scripts/build-exit.sh && tsc --noEmit -p web/tsconfig.json && vite build --config web/vite.config.ts && node scripts/compress-web.mjs",
+    "build": "npm run check:boundaries && bash scripts/build-exit.sh && tsc --noEmit -p web/tsconfig.json && vite build --config web/vite.config.ts && node scripts/compress-web.mjs",
     "package": "bash scripts/package.sh",
     "generate": "openapi-typescript api/openapi.yaml -o web/src/api.gen.ts && cd server && go generate ./internal/httpapi",
     "test": "npm run check:boundaries && bash scripts/build-exit.sh && tsx --test --test-concurrency=2 web/src/**/*.test.ts",
@@ -16,16 +16,15 @@
     "typecheck": "npm run check:boundaries && tsc --noEmit -p web/tsconfig.json",
     "test:browser": "bash scripts/test-browser.sh",
     "sdk:build": "bash scripts/build-sdk-patch.sh",
-    "sdk:verify": "node scripts/prepare-satora.mjs && node scripts/verify-sdk-patch.mjs",
-    "postinstall": "node scripts/prepare-satora.mjs && node scripts/verify-sdk-patch.mjs && node scripts/prepare-nostr.mjs"
+    "sdk:verify": "node scripts/verify-sdk-patch.mjs",
+    "postinstall": "node scripts/verify-sdk-patch.mjs && node scripts/prepare-nostr.mjs"
   },
   "dependencies": {
-    "@arkade-os/sdk": "file:patches/arkade-os-sdk-0.5.15-arket.1.tgz",
-    "@arkade-os/swap": "file:patches/arkade-os-swap-0.1.17-arket.1.tgz",
+    "@arkade-os/sdk": "file:patches/arkade-os-sdk-0.5.17-arket.2.tgz",
+    "@arkade-os/swap": "file:patches/arkade-os-swap-0.1.19-arket.2.tgz",
     "@cloudflare/blindrsa-ts": "0.4.6",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@satora/swap": "1.11.1",
     "@scure/bip39": "2.4.0",
     "fflate": "0.8.3",
     "light-bolt11-decoder": "3.2.0",

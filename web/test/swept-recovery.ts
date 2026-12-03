@@ -112,7 +112,7 @@ test(`actual ${role}+arbiter escrow settlement preserves exact inputs after ${fa
   wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,...options,identity,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:repository}});
   const manager=await wallet.getContractManager();
   for(const [i,input] of inputs.entries())await manager.createContract({type:escrowType,script:input.script,
-   address:escrowContract(binding(escrow.trade,escrow.data.locks[i].role)).address("tark",wallet.arkServerPublicKey).encode(),
+   address:escrowContract(binding(escrow.trade,escrow.data.locks[i].role)).address("tark",wallet.operatorPubkey).encode(),
    params:{binding:JSON.stringify(binding(escrow.trade,escrow.data.locks[i].role)),leaf:hex(input.tapLeafScript[1].slice(0,-1))}});
   if(failure==="storage")stored.saveBatchRegistration=async()=>{throw new Error("Disk unavailable");};
   await assert.rejects(wallet.settle({inputs,outputs:[{address:participant(escrow.trade,role).address,amount:110000n}]}),

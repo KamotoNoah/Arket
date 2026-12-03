@@ -195,7 +195,7 @@ export function bondPairingTrade(trade:Trade,parsed?:TradeDetails):Trade {
 // The exact bytes the coordinator signs once at the matched transition.
 // These forms are shared byte-for-byte with the Go proof bytes.
 export function matchProofBytes(tradeID:string,window:number,matchedAt:number):Uint8Array{
-  return new TextEncoder().encode(`arket.match.v2|${COORDINATOR}|${tradeID}|${window}|${matchedAt}`);
+  return new TextEncoder().encode(`arket.match.v3|${COORDINATOR}|${NETWORK}|${tradeID}|${window}|${matchedAt}`);
 }
 export function timingProofBytes(tradeID:string,generation:string,proof:{window:number;readyAt:number;deadline:number}):Uint8Array{
   return new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${tradeID}|${generation}|${proof.window}|${proof.readyAt}|${proof.deadline}`);

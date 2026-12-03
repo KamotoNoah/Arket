@@ -1,7 +1,8 @@
+import {DEPLOYMENT,NETWORK} from "../deployment";
 import {bytesToHex} from "@noble/hashes/utils.js";
 export type VaultEnvelope = {
   format: "arket.vault.v2";
-  network: "mutinynet";
+  network: typeof NETWORK;
   accountID: string;
   iterations: 600000;
   salt: Uint8Array<ArrayBuffer>;
@@ -11,7 +12,7 @@ export type VaultEnvelope = {
 const iterations = 600_000;
 const encode = (s: string) => new TextEncoder().encode(s);
 const aad = (accountID: string) =>
-  encode(`arket.vault.v2:mutinynet:${accountID}`);
+  encode(`arket.vault.v2:${DEPLOYMENT}:${accountID}`);
 async function passwordKey(password: string, salt: Uint8Array<ArrayBuffer>, exportForDevice = false) {
   const input = encode(password);
   try {
@@ -52,7 +53,7 @@ export async function encryptPhrase(
     );
     return {
       format: "arket.vault.v2",
-      network: "mutinynet",
+      network: NETWORK,
       accountID,
       iterations,
       salt,
@@ -66,7 +67,7 @@ export async function encryptPhrase(
 function checkVault(envelope: VaultEnvelope) {
   if (
     envelope.format !== "arket.vault.v2" ||
-    envelope.network !== "mutinynet" ||
+    envelope.network !== NETWORK ||
     envelope.iterations !== iterations ||
     envelope.salt.length !== 16 ||
     envelope.iv.length !== 12 ||
@@ -109,11 +110,11 @@ export async function openDeviceVault(vault:VaultEnvelope,binding:string,raw:Uin
 }
 
 // Credential storage is also available after the wallet worker is stopped.
-export const walletLockName=(account:string)=>`arket.v2.wallet.${account}`;
+export const walletLockName=(account:string)=>`arket.v2.wallet.${DEPLOYMENT}:${account}`;
 export const walletLockWaitMs=5000;
 export function vaultDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open("arket.v2.vault", 1);
+    const req = indexedDB.open(`arket.v2.vault:${DEPLOYMENT}`, 1);
     req.onupgradeneeded = () => req.result.createObjectStore("vault");
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(new Error("Browser storage is unavailable."));
@@ -205,7 +206,7 @@ async function reloadKey(ticket:string){
   finally{raw.fill(0);}
 }
 
-const reloadAAD=(vault:VaultEnvelope)=>encode(`arket.wallet.reload:mutinynet:${vault.accountID}:${vault.salt.join(",")}`);
+const reloadAAD=(vault:VaultEnvelope)=>encode(`arket.wallet.reload:${DEPLOYMENT}:${vault.accountID}:${vault.salt.join(",")}`);
 export async function sealReload(phrase:string,vault:VaultEnvelope,ticket:string){
   const key=await reloadKey(ticket),iv=crypto.getRandomValues(new Uint8Array(12)),plain=encode(phrase);
   try{

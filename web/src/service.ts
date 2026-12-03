@@ -1,3 +1,4 @@
+import {webRelease,releaseDescriptor,requireReleaseIdentity} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
 import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
@@ -283,6 +284,7 @@ export class CoordinatorChannel{
  private pendingBytes=0;
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
  constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
+  if(webRelease)requireReleaseIdentity(connection,webRelease);
   if(connection.network!==NETWORK||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
   for(const url of connection.relays){this.routes.set(url,{frames:0,gap:true});this.routeSince.set(url,performance.now());}
   const wake=(url:string)=>{const route=this.routes.get(url)!;if(!route.ready)diagnosticStage("relay.ready",this.routeSince.get(url)??performance.now(),{route:this.connection.relays.indexOf(url)});route.ready=true;torRoute?.(true);for(const id of this.pending.keys())this.readReply(id);if(route.gap)for(const hint of this.hints.keys())hint();};
@@ -538,6 +540,8 @@ export class CoordinatorChannel{
  async sendSaved(operation:ServiceOperation,payload:unknown,saved:SavedServiceAttempt|undefined,
   persist:(attempt:SavedServiceAttempt)=>Promise<void>,guard:()=>void){
   guard();
+  if(saved&&(saved.request.network!==NETWORK||saved.route.network!==NETWORK||saved.route.service!==this.connection.service||saved.request.service!==this.connection.service))
+    throw new Error("Saved service request belongs to a different deployment.");
   if(saved&&saved.replyBinding===digest(this.publicKey)&&saved.sessionBinding===digest(this.session??"")&&
     saved.request.operation===operation&&saved.request.expires>Date.now()/1000&&saved.request.digest===digest(JSON.stringify(payload))){
    return this.send(restoreServiceAttempt(saved,payload,this.publicKey),undefined,guard);
@@ -556,8 +560,12 @@ let defaultServiceRelay:string|undefined;
 export const defaultCoordinatorRelay=()=>defaultServiceRelay;
 export async function fetchServiceConnection(base:string,proxiedTor=false):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
- const response=await fetch(descriptor,{cache:"no-store"});if(!response.ok)throw new Error("The app's service connection is unavailable.");
- const {torRelays,...config}=await response.json() as ServiceConnection&{torRelays?:string[]};
+ const read=async()=>{
+   const response=await fetch(descriptor,{cache:"no-store"});
+   if(!response.ok)throw new Error("The app's service connection is unavailable.");
+   return response.json();
+ };
+ const {torRelays,...config}=await (webRelease?releaseDescriptor(base,webRelease):read()) as ServiceConnection&{torRelays?:string[]};
  const onionOrigin=onionHost(descriptor.hostname);
  const tor=proxiedTor||onionOrigin;
  const localRelay=descriptor.protocol==="https:"||descriptor.protocol==="http:"?new URL("/relay",descriptor.origin.replace(/^http/,"ws")).href:undefined;

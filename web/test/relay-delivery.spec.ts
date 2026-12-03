@@ -21,7 +21,7 @@ void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exi
 const operatorDeliveryRecords = (page: Page) => page.evaluate(async () => {
   const names: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open("arket.v2.recovery.operator-deliveries", 5);
+    const request = indexedDB.open("arket.v2.recovery.mutinynet:arket-local-v1:operator-deliveries", 5);
     request.onsuccess = () => {
       const db = request.result;
       const all = db.transaction("records").objectStore("records").getAllKeys();
@@ -35,7 +35,7 @@ const operatorDeliveryRecords = (page: Page) => page.evaluate(async () => {
 const canonicalRecords = (page: Page) => page.evaluate(async () => {
   const found: string[] = [];
   for (const { name } of await indexedDB.databases())
-    if (name?.startsWith("arket.v2.recovery."))
+    if (name?.startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))
       await new Promise<void>(resolve => {
         const request = indexedDB.open(name!);
         request.onsuccess = () => {
@@ -50,14 +50,14 @@ const canonicalRecords = (page: Page) => page.evaluate(async () => {
   return found;
 });
 const seedMember = (page: Page, member: unknown) => page.evaluate(async member => {
-  const request = indexedDB.open("arket.v2.market-operations");
+  const request = indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");
   const db = await new Promise<IDBDatabase>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
   try { await new Promise<void>((resolve, reject) => { const tx = db.transaction("members", "readwrite"); tx.objectStore("members").put(member); tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); }); } finally { db.close(); }
 }, member);
 const retainedContext = (page: Page, tradeID: string) => expect.poll(async () => page.evaluate(async tradeID => {
   let found = false;
   for (const { name } of await indexedDB.databases())
-    if (name?.startsWith("arket.v2.recovery."))
+    if (name?.startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))
       await new Promise<void>(resolve => {
         const request = indexedDB.open(name!);
         request.onsuccess = () => {

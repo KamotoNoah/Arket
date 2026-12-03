@@ -120,6 +120,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Pool.Close()
+	if err = db.CheckDeployment(ctx, market.Network, market.Coordinator); err != nil {
+		slog.Error("database deployment check failed", "error", err)
+		os.Exit(1)
+	}
 	if *checkSchema {
 		if err = db.CheckSchema(ctx); err != nil {
 			slog.Error("schema check failed", "error", err)

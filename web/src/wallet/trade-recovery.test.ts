@@ -45,7 +45,7 @@ for(const maker of ['buyer','seller'] as const)test(`completed release recovers 
   const envelope=coordinatorRecovery(f.buyer,f.data.arbiter,{trade_id:f.trade.id,generation:f.data.generation,operation_id:id,phase:'submit',request_digest:recoveryDigest({signedArkTx:f.early.signedArkTx,checkpointTxs:withholdCheckpoints(f.early).checkpointTxs})},saved);
   const receipt=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(envelope))));
   const restored={...f.buyer,accountID:crypto.randomUUID()},journal=new FinancialJournal(restored.accountID,restored.recovery,undefined);
-  await restoreCoordinatorHistory(restored,f.data.arbiter,async after=>({account:restored.coordinationPublicKey,network:"mutinynet",authority:f.data.arbiter,head:"01".repeat(32),complete:true,records:after?[]:[{recovery:envelope,signature:receipt}],cursor:'01'.repeat(32)}),()=>{},async()=>{},async op=>{journal.operations.set(op.id,op);});
+  await restoreCoordinatorHistory(restored,f.data.arbiter,async after=>({account:restored.coordinationPublicKey,network:"mutinynet",coordinator:"arket-local-v1",authority:f.data.arbiter,head:"01".repeat(32),complete:true,records:after?[]:[{recovery:envelope,signature:receipt}],cursor:'01'.repeat(32)}),()=>{},async()=>{},async op=>{journal.operations.set(op.id,op);});
   assert.equal(await journal.saved(id,'finalize'),undefined);
   const result=await preparedPayoutFixture(f);
   const {details:_,...row}=f.trade;

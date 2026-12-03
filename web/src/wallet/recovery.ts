@@ -15,11 +15,12 @@ import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
 import {gzipSync,gunzipSync} from "fflate";
 import {deserializeExitPackage} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
-import {hex,toBase64,fromBase64} from "../protocol";
+import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
 
 const KIND = 78;
 const DOMAIN = "arket.recovery.v2";
-const PART_DOMAIN = `${DOMAIN}.part`;
+export const RECOVERY_TAG = `${DOMAIN}:${NETWORK}:${COORDINATOR}`;
+const PART_DOMAIN = `${RECOVERY_TAG}.part`;
 const PART_SIZE = 30 * 1024;
 const MAX_PARTS = 96;
 export const MAX_RECOVERY_EVENT_BYTES = 48 * 1024;
@@ -42,7 +43,7 @@ const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUED = 64;
 export type RecoveryRecord = {
   domain: typeof DOMAIN;
-  network: "mutinynet";
+  network: typeof NETWORK;
   entity: string;
   revision: number;
   parent: string | null;
@@ -114,7 +115,7 @@ export function configuredRecoveryRelays(relays:string[],origin=globalThis.locat
 function validateRecord(record: RecoveryRecord) {
   if (
     record.domain !== DOMAIN ||
-    record.network !== "mutinynet" ||
+    record.network !== NETWORK ||
     !/^[a-z][a-z0-9:.-]{0,120}$/.test(record.entity) ||
     !Number.isSafeInteger(record.revision) ||
     record.revision < 1 ||
@@ -167,7 +168,7 @@ export function recoveryEvent(key: Uint8Array, record: RecoveryRecord): Event {
   const plaintext=encodeRecord(record),pubkey = getPublicKey(key);
   const conversation = getConversationKey(key, pubkey);
   try {
-    return signedEvent(key,conversation,plaintext,[["d",DOMAIN]]);
+    return signedEvent(key,conversation,plaintext,[["d",RECOVERY_TAG]]);
   } finally {
     conversation.fill(0);
   }
@@ -178,14 +179,14 @@ export function recoveryEvent(key: Uint8Array, record: RecoveryRecord): Event {
 export function recoveryBundle(key:Uint8Array,record:RecoveryRecord):RecoveryBundle {
   const plaintext=encodeRecord(record),conversation=getConversationKey(key,getPublicKey(key));
   try {
-    if(plaintext.length<=PART_SIZE)return {event:signedEvent(key,conversation,plaintext,[["d",DOMAIN]])};
+    if(plaintext.length<=PART_SIZE)return {event:signedEvent(key,conversation,plaintext,[["d",RECOVERY_TAG]])};
     const parts:Event[]=[];
     for(let i=0;i<plaintext.length;i+=PART_SIZE)
       parts.push(signedEvent(key,conversation,`part:${plaintext.slice(i,i+PART_SIZE)}`,[["d",PART_DOMAIN]]));
     if(parts.length>MAX_PARTS)throw new Error("Recovery record needs too many storage parts.");
     const ids=parts.map(part=>part.id);
     const event=signedEvent(key,conversation,`chunks:${JSON.stringify({ids,length:plaintext.length})}`,
-      [["d",DOMAIN],["t","recovery-manifest"],...ids.map(id=>["e",id,"","recovery-part"])]);
+      [["d",RECOVERY_TAG],["t","recovery-manifest"],...ids.map(id=>["e",id,"","recovery-part"])]);
     return {event,parts};
   }finally{conversation.fill(0);}
 }
@@ -196,7 +197,7 @@ function partIDs(event:Event) {
     throw new Error("Recovery storage manifest is invalid.");
   return ids;
 }
-function authenticate(author:string,value:Event,domain=DOMAIN) {
+function authenticate(author:string,value:Event,domain:string=RECOVERY_TAG) {
   // Reparse to avoid trusting an in-memory signature-verification cache after
   // mutation. Authentication always precedes decryption and schema validation.
   const event: Event = JSON.parse(JSON.stringify(value));
@@ -204,9 +205,8 @@ function authenticate(author:string,value:Event,domain=DOMAIN) {
     JSON.stringify(event).length > MAX_RECOVERY_BYTES * 2 ||
     event.kind !== KIND ||
     event.pubkey !== author ||
-    !event.tags.some(
-      (t) => t.length === 2 && t[0] === "d" && t[1] === domain,
-    ) ||
+    event.tags.filter(tag=>tag[0]==="d").length !== 1 ||
+    !event.tags.some(tag=>tag.length===2 && tag[0]==="d" && tag[1]===domain) ||
     !verifyEvent(event)
   )
     throw new Error("Recovery signature is invalid.");
@@ -521,7 +521,7 @@ export class RecoveryReplicas {
     // The recovery hint stream keeps its own bounded dedup: own publication
     // echoes and reconnects never look like remote changes.
     return this.hints(
-      state => ({ authors: [author], kinds: [KIND], "#d": [DOMAIN], since: state.since, limit: PAGE_SIZE }),
+      state => ({ authors: [author], kinds: [KIND], "#d": [RECOVERY_TAG], since: state.since, limit: PAGE_SIZE }),
       onEvent, onGap, onDisconnect, this.known, undefined, {pool:this.backupPool, authenticate:this.signBackup ? (_url, connection)=>connection.auth(this.signBackup!) : undefined});
   }
   // Bounded delivery receiving for every known trade recipient: one stable
@@ -923,7 +923,7 @@ export class RecoveryReplicas {
       const page = await this.schedule(relay,() => this.query(relay, {
         authors: [author],
         kinds: [KIND],
-        "#d": [DOMAIN],
+        "#d": [RECOVERY_TAG],
         limit: PAGE_SIZE,
         ...(until === undefined ? {} : { until }),
       })).result;

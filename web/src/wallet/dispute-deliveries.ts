@@ -1,5 +1,5 @@
 import { finalizeEvent, type Event } from "nostr-tools/pure";
-import type { Trade } from "../protocol";
+import { NETWORK, type Trade } from "../protocol";
 import { details, participant, roleOf, type TradeMember } from "../trade/model";
 import { all, read } from "../trade/storage";
 import { DisputeDeliveryStorageError, retainBitcoinDispute, type BitcoinDisputeDelivery } from "./bitcoin-dispute";
@@ -90,7 +90,7 @@ export class DisputeDeliveries {
     if (!this.active() || this.requested !== replicas) return;
     const routes = new Map<string, Route>();
     for (const member of members) {
-      if (member.protocol !== "arket.market.v1" || member.coordinator.network !== "mutinynet" || !member.coordinator.authority) continue;
+      if (member.protocol !== "arket.market.v1" || member.coordinator.network !== NETWORK || !member.coordinator.authority) continue;
       const identity = tradeIdentity(this.keys, member.id);
       if (member.actor === identity.actor)
         routes.set(identity.chatPublicKey, { trade: member.id, arbiter: member.coordinator.authority });
@@ -166,7 +166,7 @@ export class DisputeDeliveries {
     const role = roleOf(trade, tradeActor(this.keys, trade.id));
     if (!member || !role || member.protocol !== "arket.market.v1" || member.generation !== d.generation ||
       member.actor !== participant(trade, role).actor || member.address !== participant(trade, role).address ||
-      member.coordinator.network !== "mutinynet" || member.coordinator.authority !== d.arbiter)
+      member.coordinator.network !== NETWORK || member.coordinator.authority !== d.arbiter)
       throw new MissingTradeContext();
     return (await retainBitcoinDispute(trade, delivery, this.keys, this.guard)).summary;
   }

@@ -32,6 +32,20 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	}
 	return &Store{Pool: p}, nil
 }
+
+// CheckDeployment is read-only and precedes schema creation and fixture seeding.
+func (s *Store) CheckDeployment(ctx context.Context, network, coordinator string) error {
+	var matches bool
+	err := s.Pool.QueryRow(ctx, `SELECT network=$1 AND coordinator=$2 FROM arket_deployment.identity WHERE singleton`, network, coordinator).Scan(&matches)
+	if err != nil {
+		return fmt.Errorf("read provisioned database identity: %w", err)
+	}
+	if !matches {
+		return errors.New("database network or coordinator does not match this deployment")
+	}
+	return nil
+}
+
 func (s *Store) Migrate(ctx context.Context) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {

@@ -439,7 +439,7 @@ func TestNativeRecoveryPersistsAndRejectsUnrelatedKinds(t *testing.T) {
 	for _, kind := range []nostr.Kind{78, 1059} {
 		event := nostr.Event{Kind: kind, CreatedAt: nostr.Now(), Tags: nostr.Tags{{"p", key.Public().Hex()}}, Content: strings.Repeat("x", 44<<10)}
 		if kind == 78 {
-			event.Tags = nostr.Tags{{"d", "arket.recovery.v2"}}
+			event.Tags = nostr.Tags{{"d", "arket.recovery.v2:mutinynet:arket-local-v1"}}
 		}
 		if err := event.Sign(key); err != nil {
 			t.Fatal(err)

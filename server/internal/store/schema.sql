@@ -1,4 +1,8 @@
-CREATE SCHEMA IF NOT EXISTS arket_v1;
+DO $$ BEGIN
+ IF to_regnamespace('arket_v1') IS NULL THEN
+   CREATE SCHEMA arket_v1;
+ END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS arket_v1.trades (
  id text PRIMARY KEY,
  revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),

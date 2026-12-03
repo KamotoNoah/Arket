@@ -143,7 +143,7 @@ test("connection restart guards work, clears saved sign-in and preserves setup o
   const values=new Map<string,string>();
   let ticketReads=0;
   Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:new IDBFactory()});
-  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:(key:string)=>{if(key==="arket.wallet.reload")ticketReads++;return values.get(key)??null;},setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>values.delete(key)}});
+  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:(key:string)=>{if(key==="arket.wallet.reload:mutinynet:arket-local-v1")ticketReads++;return values.get(key)??null;},setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>values.delete(key)}});
   try{
     const opening=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;
     worker.reply({state:{status:"unlocked",connected:true,sessionActor:"restart"}});await opening;
@@ -540,7 +540,7 @@ for(const available of [true,false])test(`logout terminates pending work before 
  try{
   await installVault(await encryptPhrase('fixture hidden phrase','fixture-long-password',account));
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(name:string,options:LockOptions,run:(lock:unknown)=>Promise<void>)=>{
-   assert.equal(name,`arket.v2.wallet.${account}`);
+   assert.equal(name,`arket.v2.wallet.mutinynet:arket-local-v1:${account}`);
    assert.equal(active.terminated,true);
    assert.equal(options.ifAvailable,undefined);
    assert.ok(options.signal instanceof AbortSignal);

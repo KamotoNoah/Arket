@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
@@ -100,7 +101,7 @@ test("runner preserves receiving pause and rejects a missing original operation"
     const [receiver,payer]=await Promise.all(contexts.map(c=>c.newPage()));
     for(const page of [receiver,payer]){await page.goto(f.url);await createWallet(page);}
     await navigate(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
-    await receiver.getByRole("tab",{name:"Bitcoin",exact:true}).click();await receiver.keyboard.press("Escape");
+    await chooseReceiveFormat(receiver,"Bitcoin");await receiver.keyboard.press("Escape");
     await navigate(receiver,"Settings");
     await receiver.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
     await expect.poll(async()=>(await walletState(receiver)).receivingEnabled).toBe(false);

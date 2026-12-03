@@ -189,7 +189,7 @@ self.onmessage=async({data:{id,command}})=>{try{
     // submitted, audited or published. Real IndexedDB clone cost is measured.
     if(records.length){
       await saveRecovery(account,records[0]);
-      const db=await new Promise<IDBDatabase>(resolve=>{const open=indexedDB.open(`arket.v2.recovery.${account}`);open.onsuccess=()=>resolve(open.result);});
+      const db=await new Promise<IDBDatabase>(resolve=>{const open=indexedDB.open(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`);open.onsuccess=()=>resolve(open.result);});
       await new Promise<void>((resolve,reject)=>{const tx=db.transaction("records","readwrite");for(const record of records)tx.objectStore("records").put(record);
         tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});db.close();
     }

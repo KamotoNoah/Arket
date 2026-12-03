@@ -254,7 +254,7 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
   async function read(){
     const page=await archive(progress.cursor).catch(()=>{throw new RecoveryFailure("unavailable");});
     guard();
-    if(page.account!==keys.coordinationPublicKey||page.network!==NETWORK||page.authority!==authority||
+    if(page.account!==keys.coordinationPublicKey||page.network!==NETWORK||page.coordinator!==COORDINATOR||page.authority!==authority||
       typeof page.complete!=="boolean"||page.head!==""&&!/^[0-9a-f]{64}$/.test(page.head)||page.cursor>page.head||
       page.complete&&(page.next!==undefined||page.cursor!==page.head))throw new RecoveryFailure("invalid");
     return page;

@@ -40,9 +40,8 @@ import {
 import { BitcoinRecovery } from "./BitcoinRecovery";
 import { BitcoinWithdrawal } from "./BitcoinWithdrawal";
 import type {PaymentDestination} from "./destination";
-import { ReceiveCode } from "./ReceiveCode";
+import { DefaultReceiveCode, ReceiveCode } from "./ReceiveCode";
 import {LightningReceipt,LightningReceiveDetails,LightningSendDetails} from "./LightningReceipt";
-import {canStartWalletLightning} from "./lightning-provider";
 import {RecipientField} from "./RecipientField";
 import { freshPersonaAppearance, Persona } from "../ui/Persona";
 import { PhraseGrid } from "../ui/PhraseGrid";
@@ -145,7 +144,7 @@ export function WalletPanel({
     void run("setup","Confirm biometrics…",wallet.unlockDeviceVault);
   },[androidShell,state.status,deviceAccess?.enabled]);
   const [receive, setReceive] = useState(false),
-    [receiveRail, setReceiveRail] = useState<Rail>("ark"),
+    [receiveRail, setReceiveRail] = useState<Rail | "default">("default"),
     [lightningAmount, setLightningAmount] = useState(""),
     [receiveInvoiceID, setReceiveInvoiceID] = useState<string>();
   const receiveOpening = useRef(0);
@@ -190,7 +189,7 @@ export function WalletPanel({
   const destinationCurrent=destinationMatchesDraft&&parsedDestination.own===state.address;
   // Keep the same draft controls mounted during HD-address validation. These
   // display choices grant no approval until the fresh result arrives.
-  const newLightning=canStartWalletLightning(state.lightningEnabled);
+  const newLightning=state.lightningEnabled===true;
   const receiveInvoice=receiveInvoiceID && state.lightning?.id===receiveInvoiceID ? state.lightning : undefined;
   const destinationChoices=destinationMatchesDraft?parsedDestination.choices:[];
   // A saved outcome remains readable after invoice expiry or an address refresh.
@@ -504,7 +503,9 @@ export function WalletPanel({
     setReview(false);
     setSend(true);
   }
+  const boardingAddress=state.boardingEnabled && state.receivingEnabled ? state.receiving?.address : undefined;
   const rails = [
+    { value: "default" as const, label: "Default" },
     { value: "ark" as const, label: "Ark" },
     ...(state.boardingEnabled
       ? [{ value: "bitcoin" as const, label: "Bitcoin" }]
@@ -789,7 +790,7 @@ export function WalletPanel({
                 setReceiptID(undefined);
                 resetReceiveInvoice();
                 setErrors(old=>({...old,receive:undefined}));
-                setReceiveRail("ark");
+                setReceiveRail("default");
                 setConversionOpen(false);
                 setReceive(true);
                 if (!state.connected)
@@ -1336,23 +1337,6 @@ export function WalletPanel({
         description={conversionOpen?"Convert confirmed Bitcoin deposits into Ark funds you can spend.":"Use the same network as the wallet sending to you."}
         focusSelector="[data-dialog-heading]"
       >
-        {!conversionOpen&&<Tabs
-          label="Receive method"
-          value={receiveRail}
-          items={rails}
-          onChange={(rail) => {
-            closeConversion();
-            setReceiveRail(rail);
-            if (rail === "bitcoin")
-              void run("receive", "Opening Bitcoin receiving…", () =>
-                wallet.receiveBitcoin(),
-              );
-            if (rail === "lightning" && newLightning && state.connected && !state.marketRecoveryRequired)
-              void run("receive", "Opening Lightning receiving…", () =>
-                wallet.receiveLightning(),
-              );
-          }}
-        />}
         {receiveRail==="bitcoin"&&conversionOpen?<section ref={receivingContent} className="receive-content" aria-label="Bitcoin conversion" data-conversion-phase={state.conversion?.phase??"loading"}>
           <h3 tabIndex={-1}>{state.conversion?.phase==="completed"?"Bitcoin conversion completed":state.conversion?.phase==="running"?"Converting your Bitcoin":state.conversion?.phase==="paused"?"Bitcoin conversion paused":"Convert Bitcoin into Ark"}</h3>
           <p role="status">{state.conversion?.stage??"Checking your confirmed Bitcoin deposits and the current fee…"}</p>
@@ -1398,13 +1382,13 @@ export function WalletPanel({
           data-receive-panel
         >
           <h3 tabIndex={-1}>
-            {receiveRail === "ark"
+            {receiveRail === "default" ? "Receive payment" : receiveRail === "ark"
               ? "Receive with Ark"
               : receiveRail === "bitcoin"
                 ? "Receive Bitcoin into Ark"
                 : "Receive Lightning into Ark"}
           </h3>
-          <p>
+          {receiveRail !== "default" && <p>
             {receiveRail === "ark"
               ? "Share this code with someone sending from an Ark wallet. Both wallets must use the same network."
               : receiveRail === "bitcoin"
@@ -1412,7 +1396,8 @@ export function WalletPanel({
                 : newLightning
                   ? "Lightning payments arrive as Ark funds you can spend. Keep this wallet open until the payment completes and before the refund deadline."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
-          </p>
+          </p>}
+          {receiveRail === "default" && state.address && (receiveInvoiceID && !receiveInvoice ? <p role="status">Check the saved invoice in Activity.</p> : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} receipt={receiveInvoice || undefined}/>)}
           {receiveRail === "ark" && state.address && (
             <ReceiveCode value={state.address} />
           )}
@@ -1474,6 +1459,23 @@ export function WalletPanel({
             </>
           )}
         </section>}
+        {!conversionOpen&&<Disclosure title="Other formats"><Tabs
+          label="Receive method"
+          value={receiveRail}
+          items={rails}
+          onChange={(rail) => {
+            closeConversion();
+            setReceiveRail(rail);
+            if (rail === "bitcoin")
+              void run("receive", "Opening Bitcoin receiving…", () =>
+                wallet.receiveBitcoin(),
+              );
+            if (rail === "lightning" && newLightning && state.connected && !state.marketRecoveryRequired)
+              void run("receive", "Opening Lightning receiving…", () =>
+                wallet.receiveLightning(),
+              );
+          }}
+        /></Disclosure>}
         {feedback("receive")}
       </Dialog>
       <Dialog

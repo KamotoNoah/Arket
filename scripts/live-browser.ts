@@ -6,6 +6,13 @@ import type {WalletState} from "../web/src/wallet/types";
 // progress blocks a runner; this helper never retries a financial command.
 export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
 
+export async function chooseReceiveFormat(scope:Page|Locator,name:"Ark"|"Bitcoin"|"Lightning"|"Default"){
+ const formats=scope.locator("details").filter({has:scope.getByText("Other formats",{exact:true})});
+ await formats.waitFor();
+ if(await formats.getAttribute("open")===null)await formats.locator("summary").click();
+ await formats.getByRole("tab",{name,exact:true}).click();
+}
+
 export async function chooseOfferCurrency(dialog:Locator,code:string){
  await dialog.getByRole("button",{name:/^Currency /}).click();
  await dialog.getByRole("listbox",{name:"Currencies",exact:true}).getByRole("option",{name:new RegExp(`^${code} `)}).click();

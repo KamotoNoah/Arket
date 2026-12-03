@@ -75,6 +75,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     let verifierLoads=0;
     await restored.route(/\/(?:exit-verify\.wasm|wasm_exec\.js)$/,async route=>{verifierLoads++;await route.abort();});
     b.disconnectOnRead=true;
+    await openSettingsSection(peer,"recovery");
     const download=peer.waitForEvent("download");
     await peer.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await (await download).createReadStream(),chunks:Buffer[]=[];
@@ -127,6 +128,7 @@ test("phrase recovery verifies and independently downloads the escrow saved insi
     // post-finalization graph, re-verify scripts or need either participant.
     b.disconnectOnRead=true;
     await context.route("https://mempool.mutinynet.arkade.sh/**",async()=>{throw new Error("download must stay independent");});
+    await openSettingsSection(page,"recovery");
     const download=page.waitForEvent("download");
     await page.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await(await download).createReadStream(),chunks:Buffer[]=[];

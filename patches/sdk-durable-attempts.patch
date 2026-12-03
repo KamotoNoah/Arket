@@ -1,5 +1,5 @@
 diff --git a/packages/sdk/src/contracts/contractManager.ts b/packages/sdk/src/contracts/contractManager.ts
-index 7dc05d7..8a65d19 100644
+index 57fb73c..7b2acfa 100644
 --- a/packages/sdk/src/contracts/contractManager.ts
 +++ b/packages/sdk/src/contracts/contractManager.ts
 @@ -350,7 +350,10 @@ export interface IContractManager extends Disposable {
@@ -130,10 +130,10 @@ index 7dc05d7..8a65d19 100644
  
      /** Sync virtual outputs for the given contracts (default: the watched set). */
 diff --git a/packages/sdk/src/index.ts b/packages/sdk/src/index.ts
-index aebc48e..048f790 100644
+index 62fff98..789396f 100644
 --- a/packages/sdk/src/index.ts
 +++ b/packages/sdk/src/index.ts
-@@ -1320,3 +1320,9 @@ export type {
+@@ -1325,3 +1325,9 @@ export type {
      ExecutorContractKeys,
      ExecutorDefault,
  } from "./script/executor/executorTemplate";
@@ -143,6 +143,58 @@ index aebc48e..048f790 100644
 +    type OffchainTxAttemptStore,
 +    OffchainTxUncertainError,
 +} from "./utils/arkTransaction";
+diff --git a/packages/sdk/src/providers/ark.ts b/packages/sdk/src/providers/ark.ts
+index 829f429..e3f74d7 100644
+--- a/packages/sdk/src/providers/ark.ts
++++ b/packages/sdk/src/providers/ark.ts
+@@ -333,6 +333,8 @@ export interface TxNotificationEvent {
+ }
+ 
+ export interface OperatorProvider {
++    /** Application identity policy shared by transport refreshes and offline reads. */
++    readonly validateInfo?: (info: OperatorInfo) => void;
+     /** Fetch the operator's configuration and fee settings. */
+     getInfo(): Promise<OperatorInfo>;
+ 
+@@ -424,11 +426,14 @@ export class RestOperatorProvider implements OperatorProvider {
+     /** Overrides {@link configureEventSource} for this provider's streams. */
+     protected readonly eventSource?: EventSourceFactory;
+ 
++    readonly validateInfo?: (info: OperatorInfo) => void;
++
+     constructor(
+         public serverUrl: string = DEFAULT_OPERATOR_URL,
+-        options: EventSourceCapable = {},
++        options: EventSourceCapable & Pick<OperatorProvider, "validateInfo"> = {},
+     ) {
+         this.eventSource = options.eventSource;
++        this.validateInfo = options.validateInfo;
+     }
+ 
+     /**
+@@ -644,6 +649,7 @@ export class RestOperatorProvider implements OperatorProvider {
+             vtxoMaxAmount: BigInt(fromServer.vtxoMaxAmount ?? -1),
+             vtxoMinAmount: BigInt(fromServer.vtxoMinAmount ?? 0),
+         };
++        this.validateInfo?.(info);
+         const previousDigest = this._digest;
+         const hadServerInfo = this._hasServerInfo;
+         this._digest = info.digest;
+diff --git a/packages/sdk/src/providers/cachingArk.ts b/packages/sdk/src/providers/cachingArk.ts
+index 9c43cd0..c297ee5 100644
+--- a/packages/sdk/src/providers/cachingArk.ts
++++ b/packages/sdk/src/providers/cachingArk.ts
+@@ -51,6 +51,10 @@ export class CachingOperatorProvider implements OperatorProvider {
+         this.unsubscribe();
+     }
+ 
++    get validateInfo() {
++        return this.inner.validateInfo;
++    }
++
+     get serverUrl(): string | undefined {
+         const url = (this.inner as { serverUrl?: unknown }).serverUrl;
+         return typeof url === "string" ? url : undefined;
 diff --git a/packages/sdk/src/providers/delegate.ts b/packages/sdk/src/providers/delegate.ts
 index e06eb9b..decda40 100644
 --- a/packages/sdk/src/providers/delegate.ts
@@ -1006,7 +1058,7 @@ index c2b4719..437bb0c 100644
          proofInputs: JSON.parse(r.intent_vtxos_json),
      };
 diff --git a/packages/sdk/src/utils/arkTransaction.ts b/packages/sdk/src/utils/arkTransaction.ts
-index e04d203..0757697 100644
+index 95c18ba..903476c 100644
 --- a/packages/sdk/src/utils/arkTransaction.ts
 +++ b/packages/sdk/src/utils/arkTransaction.ts
 @@ -846,6 +846,49 @@ export function assertArkTxSignedOverCheckpoints(
@@ -1057,7 +1109,7 @@ index e04d203..0757697 100644
 +}
 +
  /**
-  * Submit a pre-built offchain transaction to the Ark server and finalize it.
+  * Submit a pre-built offchain transaction to the operator and finalize it.
   *
 @@ -870,20 +913,18 @@ export async function submitOffchainTx(
      offchainTx: OffchainTx,
@@ -1534,14 +1586,38 @@ index 47d7797..2082d6e 100644
  
      const localCreatedAt = localCreatedAtByTxid(normalized);
  
+diff --git a/packages/sdk/src/wallet/arkInfoSnapshot.ts b/packages/sdk/src/wallet/arkInfoSnapshot.ts
+index c1359b5..1f41c74 100644
+--- a/packages/sdk/src/wallet/arkInfoSnapshot.ts
++++ b/packages/sdk/src/wallet/arkInfoSnapshot.ts
+@@ -357,7 +357,7 @@ export interface ResolvedArkInfo {
+  * wrong-network response does.
+  */
+ export async function resolveArkInfo(
+-    arkProvider: Pick<OperatorProvider, "getInfo">,
++    arkProvider: Pick<OperatorProvider, "getInfo" | "validateInfo">,
+     walletRepository: WalletRepository,
+     opts?: { requireLive?: boolean },
+ ): Promise<ResolvedArkInfo> {
+@@ -378,7 +378,9 @@ export async function resolveArkInfo(
+                 { cause: err },
+             );
+         }
+-        return { info: hydrateArkInfo(snapshot), source: "cache", lastOnlineAt: snapshot.savedAt };
++        info = hydrateArkInfo(snapshot);
++        arkProvider.validateInfo?.(info);
++        return { info, source: "cache", lastOnlineAt: snapshot.savedAt };
+     }
+     return { info, source: "live" };
+ }
 diff --git a/packages/sdk/src/wallet/delegate.ts b/packages/sdk/src/wallet/delegate.ts
-index 661062c..12555b8 100644
+index 6516f7d..d537e55 100644
 --- a/packages/sdk/src/wallet/delegate.ts
 +++ b/packages/sdk/src/wallet/delegate.ts
-@@ -39,6 +39,15 @@ import { equalBytes } from "@scure/btc-signer/utils.js";
- import { getNetwork, NetworkName } from "../networks";
+@@ -40,6 +40,15 @@ import { getNetwork, NetworkName } from "../networks";
  import { createAssetPacket } from "./asset";
  import { Extension } from "../extension";
+ 
 +import { collectContracts } from "../repositories/contractRepository";
 +import { collectBatchRegistrations, type BatchRegistration } from "../repositories/intentRepository";
 +import type { Wallet } from "./wallet";
@@ -1551,10 +1627,10 @@ index 661062c..12555b8 100644
 +type DelegationResult = Awaited<ReturnType<IDelegateManager["delegate"]>>;
 +type DelegationRequest = {destination: string; delegateAt?: Date; vtxos: Map<string, ContractVtxo>};
 +
- 
+ /** @deprecated The delegator is retired; use {@link getExecutorManager}. */
  export interface IDelegateManager {
      /**
-@@ -62,16 +71,68 @@ export interface IDelegateManager {
+@@ -63,17 +72,69 @@ export interface IDelegateManager {
          failed: { outpoints: Outpoint[]; error: unknown }[];
      }>;
  
@@ -1568,6 +1644,7 @@ index 661062c..12555b8 100644
      getDelegateInfo(): Promise<DelegateInfo>;
  }
  
+ /** @deprecated The delegator is retired; use {@link getExecutorManager}. */
  export class DelegateManagerImpl implements IDelegateManager {
 +    private policy: () => Promise<void> = async () => {};
 +    private work?: Promise<unknown>;
@@ -1624,7 +1701,7 @@ index 661062c..12555b8 100644
      ) {}
  
      async getDelegateInfo(): Promise<DelegateInfo> {
-@@ -86,36 +147,105 @@ export class DelegateManagerImpl implements IDelegateManager {
+@@ -88,36 +149,105 @@ export class DelegateManagerImpl implements IDelegateManager {
          delegated: Outpoint[];
          failed: { outpoints: Outpoint[]; error: unknown }[];
      }> {
@@ -1739,7 +1816,7 @@ index 661062c..12555b8 100644
                      this.delegateProvider,
                      arkInfo,
                      delegateInfo,
-@@ -126,10 +256,10 @@ export class DelegateManagerImpl implements IDelegateManager {
+@@ -128,10 +258,10 @@ export class DelegateManagerImpl implements IDelegateManager {
              } catch (error) {
                  return {
                      delegated: [],
@@ -1752,7 +1829,7 @@ index 661062c..12555b8 100644
          };
  
          // if explicit delegateAt is provided, delegate all virtual outputs at once without sorting
-@@ -174,7 +304,9 @@ export class DelegateManagerImpl implements IDelegateManager {
+@@ -176,7 +306,9 @@ export class DelegateManagerImpl implements IDelegateManager {
          const result = await Promise.allSettled(
              groupsList.map(async ([, vtxosGroup]) =>
                  delegate(
@@ -1763,7 +1840,7 @@ index 661062c..12555b8 100644
                      this.delegateProvider,
                      arkInfo,
                      delegateInfo,
-@@ -185,7 +317,7 @@ export class DelegateManagerImpl implements IDelegateManager {
+@@ -187,7 +319,7 @@ export class DelegateManagerImpl implements IDelegateManager {
          );
  
          const delegated: Outpoint[] = [];
@@ -1772,7 +1849,7 @@ index 661062c..12555b8 100644
  
          for (const [index, resultItem] of result.entries()) {
              const vtxos = groupsList[index][1];
-@@ -210,7 +342,9 @@ export class DelegateManagerImpl implements IDelegateManager {
+@@ -212,7 +344,9 @@ export class DelegateManagerImpl implements IDelegateManager {
   *                     future expiry, such as only recoverable outputs, one minute from now.
   */
  async function delegate(
@@ -1783,7 +1860,7 @@ index 661062c..12555b8 100644
      delegateProvider: DelegateProvider,
      arkInfo: OperatorInfo,
      delegateInfo: DelegateInfo,
-@@ -218,125 +352,168 @@ async function delegate(
+@@ -220,125 +354,168 @@ async function delegate(
      destinationScript: Bytes,
      delegateAt?: Date,
  ): Promise<void> {
@@ -2053,7 +2130,7 @@ index 661062c..12555b8 100644
  }
  
  async function makeDelegateForfeitTx(
-@@ -494,3 +671,17 @@ function estimatorAt(intentFee: OperatorInfo["fees"]["intentFee"], at: Date): Es
+@@ -496,3 +673,17 @@ function estimatorAt(intentFee: OperatorInfo["fees"]["intentFee"], at: Date): Es
          offchainOutput: intentFee.offchainOutput?.replace("now()", now),
      });
  }
@@ -2072,10 +2149,10 @@ index 661062c..12555b8 100644
 +    return new Date(delegateAt > now ? delegateAt : now + 2_000);
 +}
 diff --git a/packages/sdk/src/wallet/index.ts b/packages/sdk/src/wallet/index.ts
-index 42c4bf4..3fe9051 100644
+index 68ff24b..051ed4b 100644
 --- a/packages/sdk/src/wallet/index.ts
 +++ b/packages/sdk/src/wallet/index.ts
-@@ -177,6 +177,8 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
+@@ -181,6 +181,8 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
      watcherConfig?: Partial<Omit<ContractWatcherConfig, "indexerProvider">>;
      /** Delta-sync overlap in milliseconds, including boot; defaults to 24 hours. */
      vtxoSyncOverlapMs?: number;
@@ -2084,7 +2161,7 @@ index 42c4bf4..3fe9051 100644
  }
  
  /**
-@@ -501,6 +503,8 @@ export type InputExpiryFloor = {
+@@ -505,6 +507,8 @@ export type InputExpiryFloor = {
  
  /** Object form of `IWallet.send`'s arguments; the variadic form has no slot for options. */
  export interface SendParams {
@@ -2129,10 +2206,10 @@ index 3b6e12c..ed95afd 100644
              states: [...NON_TERMINAL_INTENT_STATES],
          });
 diff --git a/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts b/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
-index e072e46..caf8bf5 100644
+index 1bd5294..d5e5473 100644
 --- a/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
 +++ b/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
-@@ -442,7 +442,7 @@ export type ResponseGetContractsWithVtxos = ResponseEnvelope & {
+@@ -440,7 +440,7 @@ export type ResponseGetContractsWithVtxos = ResponseEnvelope & {
  
  export type RequestGetStoredContractsWithVtxos = RequestEnvelope & {
      type: "GET_STORED_CONTRACTS_WITH_VTXOS";
@@ -2141,7 +2218,7 @@ index e072e46..caf8bf5 100644
  };
  export type ResponseGetStoredContractsWithVtxos = ResponseEnvelope & {
      type: "STORED_CONTRACTS_WITH_VTXOS";
-@@ -1905,6 +1905,7 @@ export class WalletMessageHandler
+@@ -1903,6 +1903,7 @@ export class WalletMessageHandler
                      const manager = await readonlyWallet.getContractManager();
                      const contracts = await manager.getStoredContractsWithVtxos(
                          message.payload.filter,
@@ -2150,10 +2227,10 @@ index e072e46..caf8bf5 100644
                      return this.tagged({
                          id,
 diff --git a/packages/sdk/src/wallet/serviceWorker/wallet.ts b/packages/sdk/src/wallet/serviceWorker/wallet.ts
-index c72d4ab..9937541 100644
+index ab7ad99..f0ceec4 100644
 --- a/packages/sdk/src/wallet/serviceWorker/wallet.ts
 +++ b/packages/sdk/src/wallet/serviceWorker/wallet.ts
-@@ -1690,12 +1690,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
+@@ -1699,12 +1699,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
  
              async getStoredContractsWithVtxos(
                  filter?: GetContractsFilter,
@@ -2169,10 +2246,10 @@ index c72d4ab..9937541 100644
                  try {
                      const response = await sendContractMessage(message);
 diff --git a/packages/sdk/src/wallet/vtxo-manager.ts b/packages/sdk/src/wallet/vtxo-manager.ts
-index d44c4f6..2bc155e 100644
+index f69a2bf..37d4c10 100644
 --- a/packages/sdk/src/wallet/vtxo-manager.ts
 +++ b/packages/sdk/src/wallet/vtxo-manager.ts
-@@ -2795,6 +2795,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
+@@ -2829,6 +2829,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
          return this.getSweepWallet().network;
      }
  
@@ -2191,7 +2268,7 @@ index d44c4f6..2bc155e 100644
      private async initializeSubscription(): Promise<(() => void) | undefined> {
          if (this.settlementConfig === false) {
              return undefined;
-@@ -2852,13 +2864,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
+@@ -2886,13 +2898,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                      });
                  }
  
@@ -2227,7 +2304,7 @@ index 9c176c3..22ce442 100644
  
  /**
 diff --git a/packages/sdk/src/wallet/wallet.ts b/packages/sdk/src/wallet/wallet.ts
-index f0c5501..3d32d6d 100644
+index 2454502..69fd5cc 100644
 --- a/packages/sdk/src/wallet/wallet.ts
 +++ b/packages/sdk/src/wallet/wallet.ts
 @@ -109,6 +109,7 @@ import {
@@ -2247,7 +2324,7 @@ index f0c5501..3d32d6d 100644
  import { ContractManager } from "../contracts/contractManager";
  import { DefaultContractHandler } from "../contracts/handlers/default";
  import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
-@@ -843,9 +844,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -846,9 +847,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
      private _contractManagerInitializing?: Promise<ContractManager>;
      protected readonly watcherConfig?: ReadonlyWalletConfig["watcherConfig"];
      protected vtxoSyncOverlapMs?: number;
@@ -2259,7 +2336,7 @@ index f0c5501..3d32d6d 100644
      }
  
      /** Opt-in intent-lifecycle repository; `undefined` ⇒ intent persistence is a no-op. */
-@@ -1210,10 +1213,29 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -1225,10 +1228,29 @@ export class ReadonlyWallet implements IReadonlyWallet {
              config.storage?.contractRepository ?? new IndexedDBContractRepository();
  
          // Independent of operator info, so its round trip overlaps that one instead of following it.
@@ -2293,7 +2370,7 @@ index f0c5501..3d32d6d 100644
  
          // The cache is NOT written here but after construction validates the response
          // (saveValidatedArkInfoSnapshot in create()), so a bad live response can't poison it.
-@@ -1372,6 +1394,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -1387,6 +1409,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              setup.executorProvider,
          );
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
@@ -2301,7 +2378,7 @@ index f0c5501..3d32d6d 100644
          wallet.intentRepository = config.storage?.intentRepository;
          wallet.lazyInitialization = config.lazyInitialization ?? false;
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
-@@ -2651,6 +2674,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2666,6 +2689,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              onVtxosPersisted,
              onVtxosSpent,
              watcherConfig: this.watcherConfig,
@@ -2309,7 +2386,7 @@ index f0c5501..3d32d6d 100644
              vtxoSyncOverlapMs: this.vtxoSyncOverlapMs,
              lookAhead: this.lookAheadConfig(),
              // Without it every height-typed CLTV reads as unsatisfied, and seconds-typed timelocks
-@@ -2775,6 +2799,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2790,6 +2814,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
              throw error;
          }
  
@@ -2318,7 +2395,7 @@ index f0c5501..3d32d6d 100644
          // After the baseline registrations, so an upgrade from a build that never
          // persisted the boarding contract still finds its legacy utxos.
          try {
-@@ -3829,6 +3855,10 @@ export class Wallet
+@@ -3879,6 +3905,10 @@ export class Wallet
       * transactions for the same inputs; with `concurrentSpending`, only until inputs are reserved.
       */
      private _txLock: Promise<void> = Promise.resolve();
@@ -2329,7 +2406,7 @@ index f0c5501..3d32d6d 100644
      // Every input (boarding included) of an intent a live settle owns; reconciliation skips them.
      private readonly _settlingOutpoints = new Set<string>();
  
-@@ -4023,7 +4053,58 @@ export class Wallet
+@@ -4073,7 +4103,58 @@ export class Wallet
          return this._concurrentSpending ? this._withTxLock(run) : run();
      }
  
@@ -2388,7 +2465,7 @@ index f0c5501..3d32d6d 100644
          let release!: () => void;
          const lock = new Promise<void>((r) => (release = r));
          const prev = this._txLock;
-@@ -4032,6 +4113,7 @@ export class Wallet
+@@ -4082,6 +4163,7 @@ export class Wallet
              try {
                  return await fn(release);
              } finally {
@@ -2396,7 +2473,7 @@ index f0c5501..3d32d6d 100644
                  release();
              }
          });
-@@ -4313,7 +4395,7 @@ export class Wallet
+@@ -4368,7 +4450,7 @@ export class Wallet
          this.settlementConfig =
              settlementConfig !== undefined ? settlementConfig : { ...DEFAULT_SETTLEMENT_CONFIG };
          this._delegateManager = delegateProvider
@@ -2405,7 +2482,7 @@ index f0c5501..3d32d6d 100644
              : undefined;
          this._executorManager = executorProvider
              ? new ExecutorManagerImpl(executorProvider, this)
-@@ -4621,7 +4703,8 @@ export class Wallet
+@@ -4676,7 +4758,8 @@ export class Wallet
          }
  
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
@@ -2415,7 +2492,7 @@ index f0c5501..3d32d6d 100644
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
          wallet.exitDataCapture = config.storage?.exitDataCapture;
          wallet._concurrentSpending = config.concurrentSpending === true;
-@@ -5217,10 +5300,16 @@ export class Wallet
+@@ -5272,10 +5355,16 @@ export class Wallet
                      const inputTxId = hex.encode(settlementInput.txid);
                      if (inputTxId !== input.txid) continue;
                      if (settlementInput.index !== input.vout) continue;
@@ -2434,7 +2511,7 @@ index f0c5501..3d32d6d 100644
                      });
                      const script = settlementPsbt.getInput(i).witnessUtxo?.script;
                      if (!script) {
-@@ -6827,6 +6916,8 @@ export class Wallet
+@@ -6882,6 +6971,8 @@ export class Wallet
       */
      async send(...args: [SendParams] | [Recipient, ...Recipient[]]): Promise<string> {
          const params = asSendParams(args);
@@ -2443,7 +2520,7 @@ index f0c5501..3d32d6d 100644
          const validUntil = captureSendDeadline(params.validUntil);
          const inputExpiryFloor = captureInputExpiryFloor(params.inputExpiryFloor);
          assertSendDeadline(validUntil);
-@@ -6841,12 +6932,14 @@ export class Wallet
+@@ -6896,12 +6987,14 @@ export class Wallet
      }
  
      private async _sendImpl(
@@ -2459,7 +2536,7 @@ index f0c5501..3d32d6d 100644
          if (args.length === 0) {
              // The variadic tuple type rules out `send()`; only a JS caller gets here.
              throw new Error("At least one receiver is required");
-@@ -7225,6 +7318,7 @@ export class Wallet
+@@ -7280,6 +7373,7 @@ export class Wallet
              outputs,
              {
                  sentAmount,
@@ -2467,7 +2544,7 @@ index f0c5501..3d32d6d 100644
                  changeAmount: BigInt(changeAmount),
                  changeVout: changeReceiver ? changeIndex : 0,
                  offchainTapscript,
-@@ -7321,10 +7415,11 @@ export class Wallet
+@@ -7376,10 +7470,11 @@ export class Wallet
              recordSentHistory?: boolean;
              /** Where the change went; `offchainTapscript` when absent. */
              change?: ChangeDestination;
@@ -2480,7 +2557,7 @@ index f0c5501..3d32d6d 100644
      ): Promise<string> {
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
          assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
-@@ -7337,7 +7432,7 @@ export class Wallet
+@@ -7392,7 +7487,7 @@ export class Wallet
                  inputs,
                  outputs,
                  persist.serverUnrollScript,
@@ -2489,7 +2566,7 @@ index f0c5501..3d32d6d 100644
              );
  
              await this.updateDbAfterOffchainTx(
-@@ -7462,7 +7557,7 @@ export class Wallet
+@@ -7517,7 +7612,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type = this.serverUnrollScript,
@@ -2498,7 +2575,7 @@ index f0c5501..3d32d6d 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          const validUntil = captureSendDeadline(options?.validUntil);
          assertSendDeadline(validUntil);
-@@ -7487,7 +7582,7 @@ export class Wallet
+@@ -7542,7 +7637,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type,
@@ -2507,7 +2584,7 @@ index f0c5501..3d32d6d 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          this.assertNoDeferredPendingTxRecovery();
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
-@@ -7566,47 +7661,50 @@ export class Wallet
+@@ -7621,47 +7716,50 @@ export class Wallet
                  this.arkProvider,
                  offchainTx,
                  signer,
@@ -3401,7 +3478,7 @@ index ea9012c..82cd8ac 100644
              expect(letter).toEqual(
                  scopedWalletRequest(
 diff --git a/packages/sdk/test/wallet/boarding-contract.test.ts b/packages/sdk/test/wallet/boarding-contract.test.ts
-index 46056eb..ae325ad 100644
+index ac8f665..882eb39 100644
 --- a/packages/sdk/test/wallet/boarding-contract.test.ts
 +++ b/packages/sdk/test/wallet/boarding-contract.test.ts
 @@ -72,7 +72,7 @@ function makeIdleOnchain() {
@@ -3421,7 +3498,7 @@ index 46056eb..ae325ad 100644
          arkProvider,
          indexerProvider,
          onchainProvider,
-@@ -269,6 +270,24 @@ describe("boarding contract: legacy utxos migration at boot", () => {
+@@ -267,6 +268,24 @@ describe("boarding contract: legacy utxos migration at boot", () => {
          expect(await collectUtxos(wallet.walletRepository, address)).toHaveLength(1);
      });
  
@@ -3507,7 +3584,7 @@ index ac7982b..2116162 100644
      return { txid, amount: locked, left: live.length - vtxos.length, spent: vtxos };
  }
 diff --git a/packages/swap/src/client/accept.ts b/packages/swap/src/client/accept.ts
-index 4ccf177..4d9867a 100644
+index 918f25b..9a66487 100644
 --- a/packages/swap/src/client/accept.ts
 +++ b/packages/swap/src/client/accept.ts
 @@ -34,6 +34,8 @@ import {
@@ -3601,7 +3678,7 @@ index 0650f1b..6def21a 100644
  
      let context:
 diff --git a/packages/swap/src/client/drive.ts b/packages/swap/src/client/drive.ts
-index 831d13b..a272bc1 100644
+index 831d13b..3f6dcb5 100644
 --- a/packages/swap/src/client/drive.ts
 +++ b/packages/swap/src/client/drive.ts
 @@ -17,6 +17,7 @@
@@ -3708,16 +3785,15 @@ index 831d13b..a272bc1 100644
          const swap = rebuildRfqSwap(stored, params);
          live.set(record.id, swap);
          // Idempotent; its immediate poll matters for a resumed swap already past a deadline.
-@@ -903,15 +940,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
-         // Re-run on EVERY arm, not redundant: an early arm lacks the L1 callbacks (the seam is
+@@ -904,16 +941,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // unresolved until an onchain record registers), and this is how they get wired.
          wireCallbacks();
-+        if (disposed || !startRequested) return;
          // Idempotent: `start()` no-ops when running; the watcher is rebuilt only after `stop()`.
++        if (disposed || !startRequested) return;
          await manager.start();
          await markPassed();
-+        if (disposed || !startRequested) return;
 -        if (!watcher) {
++        if (disposed || !startRequested) return;
 +        if (restoreOffers && !watcher) {
              watcher = await watchOfferSwaps({
                  wallet,
@@ -3726,10 +3802,11 @@ index 831d13b..a272bc1 100644
              });
          }
 -        if (!lapseTimer) {
-+        // An awaited poll or watcher startup can finish after stop cleared the timers.
 +        if (!lapseTimer && !disposed && startRequested) {
              lapseTimer = setInterval(() => {
-@@ -1059,12 +1097,14 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+                 cancelLapsed();
+                 retireLapsedUnsent();
+@@ -1059,12 +1098,14 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      const restore = async (): Promise<void> => {
          // Not awaited: each migrated row hydrates from the indexer, which `ready` must not wait
          // on. Racing the record path is safe: both verify the script and write the same program.
@@ -3747,7 +3824,7 @@ index 831d13b..a272bc1 100644
          const retiredScripts = new Set<string>();
          for (const record of [...corridor, ...offer]) {
              records.set(record.id, record);
-@@ -1090,7 +1130,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1090,7 +1131,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          const store = corridorStore();
          for (const record of [...liveCorridor, ...recheckable]) store.index(record);
          // LEGACY(v1)
@@ -3756,7 +3833,7 @@ index 831d13b..a272bc1 100644
  
          if (liveCorridor.length > 0 || liveLegacy.length > 0) {
              // A contract-manager failure is not a repository failure: logged, never propagated
-@@ -1124,7 +1164,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1124,7 +1165,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // After the corridor half, which resolves the contract registry this needs.
          let offers = offer;
          try {
@@ -3765,7 +3842,7 @@ index 831d13b..a272bc1 100644
                  offer.flatMap((record) =>
                      record.status === "recoverable" && record.fundingTxid !== undefined
                          ? [record.fundingTxid]
-@@ -1135,7 +1175,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1135,7 +1176,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
              // History/indexer outage, not the repository: never fails `ready`.
              console.warn("[swap] the offer deposit restore did not complete", error);
          }
@@ -3774,7 +3851,7 @@ index 831d13b..a272bc1 100644
  
          // Before arming, so a refusal the first pass clears is still visible once.
          emitAll();
-@@ -1167,12 +1207,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1167,12 +1208,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      const ready = (): Promise<void> => (readyPromise ??= restore());
  
      const stop = async (): Promise<void> => {
@@ -3791,7 +3868,7 @@ index 831d13b..a272bc1 100644
          // Contract rows are NOT undone: dropping one unwatches a funded lockup.
          watcher?.stop();
          await watcher?.idle();
-@@ -1309,6 +1350,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1309,6 +1351,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          },
  
          stop: async () => {
@@ -3800,7 +3877,7 @@ index 831d13b..a272bc1 100644
              // Awaits only an in-flight restore; never starts one just to stop.
              await readyPromise?.catch(() => {});
              await stop();
-@@ -1370,6 +1413,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1370,6 +1414,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
  
          recover,
  
@@ -3815,7 +3892,7 @@ index 831d13b..a272bc1 100644
      };
  };
 diff --git a/packages/swap/src/client/driveRecords.ts b/packages/swap/src/client/driveRecords.ts
-index b0a1494..2c1117b 100644
+index 93b97b4..5c468ea 100644
 --- a/packages/swap/src/client/driveRecords.ts
 +++ b/packages/swap/src/client/driveRecords.ts
 @@ -63,6 +63,13 @@ export const rfqRecordOf = (record: CorridorSwapRecord): RfqSwapRecord => ({
@@ -5100,7 +5177,7 @@ index f36776d..fea1c79 100644
 +    type RfqOffchainAttempt,
 +} from "./durableRfq";
 diff --git a/packages/swap/src/refund.ts b/packages/swap/src/refund.ts
-index 58e31ab..72be76f 100644
+index ec511bd..86a5058 100644
 --- a/packages/swap/src/refund.ts
 +++ b/packages/swap/src/refund.ts
 @@ -28,6 +28,7 @@ import {
@@ -5816,7 +5893,7 @@ index ab84fc6..1a2c039 100644
                  ? updateRfqSwapRecord(stored, swap)
                  : createRfqSwapRecord(this.originOrThrow(swap), swap);
 diff --git a/packages/swap/test/client/accept.test.ts b/packages/swap/test/client/accept.test.ts
-index ea55812..3a22da3 100644
+index 4f6fc81..1121ad3 100644
 --- a/packages/swap/test/client/accept.test.ts
 +++ b/packages/swap/test/client/accept.test.ts
 @@ -1,4 +1,11 @@

@@ -1,3 +1,4 @@
+import {DEPLOYMENT} from "../deployment";
 import {inactiveDraft} from "./catalog";
 import {useNow} from "../ui/time";
 import { useCallback,useMemo,useEffect, useEffectEvent, useRef, useState } from "react";
@@ -20,7 +21,7 @@ type Page={next?:string;loaded:boolean;loading:boolean;error:string};
 type ReadTarget = {kind:TradeRead;id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
 // Only the public snapshot/stream populates this display fallback. It does
 // not seed live revision checks, authenticated pages, or take admission.
-const publicCacheKey="arket.market.public-listings";
+const publicCacheKey=`arket.market.public-listings:${DEPLOYMENT}`;
 function savedPublicListings():Trade[]{
   try{
     const rows:unknown=JSON.parse(localStorage.getItem(publicCacheKey)??"null");

@@ -1,13 +1,10 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {confirmFundedTake,reviewFundedTake,takeOffer} from "./helpers";
 import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler,RestIndexerProvider} from "@arkade-os/sdk";
 import {test,expect,type BrowserContext,type Page} from "@playwright/test";
-import {mkdir, mkdtemp, rm} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {fileURLToPath} from "node:url";
-import {execFileSync} from "node:child_process";
+import {mkdir} from "node:fs/promises";
 import {finalizeEvent,type Event} from "nostr-tools/pure";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {boardingFixture} from "./boarding-fixture";
@@ -28,28 +25,8 @@ async function capture(page:Page,state:string){
  });
  await mkdir(folder,{recursive:true});await page.screenshot({path:`${folder}/${state}-${viewport.width}.png`});
 }
-// This suite exercises the registry SDK even when the application build selects Satora.
-let registryRoot = process.env.ARKET_TEST_REGISTRY_WEB_ROOT;
-let temporaryRegistryRoot: string | undefined;
-test.beforeAll(async () => {
-  if (registryRoot) return;
-  test.setTimeout(120_000);
-  temporaryRegistryRoot = await mkdtemp(join(tmpdir(), "arket-registry-web-"));
-  execFileSync(process.execPath, [
-    fileURLToPath(new URL("../../node_modules/vite/bin/vite.js", import.meta.url)),
-    "build", "--config", "web/vite.config.ts", "--outDir", temporaryRegistryRoot,
-  ], {
-    cwd: fileURLToPath(new URL("../../", import.meta.url)),
-    env: {...process.env, VITE_ARKET_LIGHTNING_PROVIDER: "registry"},
-  });
-  registryRoot = temporaryRegistryRoot;
-});
-test.afterAll(async () => {
-  if (temporaryRegistryRoot) await rm(temporaryRegistryRoot, {recursive: true, force: true});
-});
-
 async function fixture(){
-  const a=await relayFixture(),b=await relayFixture(),solverRelay=await relayFixture(),operator=await boardingFixture({webRoot:registryRoot,recoveryRelays:[a.url,b.url]});
+  const a=await relayFixture(),b=await relayFixture(),solverRelay=await relayFixture(),operator=await boardingFixture({recoveryRelays:[a.url,b.url]});
   const solver=await lightningSolver(operator.info.signerPubkey.slice(2),Number(operator.info.unilateralExitDelay));
   let quotes=0,registryReads=0;let refusal:Record<string,unknown>|undefined;const errors:string[]=[];
   const traffic:Record<string,{requests:number;requestBytes:number;responseBytes:number;httpMs:number}>={};
@@ -98,7 +75,7 @@ async function fixture(){
 
 async function openReceive(page:Page){
  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
- await page.getByRole("tab",{name:"Lightning",exact:true}).click();
+ await chooseReceiveFormat(page,"Lightning");
 }
 async function openReceiveReceipt(page:Page, amount="900"){
  await navigate(page,"Activity");
@@ -287,6 +264,7 @@ test("SDK Lightning receive works without backup or writer services",async({brow
   const started=performance.now();await f.pay(bill);const observedAt=await ready(page);
   console.info(JSON.stringify({fixture:"Lightning receive observed",elapsedMs:observedAt-started,...await f.metrics(),
     calls:f.calls,liveNetwork:false,timing:"synthetic funding to browser-asserted verified receipt; includes automation observation delay, excludes capture, not paint"}));
+  expect(f.calls.unexpected).toEqual([]);
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);expect(writers).toBe(0);expect(errors).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-wallet-balance]")).toContainText("900");
@@ -312,7 +290,7 @@ test(`an unpaid Lightning ${saved} does not block independent Bitcoin conversion
    await page.keyboard.press("Escape");
   }
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await chooseReceiveFormat(page,"Bitcoin");
   await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];
   await f.deposit(address,42000);
@@ -509,6 +487,21 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
 });
 
+test("default receive code carries the selected invoice and its exact sender amount",async({browser})=>{
+ const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
+ try{
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
+  const bill=await invoice(page);
+  await chooseReceiveFormat(page,"Default");
+  const code=new URL((await page.locator("[data-receive-code]").textContent())!);
+  expect(code.protocol).toBe("bitcoin:");
+  expect(code.searchParams.get("amount")).toBe("0.00001000");
+  expect(code.searchParams.get("lightning")).toBe(bill);
+  expect(code.searchParams.get("ark")).toMatch(/^tark1/);
+  expect(f.quotes()).toBe(1);
+ }finally{await context.close();await f.close();}
+});
+
 test("SDK Lightning underfunding withholds the preimage until the full quote is funded",async({browser})=>{
  test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
@@ -527,10 +520,10 @@ test("background SDK claim excludes a simultaneous trade approval and then relea
  await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
-  await page.getByRole("tab",{name:"Ark",exact:true}).click();
+  await chooseReceiveFormat(page,"Ark");
   const address=(await page.locator("[data-receive-code]").textContent())!;
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
-  await page.getByRole("tab",{name:"Lightning",exact:true}).click();
+  await chooseReceiveFormat(page,"Lightning");
   const bill=await invoice(page);await f.pay(bill);await waiting;
   await expect(page.getByText("Payment received. Waiting for your Ark funds.",{exact:true})).toBeVisible();
   await expect(page.getByRole("img",{name:"Receive invoice QR code"})).toHaveCount(0);
@@ -819,7 +812,7 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
   // Model an incomplete/conflicting restored SDK snapshot on this disposable
   // device. The normal repository/manager and actual product UI own its handling.
   await page.evaluate(async ({recovery,terminal})=>{
-   const name=(await indexedDB.databases()).find(db=>db.name?.startsWith("arket-swaps:mutinynet:"))!.name!;
+   const name=(await indexedDB.databases()).find(db=>db.name?.startsWith("arket-swaps:mutinynet:arket-local-v1:"))!.name!;
    await new Promise<void>((resolve,reject)=>{
     const open=indexedDB.open(name);open.onerror=()=>reject(open.error);
     open.onsuccess=()=>{

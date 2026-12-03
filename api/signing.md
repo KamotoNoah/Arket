@@ -175,7 +175,7 @@ proofs use BIP340 Schnorr signatures over SHA-256 of:
 
 ```text
 ["arket.rate.v1",network,coordinator,currency,rate,as_of,source]
-arket.match.v2|coordinator|tradeID|window|matchedAt
+arket.match.v3|coordinator|network|tradeID|window|matchedAt
 arket.timing.v1|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline
 ```
 

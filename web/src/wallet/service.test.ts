@@ -627,6 +627,18 @@ test("saved attempts protect signed seals and rewrap the same authenticated byte
  }finally{await f.close();}
 });
 
+test("a saved request from another deployment cannot be retried or rewrapped",async()=>{
+ const f=await fixture();
+ try{
+  const saved=savedServiceAttempt(f.channel.prepare("configuration",{}));
+  for(const changed of [{...saved,request:{...saved.request,network:"mainnet" as const}},
+    {...saved,route:{...saved.route,service:"ff".repeat(32)}}]){
+    await assert.rejects(f.channel.sendSaved("configuration",{},changed,async()=>assert.fail("persisted foreign request"),()=>{}),/different deployment/);
+  }
+  assert.equal(f.requests.length,0);
+ }finally{await f.close();}
+});
+
 test("an expired authenticated attempt sends nothing and is never extended",async()=>{
  const f=await fixture();
  try{

@@ -21,13 +21,17 @@ paths:
         "200": { description: Process is running }
 components:
   schemas:
+    DeploymentNetwork:
+      type: string
+      enum: [mutinynet, mainnet]
     ServiceConnection:
       type: object
       required: [service, network, relays]
       additionalProperties: false
       properties:
+        coordinator: { type: string, description: Stable coordinator identity required for pinned browser deployments }
         service: { type: string, pattern: '^[0-9a-f]{64}$' }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         relays: { type: array, minItems: 1, maxItems: 3, items: { type: string } }
         expirationRelays: { type: array, maxItems: 3, items: { type: string }, description: Configured routes advertising NIP-40 in NIP-11 }
     ServiceRequest:
@@ -36,7 +40,7 @@ components:
       additionalProperties: false
       properties:
         protocol: { type: string, enum: [arket.service.v1] }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         service: { type: string }
         id: { type: string }
         operation:
@@ -53,7 +57,7 @@ components:
       additionalProperties: false
       properties:
         protocol: { type: string, enum: [arket.service.v1] }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         service: { type: string }
         id: { type: string }
         operation: { type: string }
@@ -261,7 +265,7 @@ components:
       additionalProperties: false
       required: [network, coordinator, authority, account, actor, trade_id, generation, operation_id, phase, request_digest, recipient, payload, digest, signature, actor_signature]
       properties:
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
         authority: { type: string }
         account: { type: string }
@@ -287,10 +291,11 @@ components:
     CoordinatorArchive:
       type: object
       additionalProperties: false
-      required: [records, cursor, account, network, authority, head, complete]
+      required: [records, cursor, account, network, coordinator, authority, head, complete]
       properties:
         account: { type: string }
-        network: { type: string, enum: [mutinynet] }
+        coordinator: { type: string }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         authority: { type: string }
         head: { type: string, description: Committed account recovery boundary for this read }
         complete: { type: boolean, description: Final page covers known account commands, pending contributions and retained writer authority }
@@ -318,7 +323,7 @@ components:
         operation_id: { type: string }
         phase: { type: string, enum: ["", submit, finalize, confirm, nonces, signatures, abort] }
         digest: { type: string }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
         scope:
           type: object
@@ -356,7 +361,7 @@ components:
       properties:
         nonce: { type: string }
         coordinator: { type: string }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
     SessionProof:
       type: object
       additionalProperties: false
@@ -372,7 +377,7 @@ components:
       properties:
         actor: { type: string }
         coordinator: { type: string }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         fixture: { type: boolean }
     Trade:
       type: object
@@ -442,7 +447,7 @@ components:
         expected_revision: { $ref: "#/components/schemas/Decimal" }
         action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, lock, payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, review, ruling, standing, admin] }
         payload: { type: string }
-        network: { type: string, enum: [mutinynet] }
+        network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
     SignedTradeCommand:
       type: object

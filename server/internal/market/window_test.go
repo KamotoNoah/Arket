@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"fmt"
 
 	"testing"
 	"time"
@@ -74,6 +75,36 @@ func TestDirectFundingWindow(t *testing.T) {
 	for _, seconds := range []int64{0, 3599, 3601, 28799, 28801, 29100} {
 		if ValidFundingWindow(seconds) {
 			t.Errorf("funding window %d should be refused", seconds)
+		}
+	}
+}
+
+func TestMatchRejectsAnotherDeploymentWithSameAuthority(t *testing.T) {
+	authority, err := NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
+	proof, err := authority.SignMatch(t.Context(), id, MinWindow, 1795346749)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := TradeDetails{MatchProof: &proof, Window: proof.Window, MatchedAt: proof.MatchedAt}
+	if err = VerifyMatch(id, details, authority.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+	other := "mainnet"
+	if Network == other {
+		other = "mutinynet"
+	}
+	for _, scope := range [][2]string{{Coordinator, other}, {"another-market", Network}} {
+		foreign := fmt.Sprintf("arket.match.v3|%s|%s|%s|%d|%d", scope[0], scope[1], id, proof.Window, proof.MatchedAt)
+		proof.Signature, err = authority.signMessage(t.Context(), []byte(foreign))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if VerifyMatch(id, details, authority.PublicKey) == nil {
+			t.Fatalf("accepted match from %v", scope)
 		}
 	}
 }

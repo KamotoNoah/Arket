@@ -85,7 +85,7 @@ export async function restoreSigningDescriptor(wallet:Wallet,script:string,descr
 export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type?:"default"|"delegate"},force=false){
   const signer=await contractSigner(wallet,contract.descriptor),script=(contract.type==="delegate"?DelegateContractHandler:DefaultContractHandler).createScript(contract.params);
   const scriptHex=hex(script.pkScript),type=contract.type??"default",cacheKey=`${type}:${scriptHex}:${contract.address}:${contract.descriptor}`;
-  if(hex(await signer.xOnlyPublicKey())!==hex(script.options.pubKey)||hex(script.options.serverPubKey)!==hex(wallet.arkServerPublicKey)||
+  if(hex(await signer.xOnlyPublicKey())!==hex(script.options.pubKey)||hex(script.options.serverPubKey)!==hex(wallet.operatorPubkey)||
     scriptHex!==hex(ArkAddress.decode(contract.address).pkScript))throw new Error("Financial saved HD output is not owned by this wallet.");
   if(!force&&installedContracts.get(wallet)?.has(cacheKey)){
     const [existing]=await collectContracts(wallet.contractRepository,{script:scriptHex});

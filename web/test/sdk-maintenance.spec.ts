@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reconnectWallet} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
@@ -125,7 +126,7 @@ test(`Bitcoin conversion after reload on Home preserves receiving ${receiving}`,
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await chooseReceiveFormat(page,"Bitcoin");
   await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];
   await page.keyboard.press("Escape");
@@ -172,7 +173,7 @@ test("SDK converts received Bitcoin without coordinator permission or recovery r
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await chooseReceiveFormat(page,"Bitcoin");
   await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];
   await f.deposit(address,42000);
@@ -201,7 +202,7 @@ for(const width of [1440,390])test(`Bitcoin conversion fee review, progress and 
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
   await f.deposit(address,42000);
   await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
@@ -222,7 +223,7 @@ for(const width of [1440,390])test(`Bitcoin conversion fee review, progress and 
   if(width===1440){await uiCapture(page,"bitcoin-conversion","completed-receipt",true);await page.keyboard.press("Escape");}
   await expect(page.locator("[data-wallet-balance]")).toContainText("41,900");
   await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await expect(page.getByText("Opening Bitcoin receiving…",{exact:true})).toHaveCount(0);
   await uiCapture(page,"bitcoin-conversion","completed-receiving",true);
   expect(writers).toBe(0);expect(f.calls.register).toBe(1);expect(f.calls.finalize).toBe(1);expect(f.calls.abort).toBe(0);
@@ -251,7 +252,7 @@ test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");await f.deposit(address,42000);
   await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
   if(mode==="provider outage")f.bitcoinOutage(true);
@@ -330,7 +331,7 @@ for(const width of [1440,390])test(`automatic zero-fee completion invalidates an
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await f.deposit((await page.locator("[data-receive-code]").textContent())!,42000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");
@@ -359,7 +360,7 @@ test("pausing conversion during durable marker persistence permits a normal revi
  let release:(()=>Promise<void>)|undefined;
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await f.deposit((await page.locator("[data-receive-code]").textContent())!,42000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");
@@ -413,7 +414,7 @@ for(const width of [1440,390])test(`conversion approval accepts reordered equal 
  await context.route("**/api/address/*/utxo",async route=>{const response=await route.fetch();const values=await response.json();await route.fulfill({response,json:reverse?[...values].reverse():values});});
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!;await f.deposit(address,42000);await f.deposit(address,5000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");reverse=true;
@@ -430,7 +431,7 @@ for(const width of [1440,390])test(`review new deposits while an older conversio
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width,height:width===390?844:900}});await observeWallet(context);await context.route("https://**",route=>route.abort());
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   const address=(await page.locator("[data-receive-code]").textContent())!;await f.deposit(address,42000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});f.loseRegisterReply(true);

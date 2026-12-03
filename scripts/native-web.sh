@@ -18,7 +18,6 @@ prepare_native_web() {
   ln -sfn "$artifacts/node_modules" "$source_dir/node_modules"
   cd "$source_dir"
   node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
-  node scripts/prepare-satora.mjs
   bash scripts/build-exit.sh
   ./node_modules/.bin/vite build --mode native --config web/vite.config.ts --outDir "$source_dir/.local/native-web"
   install -m 644 .local/native-service.json .local/native-web/service.json

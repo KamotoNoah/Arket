@@ -1,3 +1,4 @@
+import {DEPLOYMENT} from "../deployment";
 import {escrowCoverage} from "../trade/terms";
 import {rulingUsesBitcoin, rulingDigest, rulingConsent, details, binding, roleOf, type TradeMember} from "../trade/model";
 import {coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
@@ -414,7 +415,7 @@ function requireUnlockedSession(owner: WalletKeys | undefined, session: string |
 // Local exclusivity complements the coordinator's financial dispatch fence.
 // A saved session reopening in this tab waits briefly for its predecessor;
 // a new tab asks an idle unlocked tab to yield before it takes the writer.
-const handover=typeof BroadcastChannel==="function"?new BroadcastChannel("arket-wallet-handover"):undefined;
+const handover=typeof BroadcastChannel==="function"?new BroadcastChannel(`arket-wallet-handover:${DEPLOYMENT}`):undefined;
 (handover as {unref?:()=>void}|undefined)?.unref?.();
 function acquireWriter(actor:string,options:LockOptions){
   return new Promise<()=>void>((resolve, reject) => {
@@ -1687,7 +1688,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         owner.bitcoin,
         owner.accountID,
         () => (current() ? financialJournal : undefined),
-        {current,satoraInputs:except=>receiving?.satoraInputs(except)??Promise.resolve([]),reservationsKnown:()=>!state.marketRecoveryRequired,
+        {current,reservationsKnown:()=>!state.marketRecoveryRequired,
           maintenanceAllowed:reviewedWithdrawal=>current()&&!ordinaryBitcoinBusy()&&(reviewedWithdrawal||!withdrawals?.running)&&!state.ordinaryCheckNeeded,
           receiving:()=>current()&&!!state.receivingEnabled,
           delegating:()=>current()&&!!state.delegationEnabled&&!ordinaryBitcoinBusy(),
@@ -1762,7 +1763,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         });
       withdrawals=withdrawal;
       observation?.close();
-      const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[],satora:receiving?.satoraActivity()}),
+      const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[]}),
         ({coins:_,...snapshot})=>{
           if(observation!==observed)return;
           if(!firstSnapshot){firstSnapshot=true;diagnosticStage("session.firstSnapshot",connectStarted);}

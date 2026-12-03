@@ -30,11 +30,30 @@ export ARKET_DATABASE_URL='postgres://arket@127.0.0.1:55486/arket_go?sslmode=dis
 (cd server && go run ./cmd/arket -env-file ../.env -fixture)
 ```
 
+Fresh Compose databases receive the local Mutinynet identity during initialization. The coordinator checks the identity before starting. For separate deployments, run the following from the repository root as a PostgreSQL administrator, once per fresh database. This example provisions Mutinynet.
+
+```sh
+psql -X -d postgres -v database=arket_mutinynet -v app_role=arket_mutinynet_app \
+  -v network=mutinynet -v coordinator=arket-local-v1 -f server/db/provision.sql
+```
+
+Configure authentication for the new login through your database credential manager. Use its connection string for the coordinator. The same script accepts a distinct mainnet database, role and coordinator ID. The current coordinator binary accepts only its compiled Mutinynet identity.
+
 Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
 
 Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from an environment with `ARKET_ARTIFACTS` set. See [How Arket works](docs/README.md) for the system map, protocol, and relay configuration.
 
 See [Contributing](CONTRIBUTING.md) for development checks and [Security](SECURITY.md) for private vulnerability reporting.
+
+## Build a pinned browser release
+
+Set `ARKET_WEB_RELEASE` in the build environment. It contains four public values: the exact HTTPS origin, the wire network, the stable coordinator ID and the coordinator’s 64-character lowercase hex Nostr public key. Obtain the key from the deployment operator. For example, with the public key in `SERVICE_PUBKEY`:
+
+```sh
+ARKET_WEB_RELEASE="{\"origin\":\"https://mutynynet.market.example\",\"network\":\"mutinynet\",\"coordinator\":\"arket-local-v1\",\"service\":\"$SERVICE_PUBKEY\"}" npm run build
+```
+
+On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Mainnet builds currently stop before wallet access even when the identity matches. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
 
 ## Build and run the app bundle
 

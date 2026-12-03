@@ -8,9 +8,9 @@ async function retained(page:Page){
  return page.evaluate(async()=>{
   const open=(name:string)=>new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
   const read=(db:IDBDatabase,key:string)=>new Promise<any>((resolve,reject)=>{const r=db.transaction('vault').objectStore('vault').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-  const vault=await open('arket.v2.vault');let account:string|undefined,device:string|undefined;
+  const vault=await open('arket.v2.vault:mutinynet:arket-local-v1');let account:string|undefined,device:string|undefined;
   try{account=(await read(vault,'current'))?.accountID;const stored=(window as any).logoutAccount??account;(window as any).logoutAccount=stored;device=await read(vault,`device:${stored}`);}finally{vault.close();}
-  const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.'))?.name;
+  const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.mutinynet:arket-local-v1:'))?.name;
   const heads:{entity:string;id:string}[]=[];
   if(name){const db=await open(name);try{const rows=await new Promise<any[]>((resolve,reject)=>{const r=db.transaction('records').objectStore('records').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});for(const row of rows)if(row.entity.startsWith('financial:'))heads.push({entity:row.entity,id:row.event.id});}finally{db.close();}}
   return {account,device,heads:heads.sort((a,b)=>a.entity.localeCompare(b.entity))};

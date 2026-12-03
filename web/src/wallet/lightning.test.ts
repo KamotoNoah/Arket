@@ -127,7 +127,7 @@ async function fixture(){
       async restore(phraseOnly=false){
         const heads=recoveryHeads(key,[...a.records.values()]);
         if(phraseOnly)await new Promise<void>((resolve,reject)=>{
-          const request=indexedDB.deleteDatabase(`arket.v2.recovery.${account}`);
+          const request=indexedDB.deleteDatabase(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`);
           request.onsuccess=()=>resolve();request.onerror=()=>reject(request.error);
         });
         for(const [entity,{event,record:decoded}]of heads)await saveRecovery(account,{entity,event,digest:recoveryDigest(decoded.payload),pending:0});

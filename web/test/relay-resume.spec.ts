@@ -39,7 +39,7 @@ test("relay startup defers absent routes during held configuration without retir
   const keys=deriveKeys(phrase),trade=crypto.randomUUID(),identity=tradeIdentity(keys,trade);
   keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);
   await page.evaluate(async member=>{
-   const db=await new Promise<IDBDatabase>((resolve,reject)=>{const request=indexedDB.open("arket.v2.market-operations");request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{const request=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("members","readwrite");tx.objectStore("members").put(member);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },{id:trade,protocol:"arket.market.v1",actor:identity.actor,coordinator:{network:"mutinynet",authority:"a".repeat(64)}});
   await page.getByRole("button",{name:"Lock wallet",exact:true}).click();await unlockWallet(page);
@@ -47,7 +47,7 @@ test("relay startup defers absent routes during held configuration without retir
   const known=await sample();console.info(JSON.stringify({fixture:"known recipient with absent routes and held configuration",...known}));
   if(!process.env.ARKET_RELAY_BASELINE)expect(known.retiredDials).toBe(0);
   await page.evaluate(async trade=>{
-   const db=await new Promise<IDBDatabase>(resolve=>{const request=indexedDB.open("arket.v2.market-operations");request.onsuccess=()=>resolve(request.result);});
+   const db=await new Promise<IDBDatabase>(resolve=>{const request=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");request.onsuccess=()=>resolve(request.result);});
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("members","readwrite");tx.objectStore("members").delete(trade);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },trade);
   blocked();await page.getByRole("button",{name:"Lock wallet",exact:true}).click();await unlockWallet(page);
@@ -77,7 +77,7 @@ test("relay startup defers absent routes during held configuration without retir
   await expect(page.getByRole("button",{name:"Unlock wallet",exact:true})).toBeEnabled();
   expect((await sample()).retiredDials).toBe(0);
   expect(await page.evaluate(async()=>{
-   const db=await new Promise<IDBDatabase>(resolve=>{const request=indexedDB.open("arket.v2.vault");request.onsuccess=()=>resolve(request.result);});
+   const db=await new Promise<IDBDatabase>(resolve=>{const request=indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");request.onsuccess=()=>resolve(request.result);});
    try{return await new Promise<boolean>(resolve=>{const request=db.transaction("vault").objectStore("vault").get("current");request.onsuccess=()=>resolve(!!request.result);});}finally{db.close();}
   })).toBe(true);
  }finally{await context.close();await f.close();await rm(file,{force:true});}

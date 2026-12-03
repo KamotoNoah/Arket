@@ -1,3 +1,4 @@
+import {DEPLOYMENT} from "../deployment";
 import {bytesToHex} from "@noble/hashes/utils.js";
 import {clearSessionCapsule,saveSessionCapsule,takeSessionCapsule} from "./vault";
 
@@ -13,8 +14,8 @@ export function formatLockMinutes(value:LockMinutes):string{
   if(value>=60){const hours=value/60;return `${hours} ${hours===1?"hour":"hours"}`;}
   return `${value} minutes`;
 }
-const preferenceKey="arket.wallet.lock-minutes";
-const reloadKey="arket.wallet.reload";
+const preferenceKey=`arket.wallet.lock-minutes:${DEPLOYMENT}`;
+const reloadKey=`arket.wallet.reload:${DEPLOYMENT}`;
 
 export function readLockMinutes():LockMinutes{
   try{

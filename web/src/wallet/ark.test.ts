@@ -2,9 +2,9 @@ import {collectContracts} from "@arkade-os/sdk";
 import {hex} from "../protocol";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {emptyArkBalance} from "../../test/ark-fixture";
+import {arkFixtureInfo,emptyArkBalance} from "../../test/ark-fixture";
 import { arkOnlyHistory, arkSnapshot, localArkSnapshot, PinnedArkProvider, MUTINYNET, arkOnly, discoverWallet, configureWalletNetwork } from "./ark";
-import {ArkAddress,type ArkProvider,type Wallet} from "@arkade-os/sdk";
+import {ArkAddress,CachingArkProvider,InMemoryContractRepository,InMemoryWalletRepository,RestIndexerProvider,SingleKey,Wallet,type ArkProvider} from "@arkade-os/sdk";
 import type {FinancialJournal,FinancialRecord,FinancialOperation} from "./financial";
 import {sharedIntentRepository} from "./input-exclusions";
 import {InMemoryIntentRepository} from "@arkade-os/sdk";
@@ -12,6 +12,62 @@ import type {WriterClient} from "./writer";
 import {offchainFixture} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {details,fundingTargets} from "../trade/model";
+
+test("operator refresh validates the network and signer before publishing a new digest", async t => {
+  const raw = {...arkFixtureInfo(), digest: "initial"};
+  t.mock.method(globalThis, "fetch", async () => Response.json(raw));
+  const transport = new PinnedArkProvider("https://fixture.invalid", () => undefined, "fixture");
+  const provider = new CachingArkProvider(transport, 0);
+  const changes: string[] = [];
+  t.after(provider.onServerInfoChanged(info => changes.push(info.digest)));
+  t.after(() => provider.dispose());
+  assert.equal((await provider.getInfo()).digest, "initial");
+  raw.digest = "refresh";
+  raw.network = "bitcoin";
+  await assert.rejects(provider.getInfo(), /network and signer/);
+  raw.network = "mutinynet";
+  raw.signerPubkey = raw.forfeitPubkey;
+  await assert.rejects(provider.getInfo(), /network and signer/);
+  assert.deepEqual(changes, []);
+  raw.signerPubkey = MUTINYNET.signer;
+  assert.equal((await provider.getInfo()).digest, "refresh");
+  assert.deepEqual(changes, ["refresh"]);
+});
+
+test("wallet startup validates persisted operator info during an outage", async t => {
+  const raw = arkFixtureInfo();
+  let offline = false;
+  t.mock.method(globalThis, "fetch", async () => offline ? new Response("", {status: 503}) : Response.json(raw));
+  const url = "https://fixture.invalid";
+  const provider = new CachingArkProvider(new PinnedArkProvider(url, () => undefined, "fixture"), 0);
+  t.after(() => provider.dispose());
+  const walletRepository = new InMemoryWalletRepository();
+  const identity = SingleKey.fromRandomBytes();
+  const open = () => Wallet.create({
+    identity, walletMode: "static", settlementConfig: false, manualOnchainSync: true,
+    operatorProvider: provider, indexerProvider: new RestIndexerProvider(url), onchainProvider: arkOnly,
+    storage: {walletRepository, contractRepository: new InMemoryContractRepository()},
+  });
+  const live = await open();
+  const address = await live.getAddress();
+  await live.dispose();
+  raw.network = "signet";
+  await assert.rejects(open(), /network and signer/);
+  offline = true;
+  const cached = await open();
+  try {
+    assert.equal(cached.serverInfoSource, "cache");
+    assert.equal(await cached.getAddress(), address);
+  } finally { await cached.dispose(); }
+  const state = (await walletRepository.getWalletState())!;
+  const snapshot = state.settings!.operatorInfoSnapshot;
+  for (const mismatch of [{network: "signet"}, {signerPubkey: raw.forfeitPubkey}]) {
+    await walletRepository.saveWalletState({...state, settings: {...state.settings,
+      operatorInfoSnapshot: {...snapshot, arkInfo: {...snapshot.arkInfo, ...mismatch}},
+    }});
+    await assert.rejects(open(), /network and signer/);
+  }
+});
 
 for(const kind of ["claim","fund","refund"] as const)test(`retired Lightning ${kind} cannot replay through the Ark adapter or release its inputs`,async t=>{
   const sdk=await offchainFixture();
@@ -397,7 +453,13 @@ test("retained SDK inputs are checked again at first dispatch", async t => {
   const sdk = await offchainFixture();
   let transmissions = 0;
   t.mock.method(globalThis, "fetch", async () => {transmissions++;throw new Error("unexpected transport");});
-  const provider = new PinnedArkProvider(MUTINYNET.url, () => undefined, "fixture", undefined, new InMemoryAssetSwapRepository(), [{txid:sdk.root.id,vout:0}]);
+  const swaps=new InMemoryAssetSwapRepository();
+  const {fixtureSwap}=await import("../../test/swap-record");
+  await swaps.saveSwapRecord(fixtureSwap("lightning_receive","reserved","pending",{attempts:[{
+    kind:"claim",binding:"binding",inputs:[{txid:sdk.root.id,vout:0,value:1000,recoverable:false}],checkpointTapscript:"script",
+    transaction:{id:"cd".repeat(32),phase:"submit_attempted",signedArkTx:"retained",checkpointTxs:[]},
+  }]}));
+  const provider = new PinnedArkProvider(MUTINYNET.url, () => undefined, "fixture", undefined, swaps);
   provider.wallet = {} as Wallet;
   let markers=0;
   await assert.rejects(provider.submitWithRecovery(sdk.request.signedArkTx,sdk.request.checkpointTxs,async()=>{markers++;}),/saved Lightning attempt/);

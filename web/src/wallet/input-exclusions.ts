@@ -5,39 +5,6 @@ import {type FinancialOperation} from "./financial";
 import { hex } from "../protocol";
 import {FinancialPending} from "./types";
 
-// SDK 0.5 moved intents to its version-1 batches database. The former shared
-// database can be version 5 and cannot be opened by that repository. Read only
-// its public input bindings; never import, resume, rewrite or clear old intents.
-export async function retainedIntentInputs(name:string):Promise<Outpoint[]>{
-  const db=await new Promise<IDBDatabase|undefined>((resolve,reject)=>{
-    let absent=false;
-    const request=indexedDB.open(name);
-    request.onupgradeneeded=()=>{absent=true;request.transaction!.abort();};
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>absent?resolve(undefined):reject(new FinancialPending("Saved batch input reservations could not be read. Retain the original browser records."));
-  });
-  if(!db)return [];
-  try{
-    if(!db.objectStoreNames.contains("intents"))return [];
-    return await new Promise<Outpoint[]>((resolve,reject)=>{
-      const tx=db.transaction("intents","readonly"),points:Outpoint[]=[];
-      const cursor=tx.objectStore("intents").openCursor();
-      cursor.onsuccess=()=>{
-        const row=cursor.result;
-        if(!row)return;
-        const inputs=row.value.intentVtxos;
-        if(!Array.isArray(inputs)||!inputs.length||inputs.some(input=>
-          !/^[0-9a-f]{64}$/.test(input?.txid)||!Number.isSafeInteger(input.vout)||input.vout<0)){
-          tx.abort();return;
-        }
-        points.push(...inputs.map(({txid,vout})=>({txid,vout})));row.continue();
-      };
-      tx.oncomplete=()=>resolve(points);
-      tx.onerror=tx.onabort=()=>reject(new FinancialPending("Saved batch input bindings are incomplete. Retain the original records; no replacement may use those funds."));
-    });
-  }finally{db.close();}
-}
-
 // The SDK's public intent repository is its selection boundary. Merge Arket's
 // immutable financial reservations here; do not create synthetic SDK intents.
 export function reservedInputs(operations: Iterable<FinancialOperation>, except?: string,retained:Iterable<Outpoint>=[]): Outpoint[] {

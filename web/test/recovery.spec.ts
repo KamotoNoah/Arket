@@ -21,7 +21,7 @@ test("failed recovery audit retains the existing exact backup retry owner",async
   keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
   const {recoveryDigest}=await import("../src/wallet/recovery-store");
   await page.evaluate(async({account,record})=>{
-   const db=await new Promise<IDBDatabase>((resolve,reject)=>{const request=indexedDB.open(`arket.v2.recovery.${account}`,5);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+   const db=await new Promise<IDBDatabase>((resolve,reject)=>{const request=indexedDB.open(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`,5);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("records","readwrite");tx.objectStore("records").put(record);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },{account:keys.accountID,record:{entity,event,digest:recoveryDigest(payload),pending:1,background:1}});
   await page.evaluate(()=>{window.dispatchEvent(new Event("offline"));window.dispatchEvent(new Event("online"));});
@@ -230,7 +230,7 @@ for(const width of [1440,390])test(`unavailable recovery service replaces throug
     await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
     await expect(page.getByRole("button",{name:"Check recovery backups",exact:true})).toBeEnabled();
     expect(await page.evaluate(async()=>{
-      const db=await new Promise<IDBDatabase>(resolve=>{const open=indexedDB.open("arket.v2.vault");open.onsuccess=()=>resolve(open.result);});
+      const db=await new Promise<IDBDatabase>(resolve=>{const open=indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);});
       const values=await new Promise(resolve=>{const read=db.transaction("vault").objectStore("vault").get("replicas");read.onsuccess=()=>resolve(read.result);});db.close();return values;
     })).toEqual([a.url+"/",b.url+"/"]);
     await expect(page.getByLabel("Backup service address 2",{exact:true})).toHaveValue(c.url);

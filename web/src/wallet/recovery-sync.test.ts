@@ -1,3 +1,4 @@
+import {RECOVERY_TAG} from "./recovery";
 import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -251,7 +252,7 @@ test("new multi-output bundles store shared ancestors once and restore exact ori
     const record={...base,entity:"financial:fixture:finalize",payload:{stage:"finalize",exits:Array.from({length:3},(_,vout)=>({
       outpoint:`fixture:${vout}`,package:JSON.stringify({...pkg,vtxos:[{outpoint:`fixture:${vout}`}]}),roots:{fixture:root}}))}};
     const compressed=gzipSync(new TextEncoder().encode(JSON.stringify(record))),pubkey=getPublicKey(key);
-    const original=finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],content:encrypt("gzip:"+Buffer.from(compressed).toString("base64"),getConversationKey(key,pubkey))},key);
+    const original=finalizeEvent({kind:78,created_at:1,tags:[["d",RECOVERY_TAG]],content:encrypt("gzip:"+Buffer.from(compressed).toString("base64"),getConversationKey(key,pubkey))},key);
     // Synchronous fixture work only: process CPU and sampled heap are not
     // browser/live latency or peak memory, and heap deltas can include GC.
     const heapBefore=process.memoryUsage().heapUsed,cpuBefore=process.cpuUsage(),encodeStart=performance.now();

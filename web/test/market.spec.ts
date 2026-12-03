@@ -46,7 +46,7 @@ test("public listings reopen offline",async({browser})=>{
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openMarket(page);
   await expect(page.locator(first)).toBeVisible();seed();
-  await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem("arket.market.public-listings")??"[]").some((row:{id:string})=>row.id===id),id)).toBe(true);
+  await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem("arket.market.public-listings:mutinynet:arket-local-v1")??"[]").some((row:{id:string})=>row.id===id),id)).toBe(true);
   await page.close();
   let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
   const stop=f.serviceHook(async(request,phase)=>{if(phase==="request"&&["authenticate","snapshot"].includes(request.operation))await held;});

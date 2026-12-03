@@ -247,8 +247,8 @@ Source: [tradeCipher](../web/src/wallet/trade.ts),
 
 The wallet derives a dedicated recovery key from its phrase, separate from
 wallet spending and trade chat keys. Recovery records use NIP-44 encryption
-to that key and signed events of kind `78`, with the application domain
-`arket.recovery.v2`.
+to that key and signed events of kind `78`, with a signed `d` tag of
+`arket.recovery.v2:<network>:<coordinator>`. Relay queries select that exact tag. Parts append `.part` and are authenticated under the same deployment before assembly.
 
 This is a different format from service gift wraps. Large records use a
 manifest and parts. Public tags identify the recovery format and part event

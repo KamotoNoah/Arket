@@ -8,6 +8,7 @@ services:
     ports:
       - "127.0.0.1:${ARKET_PG_PORT:-55486}:5432"
     volumes:
+      - ./server/db/identity.sql:/docker-entrypoint-initdb.d/10-identity.sql:ro
       - ./.local/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U arket -d arket_go"]

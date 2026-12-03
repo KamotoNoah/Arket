@@ -56,7 +56,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   expect(publishIDs.size).toBe(1);
   const maker=(await f.trade(id)).maker;
   if(!ordinary)await expect.poll(()=>page.evaluate(async({id,actor})=>{
-   const open=indexedDB.open("arket.v2.market-operations"),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1"),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
    try{return await new Promise<number>((resolve,reject)=>{const count=db.transaction("commands").objectStore("commands").index("pendingAction").count(IDBKeyRange.bound(["pending",id,actor,"publish",""],["pending",id,actor,"publish","\uffff"]));count.onsuccess=()=>resolve(count.result);count.onerror=()=>reject(count.error);});}finally{db.close();}
   },{id,actor:maker})).toBe(0);
   const calls=f.serviceCalls.slice(before.service);

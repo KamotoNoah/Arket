@@ -115,6 +115,12 @@ test("signed trade consent cannot change currency, method or either retained rat
    if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
   }
   f.trade.details=JSON.stringify(f.data);verifyTradeConsent(f.trade);
+  const match=f.data.matchProof!;
+  for(const [coordinator,network] of [[COORDINATOR,"mainnet"],["another-market",NETWORK]]){
+    const bytes=new TextEncoder().encode(`arket.match.v3|${coordinator}|${network}|${f.trade.id}|${match.window}|${match.matchedAt}`);
+    const signature=hex(await f.arbiter.signMessage(sha256(bytes)));
+    assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,matchProof:{...match,signature}})}));
+  }
   assert.ok(details(checkpointTrade(f.trade)).matchProof); // The authenticated stamp survives essential recovery.
   assert.throws(()=>verifyTradeConsent({...f.trade,fiat_currency:"EUR"}));
   assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise"})}));

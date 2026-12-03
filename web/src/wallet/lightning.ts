@@ -1,3 +1,5 @@
+import {NETWORK} from "../deployment";
+import mainnetSolver from "./mainnet-solver.json";
 import {arkBalanceView} from "./ark";
 import { paymentAmount } from "../protocol";
 import {FinancialPending,WalletRefusal,lightningAttemptStatus,lightningRecordIssue,type WalletState, type WalletCommand} from "./types";
@@ -9,8 +11,6 @@ import { ArkAddress, contractSigner, claimWithPreimageIdentity,
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {lightningInvoice} from "./invoice";
-import {newLightningProvider} from "./lightning-provider";
-import {SatoraWallet,satoraWalletPrefix} from "./satora-wallet";
 import {preimageForSwapRecord,verifyReceiveInvoice,MIN_CLAIM_WINDOW_SECONDS,rebuildRfqSwap,rfqSignerOf,rfqClaimSecretOf} from "@arkade-os/swap/protocol";
 import {SwapRefusal,QuoteExpired,QuoteVerificationFailed,DiscoverySnapshotUnavailable,UnsupportedRoute,AmbiguousDestination,AmountMismatch,AmountEncodingUnsupported,createSwapClient,restoreSwapRecord,type SwapClient,type Quote,type SwapRecord,type CorridorSwapRecord,type SwapUpdate} from "@arkade-os/swap";
 import { hex, unhex } from "../protocol";
@@ -93,7 +93,7 @@ export async function receiveKeys(wallet:Wallet,record:CorridorSwapRecord){
   const signer=await contractSigner(wallet,descriptor);
   if(!claim)throw new Error("Lightning claim secret is unavailable in this backup.");
   const preimage=await preimageForSwapRecord(wallet,claim);
-  if(hex(await signer.xOnlyPublicKey())!==hex(script.options.receiver)||hex(script.options.server)!==hex(wallet.arkServerPublicKey)||
+  if(hex(await signer.xOnlyPublicKey())!==hex(script.options.receiver)||hex(script.options.server)!==hex(wallet.operatorPubkey)||
     hex(ripemd160(sha256(preimage)))!==hex(script.options.preimageHash)){
     preimage.fill(0);throw new Error("Lightning recovery is not bound to this wallet and platform.");
   }
@@ -275,11 +275,7 @@ export class ReceivingSession {
   private backupRequests=new Set<string>();
   private backupWork?:Promise<void>;
   private closed=false;
-  private satora?:SatoraWallet;
-  private satoraWallet(){return this.satora??=new SatoraWallet(this.options);}
-  satoraInputs(except?:string){return this.satoraWallet().reserved(except);}
-  satoraActivity(){return this.satora?.activity();}
-  constructor(private readonly options:ReceivingOptions, private readonly provider = newLightningProvider){}
+  constructor(private readonly options:ReceivingOptions){}
   get pending(){return this.work;}
   private get state(){return this.options.view();}
   private set state(value:WalletState){
@@ -294,7 +290,7 @@ export class ReceivingSession {
     if(this.closed||connection!==this.options.connection())throw new Error("Wallet session changed.");
   }
   close(){
-    this.closed=true;this.satora?.close();this.subscription?.();this.backupRequests.clear();this.quote=undefined;
+    this.closed=true;this.subscription?.();this.backupRequests.clear();this.quote=undefined;
     void this.client?.[Symbol.asyncDispose]();this.client=undefined;
   }
   backup(id:string):Promise<void>{
@@ -327,7 +323,6 @@ export class ReceivingSession {
     this.backupWork=work;return work;
   }
   receivingHint(){
-    this.satora?.hint();
     if(this.closed||!this.options.connection()||this.state.marketRecoveryRequired||this.work||this.client)return;
     const connection=this.options.connection()!,thisSession=this;
     const sdkWallet=new Proxy(connection.wallet,{get(target,name){
@@ -343,7 +338,7 @@ export class ReceivingSession {
       return typeof value==="function"?value.bind(target):value;
     }});
     const client=createSwapClient({wallet:sdkWallet,repository:connection.swaps,restoreFamilies:["rfq"],
-      discovery:{network:"mutinynet"},policy:{drive:"manual"},corridors:{lightning:{decode:lightningInvoice}}});
+      discovery:NETWORK==="mainnet"?{network:"bitcoin",localCards:[{network:"bitcoin",card:mainnetSolver}]}:{network:"mutinynet"},policy:{drive:"manual"},corridors:{lightning:{decode:lightningInvoice}}});
     this.client=client;
     this.subscription=client.onUpdate(update=>{
       if(this.client===client)void this.changed(update.swap.id.slice(4),update).catch(()=>{});
@@ -367,7 +362,6 @@ export class ReceivingSession {
     return this.client;
   }
   async details(id:string){
-    if(id.startsWith("satora:"))return this.satoraWallet().details(id);
     const connection=this.options.connection();this.current(connection);
     if(!connection)throw new WalletRefusal("Connect your wallet to view this receipt.");
     const record=await connection.swaps.getSwapRecord(id);this.current(connection);
@@ -417,15 +411,9 @@ export class ReceivingSession {
       await restoreSwapRecord(connection.swaps,value);this.current(connection);
       if(this.options.activityChanged?.(value.id))this.state={...this.state,activityRevision:(this.state.activityRevision??0)+1};
     }
-    if(this.satora||[...heads.keys()].some(entity=>entity.startsWith(satoraWalletPrefix)))
-      await this.satoraWallet().reload();
     this.receivingHint();await this.work;this.current(connection);
   }
   async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>){
-    if(command.id?.startsWith("satora:")||!command.id&&this.provider==="satora"){
-      if(command.id&&command.amount!==undefined)throw new WalletRefusal("Continue the saved invoice without changing its amount.");
-      return this.satoraWallet().receive(command.amount,command.id);
-    }
     const client=await this.ready(),connection=this.options.connection()!;this.current(connection);
     if(!this.state.lightningEnabled)throw new WalletRefusal("Lightning receiving is unavailable on this connection.");
     if(command.id!==undefined){
@@ -453,10 +441,6 @@ export class ReceivingSession {
     }
   }
   async send(command:Extract<WalletCommand,{method:"quoteLightning"|"payLightning"}>){
-    if(command.method==="payLightning"&&command.id.startsWith("satora:"))
-      return this.satoraWallet().pay(command.id);
-    if(command.method==="quoteLightning"&&this.provider==="satora")
-      return this.satoraWallet().send(command.invoice.trim());
     const client=await this.ready(),connection=this.options.connection()!;this.current(connection);
     if(!this.state.lightningEnabled)throw new WalletRefusal("Lightning sending is unavailable on this connection.");
     if(this.options.busy())throw new WalletRefusal("Another wallet operation is finishing. Your payment details are retained.");
@@ -503,6 +487,16 @@ export class ReceivingSession {
     if(facts.expiresAt*1000<=Date.now()){
       this.state={...this.state,lightningSend:{invoice,phase:"paused",stage:"Payment was not submitted",error:"This invoice has expired. Ask for a new invoice."}};return;
     }
+    // accept() persists the RFQ. Another receipt may be selected after reload.
+    let after:string|undefined;
+    do{
+      const page=await connection.swaps.getSwapRecordsPage({limit:100,after});
+      this.current(connection);
+      const accepted=page.items.some(record=>record.family==="rfq" && record.kind==="lightning_send" &&
+        record.route.take.instrument.kind==="invoice" && record.route.take.instrument.paymentHash===facts.paymentHash);
+      if(accepted)throw new FinancialPending("This invoice already has a saved payment. Check its outcome in Activity.");
+      after=page.nextCursor;
+    }while(after);
     this.state={...this.state,lightningSend:{invoice,phase:"quoting",stage:"Checking the invoice and fee"}};
     try{
       const quote=await client.quote({to:invoice});this.current(connection);

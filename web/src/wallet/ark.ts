@@ -1,10 +1,11 @@
+import {DEPLOYMENT,NETWORK} from "../deployment";
 import {escrowCoverage} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {collectContracts,collectIntents} from "@arkade-os/sdk";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {ordinaryDiscoveryComplete,delegateDiscoveryComplete,saveNetworkConfig} from "./storage";
-import {sharedIntentRepository,assertUnreserved,reservedInputs,assertSdkInputsUnlocked,retainedIntentInputs} from "./input-exclusions";
+import {sharedIntentRepository,assertUnreserved,reservedInputs,assertSdkInputsUnlocked} from "./input-exclusions";
 import {secp256k1} from "@noble/curves/secp256k1.js";
 import {hex as hexBytes} from "@scure/base";
 import {PaymentAmountError,paymentAmount} from "../protocol";
@@ -34,7 +35,6 @@ import {
   combineTapscriptSigs,
   resolveEventSource
 } from "@arkade-os/sdk";
-import {getRfqLockedOutpoints} from "@arkade-os/swap/protocol";
 import { IndexedDbAssetSwapRepository,getSwapLockedOutpoints,type AssetSwapRepository } from "@arkade-os/swap";
 import {observeBoarding,observeWithdrawalBitcoin} from "./boarding";
 import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
@@ -94,7 +94,6 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
   escrowOwner:(binding:EscrowBinding)=>Promise<string>;
   current?:()=>boolean;
   reservationsKnown?:()=>boolean;
-  satoraInputs?:(except?:string)=>Promise<import("@arkade-os/sdk").Outpoint[]>;
 };
 
 export const MUTINYNET = {
@@ -115,6 +114,7 @@ export const MUTINYNET_DELEGATE="https://delegator.mutinynet.arkade.sh";
 let indexer = new RestIndexerProvider(MUTINYNET.url);
 let configured:Promise<void>|undefined;
 export function applyWalletNetwork(config:import("../api.gen").components["schemas"]["WalletNetwork"]){
+  if(NETWORK!=="mutinynet")throw new Error("This release has no approved wallet provider for this network.");
   const fixture=config.fixture===true && ["127.0.0.1","localhost","[::1]"].includes(self.location.hostname) &&
     new URL(config.arkURL).origin===self.location.origin && new URL(config.bitcoinURL).origin===self.location.origin;
   // A market-only fixture has no wallet provider. It must never fall through
@@ -171,6 +171,13 @@ function rejectGuardedLightning(record:FinancialRecord|undefined){
   }
 }
 
+function operatorPin(expectedSigner: string) {
+  return (info: import("@arkade-os/sdk").OperatorInfo) => {
+    if (info.network !== "mutinynet" || info.signerPubkey !== expectedSigner)
+      throw new Error("The Ark operator does not match this wallet’s configured network and signer.");
+  };
+}
+
 export class PinnedArkProvider extends RestArkProvider {
   wallet?: Wallet;
   // One preparation owns SDK exclusion and its exact consent. Lightning send
@@ -190,10 +197,8 @@ export class PinnedArkProvider extends RestArkProvider {
     private readonly account: string,
     private readonly spending?: SpendingSession,
     private readonly swaps?:AssetSwapRepository,
-    private readonly retainedSwapInputs:readonly import("@arkade-os/sdk").Outpoint[]=[],
-    private readonly retainedInputIssue?:FinancialPending,
   ) {
-    super(url,{eventSource:url=>{
+    super(url,{validateInfo:operatorPin(MUTINYNET.signer),eventSource:url=>{
       const source=resolveEventSource()(url),stream=this.batchStream;
       // The SDK iterator can be paused at our backup barrier. Its public
       // transport hook still reports disconnects immediately, before dispatch.
@@ -270,7 +275,7 @@ export class PinnedArkProvider extends RestArkProvider {
           // before submit, then restore it through SDK APIs without scans.
           for(const contract of saved.funding.contracts??[]){
             const output=financialPSBT(saved.request.signedArkTx).getOutput(contract.vout);
-            await installOwnedContract(wallet,{...contract,address:new ArkAddress(wallet.arkServerPublicKey,output.script!.slice(2),"tark").encode()});
+            await installOwnedContract(wallet,{...contract,address:new ArkAddress(wallet.operatorPubkey,output.script!.slice(2),"tark").encode()});
           }
         }
         if(saved.payment && saved.payment.destination!==destination)
@@ -360,7 +365,6 @@ export class PinnedArkProvider extends RestArkProvider {
     return this.submitWithRecovery(tx,checkpoints);
   }
   async submitWithRecovery(tx:string,checkpoints:string[],beforeDisclosure?:(owner:"wallet"|"provider")=>Promise<void>) {
-    if(this.retainedInputIssue)throw this.retainedInputIssue;
     // One Taproot script signature adds up to 132 binary bytes per input.
     if(this.preparation?.kind==="funding" && (checkpoints.length>MAX_ARK_INPUTS ||
       tx.length+176*checkpoints.length>MAX_ARK_PSBT_CHARS ||
@@ -369,7 +373,7 @@ export class PinnedArkProvider extends RestArkProvider {
     if(this.sdkSince!==undefined){timings.sdkPreparationMs+=performance.now()-this.sdkSince;this.sdkSince=undefined;}
     if(this.swaps){
       const request={signedArkTx:tx,checkpointTxs:checkpoints},id=financialPSBT(tx).id;
-      const locked=new Set([...this.retainedSwapInputs,...await getSwapLockedOutpoints(this.swaps,id),...await this.spending?.satoraInputs?.(id)??[]].map(p=>`${p.txid}:${p.vout}`));
+      const locked=new Set((await getSwapLockedOutpoints(this.swaps,id)).map(p=>`${p.txid}:${p.vout}`));
       if(selectedInputs(request).some(p=>locked.has(`${p.txid}:${p.vout}`)))throw new FinancialPending("These inputs belong to a saved Lightning attempt.");
       this.checkSession();
     }
@@ -392,7 +396,7 @@ export class PinnedArkProvider extends RestArkProvider {
     if(!journal || !this.wallet) throw new Error("Verify recovery before financial preparation.");
     const transaction=financialPSBT(tx);
     if(this.preparation?.kind==="funding"&&transaction.inputsLength>50){
-      const info=await this.wallet.getArkadeInfo({requireLive:true});
+      const info=await this.wallet.getOperatorInfo({requireLive:true});
       this.checkSession();
       // Wallet funding uses two signatures on the checkpoint's cooperative leaf.
       // Budget lengths conservatively, including compact lengths and sighash bytes.
@@ -417,7 +421,7 @@ export class PinnedArkProvider extends RestArkProvider {
       // wallet's own vtxo key, exactly as its send path derives it. Bind that
       // script like any other change output: it is this wallet's money, held
       // back for later SDK recovery, and never a fee or a third party's output.
-      const parkedScript=hex(this.wallet.offchainTapscript.address(this.wallet.network.hrp,this.wallet.arkServerPublicKey).subdustPkScript);
+      const parkedScript=hex(this.wallet.offchainTapscript.address(this.wallet.network.hrp,this.wallet.operatorPubkey).subdustPkScript);
       for(let i=0;i<parsed.outputsLength;i++)if(!f.targets.some(t=>t.vout===i)){
         const output=parsed.getOutput(i),outputScript=hex(output.script!);
         if(outputScript===parkedScript&&output.amount!==undefined&&output.amount>0n&&output.amount<330n){
@@ -457,7 +461,6 @@ export class PinnedArkProvider extends RestArkProvider {
     this.sdkSince=performance.now();return result;
   }
   override async finalizeTx(id: string, checkpoints: string[]) {
-    if(this.retainedInputIssue)throw this.retainedInputIssue;
     if(this.sdkSince!==undefined){timings.sdkPreparationMs+=performance.now()-this.sdkSince;this.sdkSince=undefined;}
     if((!this.preparation||this.preparation.kind==="payment"||this.preparation.kind==="sdk-recovery")) {
       this.checkSession();
@@ -532,7 +535,7 @@ export class PinnedArkProvider extends RestArkProvider {
     // Read its own durable flag; never maintain or clear a second journal.
     const pending=await sdkPending(this.wallet!.walletRepository);
     this.checkSession();
-    return pending||!!this.retainedInputIssue;
+    return pending;
   }
   async ordinaryObserved(id:string,address:string,amount:string){
     this.checkSession();
@@ -566,7 +569,7 @@ export class PinnedArkProvider extends RestArkProvider {
     const response=await super.getPendingTxs(intent);
     if(this.preparation?.kind!=="sdk-recovery")return response;
     this.checkSession();
-    const blocked=new Set([...this.retainedSwapInputs,...this.swaps?await getSwapLockedOutpoints(this.swaps):[],...await this.spending?.satoraInputs?.()??[]].map(p=>`${p.txid}:${p.vout}`));
+    const blocked=new Set((this.swaps?await getSwapLockedOutpoints(this.swaps):[]).map(p=>`${p.txid}:${p.vout}`));
     // RFQ recovery owns its exact persisted finalize boundary; the ordinary
     // wallet's boolean pending flag must never finalize one behind its back.
     const pending=response.filter(tx=>!selectedInputs({signedArkTx:tx.finalArkTx,checkpointTxs:tx.signedCheckpointTxs}).some(p=>blocked.has(`${p.txid}:${p.vout}`)));
@@ -629,7 +632,6 @@ export class PinnedArkProvider extends RestArkProvider {
     if(wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
     this.preparation={kind:"loading"};
     try{
-      if(this.retainedInputIssue)throw this.retainedInputIssue;
       if(await this.ordinaryPending())throw new WalletPaymentPending("Open your wallet to check the earlier payment before locking more funds.");
       const fresh=await measured(this.account,member.id,"SDK funding input eligibility",()=>wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0,withRecoverable:false})).catch(()=>{
         this.checkSession();
@@ -764,9 +766,9 @@ export function onchainAddress(identity: Identity): Promise<string> {
   }
   return pending;
 }
-export const sdkContracts=(actor:string)=>new IndexedDBContractRepository(`arket.v1.sdk.${actor}.contracts`);
-export const sdkWalletRepository=(actor:string)=>new IndexedDBWalletRepository(`arket.v1.sdk.${actor}.wallet`);
-export const sdkIntents=(actor:string)=>new IndexedDBIntentRepository(`arket.v1.sdk.${actor}.batches`);
+export const sdkContracts=(actor:string)=>new IndexedDBContractRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.contracts`);
+export const sdkWalletRepository=(actor:string)=>new IndexedDBWalletRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.wallet`);
+export const sdkIntents=(actor:string)=>new IndexedDBIntentRepository(`arket.v1.sdk.${DEPLOYMENT}:${actor}.batches`);
 // The SDK's ordinary pending flag does not retain exact unknown input locators.
 // Until its recovery resolves that flag, another protocol cannot safely assume
 // those inputs are free. This local read also works during independent exits.
@@ -878,18 +880,8 @@ export async function connectArk(
 ) {
   const started=performance.now();
   await configureWalletNetwork();
-  // Retired records remain data, never inputs to the new SDK client's legacy
-  // auto-adoption. Preserve their exact exclusions without resuming/importing them.
-  const retainedSwaps=new IndexedDbAssetSwapRepository(`arket-rfq:${actor}`);
-  let retainedInputs:import("@arkade-os/sdk").Outpoint[]=[],retainedInputIssue:FinancialPending|undefined;
-  try{
-    retainedInputs=[...await getRfqLockedOutpoints(retainedSwaps),
-      ...await retainedIntentInputs(`arket.v1.sdk.${actor}.intents`)];
-  }catch{
-    retainedInputIssue=new FinancialPending("Saved input reservations are incomplete. Keep the original records; balance observation remains available but new spending is paused.");
-  }finally{await retainedSwaps[Symbol.asyncDispose]();}
-  const swaps=new IndexedDbAssetSwapRepository(`arket-swaps:mutinynet:${actor}`);
-  const transport=new PinnedArkProvider(MUTINYNET.url,journal,actor,spending,swaps,retainedInputs,retainedInputIssue);
+  const swaps=new IndexedDbAssetSwapRepository(`arket-swaps:${DEPLOYMENT}:${actor}`);
+  const transport=new PinnedArkProvider(MUTINYNET.url,journal,actor,spending,swaps);
   const provider = Object.assign(new CachingArkProvider(transport,30_000),{
     submitWithRecovery:transport.submitWithRecovery.bind(transport),
   });
@@ -900,8 +892,7 @@ export async function connectArk(
   // incomplete. Throwing here makes the SDK fail open to an unfiltered balance.
   // New ordinary dispatch is separately refused by send() before signing.
   const intentRepository=sharedIntentRepository(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)),()=>journal()?.operations.values()??[],async()=>{
-    if(retainedInputIssue)throw retainedInputIssue;
-    return [...retainedInputs,...journal()?.retainedInputs.values()??[],...await getSwapLockedOutpoints(swaps),...await spending?.satoraInputs?.()??[]];
+    return [...journal()?.retainedInputs.values()??[],...await getSwapLockedOutpoints(swaps)];
   });
   try {
     // Reads are exposed only for explicit discovery/receiving. Routine
@@ -916,7 +907,6 @@ export async function connectArk(
       oneShotSubmit: false,
       manualOnchainSync: true,
       arkProvider: provider,
-      arkServerPublicKey: MUTINYNET.signer,
       indexerProvider: indexer,
       onchainProvider: { ...arkOnly,
         getCoins: explorer.getCoins.bind(explorer),
@@ -930,23 +920,23 @@ export async function connectArk(
     diagnosticStage("sdk.wallet",started);
     const delegate=await wallet.getDelegateManager();
     delegate?.setPolicy?.(async()=>{
-      if(spending?.current?.()===false||spending?.reservationsKnown?.()===false||spending?.maintenanceAllowed?.()===false||spending?.delegating?.()===false||retainedInputIssue)
+      if(spending?.current?.()===false||spending?.reservationsKnown?.()===false||spending?.maintenanceAllowed?.()===false||spending?.delegating?.()===false)
         throw new Error("Offline renewal is paused for this session or its saved reservations.");
     });
     transport.wallet=wallet;
     const batchObserver=observeBoarding(wallet.indexerProvider,explorer,spending?.withdrawalObserved);
-    const maintenanceProvider=new RestArkProvider(MUTINYNET.url,{eventSource:url=>{
+    const maintenanceProvider=new RestArkProvider(MUTINYNET.url,{validateInfo:transport.validateInfo,eventSource:url=>{
       const source=resolveEventSource()(url),round=transport.maintenance?.signal;
       source.addEventListener("error",()=>transport.maintenance?.interrupt(round));
       return source;
     }});
     transport.maintenance=sdkMaintenance(wallet,maintenanceProvider,intentRepository,{
       current:()=>spending?.current?.()??true,
-      allowed:reviewedWithdrawal=>!retainedInputIssue&&spending?.reservationsKnown?.()!==false&&(spending?.maintenanceAllowed?.(reviewedWithdrawal)??true),
+      allowed:reviewedWithdrawal=>spending?.reservationsKnown?.()!==false&&(spending?.maintenanceAllowed?.(reviewedWithdrawal)??true),
       receiving:()=>spending?.receiving?.()??false,
       boardingChanged:next=>spending?.boardingChanged?.(next),
       conversionChanged:next=>spending?.conversionChanged?.(next),
-      operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.retainedInputs.values()??[],swaps,retainedSwapInputs:retainedInputs,
+      operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.retainedInputs.values()??[],swaps,
       changed:next=>spending?.maintenanceChanged?.(next),
       refresh:()=>spending?.refresh?.()??Promise.resolve(),
       settled:()=>spending?.settled?.(),
@@ -955,7 +945,7 @@ export async function connectArk(
     });
     diagnosticStage("sdk.connect",started);
     return {
-      inputBindingsKnown:!retainedInputIssue,
+      inputBindingsKnown:true,
       wallet,swaps,refundMaturity:{getChainTip:explorer.getChainTip.bind(explorer)},
       async renewalFeePolicy(){return (await transport.getInfo()).fees.intentFee;},
       // The Bitcoin dispute owner may recognize one exact, non-executable

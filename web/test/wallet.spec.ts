@@ -3,12 +3,12 @@ import { createWallet, unlockWallet, password, navigate, readRecoveryPhrase ,ope
 import { boardingFixture } from "./boarding-fixture";
 
 const savedSession=(page:import("@playwright/test").Page)=>page.evaluate(async()=>{
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.vault");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
   try{return await new Promise<boolean>((resolve,reject)=>{const read=db.transaction("vault").objectStore("vault").get("session");read.onsuccess=()=>resolve(!!read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
 });
 // The encrypted trade cache lands before an explicit lock cancels pending writes.
 const cachedTradesSaved=(page:import("@playwright/test").Page)=>page.evaluate(async()=>{
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.vault");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
   try{return await new Promise<boolean>(resolve=>{const cursor=db.transaction("vault").objectStore("vault").openKeyCursor(IDBKeyRange.bound("secret:settings:cached-trades:","secret:settings:cached-trades:\uffff"));cursor.onsuccess=()=>resolve(!!cursor.result);cursor.onerror=()=>resolve(false);});}finally{db.close();}
 });
 const fixtureClock=()=>{const now=Date.now.bind(Date);Date.now=()=>now()+Number(sessionStorage.getItem("fixture-clock-offset")??0);};
@@ -25,7 +25,7 @@ test("a saved session reopens a closed tab until its idle deadline, which remove
     await expect(timing.locator("option")).toHaveText(["5 minutes","15 minutes","30 minutes","1 hour","4 hours","12 hours","24 hours","Only when I lock it"]);
     await timing.selectOption("60");
     await expect(timing).toHaveValue("60");
-    expect(JSON.parse((await page.evaluate(()=>localStorage.getItem("arket.wallet.reload")))!)).toMatchObject({lastActive:expect.any(Number)});
+    expect(JSON.parse((await page.evaluate(()=>localStorage.getItem("arket.wallet.reload:mutinynet:arket-local-v1")))!)).toMatchObject({lastActive:expect.any(Number)});
     expect(await savedSession(page)).toBe(true);
     // Nothing survives in page memory: a new tab continues the unlocked wallet.
     await page.close();
@@ -38,7 +38,7 @@ test("a saved session reopens a closed tab until its idle deadline, which remove
     await expired.addInitScript(()=>sessionStorage.setItem("fixture-clock-offset",String(61*60_000)));
     await expired.goto("/");
     await expect(expired.getByLabel("Wallet password",{exact:true})).toBeVisible();
-    expect(await expired.evaluate(()=>localStorage.getItem("arket.wallet.reload"))).toBeNull();
+    expect(await expired.evaluate(()=>localStorage.getItem("arket.wallet.reload:mutinynet:arket-local-v1"))).toBeNull();
     expect(await savedSession(expired)).toBe(false);
     await expect(expired.locator("[data-application].is-unlocked")).toHaveCount(0);
   }finally{await context.close();}
@@ -235,7 +235,7 @@ test("create, encrypted persistence, wrong-password refusal and one active walle
   await createWallet(page);
   const actor = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open("arket.v2.vault");
+      const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject();
     });
@@ -268,7 +268,7 @@ test("create, encrypted persistence, wrong-password refusal and one active walle
   await peer.goto(f.url);
   await expect(peer.locator("[data-application].is-unlocked")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Welcome back." })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem("arket.wallet.reload"))).not.toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem("arket.wallet.reload:mutinynet:arket-local-v1"))).not.toBeNull();
   await page.bringToFront();
   await expect.poll(()=>page.evaluate(()=>document.visibilityState)).toBe("visible");
   await page.evaluate(()=>window.dispatchEvent(new Event("focus")));

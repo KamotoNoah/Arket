@@ -268,7 +268,7 @@ WHERE r.actor=$1 AND r.command_id LIKE 'recovery:%' AND r.recovery_seq>$2 ORDER 
 	if head > 0 {
 		boundary = fmt.Sprintf("%064x", head)
 	}
-	out := wire.CoordinatorArchive{Records: []wire.StoredCoordinatorRecovery{}, Cursor: after, Account: account, Network: "mutinynet", Head: boundary}
+	out := wire.CoordinatorArchive{Records: []wire.StoredCoordinatorRecovery{}, Cursor: after, Account: account, Network: market.Network, Coordinator: market.Coordinator, Head: boundary}
 	retainedBytes := 0
 	for rows.Next() {
 		var sequence uint64

@@ -544,7 +544,7 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
   return Response.json({command_id:JSON.parse(bodies.at(-1)!).command.command_id,trade:{...current,state:"completed"}});
  };
  try{
-  if(mode==="lost reply")for(let i=0;i<101;i++)await writeCommand({id:`noise:${i}`,status:"pending",signed:{command:{trade_id:"another-trade",actor:"another-account",action:"chat"}}},()=>{});
+  if(mode==="lost reply")for(let i=0;i<101;i++)await writeCommand({id:`noise:${i}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:"another-trade",actor:"another-account",action:"chat"}}},()=>{});
   const commands=tradeCommands(f.seller,"01".repeat(32),undefined,access);
   if(mode==="current"||mode==="revision"||mode==="paired completion")await commands.completeArk(trade,operation);
   else await assert.rejects(commands.completeArk(trade,operation));
@@ -819,7 +819,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
  const wallet={
   ...f.wallet,
   identity:f.buyer.bitcoin,
-  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return f.buyer.bitcoin;},
   indexerProvider:{
    async getVtxos({outpoints}:{outpoints:{txid:string;vout:number}[]}){
@@ -1004,7 +1004,7 @@ test("near-expiry writer lease (< 90s remaining) and concurrent background recon
  const wallet={
   ...f.wallet,
   identity:f.seller.bitcoin,
-  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return f.seller.bitcoin;},
   async advanceSigningDescriptorWatermark(){},
   async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
@@ -1166,7 +1166,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   ...f.wallet,
   indexerProvider:{async getVtxos(){lockReads++;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),virtualStatus:{state:"settled"},status:{confirmed:true}}))};}},
   identity:f.seller.bitcoin,
-  arkServerPublicKey:await f.operator.xOnlyPublicKey(),
+  operatorPubkey:await f.operator.xOnlyPublicKey(),
   async signerForDescriptor(){return f.seller.bitcoin;},
   contractRepository:{async getContractsPage(){return {items:[],page:{current:1,total:1}};}},
   async getContractManager(){return {async createContract(contract:unknown){return contract;}};},

@@ -65,10 +65,10 @@ export async function escrowExitRoutes(context:BrowserContext,fixture:Awaited<Re
     if(url.pathname.includes(fixture.request.txid) && url.pathname.endsWith("/chain")) {
       calls.chains++;if(offline) return route.abort();return route.fulfill({json:{chain:fixture.chain}});
     }
-    if(url.pathname.startsWith("/v1/indexer/virtualTx/")) {
+    if(url.pathname==="/v1/indexer/virtualTxs") {
       calls.virtual++;if(offline) return route.abort();
-      const ids=url.pathname.split("/").at(-1)!.split(",");
-      return route.fulfill({json:{txs:ids.map(id=>fixture.transactions.get(id))}});
+      const ids=url.searchParams.getAll("txids");
+      return route.fulfill({json:{txs:ids.flatMap(id=>fixture.transactions.get(id)??[])}});
     }
     return route.fallback();
   });

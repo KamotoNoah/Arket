@@ -11,7 +11,7 @@ function fixture(record=fixtureSwap("lightning_receive","selected","settled")){
  const connection={swaps:{getSwapRecord:async()=>{reads++;return record;}}} as unknown as ReturnType<Options["connection"]>;
  const options:Options={keys:{} as Options["keys"],connection:()=>connection,connect:async()=>{opens++;},view:()=>state,publish:next=>{state=next;publications++;},busy:()=>false,
   refresh:async()=>assert.fail("inspection must not read balances"),activityChanged:()=>assert.fail("inspection must not invalidate history"),wakeOutbox:()=>assert.fail("inspection must not back up or start financial work")};
- const session=new ReceivingSession(options, "registry");
+ const session=new ReceivingSession(options);
  return {session,options,connection,get state(){return state;},get publications(){return publications;},get reads(){return reads;},get opens(){return opens;}};
 }
 for(const kind of ["lightning_receive","lightning_send"] as const)
@@ -190,7 +190,7 @@ test("failed local Lightning enqueue remains dirty and close prevents late backu
  const {deriveKeys,newPhrase}=await import("./keys"),{localRecovery}=await import("./recovery-store");
  const keys=deriveKeys(newPhrase()),f=fixture();f.options.keys=keys;f.options.wakeOutbox=()=>{};
  const open=indexedDB.open;let fail=true;
- indexedDB.open=function(...args:Parameters<IDBFactory["open"]>){if(fail&&String(args[0]).startsWith("arket.v2.recovery."))throw new Error("storage unavailable");return open.apply(this,args);};
+ indexedDB.open=function(...args:Parameters<IDBFactory["open"]>){if(fail&&String(args[0]).startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))throw new Error("storage unavailable");return open.apply(this,args);};
  try{
   await f.session.backup("selected");fail=false;await f.session.flushBackups();assert.equal((await localRecovery(keys.accountID)).length,1);
   let release!:()=>void,entered!:()=>void;const waiting=new Promise<void>(resolve=>{entered=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});

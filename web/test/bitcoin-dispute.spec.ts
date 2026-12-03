@@ -67,7 +67,7 @@ for(const width of [1440,390])test(`current Bitcoin award inspection, encrypted 
   await receiver.evaluate(async member=>{
    // Open the app's current store version; a downgrade open cannot run after
    // unlock already created it, and the stores/indices above are current.
-   const request=indexedDB.open("arket.v2.market-operations");
+   const request=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");
    const db=await new Promise<IDBDatabase>((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("members","readwrite");tx.objectStore("members").put(member);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },f.sellerMember);

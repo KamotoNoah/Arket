@@ -14,7 +14,7 @@ func TestDisputeTranscriptDigestVector(t *testing.T) {
 	commands := []wire.SignedTradeCommand{
 		{
 			Command: wire.TradeCommand{
-				Network:          wire.TradeCommandNetwork(Network),
+				Network:          Network,
 				Coordinator:      Coordinator,
 				Action:           wire.TradeCommandAction("chat"),
 				CommandId:        "11111111-1111-4111-8111-111111111111",
@@ -27,7 +27,7 @@ func TestDisputeTranscriptDigestVector(t *testing.T) {
 		},
 		{
 			Command: wire.TradeCommand{
-				Network:          wire.TradeCommandNetwork(Network),
+				Network:          Network,
 				Coordinator:      Coordinator,
 				Action:           wire.TradeCommandAction("chat"),
 				CommandId:        "33333333-3333-4333-8333-333333333333",

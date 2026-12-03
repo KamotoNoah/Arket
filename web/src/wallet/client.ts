@@ -1,3 +1,4 @@
+import {DEPLOYMENT} from "../deployment";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
@@ -100,7 +101,7 @@ globalThis.addEventListener?.("pagehide",()=>{
 // One writer per browser profile. A newer tab asks an idle unlocked tab to
 // yield; a tab with an in-flight effect keeps the writer until it finishes.
 let activeEffects=0;
-const handover=typeof BroadcastChannel==="function"?new BroadcastChannel("arket-wallet-handover"):undefined;
+const handover=typeof BroadcastChannel==="function"?new BroadcastChannel(`arket-wallet-handover:${DEPLOYMENT}`):undefined;
 (handover as {unref?:()=>void}|undefined)?.unref?.();
 handover?.addEventListener("message",(event:MessageEvent<unknown>)=>{
   const account=(event.data as {account?:unknown}|null)?.account;

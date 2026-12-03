@@ -21,7 +21,7 @@ import {paymentRecipient,validatePayment,requireFreshInputs,type SelectedEligibi
 // builder constructs that shape for the machinery tests below. Production
 // constructs no new ordinary records.
 async function paymentConsent(wallet: import("@arkade-os/sdk").Wallet, request: Parameters<typeof validatePayment>[0], address: string, amount: string): Promise<Payment> {
-  const operator = hex(wallet.arkServerPublicKey);
+  const operator = hex(wallet.operatorPubkey);
   const recipient = (await import("./destination")).paymentAddress(address,operator,wallet.network.hrp);
   const tx = (await import("./psbt")).financialPSBT(request.signedArkTx), output = tx.getOutput(0);
   if (!output.script || hex(output.script) !== hex(recipient.pkScript) || output.amount !== BigInt(Number(amount)))
@@ -222,7 +222,7 @@ test("public SDK ordinary send selects inputs, backs up owned change before fina
     const submit=await f.journal.saved(id,"submit"),final=await f.journal.saved(id,"finalize");
     assert.equal(submit?.stage,"submit");assert.equal(final?.stage,"finalize");
     if(submit?.stage!=="submit" || final?.stage!=="finalize") throw new Error("missing operation");
-    assert.deepEqual(paymentRecipient(submit.request,hex(f.sender.arkServerPublicKey)),{address:f.address,amount:"10000"});
+    assert.deepEqual(paymentRecipient(submit.request,hex(f.sender.operatorPubkey)),{address:f.address,amount:"10000"});
     assert.deepEqual(submit.payment?.owned,[1]);assert.equal(final.exits?.length,1);
     await verifyExitGraph(final.exits![0]);
     const received=await f.receiver.getSpendableVtxos({requireSynced:true});
@@ -243,7 +243,7 @@ test("public SDK ordinary send selects inputs, backs up owned change before fina
 test("payment validation refuses other operators/networks, fractional or subdust values, altered recipients and unowned change",async()=>{
   const f=await fixture();
   try {
-    const operator=hex(f.sender.arkServerPublicKey),decoded=ArkAddress.decode(f.address);
+    const operator=hex(f.sender.operatorPubkey),decoded=ArkAddress.decode(f.address);
     const wrongOperator=await SingleKey.fromRandomBytes().xOnlyPublicKey();
     assert.throws(()=>paymentAddress(new ArkAddress(wrongOperator,decoded.vtxoTaprootKey,"tark").encode(),operator,"tark"));
     assert.throws(()=>paymentAddress(new ArkAddress(decoded.serverPubKey,decoded.vtxoTaprootKey,"ark").encode(),operator,"tark"));
@@ -271,7 +271,7 @@ test("expired SDK selection and missing input coverage stop before financial eff
     const empty=new FinancialJournal(crypto.randomUUID(),f.key,f.replicas);
     await assert.rejects(empty.preparePayment(saved.request,saved.payment!),/coverage is missing/);
     f.setEligible(true);
-    await resumeFinancial(f.journal,f.wrapped,operation.id,hex(f.sender.arkServerPublicKey),async(tx,script)=>{
+    await resumeFinancial(f.journal,f.wrapped,operation.id,hex(f.sender.operatorPubkey),async(tx,script)=>{
       const [contract]=await collectContracts(f.sender.contractRepository, {script});
       const signer=await f.sender.signerForDescriptor(contract.metadata!.signingDescriptor as string);return signer.sign(tx,[0]);
     });
@@ -290,7 +290,7 @@ test("failed finalize backup audits and resumes the same signed change package w
       financialOperations(heads);for(const exit of savedExitMaterials(heads)) await verifyExitGraph(exit);
     });
     for(const [entity,{record,event}] of heads) await saveRecovery(f.account,{entity,event,digest:recoveryDigest(record.payload),pending:0});
-    await resumeFinancial(f.journal,f.wrapped,id,hex(f.sender.arkServerPublicKey),async()=>{throw new Error("must reuse saved checkpoints");});
+    await resumeFinancial(f.journal,f.wrapped,id,hex(f.sender.operatorPubkey),async()=>{throw new Error("must reuse saved checkpoints");});
     const after=(await recoveryRecord(f.account,before.entity))!;
     assert.equal(after.event.id,before.event.id);assert.equal(after.event.content,before.event.content);
     assert.equal(f.calls.submit,1);assert.equal(f.calls.finalize,1);assert.equal(f.calls.graph,0);
@@ -318,10 +318,10 @@ for(const interruption of ["submit","finalize"] as const) test(`phrase-only paym
     };
     if(interruption==="finalize") {
       f.setAvailable(false);
-      await assert.rejects(resumeFinancial(journal,restored,id,hex(f.sender.arkServerPublicKey),sign),ProviderConfirmationRequired);
+      await assert.rejects(resumeFinancial(journal,restored,id,hex(f.sender.operatorPubkey),sign),ProviderConfirmationRequired);
       assert.equal(f.calls.finalize,1);f.setAvailable(true);
     }
-    await resumeFinancial(journal,restored,id,hex(f.sender.arkServerPublicKey),sign);
+    await resumeFinancial(journal,restored,id,hex(f.sender.operatorPubkey),sign);
     assert.equal(f.calls.submit,1);assert.equal(f.calls.finalize,1);
     assert.equal((await journal.saved(id,"observed"))?.stage,"observed");
   } finally {await f.close();}

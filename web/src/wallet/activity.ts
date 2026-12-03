@@ -20,7 +20,7 @@ export type {TradeSpend} from "../trade/activity";
 export type ActivityRequest={account:string;before?:string;refresh?:boolean;local?:boolean;ids:string[];tradeTxids?:string[];tradeSpends?:TradeSpend[]};
 export type WalletActivityPage={items:WalletActivity[];updates:WalletActivity[];removed:string[];next?:string;observedTransactions?:{id:string;createdAt?:number}[]};
 export type ActivityList={items:WalletActivity[];next?:string};
-export type ActivityRecords={operations:Iterable<FinancialOperation>;satora?:WalletActivity[]};
+export type ActivityRecords={operations:Iterable<FinancialOperation>};
 
 // SDK 0.5.0 has neither an Ark-only history option nor a history cursor. Keep
 // its public history projection and freshness options on a read-only view.
@@ -332,14 +332,14 @@ export function walletActivityReader(account:string,history:ReturnType<typeof ar
     const values={operations:[...current.operations]};
     // Compare mutable financial observations; SDK receipts are projected once
     // by the same lazy history owner, with changed-ID invalidation.
-    const next:unknown[]=[transactions,lightning,history.withdrawals,current.satora];
+    const next:unknown[]=[transactions,lightning,history.withdrawals];
     for(const op of values.operations)next.push(op.id,op.status,op.backupPending,op.stages.get("submit"),op.stages.get("boarding"),
       op.stages.get("boarding-finalize"),op.stages.has("boarding-aborted"));
     if(inputs.length!==next.length||next.some((value,i)=>value!==inputs[i])){
       const native=history.withdrawals;
-      const covered=new Set([...lightning?.covered??[],...current.satora?.flatMap(row=>[row.txid,row.refundTxid].filter((id):id is string=>!!id))??[],...native.flatMap(row=>row.txid?[row.txid]:[])]);
+      const covered=new Set([...lightning?.covered??[],...native.flatMap(row=>row.txid?[row.txid]:[])]);
       const nativeIDs=new Set(native.map(row=>row.id));
-      projection=[...walletActivity(transactions.filter(tx=>!covered.has(activityID(tx))),values).filter(row=>!nativeIDs.has(row.id)),...lightning?.rows??[],...current.satora??[],...native];inputs=next;
+      projection=[...walletActivity(transactions.filter(tx=>!covered.has(activityID(tx))),values).filter(row=>!nativeIDs.has(row.id)),...lightning?.rows??[],...native];inputs=next;
     }
     const page=activityPage(projection,before,ids);
     const rows=[...page.items,...page.updates],resolved=new Map(rows.map(row=>[row.id,row]));

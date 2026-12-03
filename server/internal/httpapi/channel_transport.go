@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/keyfile"
+	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"context"
 	"encoding/base64"
@@ -250,7 +251,8 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
 	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{})}
-	channel.Connection = wire.ServiceConnection{Network: "mutinynet", Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
+	coordinator := market.Coordinator
+	channel.Connection = wire.ServiceConnection{Coordinator: &coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
 	// leaves expiry disabled on that route; service traffic can still proceed.
 	infoCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -535,7 +537,7 @@ func (s *ServiceChannel) refuse(ctx context.Context, request wire.ServiceRequest
 		status, code, message = 409, "request_conflict", "This request ID already belongs to different content."
 	}
 	payload, _ := json.Marshal(wire.Failure{Code: code, Message: message})
-	reply := wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: s.Connection.Service, Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: status, Payload: string(payload)}
+	reply := wire.ServiceResponse{Protocol: "arket.service.v1", Network: market.Network, Service: s.Connection.Service, Id: request.Id, Operation: string(request.Operation), Digest: serviceRequestDigest(request), Status: status, Payload: string(payload)}
 	encoded, err := newServiceMessage(reply, request.Expires)
 	if err == nil {
 		s.publish(ctx, encoded, author, time.Now().Add(20*time.Second))
@@ -703,7 +705,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 						if err != nil {
 							return
 						}
-						hint := wire.ServiceResponse{Protocol: "arket.service.v1", Network: "mutinynet", Service: s.Connection.Service, Operation: "hint", Status: 200, Payload: "null"}
+						hint := wire.ServiceResponse{Protocol: "arket.service.v1", Network: market.Network, Service: s.Connection.Service, Operation: "hint", Status: 200, Payload: "null"}
 						message, err := newServiceMessage(hint, time.Now().Unix()+120)
 						if err != nil {
 							return

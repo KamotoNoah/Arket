@@ -145,7 +145,7 @@ reservations.
 | Session composition and command routing | `web/src/wallet/worker.ts`, `web/src/wallet/command-admission.ts` |
 | SDK connection, exact dispatch policy, Ark-only views | `web/src/wallet/ark.ts`, `web/src/wallet/input-exclusions.ts` |
 | Balance, events and lazy Activity | `web/src/wallet/activity.ts` |
-| Lightning consent/display and SDK/Satora client lifecycle | `web/src/wallet/lightning.ts`, `web/src/wallet/satora-wallet.ts` |
+| Lightning consent/display and SDK client lifecycle | `web/src/wallet/lightning.ts` |
 | SDK batch durability, renewal and boarding | `web/src/wallet/sdk-maintenance.ts` |
 | Exact cooperative Bitcoin withdrawal review/receipt | `web/src/wallet/withdrawal.ts` |
 | Marketplace consent and execution | `web/src/wallet/trade-runtime.ts`, `web/src/wallet/trade.ts`, `web/src/wallet/financial.ts`, `web/src/wallet/writer.ts` |
@@ -205,18 +205,7 @@ the first disclosure.
   read outside the financial queue, woken by owned SDK events or reconnect, with one
   coalesced follow-up for hints during a read. Failure retains the operation ID and never
   initiates a replacement.
-- **Lightning (`registry` and `satora`).** Selected at build time via
-  `VITE_ARKET_LIGHTNING_PROVIDER=registry|satora` (default `satora`; unknown values fail
-  the build). The `registry` path uses `createSwapClient`, RFQ-family restoration and its
-  durable repository; `accept` validates invoice, network, solver, amounts, fee and expiry
-  before acceptance, and pre-effect quote failures retain the invoice for retry/edit while
-  exposing only closed SDK categories and safe refusal facts. The `satora` path
-  (`web/src/wallet/satora-wallet.ts`) handles ordinary wallet swaps in both directions
-  (recipient of a receive and refund of a send are addresses owned by this wallet; the
-  owner accepts reliance on Satora settlement after the Ark claim, as the SDK can disclose
-  the preimage before Ark finalization). Persist the original provider, network, swap
-  identity, reviewed terms and recovery material before disclosure, and resume through the
-  original provider across reload or restore.
+- **Lightning.** The worker uses one SDK swap client and its durable RFQ repository for quotes, approved payments and recovery.
 - **Maintenance and Bitcoin L1 (`VtxoManager` and `Ramps`).** Online renewal, swept
   recovery and Bitcoin conversion use `VtxoManager`. The batch adapter requires a durable
   SDK intent before registration and durable round/forfeit data before disclosure;

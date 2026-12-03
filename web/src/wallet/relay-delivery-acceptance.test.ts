@@ -34,7 +34,7 @@ const settle = async () => new Promise(resolve => setTimeout(resolve, 120));
 // previous test's delivery records inside one process.
 const clearOperatorStore = async () => {
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase("arket.v2.recovery.operator-deliveries");
+    const request = indexedDB.deleteDatabase("arket.v2.recovery.mutinynet:arket-local-v1:operator-deliveries");
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error ?? new Error("Could not reset the operator delivery store."));
     request.onblocked = () => reject(new Error("The operator delivery store is blocked."));

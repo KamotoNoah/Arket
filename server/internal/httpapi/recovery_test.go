@@ -51,7 +51,7 @@ func TestCoordinatorRecoveryExactDurabilityAndAuthenticatedArchive(t *testing.T)
 		t.Fatal("exact retry changed its storage receipt", err)
 	}
 	var archive wire.CoordinatorArchive
-	if err = json.Unmarshal(requireWriter(t, server, account.sign("archive", "0", "", "", ""), 200), &archive); err != nil || len(archive.Records) != 1 {
+	if err = json.Unmarshal(requireWriter(t, server, account.sign("archive", "0", "", "", ""), 200), &archive); err != nil || len(archive.Records) != 1 || archive.Network != market.Network || archive.Coordinator != market.Coordinator {
 		t.Fatal("account could not recover its encrypted record", err)
 	}
 	keyBytes, _ := hex.DecodeString(authority.PublicKey)

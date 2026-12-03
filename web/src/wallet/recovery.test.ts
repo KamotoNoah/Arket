@@ -1,3 +1,5 @@
+import {COORDINATOR,NETWORK} from "../protocol";
+import {RECOVERY_TAG} from "./recovery";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { finalizeEvent, generateSecretKey, type Event } from "nostr-tools/pure";
@@ -16,12 +18,24 @@ import {getPublicKey} from "nostr-tools/pure";
 import { relayFixture } from "../../test/relay-fixture";
 const base: RecoveryRecord = {
   domain: "arket.recovery.v2",
-  network: "mutinynet",
+  network: NETWORK,
   entity: "identity",
   revision: 1,
   parent: null,
   payload: { profile: "fixture" },
 };
+
+test("same-author recovery signatures from another deployment cannot be restored",()=>{
+ const key=generateSecretKey(),local=recoveryEvent(key,base);
+ const other=String(NETWORK)==="mainnet"?"mutinynet":"mainnet";
+ assert.deepEqual(decodeRecovery(key,local),base);
+ for(const tag of [`arket.recovery.v2:${other}:${COORDINATOR}`,`arket.recovery.v2:${NETWORK}:another-market`]){
+   const signed=finalizeEvent({...local,tags:[["d",tag]]},key);
+   assert.throws(()=>decodeRecovery(key,signed),/signature/);
+   const ambiguous=finalizeEvent({...local,tags:[["d",RECOVERY_TAG],["d",tag]]},key);
+   assert.throws(()=>decodeRecovery(key,ambiguous),/signature/);
+ }
+});
 
 test("reservation admission authenticates both original archives without publishing or claiming an empty history is complete",async()=>{
   const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]),key=generateSecretKey();
@@ -446,7 +460,7 @@ test("multi-output exit material over 512 KiB keeps exact two-replica checkpoint
 
 test("compressed recovery rejects forged lengths before installing any record",()=>{
  const key=generateSecretKey(),packed=gzipSync(new TextEncoder().encode(JSON.stringify(base))),pub=getPublicKey(key);
- const eventFor=(bytes:Uint8Array)=>finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],
+ const eventFor=(bytes:Uint8Array)=>finalizeEvent({kind:78,created_at:1,tags:[["d",RECOVERY_TAG]],
   content:encrypt("gzip:"+Buffer.from(bytes).toString("base64"),getConversationKey(key,pub))},key);
  new DataView(packed.buffer).setUint32(packed.length-4,1,true);
  assert.throws(()=>decodeRecovery(key,eventFor(packed)),/compressed recovery size/);
@@ -457,7 +471,7 @@ test("compressed recovery rejects forged lengths before installing any record",(
 
 test("authenticated transaction references reject missing entries, malformed raw data and expansion overflow",()=>{
  const key=generateSecretKey(),pub=getPublicKey(key),conversation=getConversationKey(key,pub);
- const eventFor=(value:unknown)=>finalizeEvent({kind:78,created_at:1,tags:[["d","arket.recovery.v2"]],
+ const eventFor=(value:unknown)=>finalizeEvent({kind:78,created_at:1,tags:[["d",RECOVERY_TAG]],
    content:encrypt("gzip-refs:"+Buffer.from(gzipSync(new TextEncoder().encode(JSON.stringify(value)))).toString("base64"),conversation)},key);
  try{
   const text=JSON.stringify({...base,payload:{graph:"~arket.tx.0~~arket.tx.0~"}});

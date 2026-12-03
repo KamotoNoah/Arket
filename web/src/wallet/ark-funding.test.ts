@@ -55,7 +55,7 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
     ],sdk.serverUnrollScript);
     const tx=encodePSBT(await sdk.identity.sign(built.arkTx));
     provider.wallet={
-      identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:change,arkServerPublicKey:sdk.operatorKey,
+      identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:change,operatorPubkey:sdk.operatorKey,
       defaultContractScript:hex(change.pkScript),
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
       contractRepository:{getContractsPage:async({script}: {script:string[]})=>({items:rows.filter(row=>script.includes(row.script))})},

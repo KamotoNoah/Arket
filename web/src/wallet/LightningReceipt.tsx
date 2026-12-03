@@ -33,8 +33,8 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
     </>}
     {value.warning && <Notice tone="caution">{value.warning}</Notice>}
     {value.error && <Notice tone="caution">{value.error}</Notice>}
-    {value.id && value.invoice && (value.phase === "paused" && value.error || value.phase === "waiting" && value.id.startsWith("satora:")) && !value.recoveryIssue &&
-            <Button disabled={pending} onClick={() => onContinue(value.id!)}>{value.id.startsWith("satora:")?"Check Lightning payment":"Continue saved invoice"}</Button>}
+    {value.id && value.invoice && value.phase === "paused" && value.error && !value.recoveryIssue &&
+            <Button disabled={pending} onClick={() => onContinue(value.id!)}>Continue saved invoice</Button>}
     {value.recoveryIssue && <Button onClick={onRecovery}>Recovery settings</Button>}
     {onDone && ["ready", "expired"].includes(value.phase) && <Button variant="primary" onClick={onDone}>Done</Button>}
   </>;

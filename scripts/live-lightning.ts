@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "./live-browser";
 import {CoordinatorChannel,fetchServiceConnection} from "../web/src/service";
 import {createInterface} from "node:readline";
 import {mkdir} from "node:fs/promises";
@@ -34,7 +35,7 @@ export async function observeWallet(context:BrowserContext){
       constructor(...args){super(...args);
         const instance=this;
         window.arketWalletRead=command=>{
-          if(!["inspect","service","tradeIDs","tradeIdentity","authorize"].includes(command.method))return Promise.reject(Error("Read-only runner command required."));
+          if(!["inspect","lightningDetails","service","tradeIDs","tradeIdentity","authorize"].includes(command.method))return Promise.reject(Error("Read-only runner command required."));
           return new Promise((resolve,reject)=>{const id=crypto.randomUUID(),timer=setTimeout(()=>{instance.removeEventListener("message",read);reject(Error("Wallet observation timed out."));},25000);
             const read=event=>{if(event.data.id!==id)return;clearTimeout(timer);instance.removeEventListener("message",read);if(event.data.error)reject(Error(event.data.error));else resolve(event.data.result);};instance.addEventListener("message",read);instance.postMessage({id,command});
           });
@@ -77,8 +78,9 @@ async function available(page:Page){return BigInt((await walletState(page)).avai
 
 // This same production-UI journey is exercised by isolated browser fixtures.
 // Resume never requests a replacement invoice, quote or payment.
-export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Rail;amount:number;resume?:boolean},output:Output){
+export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Rail;amount:number;resume?:boolean;restartReceiver?:boolean},output:Output){
   const {rail,amount,resume=false}=options,self=receiver===payer;
+  await Promise.all([receiver,payer].map(page=>expect.poll(async()=>{const s=await walletState(page);return s?.connected&&s.availableSats!==undefined&&!s.discoveryRequired&&!s.ordinaryCheckNeeded;},{timeout:120000}).toBe(true)));
   const before=await Promise.all([available(receiver),available(payer)]);
   const receiving=await walletState(receiver),paying=await walletState(payer);
   if(!self&&receiving.accountID===paying.accountID)fail("Use two distinct owner wallets.");
@@ -111,13 +113,18 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
     if(!resume&&(activeReceive||activeSend))fail("Saved Lightning work exists; use --resume without creating replacements.");
     if(!resume){
       await walletScreen(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
-      await receiver.getByRole("tab",{name:"Lightning",exact:true}).click();
+      await chooseReceiveFormat(receiver,"Lightning");
       await receiver.getByLabel("Lightning amount in sats",{exact:true}).fill(String(amount));
       await receiver.getByRole("button",{name:/^(Create Lightning invoice|Create another invoice)$/}).click();
       await expect(receiver.getByRole("img",{name:"Receive invoice QR code"})).toBeVisible({timeout:90000});
     }
     const incoming=(await walletState(receiver)).lightning,bill=incoming?.invoice;
     if(!incoming?.id||!bill||lightningInvoice(bill).amountSats!==amount)fail("Exact saved receive invoice is missing or has a different amount.");
+    if(options.restartReceiver){
+      await receiver.reload();
+      await expect.poll(async()=>{const s=await walletState(receiver);return s?.connected&&s.accountID===receiving.accountID&&s.lightning?.id===incoming.id&&s.lightning?.invoice===bill;},{timeout:120000}).toBe(true);
+      output({reopenedReceive:incoming.id});
+    }
     if(!resume){
       await walletScreen(payer,"Home");await payer.getByRole("button",{name:"Send",exact:true}).click();
       await payer.getByLabel("Recipient",{exact:true}).fill(bill);
@@ -138,16 +145,17 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
     }
     if(resume&&incoming.phase==="paused"&&!incoming.recoveryIssue){
       await walletScreen(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
-      await receiver.getByRole("tab",{name:"Lightning",exact:true}).click();
+      await chooseReceiveFormat(receiver,"Lightning");
       await receiver.getByRole("button",{name:"Continue saved invoice",exact:true}).click();
     }
     // Independent waits begin together; neither side's completion is sampled
     // only after the other. Event timestamps also survive a fast self-payment.
     const [usableAt,paidAt]=await Promise.all([
-      expect.poll(async()=>{const s=(await walletState(receiver)).lightning;return s?.id===incoming.id&&s?.phase==="ready";},{timeout:180000}).toBe(true).then(()=>Date.now()),
-      expect.poll(async()=>{const s=(await walletState(payer)).lightningSend;return s?.id===id&&s?.phase==="paid";},{timeout:180000}).toBe(true).then(()=>Date.now()),
+      expect.poll(async()=>{const s=(await walletRead(receiver,{method:"lightningDetails",id:incoming.id!})).lightningDetails?.lightning;return s?.id===incoming.id&&s?.phase==="ready";},{timeout:180000}).toBe(true).then(()=>Date.now()),
+      expect.poll(async()=>{const details=await walletRead(payer,{method:"lightningDetails",id:id!}).catch(()=>undefined);const s=details?.lightningDetails?.lightningSend;return s?.id===id&&s?.phase==="paid";},{timeout:180000}).toBe(true).then(()=>Date.now()),
     ]);
-    const received=(await walletState(receiver)).lightning!;
+    const received=(await walletRead(receiver,{method:"lightningDetails",id:incoming.id})).lightningDetails?.lightning;
+    if(!received)fail("Original settled invoice unavailable.");
     if(!Number.isSafeInteger(received.expectedAmount)||received.expectedAmount!<=0)fail("Verified receive amount missing.");
     if(!resume){
       if(self)await expect.poll(async()=>before[0]-await available(receiver),{timeout:30000}).toBe(BigInt(quote.fundAmount!-received.expectedAmount!));
@@ -163,7 +171,7 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
   }else{
     if(receiving.receivingEnabled===false)fail("Automatic Bitcoin conversion is paused; enable it explicitly before this roundtrip.");
     await walletScreen(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
-    await receiver.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+    await chooseReceiveFormat(receiver,"Bitcoin");
     await expect.poll(async()=>!!(await walletState(receiver)).receiving?.address,{timeout:30000}).toBe(true);
     const incoming=(await walletState(receiver)).receiving!;
     if(!resume){
@@ -199,7 +207,7 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
 }
 
 export function options(args:string[]){
-  const flags=new Set(["--mutinynet-owner-authorized","--resume","--self-payment","--ark-transfer","--bitcoin-roundtrip","--ordinary-import"]);
+  const flags=new Set(["--mutinynet-owner-authorized","--resume","--self-payment","--ark-transfer","--bitcoin-roundtrip","--ordinary-import","--restart-receiver"]);
   if(args.some(arg=>!flags.has(arg)&&!/^--(url|profiles|amount)=.+$/.test(arg)))fail("Unknown runner option. Use --help.");
   if(!args.includes("--mutinynet-owner-authorized"))fail("Explicit Mutinynet test-fund authorization required.");
   const rail:Rail=args.includes("--ark-transfer")?"ark":args.includes("--bitcoin-roundtrip")?"bitcoin":"lightning";
@@ -207,13 +215,15 @@ export function options(args:string[]){
   if(args.includes("--ark-transfer")&&args.includes("--bitcoin-roundtrip")||self&&rail!=="lightning")fail("Choose one rail; self-payment supports Lightning only.");
   const url=args.find(arg=>arg.startsWith("--url="))?.slice(6)??"http://127.0.0.1:8195",origin=new URL(url);
   if(origin.protocol!=="http:"||!["127.0.0.1","localhost","[::1]"].includes(origin.hostname)||origin.origin!==url)fail("Use an exact loopback origin.");
-  return {rail,self,url,amount:paymentAmount(args.find(arg=>arg.startsWith("--amount="))?.slice(9)??(rail==="lightning"?"1000":rail==="bitcoin"?"20000":"10000")),
+  const restartReceiver=args.includes("--restart-receiver");
+  if(restartReceiver&&(rail!=="lightning"||self||args.includes("--resume")))fail("Receiver restart requires a new two-wallet Lightning payment.");
+  return {rail,self,url,restartReceiver,amount:paymentAmount(args.find(arg=>arg.startsWith("--amount="))?.slice(9)??(rail==="lightning"?"1000":rail==="bitcoin"?"20000":"10000")),
     root:resolve(args.find(arg=>arg.startsWith("--profiles="))?.slice(11)??".local/lightning-live-browsers"),resume:args.includes("--resume"),ordinaryImport:args.includes("--ordinary-import")};
 }
 
 async function main(){
   if(process.argv.includes("--help")){
-    process.stdout.write("Mutinynet normal-UI validation. Required: --mutinynet-owner-authorized\nOptions: --ark-transfer | --bitcoin-roundtrip (default Lightning), --amount=N, --resume, --self-payment (Lightning), --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR, --ordinary-import (new profiles only; excludes Arket trade recovery).\nHidden stdin lines: receiver phrase, receiver device password, payer phrase, payer device password. Self-payment uses only the first pair. No trace, screenshots or seed files.\n");return;
+    process.stdout.write("Mutinynet normal-UI validation. Required: --mutinynet-owner-authorized\nOptions: --ark-transfer | --bitcoin-roundtrip (default Lightning), --amount=N, --resume, --restart-receiver (Lightning), --self-payment (Lightning), --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR, --ordinary-import (new profiles only; excludes Arket trade recovery).\nHidden stdin lines: receiver phrase, receiver device password, payer phrase, payer device password. Self-payment uses only the first pair. No trace, screenshots or seed files.\n");return;
   }
   const opt=options(process.argv.slice(2)),output:Output=value=>process.stdout.write(JSON.stringify({live:true,samples:1,...value})+"\n");
   for(const method of ["log","info","warn","error","debug"] as const)console[method]=()=>{};
@@ -242,13 +252,13 @@ async function main(){
       });
       const page=context.pages()[0]??await context.newPage();pages.push(page);page.setDefaultTimeout(30000);await page.goto(opt.url);
       const restore=page.getByRole("button",{name:"Restore wallet",exact:true}),locked=page.getByLabel("Wallet password",{exact:true});
-      await expect(restore.or(locked)).toBeVisible();
+      await expect.poll(async()=>await restore.isVisible()||await locked.isVisible()||(await walletState(page))?.status==="unlocked",{timeout:30000}).toBe(true);
       if(await restore.isVisible()){
         await restore.click();
         if(opt.ordinaryImport){await page.getByLabel("What are you restoring?",{exact:true}).selectOption("ordinary");await page.getByRole("checkbox",{name:/Arket trade recovery is not included/}).check();}
         await page.getByLabel("Recovery phrase",{exact:true}).fill(phrase);await page.getByLabel("Choose a wallet password").fill(password);
         await page.getByRole("button",{name:"Restore my wallet",exact:true}).click();
-      }else{await locked.fill(password);await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}
+      }else if(await locked.isVisible()){await locked.fill(password);await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}
       await expect.poll(async()=>!!(await walletState(page))?.connected,{timeout:120000}).toBe(true);
       const keys=deriveKeys(phrase),expected=keys.accountID;keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);
       if((await walletState(page)).accountID!==expected)fail("Profile belongs to another account; no payment started.");
@@ -263,7 +273,6 @@ async function main(){
     output({failedAt:phase,reason:error instanceof Error&&error.message.startsWith("Live validation:")?error.message:"Browser step failed or timed out; private diagnostics withheld.",status:"Profiles and exact saved operations retained. Inspect the original outcome; --resume creates no replacements."});process.exitCode=1;
   }finally{await Promise.allSettled(contexts.map(c=>c.close()));input.close();}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();
 
 export const walletRead=(page:Page,command:import("../web/src/wallet/types").WalletCommand)=>page.evaluate(async command=>{
  const read=(window as Observation).arketWalletRead;if(!read)throw new Error("Read observation was not installed before opening the profile.");return read(command);
@@ -271,3 +280,5 @@ export const walletRead=(page:Page,command:import("../web/src/wallet/types").Wal
 export async function serviceRead<T>(page:Page,operation:import("../web/src/service").ServiceOperation,payload:unknown={}):Promise<T>{
  const reply=await walletRead(page,{method:"service",operation,payload});if(!reply.service||reply.service.status>=400)throw new Error("Original service observation is unavailable; saved work is retained.");return JSON.parse(reply.service.payload) as T;
 }
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();

@@ -4,30 +4,14 @@ import assert from "node:assert/strict";
 import {pendingCommands,writeCommand,read} from "./storage";
 
 test("pending commands page within signed trade/account scope and keep retries beyond 100",async t=>{
- // Existing records keep their bytes while native indexes are added once.
- const retained={id:"retained-signed-record",status:"done",signed:{command:{trade_id:"retained",actor:"retained-actor",action:"complete"},signature:"exact retained bytes"}};
- await new Promise<void>((resolve,reject)=>{
-  const request=indexedDB.open("arket.v2.market-operations",5);
-  request.onupgradeneeded=()=>{
-   for(const name of ["members","views"])request.result.createObjectStore(name,{keyPath:"id"});
-   const commands=request.result.createObjectStore("commands",{keyPath:"id"});
-   commands.createIndex("pendingTrade",["status","signed.command.trade_id","signed.command.actor","id"]);
-   commands.createIndex("pendingAction",["status","signed.command.trade_id","signed.command.actor","signed.command.action","id"]);
-  };
-  request.onerror=()=>reject(request.error);request.onsuccess=()=>{
-   const db=request.result,tx=db.transaction("commands","readwrite");tx.objectStore("commands").put(retained);
-   tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>reject(tx.error);
-  };
- });
  const trade=crypto.randomUUID(),actor=crypto.randomUUID();
- for(let i=0;i<101;i++)await writeCommand({id:`a:${trade}:${i}`,status:"pending",signed:{command:{trade_id:trade,actor:"other-account",action:"chat"}}},()=>{});
- for(let i=0;i<103;i++)await writeCommand({id:`z:${trade}:${String(i).padStart(3,"0")}`,status:"pending",signed:{command:{trade_id:trade,actor,action:"chat"}}},()=>{});
- await writeCommand({id:`zz:${trade}`,status:"pending",signed:{command:{trade_id:trade,actor,action:"complete"}}},()=>{});
- const rows:{id:string;signed:{command:{action:string}}}[]=[];
+ for(let i=0;i<101;i++)await writeCommand({id:`a:${trade}:${i}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:trade,actor:"other-account",action:"chat"}}},()=>{});
+ for(let i=0;i<103;i++)await writeCommand({id:`z:${trade}:${String(i).padStart(3,"0")}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:trade,actor,action:"chat"}}},()=>{});
+ await writeCommand({id:`zz:${trade}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:trade,actor,action:"complete"}}},()=>{});
+ const rows:{id:string;signed:{command:{action:string;network:string;coordinator:string}}}[]=[];
  for await(const row of pendingCommands<typeof rows[number]>({trade,actor,action:"chat"})){
   rows.push(row);await writeCommand({...row,status:"done"},()=>{});
  }
- assert.deepEqual(await read("commands",retained.id),retained);
  assert.equal(rows.length,103);assert.equal(new Set(rows.map(row=>row.id)).size,103);
  const completion=[];for await(const row of pendingCommands<{id:string}>({trade,actor,action:"complete"}))completion.push(row);
  assert.deepEqual(completion.map(row=>row.id),[`zz:${trade}`]);
@@ -38,7 +22,7 @@ test("pending commands page within signed trade/account scope and keep retries b
 
 test("pending take recovery reads the same indexed page with completed take history",async t=>{
  const builds=(status:"pending"|"done",id:string)=>writeCommand({id:`take:${id}`,status,
-  signed:{command:{trade_id:id,actor:"same-wallet",action:"match"}}},()=>{});
+  signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:id,actor:"same-wallet",action:"match"}}},()=>{});
  await builds("pending","pending-return");
  const original=IDBIndex.prototype.getAll;
  let reads=0;
@@ -56,4 +40,25 @@ test("pending take recovery reads the same indexed page with completed take hist
  for(let i=0;i<120;i++)await builds("done",`historical-${i}`);
  assert.deepEqual(baseline,{ids:["take:pending-return"],reads:1});
  assert.deepEqual(await pending(),baseline);
+});
+
+test("pending commands require the deployment on initial save and on replay",async()=>{
+ for(const [network,coordinator] of [["mainnet","arket-local-v1"],["mutinynet","another-market"]]){
+  const trade=crypto.randomUUID(),actor=crypto.randomUUID();
+  const row={id:crypto.randomUUID(),status:"pending" as const,signed:{command:{trade_id:trade,actor,action:"chat",network,coordinator}}};
+  await assert.rejects(writeCommand(row,()=>{}),/different deployment/);
+  // Simulate a misplaced on-disk row independently of the normal write path.
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+   const req=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");
+   req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+  });
+  try{
+   await new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction("commands","readwrite");tx.objectStore("commands").put(row);
+    tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);
+   });
+   await assert.rejects(read("commands",row.id),/different deployment/);
+   await assert.rejects(pendingCommands({trade,actor}).next(),/different deployment/);
+  }finally{db.close();}
+ }
 });

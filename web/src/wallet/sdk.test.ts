@@ -41,7 +41,7 @@ test("public Lightning send verifies its quote, persists public refund locators 
   const address=new ArkAddress(serverKey,refundScript.pkScript.slice(2),"tark").encode();
   let writes=0,quotes=0,forged=false;
   t.mock.method(sender,"sign",async()=>{throw new Error("A quote must not add Bitcoin spending signatures.");});
-  const wallet={identity:sender,async getAddress(){return address;},async getArkadeInfo(){return info;},async getContractManager(){return {async createContract(){writes++;}};}} as unknown as Wallet;
+  const wallet={identity:sender,async getAddress(){return address;},async getOperatorInfo(){return info;},async getContractManager(){return {async createContract(){writes++;}};}} as unknown as Wallet;
   const info={...arkFixtureInfo(),signerPubkey:"02"+hex(serverKey)};
   t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
     assert.equal(new URL(String(input)).pathname,"/v1/info");return Response.json(info);

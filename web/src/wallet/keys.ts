@@ -9,6 +9,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { MnemonicIdentity } from "@arkade-os/sdk";
+import { DEPLOYMENT, NETWORK, isBitcoinMainnet } from "../deployment";
 import { hex } from "../protocol";
 
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -24,7 +25,7 @@ export function normalizePhrase(value: string): string {
     throw new Error("Check the recovery phrase and word order.");
   return phrase;
 }
-// One BIP39 master seed; Bitcoin uses the SDK's standard test-network BIP86
+// One BIP39 master seed; Bitcoin uses the SDK's standard network-specific BIP86
 // path. Labelled HKDF children cannot be confused with wallet signing keys.
 // This follows Fleet's domain separation without importing its data or tokens.
 export function deriveKeys(value: string) {
@@ -35,7 +36,7 @@ export function deriveKeys(value: string) {
       sha256,
       master,
       encode("arket.keys.v1"),
-      encode(`mutinynet:${domain}`),
+      encode(`${DEPLOYMENT}:${domain}`),
       32,
     );
   try {
@@ -43,7 +44,7 @@ export function deriveKeys(value: string) {
     const coordination = child("coordination:0");
     schnorr.getPublicKey(recovery);
     return {
-      bitcoin: MnemonicIdentity.fromMnemonic(phrase, { isMainnet: false }),
+      bitcoin: MnemonicIdentity.fromMnemonic(phrase, { isMainnet: isBitcoinMainnet(NETWORK) }),
       accountID: hex(child("account:0")),
       lifecycles: child("lifecycles:0"),
       coordination,
@@ -66,7 +67,7 @@ function lifecycleChild(keys: WalletKeys, tradeID: string, purpose: string) {
     sha256,
     keys.lifecycles,
     encode("arket.lifecycle.v1"),
-    encode(`mutinynet:${tradeID}:${purpose}`),
+    encode(`${tradeID}:${purpose}`),
     32,
   );
 }

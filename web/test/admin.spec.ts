@@ -94,7 +94,7 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
     await expect.poll(()=>network.serviceCalls.filter(call=>call.operation==="receipt"&&call.command===originalRuling.command.command_id).length).toBe(1);
     await expect(page.getByRole("button",{name:"Back to dashboard",exact:true})).toBeEnabled();
     const savedRuling=await page.evaluate(async({id,revision})=>{
-      const db=await new Promise<IDBDatabase>((resolve,reject)=>{const req=indexedDB.open("arket.v2.market-operations");req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{const req=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
       try{return await new Promise<{status:string;signed:import("../src/trade/model").SignedTradeCommand}>((resolve,reject)=>{const read=db.transaction("commands").objectStore("commands").get(`arbiter:${id}:${revision}`);read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
     },{id:f.trade.id,revision:originalRuling.command.expected_revision});
     expect(savedRuling.status).toBe("done");expect(savedRuling.signed.command.command_id).toBe(originalRuling.command.command_id);

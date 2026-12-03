@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
@@ -18,7 +19,7 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
  const keys=deriveKeys(phrase);
  try{
   await expect.poll(()=>page.evaluate(async({account,operation})=>{
-   const name=`arket.v2.recovery.${account}`;
+   const name=`arket.v2.recovery.mutinynet:arket-local-v1:${account}`;
    if(!(await indexedDB.databases()).some(db=>db.name===name))return [];
    const req=indexedDB.open(name,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
    try{
@@ -28,7 +29,7 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
    }finally{db.close();}
   },{account:keys.accountID,operation}),{timeout:30000}).toEqual([`financial:${operation}:submit`,`financial:${operation}:finalize`,`financial:${operation}:observed`]);
   const saved=await page.evaluate(async({account,operation})=>{
-   const open=indexedDB.open(`arket.v2.recovery.${account}`,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   const open=indexedDB.open(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
    try{return await new Promise<SavedRecord>((resolve,reject)=>{const read=db.transaction("records").objectStore("records").get(`financial:${operation}:finalize`);read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
   },{account:keys.accountID,operation});
   return {event:saved.event.id,payload:decodeRecovery(keys.recovery,saved.event,saved.parts).payload};
@@ -59,7 +60,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    await page.getByRole("button",{name:"Receive",exact:true}).click();
    const code=page.locator("[data-receive-code]");
    if(board){
-    await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+    await chooseReceiveFormat(page,"Bitcoin");
     await expect(code).toHaveText(/^bitcoin:tb1p/);
     await f.deposit((await code.textContent())!.split("?")[0],value);
     await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(1);

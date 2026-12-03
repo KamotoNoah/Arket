@@ -40,10 +40,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        DeploymentNetwork: "mutinynet" | "mainnet";
         ServiceConnection: {
+            /** @description Stable coordinator identity required for pinned browser deployments */
+            coordinator?: string;
             service: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             relays: string[];
             /** @description Configured routes advertising NIP-40 in NIP-11 */
             expirationRelays?: string[];
@@ -51,8 +54,7 @@ export interface components {
         ServiceRequest: {
             /** @enum {string} */
             protocol: "arket.service.v1";
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             service: string;
             id: string;
             /** @enum {string} */
@@ -68,8 +70,7 @@ export interface components {
         ServiceResponse: {
             /** @enum {string} */
             protocol: "arket.service.v1";
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             service: string;
             id: string;
             operation: string;
@@ -219,8 +220,7 @@ export interface components {
             recovery?: components["schemas"]["CoordinatorRecovery"];
         };
         CoordinatorRecovery: {
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
             authority: string;
             account: string;
@@ -245,8 +245,8 @@ export interface components {
         };
         CoordinatorArchive: {
             account: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            coordinator: string;
+            network: components["schemas"]["DeploymentNetwork"];
             authority: string;
             /** @description Committed account recovery boundary for this read */
             head: string;
@@ -274,8 +274,7 @@ export interface components {
             /** @enum {string} */
             phase: "" | "submit" | "finalize" | "confirm" | "nonces" | "signatures" | "abort";
             digest: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
             scope?: {
                 trade_id: string;
@@ -299,8 +298,7 @@ export interface components {
         Challenge: {
             nonce: string;
             coordinator: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
         };
         SessionProof: {
             nonce: string;
@@ -310,8 +308,7 @@ export interface components {
         Session: {
             actor: string;
             coordinator: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             fixture: boolean;
         };
         Trade: {
@@ -359,8 +356,7 @@ export interface components {
             /** @enum {string} */
             action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "lock" | "payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "review" | "ruling" | "standing" | "admin";
             payload: string;
-            /** @enum {string} */
-            network: "mutinynet";
+            network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
         };
         SignedTradeCommand: {

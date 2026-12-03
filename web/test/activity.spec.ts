@@ -13,7 +13,7 @@ const row=(n:number,state:Trade["state"]="completed"):Trade=>({
 
 async function seedViews(page:Page,trades:Trade[],unknown:string[]=[]){
  await page.evaluate(async({trades,unknown})=>{
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
   try{await new Promise<void>((resolve,reject)=>{
    const tx=db.transaction(["members","views"],"readwrite");
    for(const {id,revision,state,maker:actor} of trades){
@@ -75,7 +75,7 @@ for(const mode of ["large blocked history","failed history","unknown discovery",
    await expect(page.getByText(/^Some saved trades couldn.t be loaded\./)).toBeVisible();
    expect(summaries).toHaveLength(7);expect(fullReads).toEqual([]);
    await expect.poll(()=>page.evaluate(async()=>{
-    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
     try{return await new Promise<number>((resolve,reject)=>{const read=db.transaction("views").objectStore("views").count();read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
    })).toBe(8);
    failHistory=false;grants.length=0;summaries.length=0;

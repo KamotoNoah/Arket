@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {build} from "vite";
 import {resolve} from "node:path";
@@ -32,7 +33,7 @@ test("ordinary receiving profile: one SDK polling owner and no unchanged balance
  try{
   const setupAt=performance.now();await page.goto(f.url);await createWallet(page);await connectWallet(page);
   const automatedSetupMs=performance.now()-setupAt;
-  await page.getByRole("button",{name:"Receive",exact:true}).click();await page.getByRole("tab",{name:"Bitcoin",exact:true}).click();
+  await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
   await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
   const address=(await page.locator("[data-receive-code]").textContent())!.split("?")[0];
   await page.keyboard.press("Escape");

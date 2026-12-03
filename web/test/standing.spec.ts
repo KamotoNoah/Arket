@@ -187,7 +187,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       await expect(takerBadge).toHaveText("Reputation New · 1", { timeout: 30000 });
     } catch (error) {
       const standingRows = await first.page.evaluate(() => new Promise<string[]>((resolve) => {
-        const req = indexedDB.open("arket.v2.vault", 1);
+        const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1", 1);
         req.onsuccess = () => { const db = req.result; const all = db.transaction("vault").objectStore("vault").getAllKeys(); all.onsuccess = () => resolve((all.result as string[]).map(String).filter(k => k.includes("standing"))); db.close(); };
         req.onerror = () => resolve(["idb-error"]);
       }));

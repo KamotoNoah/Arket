@@ -19,7 +19,7 @@ type StandingCall = { account: number; path: string; status?: number; commandId?
 const vaultRows = (page: Page, prefix: string) => page.evaluate(async prefix => {
   const names: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const req = indexedDB.open("arket.v2.vault", 1);
+    const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1", 1);
     req.onsuccess = () => {
       const db = req.result;
       const cursor = db.transaction("vault").objectStore("vault").openCursor(IDBKeyRange.bound(prefix, prefix + "\uffff"));
@@ -36,7 +36,7 @@ const vaultRows = (page: Page, prefix: string) => page.evaluate(async prefix => 
 
 const putVaultRow = (page: Page, key: string, value: number[]) => page.evaluate(async ([key, value]: [string, number[]]) => {
   await new Promise<void>((resolve, reject) => {
-    const req = indexedDB.open("arket.v2.vault", 1);
+    const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1", 1);
     req.onsuccess = () => {
       const db = req.result, tx = db.transaction("vault", "readwrite");
       tx.objectStore("vault").put(Uint8Array.from(value), key);
@@ -49,7 +49,7 @@ const putVaultRow = (page: Page, key: string, value: number[]) => page.evaluate(
 
 const readVaultRow = (page: Page, key: string) => page.evaluate(async key => {
   return await new Promise<number[] | undefined>((resolve, reject) => {
-    const req = indexedDB.open("arket.v2.vault", 1);
+    const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1", 1);
     req.onsuccess = () => {
       const db = req.result, get = db.transaction("vault").objectStore("vault").get(key);
       get.onsuccess = () => { const value = get.result as Uint8Array | undefined; db.close(); resolve(value ? Array.from(value) : undefined); };

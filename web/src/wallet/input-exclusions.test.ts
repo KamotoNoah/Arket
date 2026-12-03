@@ -1,9 +1,9 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {InMemoryIntentRepository,Intent} from "@arkade-os/sdk";
-import {reservedInputs,sharedIntentRepository,assertUnreserved,assertSdkInputsUnlocked,retainedIntentInputs} from "./input-exclusions";
+import {reservedInputs,sharedIntentRepository,assertUnreserved,assertSdkInputsUnlocked} from "./input-exclusions";
 import "fake-indexeddb/auto";
-import {sdkIntents,arkSnapshot} from "./ark";
+import {arkSnapshot} from "./ark";
 import {emptyArkBalance} from "../../test/ark-fixture";
 import {financialOperations,type FinancialOperation} from "./financial";
 import {offchainFixture} from "../../test/offchain-fixture";
@@ -50,39 +50,6 @@ test("batch exclusions retain original inputs and omit the signed message input"
   const operation={id:proof.id,status:"uncertain",stages:new Map([["boarding",{stage:"boarding",request:{intent:{proof:btoa(String.fromCharCode(...proof.toPSBT()))}}}]])} as FinancialOperation;
   assert.deepEqual(reservedInputs([operation]),[{txid:sdk.root.id,vout:0}]);
   assert.throws(()=>reservedInputs([{...operation,stages:new Map()}]),/inputs cannot be established/);
-});
-
-test("current SDK batch storage opens independently of the former version-5 database",async()=>{
-  const account=crypto.randomUUID(),name=`arket.v1.sdk.${account}.intents`;
-  const point={txid:"ab".repeat(32),vout:2};
-  const old=await new Promise<IDBDatabase>((resolve,reject)=>{
-    const request=indexedDB.open(name,5);
-    request.onupgradeneeded=()=>request.result.createObjectStore("intents",{keyPath:"intentTxId"}).put({intentTxId:"retained",state:"waiting_for_batch",intentVtxos:[point]});
-    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
-  });
-  old.close();
-  const repository=sdkIntents(account);
-  try{
-    assert.deepEqual(await repository.getLockedVtxoOutpoints(),[]);
-    assert.deepEqual(await retainedIntentInputs(name),[point]);
-    const shared=sharedIntentRepository(repository,()=>[],()=>retainedIntentInputs(name));
-    assert.deepEqual(await shared.getLockedVtxoOutpoints(),[point]);
-    assert.equal((await indexedDB.databases()).find(db=>db.name===name)?.version,5);
-    assert.equal((await indexedDB.databases()).find(db=>db.name===`arket.v1.sdk.${account}.batches`)?.version,1);
-  }finally{await repository[Symbol.asyncDispose]();}
-});
-
-test("missing retained storage is not created; malformed known bindings remain fenced",async()=>{
-  const name=crypto.randomUUID();
-  assert.deepEqual(await retainedIntentInputs(name),[]);
-  assert.equal((await indexedDB.databases()).some(db=>db.name===name),false);
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-    const request=indexedDB.open(name,5);
-    request.onupgradeneeded=()=>request.result.createObjectStore("intents").put({intentVtxos:[]},"unknown");
-    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
-  });
-  db.close();
-  await assert.rejects(retainedIntentInputs(name),/bindings are incomplete/);
 });
 
 test("unknown retained input bindings preserve observed total without advertising usable coins",async()=>{

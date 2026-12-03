@@ -84,7 +84,7 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
    await openSavedTrade(restored,id);
    await expect(restored.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
    const retained=await restored.evaluate(async entities=>{
-    const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.'))!.name!;
+    const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.mutinynet:arket-local-v1:'))!.name!;
     const db=await new Promise<IDBDatabase>((resolve,reject)=>{const q=indexedDB.open(name);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
     try{const store=db.transaction('records').objectStore('records');return await Promise.all(entities.map(entity=>new Promise<string|undefined>((resolve,reject)=>{
      const q=store.get(entity);q.onsuccess=()=>resolve(q.result?.event.id);q.onerror=()=>reject(q.error);
@@ -133,7 +133,7 @@ test('publish and accept traced through existing owners with one optional backup
    // Opening is presentation only; background work may independently continue.
    console.info(JSON.stringify({fixture:'backup details presentation',extraServiceCalls:f.serviceCalls.slice(before.service).filter(c=>c.operation==='writer'&&c.action==='archive').length,extraFinancialEffects:f.calls.submitArk-before.submit}));
    const retained=()=>maker.evaluate(async()=>{
-    const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.'))!.name!,open=indexedDB.open(name,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+    const name=(await indexedDB.databases()).find(db=>db.name?.startsWith('arket.v2.recovery.mutinynet:arket-local-v1:'))!.name!,open=indexedDB.open(name,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
     try{return await new Promise<{id:string;entity:string}|undefined>((resolve,reject)=>{const q=db.transaction('records').objectStore('records').index('outbox').getAll(IDBKeyRange.only([1,1]),4);q.onsuccess=()=>{const row=q.result.find((r:any)=>r.replicated?.length===2);resolve(row?{id:row.event.id,entity:row.entity}:undefined);};q.onerror=()=>reject(q.error);});}finally{db.close();}
    });
    await expect.poll(retained).toBeTruthy();const saved=(await retained())!,healthy=relays.slice(0,2).map(r=>r.writes.filter(id=>id===saved.id).length),effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};

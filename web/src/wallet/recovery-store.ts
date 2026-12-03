@@ -1,5 +1,6 @@
+import {DEPLOYMENT} from "../deployment";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { hex } from "../protocol";
+import { NETWORK, hex } from "../protocol";
 import type { Event } from "nostr-tools/pure";
 import { decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
 import {timings,type TimingSample} from "./timings";
@@ -48,7 +49,7 @@ export function sameRecoveryValue(left:unknown,right:unknown){
 }
 const dbFor = (actor: string) =>
   new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(`arket.v2.recovery.${actor}`, 5);
+    const request = indexedDB.open(`arket.v2.recovery.${DEPLOYMENT}:${actor}`, 5);
     request.onupgradeneeded = () => {
       const records = request.result.objectStoreNames.contains("records")
         ? request.transaction!.objectStore("records")
@@ -263,7 +264,7 @@ export async function queueRecovery(
   if(existing&&existing.entity!==entity||retained?.decoded&&retained.decoded.entity!==entity)throw new Error("Recovery record scope changed.");
   current();
   const digest = recoveryDigest(payload);
-  const background = payload.kind === "satora-wallet" || payload.kind === "trade-context" || payload.family === "rfq" && entity === `rfq:${payload.id}` &&
+  const background = payload.kind === "trade-context" || payload.family === "rfq" && entity === `rfq:${payload.id}` &&
     (payload.kind === "lightning_receive" || payload.kind === "lightning_send");
   // Contexts are background recovery copies. Preserve/publish an exact
   // pending copy before replacing it with a newer signed observation.
@@ -290,7 +291,7 @@ export async function queueRecovery(
   const previous = context ?? retained?.decoded ?? (existing && decodeRecovery(key, existing.event,existing.parts));
   const record: RecoveryRecord = {
     domain: "arket.recovery.v2",
-    network: "mutinynet",
+    network: NETWORK,
     entity,
     revision: previous ? previous.revision + 1 : 1,
     parent: existing?.event.id ?? null,

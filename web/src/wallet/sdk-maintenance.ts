@@ -110,7 +110,7 @@ export function durableSdkIntents(repository:IntentRepository,changed:(id:string
 
 export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:DurableIntents,options:{
   current:()=>boolean;allowed:(reviewedWithdrawal?:boolean)=>boolean;receiving:()=>boolean;
-  operations:()=>Iterable<FinancialOperation>;retainedInputs?:()=>Iterable<import("@arkade-os/sdk").Outpoint>;swaps?:AssetSwapRepository;retainedSwapInputs?:readonly import("@arkade-os/sdk").Outpoint[];
+  operations:()=>Iterable<FinancialOperation>;retainedInputs?:()=>Iterable<import("@arkade-os/sdk").Outpoint>;swaps?:AssetSwapRepository;
   changed:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
   refresh:()=>Promise<unknown>;
   settled?:()=>void;
@@ -169,7 +169,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         throw new Error("The SDK could not durably prepare this exact intent. No replacement was registered.");
       if(approvedWithdrawal)assertSettlementIntent(intent,approvedWithdrawal);
       if(approvedConversion)assertSettlementIntent(intent,approvedConversion,[]);
-      const blocked=new Set([...reservedInputs(options.operations(),undefined,options.retainedInputs?.()),...options.retainedSwapInputs??[],...options.swaps?await getSwapLockedOutpoints(options.swaps):[]].map(p=>`${p.txid}:${p.vout}`));
+      const blocked=new Set([...reservedInputs(options.operations(),undefined,options.retainedInputs?.()),...options.swaps?await getSwapLockedOutpoints(options.swaps):[]].map(p=>`${p.txid}:${p.vout}`));
       if(saved.proofInputs.some(p=>blocked.has(`${p.txid}:${p.vout}`)))throw new Error("These inputs are reserved by another saved operation.");
       // Persist the conservative attempted state before the first transmission.
       // A crash/lost reply stays excluded; no fresh signing session retries it.
@@ -264,7 +264,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     const eligible=inputs.filter(coin=>coin.status.confirmed&&!blocked.has(`${coin.txid}:${coin.vout}`));
     if(!eligible.length)throw new Error("Financial no confirmed, unreserved Bitcoin deposits are available to convert. Pending or expired deposits remain separate.");
     const info=await provider.getInfo();guard();
-    if(info.network!==wallet.network.name||info.signerPubkey.slice(-64)!==hex(wallet.arkServerPublicKey))
+    if(info.network!==wallet.network.name||info.signerPubkey.slice(-64)!==hex(wallet.operatorPubkey))
       throw new Error("Financial Bitcoin conversion provider does not match this wallet.");
     const plan=await previewBoardingSettlement(wallet,info.fees,eligible);guard();
     if(!plan.inputs.length||plan.outputs.length!==1||new Set(plan.inputs.map(c=>`${c.txid}:${c.vout}`)).size!==plan.inputs.length)

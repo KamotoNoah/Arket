@@ -671,7 +671,8 @@ test("new operations register before their barriers and concurrent update hints 
     const reads = f.observations.count;
     await f.journal.reconcile(f.observe);
     assert.equal(f.observations.count, reads);
-    assert.equal(f.a.reads.filter(filter => filter.authors).length, 0);
+    for (const replica of [f.a, f.b])
+      assert.ok(replica.reads.every(filter => filter.ids?.length), "checkpoint readback must be scoped to exact event IDs");
     t.diagnostic(JSON.stringify({ fixture: "20 concurrent financial hints", exactOutputObservations: 1,
       completedOperationRescans: 0, archiveReads: 0 }));
   } finally { release(); await f.close(); }

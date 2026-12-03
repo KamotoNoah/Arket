@@ -7,11 +7,6 @@ import (
 	"time"
 )
 
-// Defines values for ChallengeNetwork.
-const (
-	ChallengeNetworkMutinynet ChallengeNetwork = "mutinynet"
-)
-
 // Defines values for ChangeKind.
 const (
 	ChatChanged    ChangeKind = "chat_changed"
@@ -19,24 +14,10 @@ const (
 	TradeChanged   ChangeKind = "trade_changed"
 )
 
-// Defines values for CoordinatorArchiveNetwork.
+// Defines values for DeploymentNetwork.
 const (
-	CoordinatorArchiveNetworkMutinynet CoordinatorArchiveNetwork = "mutinynet"
-)
-
-// Defines values for CoordinatorRecoveryNetwork.
-const (
-	CoordinatorRecoveryNetworkMutinynet CoordinatorRecoveryNetwork = "mutinynet"
-)
-
-// Defines values for ServiceConnectionNetwork.
-const (
-	ServiceConnectionNetworkMutinynet ServiceConnectionNetwork = "mutinynet"
-)
-
-// Defines values for ServiceRequestNetwork.
-const (
-	ServiceRequestNetworkMutinynet ServiceRequestNetwork = "mutinynet"
+	Mainnet   DeploymentNetwork = "mainnet"
+	Mutinynet DeploymentNetwork = "mutinynet"
 )
 
 // Defines values for ServiceRequestOperation.
@@ -65,19 +46,9 @@ const (
 	ServiceRequestProtocolArketServiceV1 ServiceRequestProtocol = "arket.service.v1"
 )
 
-// Defines values for ServiceResponseNetwork.
-const (
-	ServiceResponseNetworkMutinynet ServiceResponseNetwork = "mutinynet"
-)
-
 // Defines values for ServiceResponseProtocol.
 const (
 	ServiceResponseProtocolArketServiceV1 ServiceResponseProtocol = "arket.service.v1"
-)
-
-// Defines values for SessionNetwork.
-const (
-	SessionNetworkMutinynet SessionNetwork = "mutinynet"
 )
 
 // Defines values for TakeRequestPhase.
@@ -158,11 +129,6 @@ const (
 	TradeCommandActionWithdraw        TradeCommandAction = "withdraw"
 )
 
-// Defines values for TradeCommandNetwork.
-const (
-	TradeCommandNetworkMutinynet TradeCommandNetwork = "mutinynet"
-)
-
 // Defines values for TradeUpdateSource.
 const (
 	Peer     TradeUpdateSource = "peer"
@@ -196,11 +162,6 @@ const (
 	WriterCommandActionRelease   WriterCommandAction = "release"
 	WriterCommandActionResume    WriterCommandAction = "resume"
 	WriterCommandActionStatus    WriterCommandAction = "status"
-)
-
-// Defines values for WriterCommandNetwork.
-const (
-	Mutinynet WriterCommandNetwork = "mutinynet"
 )
 
 // Defines values for WriterCommandPhase.
@@ -329,13 +290,10 @@ type ArkSubmission struct {
 
 // Challenge defines model for Challenge.
 type Challenge struct {
-	Coordinator string           `json:"coordinator"`
-	Network     ChallengeNetwork `json:"network"`
-	Nonce       string           `json:"nonce"`
+	Coordinator string            `json:"coordinator"`
+	Network     DeploymentNetwork `json:"network"`
+	Nonce       string            `json:"nonce"`
 }
-
-// ChallengeNetwork defines model for Challenge.Network.
-type ChallengeNetwork string
 
 // Change defines model for Change.
 type Change struct {
@@ -354,32 +312,30 @@ type CoordinatorArchive struct {
 	Authority string `json:"authority"`
 
 	// Complete Final page covers known account commands
-	Complete bool `json:"complete"`
+	Complete    bool   `json:"complete"`
+	Coordinator string `json:"coordinator"`
 
 	// Cursor Last committed account recovery position
 	Cursor string `json:"cursor"`
 
 	// Head Committed account recovery boundary for this read
 	Head    string                      `json:"head"`
-	Network CoordinatorArchiveNetwork   `json:"network"`
+	Network DeploymentNetwork           `json:"network"`
 	Next    *string                     `json:"next,omitempty"`
 	Records []StoredCoordinatorRecovery `json:"records"`
 }
 
-// CoordinatorArchiveNetwork defines model for CoordinatorArchive.Network.
-type CoordinatorArchiveNetwork string
-
 // CoordinatorRecovery defines model for CoordinatorRecovery.
 type CoordinatorRecovery struct {
-	Account        string                     `json:"account"`
-	Actor          string                     `json:"actor"`
-	ActorSignature string                     `json:"actor_signature"`
-	Authority      string                     `json:"authority"`
-	Coordinator    string                     `json:"coordinator"`
-	Digest         string                     `json:"digest"`
-	Generation     string                     `json:"generation"`
-	Network        CoordinatorRecoveryNetwork `json:"network"`
-	OperationId    string                     `json:"operation_id"`
+	Account        string            `json:"account"`
+	Actor          string            `json:"actor"`
+	ActorSignature string            `json:"actor_signature"`
+	Authority      string            `json:"authority"`
+	Coordinator    string            `json:"coordinator"`
+	Digest         string            `json:"digest"`
+	Generation     string            `json:"generation"`
+	Network        DeploymentNetwork `json:"network"`
+	OperationId    string            `json:"operation_id"`
 
 	// Payload Exact signed client-encrypted recovery bundle; never plaintext wallet material
 	Payload       string `json:"payload"`
@@ -390,11 +346,11 @@ type CoordinatorRecovery struct {
 	TradeId       string `json:"trade_id"`
 }
 
-// CoordinatorRecoveryNetwork defines model for CoordinatorRecovery.Network.
-type CoordinatorRecoveryNetwork string
-
 // Decimal defines model for Decimal.
 type Decimal = string
+
+// DeploymentNetwork defines model for DeploymentNetwork.
+type DeploymentNetwork string
 
 // DirectFundingTerms Signed terms required on every new draft and funded take.
 type DirectFundingTerms struct {
@@ -439,22 +395,22 @@ type RecipientRecovery struct {
 
 // ServiceConnection defines model for ServiceConnection.
 type ServiceConnection struct {
-	// ExpirationRelays Configured routes advertising NIP-40 in NIP-11
-	ExpirationRelays *[]string                `json:"expirationRelays,omitempty"`
-	Network          ServiceConnectionNetwork `json:"network"`
-	Relays           []string                 `json:"relays"`
-	Service          string                   `json:"service"`
-}
+	// Coordinator Stable coordinator identity required for pinned browser deployments
+	Coordinator *string `json:"coordinator,omitempty"`
 
-// ServiceConnectionNetwork defines model for ServiceConnection.Network.
-type ServiceConnectionNetwork string
+	// ExpirationRelays Configured routes advertising NIP-40 in NIP-11
+	ExpirationRelays *[]string         `json:"expirationRelays,omitempty"`
+	Network          DeploymentNetwork `json:"network"`
+	Relays           []string          `json:"relays"`
+	Service          string            `json:"service"`
+}
 
 // ServiceRequest defines model for ServiceRequest.
 type ServiceRequest struct {
 	Digest    string                  `json:"digest"`
 	Expires   int64                   `json:"expires"`
 	Id        string                  `json:"id"`
-	Network   ServiceRequestNetwork   `json:"network"`
+	Network   DeploymentNetwork       `json:"network"`
 	Operation ServiceRequestOperation `json:"operation"`
 
 	// Payload Exact JSON input
@@ -464,9 +420,6 @@ type ServiceRequest struct {
 	Service  string                 `json:"service"`
 	Session  *string                `json:"session,omitempty"`
 }
-
-// ServiceRequestNetwork defines model for ServiceRequest.Network.
-type ServiceRequestNetwork string
 
 // ServiceRequestOperation defines model for ServiceRequest.Operation.
 type ServiceRequestOperation string
@@ -481,7 +434,7 @@ type ServiceResponse struct {
 
 	// MatchReceipt A saved funded-match receipt requested by its taker on an authenticated full trade read.
 	MatchReceipt  *Receipt                `json:"matchReceipt,omitempty"`
-	Network       ServiceResponseNetwork  `json:"network"`
+	Network       DeploymentNetwork       `json:"network"`
 	Operation     string                  `json:"operation"`
 	Payload       string                  `json:"payload"`
 	Protocol      ServiceResponseProtocol `json:"protocol"`
@@ -494,9 +447,6 @@ type ServiceResponse struct {
 	UnknownTiming *bool                   `json:"unknownTiming,omitempty"`
 }
 
-// ServiceResponseNetwork defines model for ServiceResponse.Network.
-type ServiceResponseNetwork string
-
 // ServiceResponseProtocol defines model for ServiceResponse.Protocol.
 type ServiceResponseProtocol string
 
@@ -505,14 +455,11 @@ type ServiceTiming map[string]float64
 
 // Session defines model for Session.
 type Session struct {
-	Actor       string         `json:"actor"`
-	Coordinator string         `json:"coordinator"`
-	Fixture     bool           `json:"fixture"`
-	Network     SessionNetwork `json:"network"`
+	Actor       string            `json:"actor"`
+	Coordinator string            `json:"coordinator"`
+	Fixture     bool              `json:"fixture"`
+	Network     DeploymentNetwork `json:"network"`
 }
-
-// SessionNetwork defines model for Session.Network.
-type SessionNetwork string
 
 // SessionProof defines model for SessionProof.
 type SessionProof struct {
@@ -632,21 +579,18 @@ type TradeState string
 
 // TradeCommand defines model for TradeCommand.
 type TradeCommand struct {
-	Action           TradeCommandAction  `json:"action"`
-	Actor            string              `json:"actor"`
-	CommandId        string              `json:"command_id"`
-	Coordinator      string              `json:"coordinator"`
-	ExpectedRevision Decimal             `json:"expected_revision"`
-	Network          TradeCommandNetwork `json:"network"`
-	Payload          string              `json:"payload"`
-	TradeId          string              `json:"trade_id"`
+	Action           TradeCommandAction `json:"action"`
+	Actor            string             `json:"actor"`
+	CommandId        string             `json:"command_id"`
+	Coordinator      string             `json:"coordinator"`
+	ExpectedRevision Decimal            `json:"expected_revision"`
+	Network          DeploymentNetwork  `json:"network"`
+	Payload          string             `json:"payload"`
+	TradeId          string             `json:"trade_id"`
 }
 
 // TradeCommandAction defines model for TradeCommand.Action.
 type TradeCommandAction string
-
-// TradeCommandNetwork defines model for TradeCommand.Network.
-type TradeCommandNetwork string
 
 // TradeDetailRequest defines model for TradeDetailRequest.
 type TradeDetailRequest struct {
@@ -708,16 +652,16 @@ type WalletNetworkPaymentWindowsClass string
 
 // WriterCommand defines model for WriterCommand.
 type WriterCommand struct {
-	Action        WriterCommandAction  `json:"action"`
-	CommandId     string               `json:"command_id"`
-	Coordinator   string               `json:"coordinator"`
-	Device        string               `json:"device"`
-	Digest        string               `json:"digest"`
-	ExpectedFence Decimal              `json:"expected_fence"`
-	Key           string               `json:"key"`
-	Network       WriterCommandNetwork `json:"network"`
-	OperationId   string               `json:"operation_id"`
-	Phase         WriterCommandPhase   `json:"phase"`
+	Action        WriterCommandAction `json:"action"`
+	CommandId     string              `json:"command_id"`
+	Coordinator   string              `json:"coordinator"`
+	Device        string              `json:"device"`
+	Digest        string              `json:"digest"`
+	ExpectedFence Decimal             `json:"expected_fence"`
+	Key           string              `json:"key"`
+	Network       DeploymentNetwork   `json:"network"`
+	OperationId   string              `json:"operation_id"`
+	Phase         WriterCommandPhase  `json:"phase"`
 	Scope         *struct {
 		Actor      string `json:"actor"`
 		Generation string `json:"generation"`
@@ -727,9 +671,6 @@ type WriterCommand struct {
 
 // WriterCommandAction defines model for WriterCommand.Action.
 type WriterCommandAction string
-
-// WriterCommandNetwork defines model for WriterCommand.Network.
-type WriterCommandNetwork string
 
 // WriterCommandPhase defines model for WriterCommand.Phase.
 type WriterCommandPhase string

@@ -1,3 +1,4 @@
+import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {openDisclosure} from "./helpers";
 import { test, expect } from "@playwright/test";
@@ -67,7 +68,7 @@ for (const width of [1440, 390]) test(`wallet opens automatically with usable re
     await expect(receive.getByRole("button", { name: "Copy address", exact: true })).toBeInViewport({ ratio: 1 });
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
-    await receive.getByRole("tab", { name: "Bitcoin", exact: true }).click();
+    await chooseReceiveFormat(receive,"Bitcoin");
     await expect(receive.locator("[data-receive-code]")).toContainText("bitcoin:tb1");
     await expect(receive.getByRole("button", { name: "Check backups again", exact: true })).toHaveCount(0);
     await uiCapture(page, `automatic/${width}`, "bitcoin-receiving");

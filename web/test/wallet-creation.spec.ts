@@ -6,7 +6,7 @@ import {uiCapture} from './ui-review';
 
 async function hasSignIn(page:Page){
  return page.evaluate(async()=>{
-  const request=indexedDB.open('arket.v2.vault',1),db=await new Promise<IDBDatabase>((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
+  const request=indexedDB.open('arket.v2.vault:mutinynet:arket-local-v1',1),db=await new Promise<IDBDatabase>((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});
   try{return await new Promise<boolean>((resolve,reject)=>{const r=db.transaction('vault').objectStore('vault').get('current');r.onsuccess=()=>resolve(!!r.result);r.onerror=()=>reject(r.error);});}finally{db.close();}
  });
 }

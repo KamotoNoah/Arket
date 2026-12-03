@@ -166,7 +166,7 @@ for(const width of [390,320])test(`Receive opens in the actual ${width}px phone 
     const dialog=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true}),copy=dialog.getByRole("button",{name:"Copy address",exact:true});
     await expect(dialog).toHaveAccessibleDescription("Use the same network as the wallet sending to you.");
     await expect(dialog.getByRole("banner")).toHaveCount(0);
-    expect(await dialog.getByRole("tablist").evaluate(node=>node.scrollHeight<=node.clientHeight)).toBe(true);
+    await expect(dialog.getByText("Other formats",{exact:true})).toBeVisible();
     await expect(dialog.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();await expect(dialog.locator("[data-receive-code]")).toBeInViewport({ratio:1});await expect(copy).toBeInViewport({ratio:1});
     const bounds=await dialog.boundingBox(),button=await copy.boundingBox();expect(button!.y+button!.height).toBeLessThanOrEqual(Math.min(844,bounds!.y+bounds!.height));
     await uiCapture(page,`receive/${width}`,"receive-ready",true);
@@ -211,6 +211,7 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
       const address = (await receive.locator("[data-receive-code]").textContent())!;
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
       await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
+      await receive.getByText("Other formats",{exact:true}).click();
       const ark = receive.getByRole("tab", { name: "Ark", exact: true });
       await ark.focus();
       await page.keyboard.press("ArrowRight");

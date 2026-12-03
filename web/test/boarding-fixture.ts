@@ -343,7 +343,7 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
         return json({});
       }
       if(url.pathname==="/fixture/virtual"){const data=await body();return json({Txs:data.ids.flatMap((id:string)=>virtual.has(id)?[virtual.get(id)]:[])});}
-      if(url.pathname.startsWith("/v1/indexer/virtualTx/"))return json({txs:url.pathname.split("/").at(-1)!.split(",").flatMap(id=>virtual.has(id)?[virtual.get(id)]:[])});
+      if(url.pathname==="/v1/indexer/virtualTxs")return json({txs:url.searchParams.getAll("txids").flatMap(id=>virtual.has(id)?[virtual.get(id)]:[])});
       if(url.pathname.endsWith("/chain")){
         const id=url.pathname.split("/").at(-3)!;
         // Unpublishing a Bitcoin transaction does not erase the operator's

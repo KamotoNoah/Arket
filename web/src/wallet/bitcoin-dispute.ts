@@ -373,7 +373,7 @@ async function admitBitcoinDisputeDelivery(trade: Trade, delivery: BitcoinDisput
   // import that committed during verification wins deterministically.
   const payload = { kind: "bitcoin-dispute-delivery", package: opened.value };
   const digest = recoveryDigest(payload);
-  const prepared = { entity, ...recoveryBundle(keys.recovery, { domain: "arket.recovery.v2", network: "mutinynet", entity, revision: 1, parent: null, payload } as RecoveryRecord), digest, pending: 1 as const, background: 1 as const };
+  const prepared = { entity, ...recoveryBundle(keys.recovery, { domain: "arket.recovery.v2", network: NETWORK, entity, revision: 1, parent: null, payload } as RecoveryRecord), digest, pending: 1 as const, background: 1 as const };
   const outcome = await admitRecoveryRecord(keys.accountID, `bitcoin-outcome:${trade.id}:`, entity, prepared,
     saved => saved.digest === digest, current).catch(cause => {
     current();
