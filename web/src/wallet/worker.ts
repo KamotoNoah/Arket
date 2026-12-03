@@ -63,10 +63,10 @@ import {withdrawalDetails,withdrawalSession} from "./withdrawal";
 import { ReceivingSession, lightningExitPolicy, lightningExitTerms, prepareCombinedClaim } from "./lightning";
 import { WriterSession } from "./writer";
 import {readTradeWithMatchReceipt,restoreCoordinatorHistory} from "./coordinator-recovery";
-import { validateExitRecords, readExitPackage, saveEscrowExit, savedExit, savedExitMaterials,exitInputs,type ExitMaterial } from "./exit";
+import { validateExitRecords, readExitPackage, saveEscrowExit, savedExit, savedExitMaterials,type ExitMaterial } from "./exit";
 import {
   readBitcoinFees, bitcoinRecoveryReview, savedBitcoinOutput, bitcoinRecoveryProvider, executeSavedExit,
-  validateBitcoinRecords, prepareFeeSponsorship, bitcoinRecoveryPackages, checkBitcoinExitRecords,
+  validateBitcoinRecords, prepareFeeSponsorship, bitcoinRecoveryPackages,
   prepareBitcoinDispute, approveBitcoinDispute, executeBitcoinDispute,
 } from "./bitcoin-recovery";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery,type BoardingInput} from "./boarding-recovery";
@@ -1267,7 +1267,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       const historyVerified=()=>!!state.recoveryVerified&&reader === readers.active;
       const fees = await readBitcoinFees(owner.accountID, owner.recovery, feeWallet);
       const boardingInputs=boardingRecoveryInputs(records,destination,knownBoarding,historyVerified());
-      const {choices,packages}=await bitcoinRecoveryPackages(exitPackages,records,owner.bitcoin,fees.sponsorships,boardingInputs,financialJournal?.operations.values());
+      const {selections,packages}=await bitcoinRecoveryPackages(exitPackages,records,owner.bitcoin,fees.sponsorships,boardingInputs,financialJournal?.operations.values());
       requireCurrent();
       if(command.action==="review"){
         const feeBalance = await fees.balance();
@@ -1276,11 +1276,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
           "Review the saved output and additional Bitcoin fee budget.")};
         return {state};
       }
-      const original=boardingInputs.get(command.outpoint??""),choice=choices.get(command.outpoint??"");
+      const choice = selections.get(command.outpoint ?? "");
+      const original = choice?.original;
       if(original?.blocked)throw new Error(original.blocked);
       if(choice?.blocked)throw new Error(choice.blocked);
-      const targets=new Set((choice?.material?exitInputs(choice.material):choice?.parts??[]).map(input=>input.outpoint));
-      if(original)targets.add(command.outpoint!);
+      const targets = choice?.targets ?? new Set<string>();
       const exitAccount=owner.accountID;
       const checkExitConflict=async()=>{
         requireCurrent();
@@ -1288,7 +1288,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         try{await assertSdkOutpointsUnlocked([...targets].map(point=>{const [txid,vout]=point.split(":");return {txid,vout:Number(vout)};}),sdk);}
         finally{await sdk[Symbol.asyncDispose]();}
         requireCurrent();
-        checkBitcoinExitRecords(targets,records,financialJournal?.operations.values()??[],choice?.material?.kind);
+        choice?.checkRecords(financialJournal?.operations.values() ?? []);
       };
       if(command.action==="prepare"){
         if(!original&&!choice?.parts&&!choice?.material?.claim)throw new Error("Review original boarding inputs or Lightning fragments first.");

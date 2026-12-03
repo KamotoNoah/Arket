@@ -7,7 +7,7 @@ import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly} from "./ark";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery} from "./boarding-recovery";
 import type {RecoveryRecord} from "./recovery";
-import {bitcoinRecoveryPackages,checkBitcoinExitRecords,executeSavedExit} from "./bitcoin-recovery";
+import {bitcoinRecoveryPackages,executeSavedExit} from "./bitcoin-recovery";
 import {verifyExitGraph,readExitPackage} from "./exit";
 import {RecoveryReplicas} from "./recovery";
 import {queueRecovery} from "./recovery-store";
@@ -110,8 +110,17 @@ test("a restored escrow registration protects only its exact boarding outpoint f
   const material=await f.prepare();
   const review=await bitcoinRecoveryPackages([material],records,f.keys.bitcoin,[],new Map());
   assert.match(review.packages[0].blocked!,/exact escrow registration/);
-  assert.throws(()=>checkBitcoinExitRecords(new Set([`${f.input.txid}:0`]),records,[]),/exact escrow registration/);
-  assert.doesNotThrow(()=>checkBitcoinExitRecords(new Set([`${other.txid}:0`]),records,[]));
+  const selection=review.selections.get(material.outpoint)!;
+  assert.deepEqual([...selection.targets],[`${f.input.txid}:0`]);
+  assert.throws(()=>selection.checkRecords([]),/exact escrow registration/);
+
+  const laterRecords=new Map<string,{record:RecoveryRecord}>();
+  const beforeReservation=await bitcoinRecoveryPackages([material],laterRecords,f.keys.bitcoin,[],new Map());
+  const reviewed=beforeReservation.selections.get(material.outpoint)!;
+  assert.equal(beforeReservation.packages[0].blocked,undefined);
+  assert.doesNotThrow(()=>reviewed.checkRecords([]));
+  laterRecords.set(record.entity,{record});
+  assert.throws(()=>reviewed.checkRecords([]),/exact escrow registration/);
  }finally{f.close();}
 });
 const contractFor=(script:DefaultVtxo.Script,descriptor?:string):Contract=>({type:"boarding",script:hex(script.pkScript),address:"",state:"active",createdAt:1,

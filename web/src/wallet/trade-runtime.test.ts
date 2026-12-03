@@ -101,7 +101,7 @@ test("saved match renews transport only after an authenticated funding refusal",
  assert.notEqual(attempts[0],attempts[1]);
 });
 
-test("take recovery waits for financial admission and isolates unreadable records",async()=>{
+test("background and foreground resume the original Take through financial admission",async()=>{
  const keys=deriveKeys(newPhrase());
  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});
  let release!:()=>void,admitted!:()=>void,finished!:()=>void;
@@ -111,7 +111,7 @@ test("take recovery waits for financial admission and isolates unreadable record
  const earlier=admission.enqueue(()=>foreground);
  const reads:string[]=[];
  const session=tradeSession({
-  keys,connection:{wallet:{}},standing:{},
+  keys,connection:{wallet:{}},standing:{},progress:()=>{},
   journal:{operations:new Map(),async saved(operation:string){
    reads.push(operation);
    if(operation==="01".repeat(32))throw new Error("Unreadable submit phase.");
@@ -137,6 +137,13 @@ test("take recovery waits for financial admission and isolates unreadable record
   release();
   await checked;
   assert.deepEqual(reads,["01".repeat(32),"02".repeat(32)]);
+
+  // A reloaded foreground retry has no fresh appearance or rate. It reaches
+  // the same exact submit record and cannot construct a replacement Take.
+  const trade={id:"00000002-0000-4000-8000-000000000001",revision:"1",
+    details:JSON.stringify({directFunding:{fundingWindow:3600}})} as Trade;
+  await assert.rejects(session.action(trade,"match"),/Recover the exact take submission/);
+  assert.deepEqual(reads,["01".repeat(32),"02".repeat(32),"02".repeat(32)]);
  }finally{release();await earlier;session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
 });
 

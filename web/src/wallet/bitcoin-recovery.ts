@@ -880,12 +880,23 @@ export async function bitcoinRecoveryPackages(
     else packages.push({ outpoint, kind: "boarding", value: input.value, blocked: input.blocked, needsPreparation: true });
   }
   const conflict = retainedBitcoinInputs(records, operations);
-  for (const output of packages) {
+  const selections = new Map(packages.map(output => {
     const choice = choices.get(output.outpoint);
+    const original = boardingInputs.get(output.outpoint);
     const inputs = choice?.material ? exitInputs(choice.material) : choice?.parts;
-    output.blocked ??= conflict(inputs?.map(input => input.outpoint) ?? [output.outpoint], choice?.material?.kind);
-  }
-  return { choices, packages };
+    const targets = new Set(inputs?.map(input => input.outpoint) ?? [output.outpoint]);
+    if (original) targets.add(output.outpoint);
+    const kind = choice?.material?.kind;
+    output.blocked ??= conflict(targets, kind);
+    return [output.outpoint, {
+      ...choice, original, targets,
+      checkRecords(currentOperations: Iterable<FinancialOperation>) {
+        const reason = retainedBitcoinInputs(records, currentOperations)(targets, kind);
+        if (reason) throw new Error(reason);
+      },
+    }];
+  }));
+  return { selections, packages };
 }
 
 function retainedBitcoinInputs(
@@ -927,14 +938,4 @@ function retainedBitcoinInputs(
       if (reason) return reason;
     }
   };
-}
-
-export function checkBitcoinExitRecords(
-  targets: ReadonlySet<string>,
-  records: ReadonlyMap<string, { record: RecoveryRecord }>,
-  operations: Iterable<FinancialOperation>,
-  materialKind?: ExitMaterial["kind"],
-) {
-  const reason = retainedBitcoinInputs(records, operations)(targets, materialKind);
-  if (reason) throw new Error(reason);
 }
