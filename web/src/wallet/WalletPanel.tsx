@@ -527,7 +527,7 @@ export function WalletPanel({
                 <Persona key={face} publicKey={face} name={false} />
               ))}
             </div>
-            <h2>{setupStep === "choose"
+            <h2>{setupStep === "choose" || setupStep === "locked"
               ? "Put a few animals on an ark and someone opens a market."
               : "Sell and buy Bitcoin non‑custodially, with people."}</h2>
           </aside>
