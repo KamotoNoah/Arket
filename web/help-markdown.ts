@@ -53,7 +53,11 @@ export function helpMarkdown(): Plugin {
         title: plainText(title),
         intro: plainText(intro),
         passages: body.flatMap(block => block.type === "list" ? block.items.map(plainText) : [plainText(block)]).filter(Boolean),
-        html: marked.parser(body),
+        html: marked.parser(body).replace(
+          /<p>(<img src="\/assets\/help\/screens\/[^"]+" alt="([^"]*)"[^>]*>)<\/p>/g,
+          (_, image: string, label: string) =>
+            `<details class="guide-screen"><summary>View screen · ${label}</summary>${image.replace("<img ", '<img loading="lazy" ')}</details>`,
+        ),
       };
       return `export default ${JSON.stringify(guide)}`;
     },

@@ -130,3 +130,8 @@
 @media (max-width: 360px) {
   .help-bar > div { width: calc(100% - 2 * var(--s3)); }
 }
+
+.guide-screen { margin-block: var(--s2) var(--s4); }
+.guide-screen summary { cursor: pointer; color: var(--muted); padding-block: var(--s2); }
+.guide-screen summary:hover { color: var(--text); }
+.guide-body .guide-screen img { width: min(100%, 390px); max-height: none; margin-top: var(--s2); border: 1px solid var(--border); }

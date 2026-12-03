@@ -8,6 +8,7 @@ export type Guide = {
 
 export const topics = [
   { id: "start", title: "Getting started", first: "first-trade" },
+  { id: "how", title: "How Arket works", first: "behind-a-trade" },
   { id: "wallet", title: "Using your wallet", first: "receive" },
   { id: "market", title: "Buying and selling", first: "buy" },
   { id: "problems", title: "When something goes wrong", first: "pending" },

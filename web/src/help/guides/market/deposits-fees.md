@@ -6,6 +6,8 @@ Each trader locks a deposit in test sats. The seller also locks the Bitcoin bein
 
 The **maker** locks 5% of the offer’s maximum Bitcoin amount at publication. That deposit stays fixed in sats. The **taker** locks 5% of the amount accepted. A buyer needs spendable sats for the deposit even on a first purchase.
 
+![The deposit and funding total](../../../../public/assets/help/screens/buyer-deposit-review.webp)
+
 On a normally completed trade, the maker pays 0.5% and the taker pays 1% of the **accepted Bitcoin amount**. Each fee comes out of that trader’s deposit. The premium is already part of the Bitcoin price.
 
 ## A 100,000-sat trade
