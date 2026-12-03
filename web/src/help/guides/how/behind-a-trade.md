@@ -2,6 +2,21 @@
 
 Escrow is how Arket locks the Bitcoin for a trade until the right people approve where it goes. The seller puts in the Bitcoin for sale, and both traders put in a deposit. Once the trade is fully funded, no one can move that Bitcoin alone.
 
+## Who controls the trade?
+
+The **coordinator** runs the market. It publishes offers, accepts a match, and records the trade’s progress. It also holds the **arbitrator** key. Your wallet holds your signing key. The **Ark provider** supplies a separate signature for online spending. Even together, the coordinator and provider lack the trader signature required to spend the escrow.
+
+| Step | What the wallets sign | What the coordinator can do |
+| --- | --- | --- |
+| Publish | The maker signs the offer terms and the transaction locking their deposit. | It can list or withhold the offer. Returning or moving the deposit requires the maker’s signature and the arbitrator’s. Online, the provider also signs. |
+| Match | The taker signs acceptance of the terms and funds their contribution with their wallet. | It chooses one valid match. It cannot sign acceptance for the taker or pull the maker’s deposit into the trade. |
+| Fund | The maker’s wallet signs the move of its deposit into the matched escrow. The seller’s wallet signs the funding of the Bitcoin for sale. | It verifies the locked amounts. A status update cannot replace a funding transaction or a wallet signature. |
+| Authorize | The buyer signs the exact payout after the wallet verifies the escrow contributions. | It can retain that approval for the seller to use later. Changing the inputs, recipients or amounts requires a new approval. |
+| Release | The seller adds their signature to the agreed payout after checking payment. The provider co-signs. | It can record settlement. It cannot release the funds with the buyer’s saved approval alone. |
+| Resolve | Both traders approve an agreed return. A dispute ruling needs the arbitrator and a trader allowed by the ruling. The provider co-signs online. | It can decide the allocation in a dispute. The ruling alone cannot spend the funds. Some early returns also use a trader and arbitrator, under rules for that funding stage. |
+
+These rules limit custody. The coordinator can still delay a match, withhold records, or stop responding. In a dispute, the arbitrator and an eligible trader form a valid signing pair, so arbitration still involves trust. The contract enforces the signatures. It cannot judge whether the arbitrator made a fair decision.
+
 ## Follow the sats
 
 1. **Publish · 5,000 sats locked.** The seller lists 100,000 sats for sale and locks a 5,000-sat deposit so the offer can go live.
@@ -12,18 +27,6 @@ Escrow is how Arket locks the Bitcoin for a trade until the right people approve
 ![Deposit review before the trade is funded](../../../../public/assets/help/screens/buyer-deposit-review.webp)
 
 [See how deposits and fees are calculated](../market/deposits-fees.md).
-
-## Who can move the Bitcoin?
-
-In a normal trade, the buyer approves the exact payout ahead of time. The seller adds their approval after checking the payment. The Ark provider adds the signature needed to complete the transaction online.
-
-| What happens | Who has to agree |
-| --- | --- |
-| The seller releases the Bitcoin | Buyer and seller |
-| Both traders agree to cancel | Buyer and seller |
-| There’s a dispute | The arbitrator sets the payout and signs with a trader allowed by the ruling |
-
-The Ark provider also signs each of these online spends. The trader and arbitrator approvals come from their own keys.
 
 ![The completed release in the trade room](../../../../public/assets/help/screens/buyer-release-observed.webp)
 
