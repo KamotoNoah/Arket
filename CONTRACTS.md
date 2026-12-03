@@ -3,7 +3,7 @@
 [The system map](docs/system-map.md) shows where the wallets and services run.
 [The Nostr guide](docs/nostr-and-authority.md) covers the messages they exchange.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) defines trade policy. Arket currently uses Mutinynet and simulated fiat.
+[ARCHITECTURE.md](ARCHITECTURE.md) defines trade policy.
 
 ## 1. The people and their keys
 
@@ -267,9 +267,7 @@ the timing proof. The payment-and-confirmation clock starts here.
 
 ### Step 5. Exchange instructions and report payment
 
-The funded participants can use encrypted chat. In the current test product,
-the fiat interaction is simulated. In the intended human process, the buyer
-uses the chosen payment method outside Arket.
+Once the trade is funded, the traders use encrypted chat to exchange payment details. The buyer pays the seller outside Arket using the method in the offer.
 
 The buyer's "I've paid" action signs a `paid` command. The coordinator records
 `payment_sent`. No escrow signatures are supplied by the bank, and Arket

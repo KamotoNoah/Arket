@@ -71,7 +71,7 @@ The outcome accounting that follows a finished trade: its redeemed pass is repla
 ### Offers, trades and money
 
 **Marketplace**:
-The part of Arket where traders exchange Bitcoin for fiat. In the current product the fiat step is simulated.
+The part of Arket where traders exchange Bitcoin for fiat. The buyer pays the seller through the payment method in the offer.
 
 **Wallet**:
 The trader's personal Ark, Bitcoin and Lightning wallet, outside every trade. One wallet serves every flow; trades take spendable Ark from it.

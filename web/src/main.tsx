@@ -16,6 +16,7 @@ import { WalletPanel } from "./wallet/WalletPanel";
 const WalletActivity = lazy(() => import("./wallet/WalletActivity").then(module=>({default:module.WalletActivity})));
 import { Persona, PersonaHallmark, freshPersonaAppearance } from "./ui/Persona";
 import { sats, type Trade } from "./protocol";
+import { NetworkLabel } from "./ui/NetworkLabel";
 import { HelpMenu } from "./help/HelpMenu";
 import "./connection.css";
 import {
@@ -65,23 +66,8 @@ function App() {
   const online = useSyncExternalStore(watchNetwork, browserOnline);
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const [settingsSection,setSettingsSection]=useState<"wallet"|"recovery"|"preferences">("wallet");
-  const [networkLabel,setNetworkLabel]=useState<"checking"|"unverified"|"simulation"|"mutinynet">("checking");
-  const [networkCheck,recheckNetwork]=useState(0);
   const [reputationChecking,setReputationChecking]=useState(false);
   const [reputationError,setReputationError]=useState("");
-  useEffect(() => {
-    // Identify the preview before a phrase is entered. The worker still checks
-    // its own pinned configuration; this display read grants no authority.
-    const abort = new AbortController();
-    void fetch("/service.json",{cache:"no-store",signal:abort.signal}).then(async response => {
-      if(!response.ok)throw new Error("Configuration unavailable.");
-      // The private package bundles a build-validated descriptor without HTTP headers.
-      const label=import.meta.env.MODE==="native"?(await response.json()).network:response.headers.get("Arket-Network-Label");
-      if (!abort.signal.aborted)
-        setNetworkLabel(label==="simulation"||label==="mutinynet"?label:"unverified");
-    }).catch(() => {if(!abort.signal.aborted)setNetworkLabel("unverified");});
-    return () => abort.abort();
-  }, [networkCheck]);
   const identity = useWallet();
   const sessionRef=useRef(identity.sessionActor);sessionRef.current=identity.sessionActor;
   const unlocked = identity.status === "unlocked";
@@ -309,9 +295,7 @@ function App() {
         >
           <Brand/>
         </a>
-        {networkLabel==="unverified"
-          ? <Button variant="quiet" className="environment-label" aria-label="Network not verified. Retry network check" onClick={()=>{setNetworkLabel("checking");recheckNetwork(n=>n+1);}}>Retry network check</Button>
-          : <span className="environment-label" role="status">{networkLabel==="checking"?"Checking network…":networkLabel==="simulation"?"Simulation":"Mutinynet"}</span>}
+        <NetworkLabel />
         <div className="account-controls">
           <HelpMenu />
           {unlocked&&<BackupIndicator status={identity.backupSync} admitted={!identity.marketRecoveryRequired} tradePending={identity.tradeProgress?.pending} onRetry={()=>{void wallet.retryBackups().catch(()=>{});}} onDetails={()=>openSettingsScreen("recovery")}/>}
@@ -598,7 +582,7 @@ export default function Arket() {
                 <a className="brand" href="/">
                   <Brand/>
                 </a>
-                <span className="environment-label">Administration · Mutinynet</span>
+                <span className="environment-label">Administration</span>
               </header>
               <main>
                 <header className="page-title">

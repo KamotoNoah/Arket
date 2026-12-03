@@ -262,7 +262,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   catch(error){await test.info().attach("ruling-readiness",{body:JSON.stringify({state:(await f.trade(id)).state,calls:f.calls,trace:await trace(taker)}),contentType:"application/json"});throw error;}
   await confirmTradeAction(taker,"Open dispute");
   await expect.poll(async()=>(await f.trade(id)).state).toBe("disputed");
-  await taker.getByLabel("Statement for the platform").fill("Please review the agreed simulated payment and return each exact award.");
+  await taker.getByLabel("Statement for the platform").fill("Please review the agreed payment and return each exact award.");
   await taker.getByRole("button",{name:"Send my statement",exact:true}).click();
   await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();await (executor==="seller"?taker:maker).close();
   await arbiter.goto(f.url+"/#arbiter");await arbiter.getByLabel("Platform key file").setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.from(f.arbiterKey)});

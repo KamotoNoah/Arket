@@ -68,7 +68,7 @@ func Verify(actor, signature string, message []byte) bool {
 // Amounts are bounded by policy before multiplying, including the ceiling term.
 func Fees(sats int64) (maker, taker int64, err error) {
 	if sats < MinPrincipal || sats > 5_000_000 {
-		return 0, 0, errors.New("principal outside test policy")
+		return 0, 0, errors.New("principal outside market limits")
 	}
 	// Rounded up, and at the minimum principal already the 330-sat dust limit:
 	// the coordinator's share is one payout output the provider would refuse below it.

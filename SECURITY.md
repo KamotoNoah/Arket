@@ -6,4 +6,4 @@ Describe the affected commit, the behavior you observed, and the impact. Use syn
 
 For an installed app, include the operating system version, app version or build commit, and whether you selected Direct or Tor. For a suspected Tor routing issue, say which operation continued after the interruption and how you observed the outgoing connection. Use a disposable Mutinynet wallet and a relay you control. A short, redacted sequence of observations is enough. Keep wallet backups, private keys, signing material, authorization headers, and raw traffic captures out of the report.
 
-The current development snapshot targets Mutinynet with simulated fiat. Reports about the browser wallet, installed apps, coordinator, relay, and build or distribution workflows are all in scope.
+Reports about the browser wallet, installed apps, coordinator, relay, and build or distribution workflows are all in scope.

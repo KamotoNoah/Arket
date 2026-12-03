@@ -258,7 +258,7 @@ async function readActivity(request:ActivityRequest):Promise<WalletReply>{
     }
     current();return {activity:{items:rows,updates:[],removed:[]}};
   }
-  if(!active)throw new Error("Connect to Mutinynet to load wallet activity.");
+  if(!active)throw new Error("Connect your wallet to load its activity.");
   await journal?.loadHistory(()=>active===observation&&journal===financialJournal);
   const page=await active.read(request);
   if(active!==observation)throw new Error("Wallet session changed.");
@@ -2087,7 +2087,7 @@ self.onmessage = (
   // queue. A slow history provider cannot hold chat, a release or its feedback.
   if(command.method==="activity"){
     void readActivity(command).then(result=>self.postMessage({id,result}),()=>self.postMessage({id,error:connection?
-      "Could not load wallet activity. Your saved operations are unchanged.":"Connect to Mutinynet to load wallet activity."}));
+      "Could not load wallet activity. Your saved operations are unchanged.":"Connect your wallet to load its activity."}));
     return;
   }
   if(command.method==="lightningDetails"){

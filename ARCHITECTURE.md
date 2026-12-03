@@ -1,7 +1,7 @@
 # Architecture
 
 Package manifests, source and tests are the implementation reference. The current
-product runs on Mutinynet with simulated fiat. App and
+product runs on Mutinynet. App and
 relay-proxy requests must match the accessed host (or explicit `-origin` override); no
 wildcard CORS. TLS proxies preserve `Host`. Marketplace calls use authenticated Nostr
 envelopes, not cookies. Loopback HTTP serves local assets and bootstrap. Changing origin
@@ -454,7 +454,7 @@ Use integer sats and fiat minor units with canonical decimal wire values. New of
 `arket-market-v4`: currency-denominated inclusive ranges whose publication estimate and
 accepted trade stay within the 22,000–5,000,000-sat Mutinynet boundary (the lower bound keeps the coordinator fee output above dust). The shared catalog
 (`server/internal/market/catalog.json`) contains RoboSats' 80 currency codes and 63 named
-simulated payment methods with speed classes and local assets. Public Yadio BTC rates
+payment methods with speed classes and local assets. Public Yadio BTC rates
 arrive through the coordinator, signed with its authority (`arket.rate.v1`).
 
 Currency amounts stay fixed while an offer is open. The maker chooses a signed

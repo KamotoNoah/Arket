@@ -19,7 +19,7 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
     const invoice=address.replace(/^lightning:/i,"");
     if(isLightningInvoice(invoice)){
       let facts:ReturnType<typeof lightningInvoice>;
-      try{facts=lightningInvoice(invoice);}catch{throw new Error("Check the Lightning invoice. Arket needs a signet invoice with a whole-sat amount.");}
+      try{facts=lightningInvoice(invoice);}catch{throw new Error("Use a Lightning invoice on your wallet’s network with a whole-sat amount.");}
       if(facts.expiresAt*1000<=Date.now())throw new Error("This Lightning invoice has expired. Ask for a new invoice.");
       if(amount&&amount!==String(facts.amountSats))throw new Error("The invoice and payment request amounts differ.");
       return {rail:"lightning",address:invoice,amount:String(facts.amountSats)};
@@ -28,7 +28,7 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
       withdrawalScript(address);
       return {rail:"bitcoin",address,amount};
     }
-    throw new Error("Use a Mutinynet Ark address, Bitcoin address or signet Lightning invoice.");
+    throw new Error("Enter an Ark address, Bitcoin address or Lightning invoice on your wallet’s network.");
   };
   if(!/^bitcoin:/i.test(value))return [validate(value)];
   const {params}=BIP21.parse(value);
@@ -70,7 +70,7 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
 export function paymentAddress(address: string, operator: string, hrp: string) {
   const decoded = ArkAddress.decode(address);
   if (decoded.hrp !== hrp || decoded.version !== 0 || hex(decoded.serverPubKey) !== operator)
-    throw new Error("Use an Ark address for this platform on Mutinynet.");
+    throw new Error("Use an Ark address for this provider and network.");
   return decoded;
 }
 
@@ -78,5 +78,5 @@ export function withdrawalScript(address:string){
   try{
     const tx=new Transaction();tx.addOutputAddress(address,1n,getNetwork("mutinynet"));
     return hex(tx.getOutput(0).script!);
-  }catch{throw new Error("Financial withdrawal needs a valid Mutinynet Bitcoin address.");}
+  }catch{throw new Error("Financial withdrawal needs a Bitcoin address on your wallet’s network.");}
 }

@@ -345,7 +345,7 @@ export function WalletPanel({
     :!state.connected?walletTotal===undefined?undefined:"Last checked balance. Reconnecting for an update."
     :state.ordinaryCheckNeeded?"Your previous payment still needs confirming."
     :walletTotal==="0"&&savedPaymentPending?"All funds are reserved for unfinished payments or trades."
-    :walletEmpty?"Your wallet is empty. Receive test Bitcoin to get started.":undefined;
+    :walletEmpty?"Your wallet is empty. Receive Bitcoin to fund it.":undefined;
   function accountRecovery(){
     const paused=state.preparation?.phase==="paused";
     return <section className="form-stack" aria-label="Account recovery">
@@ -1406,11 +1406,11 @@ export function WalletPanel({
           </h3>
           <p>
             {receiveRail === "ark"
-              ? "Share this code with someone sending from an Ark wallet. Both wallets must use Mutinynet test Bitcoin."
+              ? "Share this code with someone sending from an Ark wallet. Both wallets must use the same network."
               : receiveRail === "bitcoin"
-                ? "Mutinynet Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
+                ? "Incoming Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
                 : newLightning
-                  ? "Mutinynet Lightning payments arrive as Ark funds you can spend. Keep this wallet open until the payment completes and before the refund deadline."
+                  ? "Lightning payments arrive as Ark funds you can spend. Keep this wallet open until the payment completes and before the refund deadline."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>
           {receiveRail === "ark" && state.address && (

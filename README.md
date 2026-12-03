@@ -1,6 +1,6 @@
 # Arket
 
-Arket is a browser-first, noncustodial Ark wallet and Bitcoin marketplace. This development snapshot targets Mutinynet with simulated fiat. The repository also contains experimental Linux and Android clients.
+Arket is a browser-first, noncustodial Ark wallet and Bitcoin marketplace. The current deployment uses Mutinynet. The repository also contains experimental Linux and Android clients.
 
 Open **Help → Help Center** to search the trader guides. [Your first trade](web/src/help/guides/start/first-trade.md) walks through an offer from acceptance to receipt.
 
@@ -30,7 +30,7 @@ export ARKET_DATABASE_URL='postgres://arket@127.0.0.1:55486/arket_go?sslmode=dis
 (cd server && go run ./cmd/arket -env-file ../.env -fixture)
 ```
 
-Open <http://127.0.0.1:8086>. For frontend development, run `npm run dev` and open <http://127.0.0.1:5186>. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
+Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
 
 Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from an environment with `ARKET_ARTIFACTS` set. See [How Arket works](docs/README.md) for the system map, protocol, and relay configuration.
 
@@ -45,7 +45,7 @@ Provision PostgreSQL and the relay separately using the commands above, or set
 launcher reads the bundle’s `.env`. Exported environment values take precedence. The relay
 URLs must be reachable from the coordinator and browser.
 To smoke-test the extracted archive with a disposable database, run
-`./arket -fixture` from the extracted directory and open <http://127.0.0.1:8086>.
+`./arket -fixture` from the extracted directory and open <http://127.0.0.1:8195>.
 
 ## License
 

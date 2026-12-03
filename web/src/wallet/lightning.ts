@@ -38,7 +38,7 @@ export function lightningQuoteError(error:unknown):{error:string;detail?:string}
       error.actual!==undefined?`actual: ${error.actual}`:undefined,error.limit!==undefined?`limit: ${error.limit}`:undefined,error.unit].filter(Boolean).join(" · ");
     return {error:error.errorCode==="invoice_cltv_too_large"?
       "This invoice requires a longer Lightning timelock than the provider accepts. Ask for another invoice or use Ark.":
-      error.errorCode==="invoice_wrong_network"?"The provider rejected this invoice's network. Use a Mutinynet invoice.":
+      error.errorCode==="invoice_wrong_network"?"The provider rejected this invoice's network. Ask for an invoice on your wallet’s network.":
       known?messages[error.reason]:"The Lightning provider declined this quotation. Ask for another invoice or payment method.",detail};
   }
   if(error instanceof QuoteExpired)return {error:"The provider's quote expired. Try again to review a fresh quote.",detail:"QuoteExpired"};

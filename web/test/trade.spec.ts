@@ -199,7 +199,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       const button=await pay.boundingBox(),navigation=await buyer.getByRole("navigation",{name:"Main navigation",exact:true}).boundingBox();
       expect(button!.y+button!.height).toBeLessThanOrEqual(navigation!.y);
     }
-    const instructions="Simulated payment instructions\nPay only the agreed amount.";
+    const instructions="Payment instructions\nPay only the agreed amount.";
     let otherTrade:string|undefined;
     if(receiptProbe){
       await navigate(seller,"Market");
@@ -224,7 +224,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     }
     await seller.getByLabel("Message",{exact:true}).fill(instructions);
     await seller.getByRole("button",{name:"Send",exact:true}).click();
-    await expect(buyer.locator(".chat-message > p").filter({hasText:"Simulated payment instructions"})).toHaveText(instructions);
+    await expect(buyer.locator(".chat-message > p").filter({hasText:"Payment instructions"})).toHaveText(instructions);
     if(receiptProbe){
       const text="Message recovered after the reply is lost";
       const sent=f.waitCommand("chat");
@@ -313,7 +313,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(buyer.getByLabel("Message",{exact:true})).toHaveCount(0);
       await expect(buyer.getByRole("heading",{name:"You opened this dispute",exact:true})).toBeVisible();
       await expect(buyer.getByRole("checkbox",{name:/Share message/})).toHaveCount(0);
-      await buyer.getByLabel("Statement for the platform").fill("Please review the complete simulated conversation.");
+      await buyer.getByLabel("Statement for the platform").fill("Please review the complete conversation.");
       let evidenceLost=false;const attempts:string[]=[];
       f.serviceHook(async(request,phase)=>{
         if(request.operation!=="command"||JSON.parse(request.payload).command.action!=="evidence")return;
@@ -339,7 +339,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await snapshots("statement-reviewing");
       if(receiptProbe){
         await openSavedTrade(seller,id);
-        await seller.getByLabel("Statement for the platform").fill("Please review the agreed simulated payment.");
+        await seller.getByLabel("Statement for the platform").fill("Please review the agreed payment.");
         await seller.getByRole("radio",{name:/Share no chat/}).check();
         const submitted=f.waitCommand("evidence");
         await seller.getByRole("button",{name:"Send my statement",exact:true}).click();

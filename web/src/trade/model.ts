@@ -232,7 +232,7 @@ export function checkpointTrade(value:TradeInput):Trade{
 export const roleOf=(value:TradeInput,actor:string)=>participantRole(tradeOf(value),actor);
 export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   const trade=tradeOf(value);
-  if(!/^[1-9][0-9]{4,6}$/.test(trade.principal_sats))throw new Error("Financial trade principal differs from the test policy.");
+  if(!/^[1-9][0-9]{4,6}$/.test(trade.principal_sats))throw new Error("Financial trade principal is outside the allowed range.");
   if(!trade.minimum_sats||!trade.maximum_sats||!trade.maximum_fiat_minor)throw new Error("Financial current offer range is missing.");
   const d=parsed??details(value);
   const sats=BigInt(trade.principal_sats);

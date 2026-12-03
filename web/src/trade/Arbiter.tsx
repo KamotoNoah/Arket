@@ -1,3 +1,4 @@
+import { NetworkLabel } from "../ui/NetworkLabel";
 import {coordinator,closeCoordinator,type SavedServiceAttempt,type ServiceOperation} from "../service";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CSVMultisigTapscript, SingleKey, type Wallet } from "@arkade-os/sdk";
@@ -304,7 +305,7 @@ export function Arbiter() {
         <a className="brand" href="/">
           <Brand/>
         </a>
-        <span className="environment-label">Administration · Mutinynet</span>
+        <NetworkLabel administration />
       </header>
       <main>
         <header className="page-title">

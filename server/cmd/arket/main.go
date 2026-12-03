@@ -70,8 +70,8 @@ func validateIsolatedAcceptance(addr, origin, key, relays string, fixture bool) 
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8086", "local listen address")
-	origin := flag.String("origin", "", "optional fixed browser origin; default follows request host (Vite: http://127.0.0.1:5186)")
+	addr := flag.String("addr", "127.0.0.1:8195", "local listen address")
+	origin := flag.String("origin", "", "optional fixed browser origin; default follows request host (Vite: http://127.0.0.1:8195)")
 	web := flag.String("web", "../web/dist", "built frontend directory")
 	fixture := flag.Bool("fixture", false, "seed two simulated listings on an isolated database")
 

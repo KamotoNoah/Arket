@@ -2,7 +2,7 @@
 
 Your wallet can pay an address or invoice. If you’re paying a seller for a market trade, open the room under Trades for the agreed payment method.
 
-1. Choose **Send** on **Home**. Paste the address, payment request or Lightning invoice. Check that the request uses the same test network as your wallet.
+1. Choose **Send** on **Home**. Paste the address, payment request or Lightning invoice. Check that the request uses the same network as your wallet.
 
    ![Entering a payment destination](../../../../public/assets/help/screens/send-empty.webp)
 

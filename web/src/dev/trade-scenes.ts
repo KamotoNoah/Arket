@@ -137,7 +137,7 @@ export function labMessages(trade:Trade) {
   const d=details(trade);
   const seller=trade.maker_role==="seller"?d.maker:d.taker,buyer=trade.maker_role==="buyer"?d.maker:d.taker;
   return [
-    {id:"lab-instructions",actor:seller?.actor??d.maker.actor,text:"For this preview, use the simulated bank transfer. The agreed amount is $100.00 USD.",pending:false},
-    {id:"lab-reply",actor:buyer?.actor??d.maker.actor,text:"Thanks. I’ll use the agreed reference and let you know when the simulated payment is sent.",pending:false},
+    {id:"lab-instructions",actor:seller?.actor??d.maker.actor,text:"The agreed amount is $100.00 USD. Please use the reference from our trade.",pending:false},
+    {id:"lab-reply",actor:buyer?.actor??d.maker.actor,text:"I’ll use that reference and let you know when I’ve sent the payment.",pending:false},
   ].filter(message=>d.taker||message.actor===trade.maker);
 }

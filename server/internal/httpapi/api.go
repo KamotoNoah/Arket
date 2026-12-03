@@ -162,12 +162,8 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		// Public display metadata only. The worker still obtains authenticated
 		// wallet policy from the coordinator before connecting to providers.
-		if a.Fixture {
-			w.Header().Set("Arket-Network-Label", "simulation")
-		} else {
-			w.Header().Set("Arket-Network-Label", "mutinynet")
-		}
 		connection := a.Service.Connection
+		w.Header().Set("Arket-Network-Label", string(connection.Network))
 		connection.Relays = a.browserRelayRoutes()
 		if connection.ExpirationRelays != nil {
 			supported := []string{}

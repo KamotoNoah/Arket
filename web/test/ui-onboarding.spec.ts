@@ -35,7 +35,7 @@ for (const width of [1440, 900, 768, 685, 390, 320]) {
       const page = await context.newPage();
       await context.route("https://**", route => route.abort());
       await page.goto(f.url);
-      await expect(page.locator(".environment-label")).toContainText("Simulation");
+      await expect(page.locator(".environment-label")).toContainText("Mutinynet");
       await expect(page.getByRole("button", {name: "Create wallet", exact: true})).toBeVisible();
       // No environment lecture on the welcome screen: the label above says it.
       const gallery = page.locator(".welcome-personas");
@@ -288,3 +288,20 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
     }
   });
 }
+
+test("network badge follows the descriptor and retries an unknown network", async ({ page }) => {
+  let network = "unknown";
+  await page.route("**/service.json", route => route.fulfill({ json: { network } }));
+  await page.goto("/");
+  const retry = page.getByRole("button", { name: "Network not verified. Retry network check" });
+  await expect(retry).toBeVisible();
+  network = "mutinynet";
+  await retry.click();
+  await expect(page.locator(".environment-label")).toHaveText("Mutinynet");
+  network = "mainnet";
+  await page.reload();
+  await expect(page.locator(".environment-label")).toHaveText("Mainnet");
+  await page.goto("/#admin");
+  await page.reload();
+  await expect(page.locator(".environment-label")).toHaveText("Administration · Mainnet");
+});

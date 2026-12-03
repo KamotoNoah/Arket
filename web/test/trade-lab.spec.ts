@@ -577,7 +577,7 @@ test("trade updates at phone width preserve focus and open the matching room",as
  const context=await browser.newContext({baseURL,viewport:{width:390,height:844},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
  try{
   await page.goto("/__dev/trade-lab?frame=1&surface=updates&state=funded&maker=seller&viewer=seller");
-  const simulate=page.getByRole("button",{name:"Simulate reported payment"});
+  const simulate=page.getByRole("button",{name:"Show payment report"});
   await simulate.click();
   await expect(simulate).toBeFocused();
   await expect(page.getByRole("complementary",{name:"New trade update"})).toContainText("The buyer reported payment");

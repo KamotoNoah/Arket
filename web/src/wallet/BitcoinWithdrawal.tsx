@@ -60,7 +60,7 @@ export function BitcoinWithdrawal({
       <header>
         <h3>Withdraw to Bitcoin</h3>
         <p className="caption">
-          Send at least 546 sats to a Mutinynet Bitcoin address. Review the network
+          Send at least 546 sats to a Bitcoin address on your wallet’s network. Review the network
           fee before sending. Bitcoin confirmation takes longer than an Ark payment.
         </p>
       </header>

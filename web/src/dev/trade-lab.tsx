@@ -152,7 +152,7 @@ function TradePreview() {
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
       setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
-    }}>Simulate reported payment</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
+    }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
       onCreate={()=>{const sample=labFixture({...initial,scene:"draft",viewer:initial.maker}).trade;open(sample);}} onOwnOffers={()=>nav("offers")}/>:
     surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more} filter={offerFilter} onFilter={setOfferFilter}
       onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}} onCreate={()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade)}/>:

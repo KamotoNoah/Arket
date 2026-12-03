@@ -233,7 +233,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
    "Your payment record is saved. Check whether it completed before sending a replacement.",{exact:true})).toBeVisible();
   if(direction==="send"&&!process.env.ARKET_UI_LIGHTNING_BEFORE){
    await expect(page.locator("[data-wallet-balance]")).toHaveText("0 sats");
-   await expect(page.getByText("Your wallet is empty. Receive test Bitcoin to get started.",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Your wallet is empty. Receive Bitcoin to fund it.",{exact:true})).toHaveCount(0);
   }
   await capture(page,`${direction}-unknown`);
   await page.keyboard.press("Escape");await navigate(page,"Activity");

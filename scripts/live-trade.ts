@@ -199,7 +199,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     const disputed=await snapshot();
     if(disputed.state==='disputed'&&!details(disputed).ruling){
       if(!details(disputed).evidence?.[participant(disputed,"buyer").actor]){
-        await buyer.getByLabel("Statement for the platform").fill('Owner-authorized Mutinynet validation with simulated fiat. Please review this statement and the complete conversation.');
+        await buyer.getByLabel("Statement for the platform").fill('No fiat changed hands. Please review the payment agreement in the conversation.');
         await step('dispute statement',buyer,'Send my statement',()=>expect(buyer.getByRole('heading',{name:"The platform is reviewing the case",exact:true})).toBeVisible({timeout:30000}));
       }
       if(stopBeforeReview){
@@ -254,8 +254,8 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     }
   }
   if(outcome==='release'&&(await snapshot()).state==="funded"){
-    await seller.getByLabel("Message",{exact:true}).fill("Owner-authorized Mutinynet test; fiat is simulated.");
-    await step("encrypted chat",seller,"Send",()=>expect(buyer.getByText("Owner-authorized Mutinynet test; fiat is simulated.",{exact:true})).toBeVisible({timeout:20000}));
+    await seller.getByLabel("Message",{exact:true}).fill("No bank transfer is due for this trade.");
+    await step("encrypted chat",seller,"Send",()=>expect(buyer.getByText("No bank transfer is due for this trade.",{exact:true})).toBeVisible({timeout:20000}));
     await buyer.getByRole("button",{name:/^I've sent /}).click();
     await step("report fiat sent",buyer,"Confirm payment sent",()=>expect(seller.getByRole("button",{name:"Release Bitcoin",exact:true})).toBeEnabled());
   }

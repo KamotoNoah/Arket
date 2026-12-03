@@ -14,7 +14,7 @@ Set up your wallet somewhere you can write down twelve recovery words in private
 
    ![Choosing a device password](../../../../public/assets/help/screens/onboarding-create-password.webp)
 
-4. **Home** shows your balance. To try a trade, [receive test Bitcoin](../wallet/receive.md) into this wallet first.
+4. **Home** shows your balance. To fund your first trade, [receive Bitcoin](../wallet/receive.md) into this wallet first.
 
    ![The wallet balance and market shortcuts](../../../../public/assets/help/screens/onboarding-empty-home.webp)
 

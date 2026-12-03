@@ -23,7 +23,8 @@ export default defineConfig(({mode}) => ({
     },
   }],
   worker: { format: 'es' },
-  server: { proxy: { "/service.json": "http://127.0.0.1:8086" } },
+  preview: { host: "127.0.0.1", port: 8195, strictPort: true },
+  server: { host: "127.0.0.1", port: 8195, strictPort: true, proxy: { "/service.json": "http://127.0.0.1:8086" } },
   build: {
     outDir: "dist", emptyOutDir: true,
     rolldownOptions: { input: {

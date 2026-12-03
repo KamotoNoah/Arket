@@ -296,7 +296,7 @@ export function BitcoinRecovery({
                       {!!recovery.feeBalance?.reserved && <div><dt>Reserved by saved fee transactions</dt><dd>{sats(String(recovery.feeBalance.reserved))} sats</dd></div>}
                     </dl>
                     {recovery.feeBalance?.confirmed === 0 && (
-                      <Notice tone="caution">{recovery.feeBalance.pending ? "Wait for the incoming Bitcoin payment to confirm." : "To prepare a new sponsorship, send Mutinynet Bitcoin on-chain to the fee funding address below."} Then refresh the fee balance.</Notice>
+                      <Notice tone="caution">{recovery.feeBalance.pending ? "Wait for the incoming Bitcoin payment to confirm." : "To prepare a new sponsorship, send Bitcoin on-chain to the fee funding address below."} Then refresh the fee balance.</Notice>
                     )}
                     <Button disabled={busy || running} onClick={() => void run("review")}>Refresh fee balance</Button>
 

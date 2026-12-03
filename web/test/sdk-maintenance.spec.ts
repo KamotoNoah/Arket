@@ -308,7 +308,7 @@ test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
    await page.reload();await unlockWallet(page);await navigate(page,"Home");
    await expect(page.locator(".wallet-security-line")).toContainText("Bitcoin conversion");
    await expect(page.getByText("42,000 sats in a saved Bitcoin conversion · needs provider confirmation",{exact:true})).toBeVisible();
-   await expect(page.getByText("Your wallet is empty. Receive test Bitcoin to get started.",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Your wallet is empty. Receive Bitcoin to fund it.",{exact:true})).toHaveCount(0);
    await uiCapture(page,"bitcoin-conversion","unknown-restored-home",true);
    await page.getByRole("button",{name:"View conversion details",exact:true}).click();
    await expect(panel).toHaveAttribute("data-conversion-phase","paused");

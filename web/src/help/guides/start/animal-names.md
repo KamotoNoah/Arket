@@ -16,4 +16,4 @@ Choose **Change persona** while drafting your offer or reviewing one you’re ab
 
 The portrait shows which persona you’re talking to. A familiar portrait says nothing about the trader’s reputation or identity outside Arket. Check the trade room for payment status.
 
-Payment details you share in chat can identify you. Use made-up details for practice trades. The public offer description is visible to anyone browsing the market.
+Payment details you share in chat can identify you. The public offer description is visible to anyone browsing the market.

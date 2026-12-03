@@ -179,14 +179,14 @@ test("Home keeps one action hierarchy and explains the empty wallet once", async
     await expect(home.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     // No primer lecture: the empty caption alone states the next step.
     await expect(page.getByRole("region", { name: "Three ways money moves here" })).toHaveCount(0);
-    await expect(home.getByText("Your wallet is empty. Receive test Bitcoin to get started.")).toBeVisible();
+    await expect(home.getByText("Your wallet is empty. Receive Bitcoin to fund it.")).toBeVisible();
     await uiCapture(page, "home/hierarchy", "empty", true);
     await page.getByRole("button", { name: "Receive", exact: true }).click();
     const address = (await page.locator("[data-receive-code]").textContent())!;
     await page.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 10000);
     await expect(page.locator("[data-wallet-total]")).toContainText("10,000");
-    await expect(home.getByText("Your wallet is empty. Receive test Bitcoin to get started.")).toHaveCount(0);
+    await expect(home.getByText("Your wallet is empty. Receive Bitcoin to fund it.")).toHaveCount(0);
     await expect(home.locator(".button-primary")).toHaveCount(1);
   } finally { await context.close(); await f.close(); }
 });

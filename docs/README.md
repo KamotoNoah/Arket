@@ -12,7 +12,7 @@ For help using the app, open **Help → Help Center** or read [Your first trade]
 [ARCHITECTURE.md](../ARCHITECTURE.md) describes product boundaries and policy.
 The code and pinned manifests give the exact formats and limits.
 
-Arket uses Mutinynet and simulated fiat. Traders can settle a ruling through Ark. The app can deliver
+Traders can settle a ruling through Ark. The app can deliver
 a Bitcoin recovery package, but direct Bitcoin dispute execution remains disabled in normal services.
 
 ## Record browser performance

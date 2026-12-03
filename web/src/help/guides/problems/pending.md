@@ -16,7 +16,7 @@ If the connection dropped after you approved a payment, reopen the original paym
 
    ![Wallet activity after checking the transfer](../../../../public/assets/help/screens/ordinary-send-event-converged-empty.webp)
 
-If a Bitcoin deposit is marked **incoming**, open its conversion details. It may be waiting for confirmation or for your review of a conversion fee. [Receiving test Bitcoin](../wallet/receive.md) explains how each method reaches your Ark balance.
+If a Bitcoin deposit is marked **incoming**, open its conversion details. It may be waiting for confirmation or for your review of a conversion fee. [Receive Bitcoin](../wallet/receive.md) explains how each method reaches your Ark balance.
 
 ## For a market trade
 

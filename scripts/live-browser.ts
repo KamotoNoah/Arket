@@ -41,7 +41,7 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  else if(!await minimum.inputValue()){
   const quote=await dialog.getByText(/^1 BTC = [\d,.]+ /).textContent();
   const rate=quote?.match(/^1 BTC = ([\d,.]+) /)?.[1].replaceAll(",","");
-  if(!rate)throw new Error("Could not read the offer rate to enter a test amount.");
+  if(!rate)throw new Error("Could not read the offer rate to enter the trade amount.");
   await minimum.fill(fiatForSats("100000",{currency,rate}));
  }
  if(options.maximum)await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);

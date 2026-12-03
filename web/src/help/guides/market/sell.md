@@ -10,11 +10,11 @@ Keep enough sats in your wallet for the sale and your deposit. Only approve the 
 
    ![The deposit and funding total](../../../../public/assets/help/screens/seller-deposit-review.webp)
 
-3. Open the room in **Trades**. When the payment step opens, agree in chat how to simulate payment. Use made-up bank details.
+3. Open the room in **Trades**. When the payment step opens, send the buyer the details they need for the agreed payment method in chat.
 
    ![The conversation after funding](../../../../public/assets/help/screens/seller-funded-chat.webp)
 
-4. When the buyer reports payment, check that you received the agreed test amount. If you only have a screenshot or a message, keep the Bitcoin in escrow and [review your options](../problems/cancel-dispute.md).
+4. When the buyer reports payment, check that you received the agreed amount. If you only have a screenshot or a message, keep the Bitcoin in escrow and [review your options](../problems/cancel-dispute.md).
 
    ![The buyer’s payment report](../../../../public/assets/help/screens/seller-payment-reported.webp)
 

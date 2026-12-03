@@ -1,6 +1,6 @@
-# Receive test Bitcoin
+# Receive Bitcoin
 
-Ask the sender which network they use, then open Receive to find a method you both support. For a practice trade, ask for test sats.
+Open Receive and choose a method the sender can use. Check that their wallet uses the same network as yours.
 
 ## From another Ark wallet
 
@@ -8,7 +8,7 @@ Ask the sender which network they use, then open Receive to find a method you bo
 
    ![The receiving panel](../../../../public/assets/help/screens/onboarding-receive.webp)
 
-2. Share the receiving address or its QR code with the sender. Both wallets must use the same test network. Keep your recovery phrase private.
+2. Share the receiving address or its QR code with the sender. Keep your recovery phrase private.
 
    ![The Ark receiving address](../../../../public/assets/help/screens/receive-ready.webp)
 

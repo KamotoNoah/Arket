@@ -4,9 +4,7 @@ Open an offer to check its price, deposit and payment window before accepting.
 
 ## Before you start
 
-This is a practice market. Use test Bitcoin, made-up payment details and simulated currency payments.
-
-[Set up a wallet](create-wallet.md) and [receive some test sats](../wallet/receive.md). A sat is one hundred-millionth of a bitcoin. Buyers also need sats up front for the deposit.
+[Set up a wallet](create-wallet.md) and [receive some sats](../wallet/receive.md). A sat is one hundred-millionth of a bitcoin. Buyers also need sats up front for the deposit.
 
 ## From offer to receipt
 
@@ -22,7 +20,7 @@ This is a practice market. Use test Bitcoin, made-up payment details and simulat
 
    ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
 
-4. Agree in chat how to simulate payment. The buyer reports sending it. The seller checks receipt and approves the Bitcoin release.
+4. Confirm the payment details in chat. The buyer pays using the agreed method and reports sending the payment. The seller checks receipt and approves the Bitcoin release.
 
    ![The conversation after funding](../../../../public/assets/help/screens/buyer-funded-chat.webp)
 

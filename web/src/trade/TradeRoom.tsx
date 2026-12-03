@@ -1435,7 +1435,7 @@ const amounts = (
           </>:confirmation?.action==="accept_ruling"?null:confirmation?.action==="withdraw"?<>
             <p>Close this offer and return your locked deposit. No fee.</p>
           </>:<p>{confirmation?.action==="cancel"?"Ask the other trader to cancel. Funds return only if you both agree. You can keep using chat.":
-            confirmation?.action==="release"?"Confirm you have received the agreed simulated payment. This sends the Bitcoin to the buyer.":
+            confirmation?.action==="release"?"Confirm you have received the agreed payment. This sends the Bitcoin to the buyer.":
             "Return each trader's locked funds without a fee or penalty. Agree only if no payment is owed."}</p>}
           {reviewChanged&&<Notice tone="caution">This trade changed. Close this review and check the updated terms.</Notice>}
 

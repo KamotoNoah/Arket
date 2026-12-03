@@ -61,7 +61,7 @@ reads replace those display projections. [Wallet client](../web/src/wallet/clien
 | Ark provider / indexer | Ark protocol participation and output observations | Supplies protocol execution and evidence independent of a UI status label. |
 | Nostr relays | Encrypted event delivery and retrieval | Connects participants without making a relay the market database. |
 | Bitcoin services | Transaction, spend and chain observations; broadcasting where enabled | Supports actual Bitcoin receiving, withdrawal and recovery. Routine Ark trades do not wait for Bitcoin root scans. |
-| Fiat payment method | Money transfer outside Arket | The buyer pays there and the seller checks receipt there. Current rehearsals simulate this step. |
+| Fiat payment method | Money transfer outside Arket | The buyer pays there and the seller checks receipt there. |
 
 One Arket service runs both the coordinator and the arbitrator, with separate responsibilities in the
 code. The Ark provider runs separately.
