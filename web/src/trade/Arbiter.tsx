@@ -1,3 +1,4 @@
+import {AmberDashboard} from "./AmberDashboard";
 import { NetworkLabel } from "../ui/NetworkLabel";
 import {coordinator,closeCoordinator,type SavedServiceAttempt,type ServiceOperation} from "../service";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -320,6 +321,7 @@ export function Arbiter() {
               setEvidence([]); setCaseOpen(false); setError("");
             }} disabled={busy}>Lock administration</Button> : <Scale aria-hidden="true" />}
         </header>
+        {!loaded&&<AmberDashboard/>}
         <section hidden={loaded} className="admin-access form-stack" aria-label="Platform access">
             {!loaded && <h2>Unlock administration</h2>}
             <Field

@@ -61,6 +61,18 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		if err != nil {
 			return Result{}, err
 		}
+		if s.Treasury != nil {
+			var index uint32
+			err = tx.QueryRow(ctx, "INSERT INTO arket_v1.treasury AS t VALUES ($1,0) ON CONFLICT(descriptor) DO UPDATE SET last_index=t.last_index+1 RETURNING last_index", s.Treasury.Descriptor).Scan(&index)
+			if err != nil {
+				return Result{}, err
+			}
+			d.FeeIndex = &index
+			d.FeeAddress, err = s.Treasury.Address(index)
+			if err != nil {
+				return Result{}, err
+			}
+		}
 		d.DraftExpiresAt = time.Now().Unix() + 1800
 		market.PutDetails(&next, d)
 		var windowValue *int64

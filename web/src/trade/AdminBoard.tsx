@@ -42,7 +42,7 @@ function dayBoundary(day: string, end = false) {
 }
 
 export function AdminBoard({ query, onSelect, disabled, revision }: {
-  query: (value: AdminQuery) => Promise<AdminSnapshot>; onSelect: (id: string) => void;
+  query: (value: AdminQuery) => Promise<AdminSnapshot>; onSelect?: (id: string) => void;
   disabled: boolean; revision: number;
 }) {
   const [applied, setApplied] = useState<BoardQuery>(() => defaults("disputes")),
@@ -127,7 +127,7 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
           <div><Button variant="quiet" className="admin-trade-link" onClick={()=>inspect(trade.id)}>Trade {trade.id.slice(-6)}<ArrowUpRight aria-hidden="true" /></Button><p className="caption">{trade.maker_role === "buyer" ? "Buy" : "Sell"} offer · Revision {trade.revision}</p><span className="admin-reference">{trade.id}</span></div>
           <div className="admin-amount"><strong>{Number(trade.principal_sats).toLocaleString()} sats</strong><p className="caption">{stateLabel(trade.state)}</p></div>
           <div className="admin-row-actions">
-            {["disputed", "adjudicating", "resolved"].includes(trade.state) && <Button disabled={disabled} onClick={() => onSelect(trade.id)}>Review case<ArrowUpRight aria-hidden="true" /></Button>}
+            {onSelect&&["disputed", "adjudicating", "resolved"].includes(trade.state) && <Button disabled={disabled} onClick={() => onSelect(trade.id)}>Review case<ArrowUpRight aria-hidden="true" /></Button>}
             <Button variant="quiet" onClick={() => timeline(trade.id)}>View timeline</Button>
           </div>
           <details className="admin-row-details"><summary>Participants & references</summary><dl>
@@ -169,7 +169,7 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
       </>}
       {snapshot.next && <Button disabled={busy} onClick={() => void load(applied, snapshot.next)}>Load more</Button>}
     </>}
-  </section>{selected&&<AdminTradeInspection id={selected} query={query} onClose={()=>setSelected(undefined)} onReview={id=>{setSelected(undefined);onSelect(id);}} disabled={disabled}/>}</>;
+  </section>{selected&&<AdminTradeInspection id={selected} query={query} onClose={()=>setSelected(undefined)} onReview={onSelect?id=>{setSelected(undefined);onSelect(id);}:undefined} disabled={disabled}/>}</>;
 }
 
 type Inspection=components["schemas"]["AdminTrade"];
@@ -183,7 +183,7 @@ function InspectorActor({actor,trade}:{actor?:string;trade:Inspection}){
   return person&&["buyer","seller"].includes(person.role)&&/^[0-9a-f]{64}$/.test(person.key)?<span className="admin-inspector-actor"><Persona publicKey={person.key} appearance={person.appearance}/><span className="caption">{roleLabel(person.role)}{person.maker?" · Offer maker":""}</span></span>:
     <span>{person?roleLabel(person.role):actor?short(actor):"Actor not recorded"}</span>;
 }
-function AdminTradeInspection({id,query,onClose,onReview,disabled}:{id:string;query:(q:AdminQuery)=>Promise<AdminSnapshot>;onClose:()=>void;onReview:(id:string)=>void;disabled:boolean}){
+function AdminTradeInspection({id,query,onClose,onReview,disabled}:{id:string;query:(q:AdminQuery)=>Promise<AdminSnapshot>;onClose:()=>void;onReview?:(id:string)=>void;disabled:boolean}){
   const [snapshot,setSnapshot]=useState<AdminSnapshot>(),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const version=useRef(0),heading=useRef<HTMLHeadingElement>(null),root=useRef<HTMLElement>(null);
   function jump(section:string){const target=root.current?.querySelector<HTMLElement>(`[data-inspection-section="${section}"]`);target?.focus({preventScroll:true});target?.scrollIntoView({block:"start",behavior:"instant"});}
@@ -214,9 +214,9 @@ function AdminTradeInspection({id,query,onClose,onReview,disabled}:{id:string;qu
       {!trade.details_available&&<Notice>Detailed financial records could not be decoded. The saved record is unchanged.</Notice>}
       <section className="admin-inspector-section"><h3>Participants</h3><div className="admin-inspector-people">{trade.participants.filter(person=>["buyer","seller"].includes(person.role)).map(person=><article key={person.actor}><InspectorActor actor={person.actor} trade={trade}/><Disclosure title="Keys & receiving address"><dl className="admin-inspector-facts"><div><dt>Persona signing key</dt><dd>{person.actor}</dd></div><div><dt>Escrow spending key</dt><dd>{person.key}</dd></div><div><dt>Receiving address</dt><dd>{person.address??"Not recorded"}</dd></div></dl></Disclosure></article>)}</div></section>
       <section className="admin-inspector-section"><h3 tabIndex={-1} data-inspection-section="escrows">Bonds & escrow outputs</h3>
-        {trade.current_policy&&<p className="caption">{roleLabel(maker?.role??"Maker")} agreed bond {recordedSats(trade.maker_bond_sats)} · {roleLabel(taker?.role??"Taker")} agreed bond {recordedSats(trade.taker_bond_sats)}. Recorded outputs are listed below.</p>}
+        {onReview&&trade.current_policy&&<p className="caption">{roleLabel(maker?.role??"Maker")} agreed bond {recordedSats(trade.maker_bond_sats)} · {roleLabel(taker?.role??"Taker")} agreed bond {recordedSats(trade.taker_bond_sats)}. Recorded outputs are listed below.</p>}
         {trade.escrows.length===0?<p className="admin-empty">No escrow outputs recorded.</p>:trade.escrows.map((escrow,index)=><article className="admin-inspector-record" key={`${escrow.outpoint}:${index}`}><div><strong>{escrowLabel(escrow.role)}</strong><p className="caption">{escrow.recorded?"Funding observation saved":"Proposed funding · not yet observed"}</p></div><strong>{sats(escrow.value_sats)}</strong><div className="admin-inspector-wide"><CopyOutpoint outpoint={escrow.outpoint}/><Disclosure title="Output script"><p className="admin-reference">{escrow.script}</p></Disclosure></div></article>)}
-        {trade.current_policy&&<p className="caption">Trade fees on completion: maker {recordedSats(trade.maker_fee_sats)} · taker {recordedSats(trade.taker_fee_sats)}. Dispute awards follow the signed ruling.</p>}
+        {onReview&&trade.current_policy&&<p className="caption">Trade fees on completion: maker {recordedSats(trade.maker_fee_sats)} · taker {recordedSats(trade.taker_fee_sats)}. Dispute awards follow the signed ruling.</p>}
       </section>
       <section className="admin-inspector-section"><div className="help-label"><h3 tabIndex={-1} data-inspection-section="transactions">Ark transactions</h3><HelpTip label="recorded Ark transactions">Stored transaction references and signature fields. An approval or signature count does not establish provider acceptance or settlement.</HelpTip></div>
         {!trade.transactions.length?<p className="admin-empty">No payout or pending funding transaction recorded.</p>:trade.transactions.map((tx,index)=><article className="admin-inspector-record" key={`${tx.stage}:${index}`}><div><strong>{tx.stage}</strong><p className="caption">{tx.decoded?`${tx.inputs} inputs · ${tx.outputs} outputs · ${tx.signature_fields} signature fields`:"Saved reference"}</p></div><div className="admin-inspector-wide"><p className="admin-reference">{tx.txid||"Transaction could not be decoded"}</p>{!!tx.checkpoints.length&&<Disclosure title={`Checkpoint transaction IDs (${tx.checkpoints.length})`}>{tx.checkpoints.map((id,index)=><p className="admin-reference" key={index}>{id}</p>)}</Disclosure>}</div></article>)}
@@ -229,7 +229,7 @@ function AdminTradeInspection({id,query,onClose,onReview,disabled}:{id:string;qu
         {snapshot.next&&<Button disabled={busy} onClick={()=>void load(snapshot.next)}>Earlier events</Button>}
       </section>
       <Disclosure title="Policy & service references"><dl className="admin-inspector-facts"><div><dt>Policy</dt><dd>{trade.policy_id}</dd></div><div><dt>Funding generation</dt><dd>{trade.generation??"Not recorded"}</dd></div><div><dt>Saved outcome</dt><dd>{trade.outcome??"Not recorded"}</dd></div>{trade.participants.filter(person=>!["buyer","seller"].includes(person.role)).map(person=><div key={person.role}><dt>{roleLabel(person.role)}</dt><dd>{person.key}</dd></div>)}</dl></Disclosure>
-      {trade.current_policy&&["disputed","adjudicating","resolved"].includes(trade.state)&&<Button disabled={disabled} onClick={()=>onReview(id)}>Review dispute submissions<ArrowUpRight aria-hidden="true"/></Button>}
+      {onReview&&trade.current_policy&&["disputed","adjudicating","resolved"].includes(trade.state)&&<Button disabled={disabled} onClick={()=>onReview(id)}>Review dispute submissions<ArrowUpRight aria-hidden="true"/></Button>}
     </>}
   </section>;
 }

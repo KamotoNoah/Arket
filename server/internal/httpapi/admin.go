@@ -99,12 +99,15 @@ func (a *API) adminCall(ctx context.Context, signed wire.SignedTradeCommand) (re
 		failure = &applicationError{403, "admin_signature", "Load the platform key to open the dashboard."}
 		return
 	}
+	return a.readAdmin(ctx, []byte(signed.Command.Payload))
+}
+func (a *API) readAdmin(ctx context.Context, payload []byte) (result wire.AdminSnapshot, failure *applicationError) {
 	var p struct {
 		store.AdminQuery
 		At int64 `json:"at"`
 	}
 	states := []string{"", "draft", "listed", "paused", "matched", "funded", "payment_sent", "releasing", "completed", "withdrawing", "withdrawn", "cancelling", "refunding", "refunded", "disputed", "adjudicating", "resolved"}
-	if json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.At < time.Now().Unix()-120 || p.At > time.Now().Unix()+30 ||
+	if json.Unmarshal(payload, &p) != nil || p.At < time.Now().Unix()-120 || p.At > time.Now().Unix()+30 ||
 		!slices.Contains([]string{"disputes", "trades", "activity", "logs", "trade"}, p.View) ||
 		!slices.Contains([]string{"", "open", "errors", "client_errors", "server_errors", "success"}, p.Filter) ||
 		(p.Filter != "" && p.Filter != "open" && p.View != "logs") || (p.Filter == "open" && p.View != "trades" && p.View != "disputes") ||

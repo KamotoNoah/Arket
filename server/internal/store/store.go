@@ -19,7 +19,10 @@ import (
 //go:embed schema.sql
 var schema string
 
-type Store struct{ Pool *pgxpool.Pool }
+type Store struct {
+	Pool     *pgxpool.Pool
+	Treasury *market.Treasury
+}
 
 func Open(ctx context.Context, url string) (*Store, error) {
 	p, err := pgxpool.New(ctx, url)
@@ -63,6 +66,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if !initialized {
 		if _, err = tx.Exec(ctx, schema); err != nil {
+			return err
+		}
+	}
+	if s.Treasury != nil {
+		if _, err = tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS arket_v1.treasury (descriptor text PRIMARY KEY, last_index integer NOT NULL CHECK(last_index>=0))"); err != nil {
 			return err
 		}
 	}

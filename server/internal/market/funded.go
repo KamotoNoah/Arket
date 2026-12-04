@@ -265,6 +265,7 @@ type TradeDetails struct {
 	Taker                   *Participant                       `json:"taker,omitempty"`
 	Arbiter                 string                             `json:"arbiter"`
 	Operator                string                             `json:"operator"`
+	FeeIndex                *uint32                            `json:"feeIndex,omitempty"`
 	FeeAddress              string                             `json:"feeAddress"`
 	Delay                   int64                              `json:"delay"`
 	Locks                   []Lock                             `json:"locks"`

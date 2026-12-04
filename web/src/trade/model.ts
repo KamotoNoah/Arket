@@ -2,7 +2,7 @@ import {ed25519} from "@noble/curves/ed25519.js";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
-  ArkAddress,
+  ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey,
   Intent,
   MultisigTapscript,
   P2A,
@@ -23,6 +23,7 @@ import {
   type Submit,
 } from "../wallet/psbt";
 import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
+import {webRelease} from "../release";
 import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
 import {allocateContributions,contributionOwner,depositSats,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
@@ -76,7 +77,7 @@ type RecordedTradeDetails={contractDescription?:string;minimumFiat:string;premiu
   funding?:Record<string,{operation:string;locks:LockedOutput[]|null;admittedAt?:number}>;
   makerConsent:SignedTradeCommand;takerConsent?:SignedTradeCommand;
   releaseConsent?:SignedTradeCommand;
-  feeAddress:string;delay:number;locks:LockedOutput[];payout?:Payout;released?:Payout;
+  feeIndex?:number;feeAddress:string;delay:number;locks:LockedOutput[];payout?:Payout;released?:Payout;
   preparation?:PayoutPreparation};
 export type TradeDetails=RecordedTradeDetails&{sellerDefault?:true;makerTimeout?:true};
 export type PayoutPreparation={response:PendingTx;checkpoints:string[]};
@@ -224,7 +225,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // display state and previous PSBT responses are reconstructible elsewhere;
   // copying them here also wastes the bounded recovery budget.
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
-    operator:d.operator,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
+    operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
     cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
@@ -369,7 +370,15 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       !schnorr.verify(unhex(timing.signature),sha256(timingProofBytes(trade.id,d.generation,timing)),unhex(d.arbiter)))
       throw new Error("The platform's payment window could not be verified.");
   }
-  if((options?.operator!==undefined&&d.operator!==options.operator)||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||(options?.feeAddress!==undefined&&d.feeAddress!==options.feeAddress)||(options?.delay!==undefined&&d.delay!==options.delay))
+  const descriptor=webRelease?.treasuryDescriptor;
+  let expectedFee=options?.feeAddress;
+  if(d.feeIndex!==undefined){
+    if(!descriptor || !Number.isSafeInteger(d.feeIndex) || d.feeIndex<0 || d.feeIndex>=0x80000000) throw new Error("Invalid treasury allocation.");
+    const pubKey=deriveDescriptorLeafPubKey(descriptor.replace("/*)",`/${d.feeIndex})`));
+    const serverPubKey=unhex(CHAIN.signer.slice(2));
+    expectedFee=new DefaultVtxo.Script({pubKey,serverPubKey,csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}}).address(CHAIN.hrp,serverPubKey).encode();
+  } else if(descriptor) throw new Error("Missing treasury allocation.");
+  if((options?.operator!==undefined&&d.operator!==options.operator)||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||(expectedFee!==undefined&&d.feeAddress!==expectedFee)||(options?.delay!==undefined&&d.delay!==options.delay))
     throw new Error("The platform or fee terms differ from the saved trade.");
   if((d.makerBondPaired||d.outcome==="pairing")&&(options?.wallet!==undefined||d.pairingConsent!==undefined||d.outcome==="pairing")){
     const proof=d.pairingConsent,c=proof?.command;

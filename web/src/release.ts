@@ -2,7 +2,7 @@ import type {components} from "./api.gen";
 type Network=components["schemas"]["DeploymentNetwork"];
 type ReleaseIdentity={network:Network;coordinator:string;service:string};
 type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
-export type WebRelease={origin:string}&ReleaseIdentity;
+export type WebRelease={origin:string;treasuryDescriptor?:string}&ReleaseIdentity;
 
 // Replaced at build time in both the browser and worker bundles.
 declare const __ARKET_WEB_RELEASE__:WebRelease|null;
@@ -14,7 +14,7 @@ const nativeBackupAuthRelays=typeof __ARKET_NATIVE_BACKUP_AUTH_RELAYS__==="undef
 const browserLocation=globalThis.location;
 // A preview behind a TLS terminator uses the browser's HTTPS origin while
 // retaining the build-time coordinator pin in both the page and its worker.
-export const webRelease=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
+export const webRelease:WebRelease|null=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
   ?{...proxyPreview,origin:browserLocation.origin}:null);
 
 function validReleaseIdentity(value:ReleaseIdentity){
@@ -28,7 +28,8 @@ export function parseWebRelease(raw:string):WebRelease{
   const url=new URL(value.origin);
   if(url.protocol!=="https:"||url.origin!==value.origin||!validReleaseIdentity(value))
     throw new Error("Invalid ARKET_WEB_RELEASE origin, network, coordinator or service key.");
-  return {origin:value.origin,network:value.network,coordinator:value.coordinator,service:value.service};
+  if(value.treasuryDescriptor!==undefined && !/^tr\(\[[0-9a-f]{8}\/86'\/[01]'\/0'\](?:xpub|tpub)[1-9A-HJ-NP-Za-km-z]+\/0\/\*\)$/.test(value.treasuryDescriptor))throw new Error("Invalid public treasury descriptor");
+  return {origin:value.origin,treasuryDescriptor:value.treasuryDescriptor,network:value.network,coordinator:value.coordinator,service:value.service};
 }
 
 export function parseWebProxyPreview(raw:string):WebProxyPreview{

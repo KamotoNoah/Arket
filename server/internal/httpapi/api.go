@@ -25,6 +25,7 @@ import (
 )
 
 type API struct {
+	AdminKey                  string
 	Service                   *ServiceChannel
 	ExpectedServicePubKey     string
 	ServiceBrowserRelays      []string
@@ -159,6 +160,9 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 	}
 	a.requestLogs.started = time.Now()
 	mux := http.NewServeMux()
+	if a.AdminKey != "" {
+		a.mountAmber(mux)
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok\n"))

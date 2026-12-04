@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip19"
 	"flag"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
@@ -97,7 +99,25 @@ func main() {
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
 	mainnetOffers := flag.Bool("mainnet-offers", false, "enable new offers and takes on a qualified mainnet deployment")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
+	descriptor := flag.String("treasury-descriptor", "", "public BIP86 receive descriptor")
+	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
 	flag.Parse()
+	if strings.HasPrefix(*adminKey, "npub1") {
+		prefix, value, err := nip19.Decode(*adminKey)
+		if err != nil || prefix != "npub" {
+			slog.Error("invalid admin npub")
+			os.Exit(2)
+		}
+		*adminKey = value.(nostr.PubKey).Hex()
+	}
+	if *adminKey != "" && (!market.ValidKey(*adminKey) || !strings.HasPrefix(*origin, "https://")) {
+		slog.Error("Amber requires a valid public key and HTTPS origin")
+		os.Exit(2)
+	}
+	if deployment.Mainnet && *mainnetOffers && *descriptor == "" {
+		slog.Error("mainnet offers require a treasury descriptor")
+		os.Exit(2)
+	}
 	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
 		slog.Error("cannot load deployment environment file", "path", *envFile)
 		os.Exit(1)
@@ -159,6 +179,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Pool.Close()
+	if *descriptor != "" {
+		db.Treasury, err = market.ParseTreasury(*descriptor)
+		if err != nil {
+			slog.Error("invalid treasury descriptor")
+			os.Exit(2)
+		}
+	}
 	if err = db.CheckDeployment(ctx, market.Network, market.Coordinator); err != nil {
 		slog.Error("database deployment check failed", "error", err)
 		os.Exit(1)
@@ -210,7 +237,7 @@ func main() {
 		slog.Error("the fixture clock offset requires -fixture")
 		os.Exit(2)
 	}
-	api := &httpapi.API{Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
+	api := &httpapi.API{AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
 		MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
 	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	if *disputeAcceptance {
