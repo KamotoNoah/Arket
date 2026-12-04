@@ -4,7 +4,7 @@ Each trade has a deadline for finding a match, another for locking the Bitcoin a
 
 ## Public timer
 
-The clock starts when the offer goes on the market. Pausing the listing leaves it running. When time runs out, the offer closes to new takers. If you’re the maker of an unmatched offer, use **Trades → Your offers → Close offer** to review the return of your deposit.
+The clock starts when the offer goes on the market. Pausing the listing leaves it running. When time runs out, the offer closes to new takers. If you’re the maker of an unmatched offer, use **Your trades → Your public offers → Close offer** to review the return of your deposit.
 
 ![Setting the offer timers](../../../../public/assets/help/screens/390-timer.webp)
 

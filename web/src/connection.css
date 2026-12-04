@@ -41,12 +41,12 @@
   text-align: center;
   background: var(--background);
 }
-.tor-splash h1 { margin: 0; font-size: var(--type-size-title); }
+.tor-splash h1 { display: grid; margin: 0; font-size: var(--type-size-title); }
 .tor-splash-meter {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 4ch;
   align-items: center;
-  gap: var(--s3);
+  gap: var(--s2) var(--s3);
   width: min(100%, 320px);
 }
 .tor-splash-track {
@@ -71,10 +71,11 @@
 @keyframes tor-bootstrap-wait { to { transform: translateX(233%); } }
 .tor-splash-percent { margin: 0; color: var(--muted); font-variant-numeric: var(--type-figures-data); text-align: right; }
 .tor-splash-lines {
+  grid-column: 1 / -1;
   display: grid;
-  overflow: hidden;
   color: var(--muted);
   font-size: var(--type-size-label);
+  text-align: left;
 }
 .tor-splash-lines span {
   grid-area: 1 / 1;
@@ -85,9 +86,9 @@
 .tor-splash-lines span:nth-child(3) { animation-delay: 5s; }
 .tor-splash-lines span:nth-child(4) { animation-delay: 7.5s; }
 @keyframes tor-waiting-line {
-  0% { opacity: 0; transform: translateY(80%); }
-  4%, 20% { opacity: 1; transform: translateY(0); }
-  25%, 100% { opacity: 0; transform: translateY(-80%); }
+  0% { opacity: 0; transform: translateY(4px); }
+  3%, 21% { opacity: 1; transform: translateY(0); }
+  25%, 100% { opacity: 0; transform: translateY(-4px); }
 }
 .tor-splash :is(.notice, button) { justify-self: center; text-align: left; }
 .tor-splash-details { color: var(--muted); font-size: var(--type-size-label); text-align: left; }

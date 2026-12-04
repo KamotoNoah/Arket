@@ -26,27 +26,24 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await page.getByRole("button",{name:"Renew expiring Ark funds",exact:true}).click();await held.entered;
   await navigate(page,"Trades");
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
-  const filters=page.getByRole("group",{name:"Offer availability filter"});
-  await filters.getByRole("button",{name:"Open",exact:true}).click();
+  const own=page.locator(`[data-owned-offer="${id}"]`);
   const coordinatorReads=f.calls.coordinatorVtxos;
   const started=performance.now();
   try{
    await page.getByRole("button",{name:"Pause offer",exact:true}).focus();await page.keyboard.press("Enter");
-   await expect(page.getByText("0 open offers · 1 total",{exact:true})).toBeVisible();
-   await expect(filters.getByRole("button",{name:"Open",exact:true})).toBeFocused();
+   await expect(own).toContainText("Paused · Hidden from the market");
+   await expect(own.getByRole("button",{name:"Resume offer",exact:true})).toBeFocused();
   }
   finally{held.release();}
   console.info(JSON.stringify({fixture:"pause with SDK read held",maker,elapsedMs:performance.now()-started,extraArkSubmissions:f.calls.submitArk-effects.submit,extraBatchRegistrations:f.calls.register-effects.register,extraCoordinatorVtxoReads:f.calls.coordinatorVtxos-coordinatorReads}));
   expect(f.calls.coordinatorVtxos).toBe(coordinatorReads);
   expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register}).toEqual(effects);expect(calls).toEqual(["pause"]);
   await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toHaveCount(0);
-  await filters.getByRole("button",{name:"Paused",exact:true}).click();
-  const own=page.locator(`[data-owned-offer="${id}"]`);await expect(own).toContainText("Paused · Hidden from the market");await expect(own).toContainText("5,000 sats locked");
+  await expect(own).toContainText("5,000 sats locked");
   await own.getByRole("button",{name:"Open offer",exact:true}).click();
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
 
-  await expect(filters.getByRole("button",{name:"Paused",exact:true})).toHaveAttribute("aria-pressed","true");
-  await expect(page.getByText("1 paused offer · 1 total",{exact:true})).toBeVisible();
+  await expect(own).toContainText("Paused · Hidden from the market");
   await uiCapture(page,"offer-availability",`${maker}-paused`,true);await uiReflow(page,"offer-availability",`${maker}-management`);
   await page.reload();await unlockWallet(page,false);await navigate(page,"Trades");
   await expect(own).toContainText("Paused · Hidden from the market");

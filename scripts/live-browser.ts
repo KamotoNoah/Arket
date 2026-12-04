@@ -71,14 +71,23 @@ export async function confirmOffer(page:Page){
 export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Activity"|"Settings"){
   const dialog=page.getByRole("dialog");
   if(await dialog.isVisible())await page.keyboard.press("Escape");
-  const link=page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name,exact:true});
+  const navigation=page.getByRole("navigation",{name:"Main navigation"});
+  const link=navigation.getByRole("button",{name:name==="Trades"?"Your trades":name,exact:true});
+  if(name==="Trades"&&!await link.isVisible()){
+    const screen=page.getByRole("main",{name:"Your trades",exact:true});
+    if(await screen.isVisible())return;
+    await walletScreen(page,"Market");
+    await page.getByRole("button",{name:"Your offers",exact:true}).or(link).first().click();
+    await expect(screen).toBeVisible();
+    return;
+  }
   await link.click();
   await expect(link).toHaveAttribute("aria-current","page");
 }
 
 export async function openSavedTrade(page:Page,id:string,history=false){
   await walletScreen(page,history?"Activity":"Trades");
-  const screen=page.getByRole("main",{name:history?"Activity":"Trades",exact:true});
+  const screen=page.getByRole("main",{name:history?"Activity":"Your trades",exact:true});
   const row=screen.locator(`[data-activity-trade="${id}"]:visible, [data-owned-offer="${id}"]:visible`);
   const back=screen.getByRole("button",{name:"Back to your trades",exact:true});
   if(history)await screen.getByRole("tab",{name:"Trade history",exact:true}).click();

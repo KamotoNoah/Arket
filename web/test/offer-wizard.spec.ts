@@ -73,7 +73,9 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
   const row=page.locator(`[data-owned-offer="${id}"]`);await row.getByRole("button",{name:"Delete draft",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Delete draft?"})).toBeVisible();await page.getByRole("dialog").getByRole("button",{name:"Delete draft",exact:true}).click();
-  await expect(row).toHaveCount(0);await expect(page.getByRole("group",{name:"Offer availability filter"}).getByRole("button",{name:"All",exact:true})).toBeFocused();await page.reload();await unlockWallet(page);await navigate(page,"Trades");await expect(row).toHaveCount(0);
+  await expect(row).toHaveCount(0);await expect(page.getByRole("region",{name:"Offer management",exact:true})).toBeFocused();await page.reload();await unlockWallet(page);await navigate(page,"Home");
+  await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true})).toHaveCount(0);
+  await navigate(page,"Market");await expect(page.getByRole("button",{name:"Your offers",exact:true})).toHaveCount(0);
   expect(f.calls.submitArk).toBe(0);expect(errors).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   await navigate(page,"Settings");await openSettingsSection(page,"preferences");
   await expect(page.getByRole("checkbox",{name:"Play quiet action sounds"})).toBeVisible();await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeHidden();

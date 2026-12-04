@@ -102,8 +102,6 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
   if(unfinished.length&&(!resume||unfinished.length!==1))fail("Resume the saved trade; this runner cannot create a replacement.");
   const room=maker.getByRole("complementary",{name:"Trade room"});
   if(unfinished.length){
-    // Live contracts live on the Trades page; Activity keeps only closed history.
-    await expect(maker.getByRole("navigation").getByRole("button",{name:"Trades",exact:true})).toBeVisible({timeout:30000});
     await openSavedTrade(maker,unfinished[0].id);
     await expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-id",unfinished[0].id);
   }else{
@@ -147,7 +145,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
       await expect.poll(async()=>(await snapshot()).state,{timeout:180000}).toBe("matched");
     });
   }else{
-    await expect(taker.getByRole("navigation").getByRole("button",{name:"Trades",exact:true})).toBeVisible({timeout:30000});
+    await expect(taker.getByRole("navigation").getByRole("button",{name:"Your trades",exact:true})).toBeVisible({timeout:30000});
     await openSavedTrade(taker,id);
   }
   const matched=await snapshot(),matchedTerms=details(matched);

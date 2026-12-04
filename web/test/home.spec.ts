@@ -1,4 +1,4 @@
-import {confirmOffer,prepareOfferReview} from "./helpers";
+import {confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,prepareOfferReview,reviewFundedTake} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
@@ -14,9 +14,10 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
     await expect(page.getByRole("button",{name:"Refresh balance",exact:true})).toHaveCount(0);
     await expect(page.getByRole("button",{name:"Open settings for this wallet",exact:true})).toHaveCount(0);
-    // Home is a wallet and a waiting list, not a ledger: no payments and no
-    // live contracts on an empty account.
-    await expect(page.getByRole("region",{name:"Trade in progress",exact:true})).toHaveCount(0);
+    const tradesNav=page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true});
+    const tradesSummary=page.getByRole("region",{name:"Your trades",exact:true});
+    await expect(tradesNav).toHaveCount(0);
+    await expect(tradesSummary).toHaveCount(0);
     await expect(page.getByRole("region",{name:"Wallet activity",exact:true})).toHaveCount(0);
     await expect(page.getByRole("heading",{name:"Recent activity",exact:true})).toHaveCount(0);
     await expect(page.locator(".wallet-security-line")).toHaveCount(0);
@@ -73,46 +74,128 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await page.keyboard.press("Escape");
     await navigate(page,"Home");
     await createOffer.click();
-    await prepareOfferReview(page);await confirmOffer(page);
+    const contractDescription="Please use the agreed account.\nSend a message before paying.";
+    await prepareOfferReview(page,{contractDescription});await confirmOffer(page);
     await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
-    await expect(page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true})).toBeVisible();
-    // Creating the offer lands in its own trade space, and Home stays a wallet.
-    await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Trades",exact:true})).toBeVisible();
-    await navigate(page,"Home");
-    // An unmatched offer is not work in progress, so Home says nothing about it.
-    await expect(page.getByRole("region",{name:"Trade in progress",exact:true})).toHaveCount(0);
-    for(let i=0;i<5;i++){
-      await page.getByRole("button",{name:"Create offer",exact:true}).click();
-      await prepareOfferReview(page);
-      await confirmOffer(page);
-      await expect(page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true})).toBeVisible();
-      await navigate(page,"Home");
+    const publish=page.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true});
+    await expect(publish).toBeVisible();
+    const terms=page.getByRole("region",{name:"Trade amounts and platform fees",exact:true});
+    const instructions=terms.getByRole("region",{name:"Maker’s instructions",exact:true});
+    await expect(instructions.locator("p")).toHaveText(contractDescription);
+    const instructionBounds=(await instructions.boundingBox())!;
+    const amountBounds=(await terms.locator(".trade-principal").boundingBox())!;
+    const publishBounds=(await publish.boundingBox())!;
+    expect(Math.abs(instructionBounds.x-amountBounds.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(instructionBounds.width-amountBounds.width)).toBeLessThanOrEqual(1);
+    expect(instructionBounds.y+instructionBounds.height).toBeLessThan(publishBounds.y);
+    if(width===390){
+      const navBounds=(await page.getByRole("navigation",{name:"Main navigation"}).boundingBox())!;
+      expect(publishBounds.y+publishBounds.height).toBeLessThanOrEqual(navBounds.y);
     }
-    await uiCapture(page,`home/${width}`,"listed-offers",true);
-    await page.evaluate(()=>scrollTo(0,0));await uiCapture(page,`home/${width}`,"top",true);
-    // The live contracts live on their own page, one focused room each.
-    await navigate(page,"Trades");
-    const tradesNav=page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Trades",exact:true});
+    await uiCapture(page,`home/${width}`,"offer-review",true);
+    await expect(tradesNav).toHaveCount(0);
+    await navigate(page,"Home");
+    await expect(tradesSummary).toHaveCount(0);
+    await navigate(page,"Market");
+    await page.getByRole("button",{name:"Your offers",exact:true}).click();
+    const tradesPage=page.getByRole("main",{name:"Your trades",exact:true});
+    const draft=tradesPage.getByRole("region",{name:"Unpublished offers",exact:true}).locator("[data-owned-offer]");
+    await expect(draft).toHaveCount(1);
+    const id=await draft.getAttribute("data-owned-offer");
+    await draft.getByRole("button",{name:"Continue",exact:true}).click();
+    if(width===390){
+      const submit=f.holdArkSubmit();
+      let finishPublish!:()=>void;
+      const held=new Promise<void>(resolve=>{finishPublish=resolve;});
+      const stop=f.serviceHook(async(request,phase)=>{
+        if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="publish")
+          await held;
+      });
+      const status=page.locator("#trade-next-action");
+      const bar=page.getByRole("progressbar",{name:"Trade action in progress"});
+      try {
+        await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+        await submit.entered;
+        await expect(status).toHaveText("Locking your deposit");
+        await expect(bar).toHaveCSS("height","3px");
+        await bar.scrollIntoViewIfNeeded();
+        await uiCapture(page,"home/390","locking-status",true);
+        submit.release();
+        await expect(status).toContainText("Offer deposit locked");
+        const current=status.getByText("Publishing the offer…",{exact:true});
+        await expect(current).toBeVisible();
+        const labelBounds=(await current.boundingBox())!,barBounds=(await bar.boundingBox())!;
+        expect(Math.abs(labelBounds.x-barBounds.x)).toBeLessThanOrEqual(1);
+        expect(labelBounds.y+labelBounds.height).toBeLessThanOrEqual(barBounds.y);
+        await uiCapture(page,"home/390","publishing-status",true);
+      } finally {submit.release();finishPublish();stop();}
+    } else {
+      await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+    }
+    await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+    await navigate(page,"Home");
+    const offerPreview=tradesSummary.getByRole("region",{name:"Your public offers",exact:true});
+    await expect(offerPreview.locator(`[data-activity-trade="${id}"]`)).toContainText("Open offer");
+    await expect(tradesSummary.getByRole("region",{name:"Trade in progress",exact:true})).toHaveCount(0);
+    await uiCapture(page,`home/${width}`,"public-offer",true);
     const tradeCount=tradesNav.locator(".nav-count");
-    await expect(tradeCount).toHaveText("6");
+    await expect(tradeCount).toHaveText("1");
     if(width===390){
       const countBounds=(await tradeCount.boundingBox())!;
       const iconBounds=(await tradesNav.locator("svg").boundingBox())!;
       expect(countBounds.y).toBeLessThan(iconBounds.y+iconBounds.height);
       await expect(tradeCount).toBeInViewport({ratio:1});
     }
-    // The just-created trade opens in its own focused space.
-    await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
-    await expect(page.locator(".trade-index-host")).toBeHidden();
-    await uiCapture(page,`home/${width}`,"trade-space",true);
-    await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
-    await expect(page.locator(".trade-index-host")).toBeVisible();
-    await expect(page.locator(".trade-index [data-owned-offer]")).toHaveCount(6);
-    await page.locator(".trade-index [data-owned-offer]").first().getByRole("button",{name:"Continue",exact:true}).click();
+    await tradesSummary.getByRole("button",{name:"View all trades",exact:true}).click();
+    await expect(tradesPage.getByRole("heading",{name:"Your trades",exact:true})).toBeVisible();
+    await expect(tradesPage.locator("header").getByRole("button",{name:"Create offer",exact:true})).toBeVisible();
+    await expect(tradesPage.getByRole("button",{name:"Create offer",exact:true})).toHaveCount(1);
+    await expect(tradesPage.getByRole("group",{name:"Offer availability filter"})).toHaveCount(0);
+    const publicOffers=tradesPage.getByRole("region",{name:"Your public offers",exact:true});
+    await expect(publicOffers.locator(`[data-owned-offer="${id}"]`)).toBeVisible();
+    await uiCapture(page,`home/${width}`,"your-trades",true);
+    await navigate(page,"Home");
+    await offerPreview.locator(`[data-activity-trade="${id}"]`).click();
     await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
     await expect(page.locator(".trade-index-host")).toBeHidden();
     await navigate(page,"Home");await uiReflow(page,`home/${width}`,"reflow");
-    expect(f.calls.submitArk).toBe(0);expect(f.calls.register).toBe(0);expect(errors).toEqual([]);
+    expect(f.calls.submitArk).toBe(1);expect(f.calls.register).toBe(0);
+    if(width===1689){
+      await createOffer.click();
+      await prepareOfferReview(page);await confirmOffer(page);
+      await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+      const room=page.locator("[data-trade-state]");
+      await expect(room).toHaveAttribute("data-trade-state","listed");
+      const otherOffer=await room.getAttribute("data-trade-id");
+      await navigate(page,"Home");
+      const peerContext=await browser.newContext();
+      try {
+        const peer=await peerContext.newPage();
+        await peer.goto(f.url);await createWallet(peer);await connectWallet(peer);
+        await navigate(peer,"Home");
+        await peer.getByRole("button",{name:"Receive",exact:true}).click();
+        const peerAddress=(await peer.locator("[data-receive-code]").textContent())!;
+        await peer.keyboard.press("Escape");
+        await f.fundVirtual(ArkAddress.decode(peerAddress).pkScript,300000);
+        await expect(peer.locator("[data-wallet-total]")).toContainText("300,000");
+        await navigate(peer,"Market");
+        await peer.locator(`[data-offer-id="${id}"]`).click();
+        await reviewFundedTake(peer);
+        await peer.getByRole("checkbox",{name:"I’ve read and accept the maker’s instructions."}).check();
+        await confirmFundedTake(peer);
+        await expect(tradesSummary.getByRole("region",{name:"Trade in progress",exact:true}).locator(`[data-activity-trade="${id}"]`)).toBeVisible();
+        await expect(offerPreview.locator("[data-activity-trade]")).toHaveCount(1);
+        await expect(offerPreview.locator(`[data-activity-trade="${otherOffer}"]`)).toBeVisible();
+        await expect(tradeCount).toHaveText("2");
+        await uiCapture(page,"home/combined","home",true);
+        await tradesSummary.getByRole("button",{name:"View all trades",exact:true}).click();
+        await expect(tradesPage.getByRole("region",{name:"In progress",exact:true}).locator(`[data-activity-trade="${id}"]`)).toBeVisible();
+        await expect(publicOffers.locator(`[data-owned-offer="${otherOffer}"]`)).toBeVisible();
+        await tradesPage.getByRole("button",{name:"Create offer",exact:true}).click({trial:true});
+        await uiCapture(page,"home/combined","your-trades",true);
+      } finally {await peerContext.close();}
+    }
+    expect(errors).toEqual([]);
   } finally {await context.close();await f.close();}
 });
 

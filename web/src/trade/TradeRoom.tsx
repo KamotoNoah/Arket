@@ -42,6 +42,28 @@ type ChatMessage=NonNullable<import("../wallet/types").WalletReply["messages"]>[
 export type ChatDraft={text:string;saving?:boolean;pending?:ChatMessage[];refused?:ChatMessage[];error?:string};
 const emptyChatDraft:ChatDraft={text:""};
 
+const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
+const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
+
+function TradeProgress({message,milestone,id,label,working=true,className=""}:{
+  message?:string;
+  milestone?:string;
+  id?:string;
+  label?:string;
+  working?:boolean;
+  className?:string;
+}){
+  return (
+    <div className={`trade-action-feedback ${className}`}>
+      <p id={id} className="trade-next-action trade-progress-copy" role="status">
+        {verifiedMilestone(milestone)}
+        {statusText(message)}
+      </p>
+      {working && <TradeWorking label={label}/>}
+    </div>
+  );
+}
+
 export function TradeRoom(props: Omit<ComponentProps<typeof ReadyTradeRoom>,"terms">) {
   const {trade,ownActor}=props;
   const terms=useMemo(()=>{
@@ -606,7 +628,7 @@ function ReadyTradeRoom({
   const needsFunds =
     needsFunding && !busy && !ownFundingPending && state.availableSats !== undefined && lockAmount > BigInt(state.availableSats);
   const estimatedAmount = estimatedTrade(trade);
-  const waitingForMatch = trade.state === "listed" && actor === trade.maker;
+  const waitingForMatch = trade.state === "listed" && actor === trade.maker && !expiredOffer(trade, now, d);
   const exceptional = !!(terminalOutcome || d.dispute || d.cancellation);
   const fundingLabel = sellerSecureReview?"Secure trade":`Lock ${sats(String(lockAmount))} sats${trade.state==="draft"?" and publish offer":""}`;
   const takeAmount=taking&&quote?contributionTotal(fundingContributions(quote,actor,undefined,true)):undefined;
@@ -703,8 +725,6 @@ function ReadyTradeRoom({
     : trade.state==="refunding"&&!early?"Return agreed"
     : trade.state==="adjudicating"?"Ruling approved"
     : undefined;
-  const statusText=(message:string|undefined)=><span key={message} className="trade-status-transition">{message}</span>;
-  const verifiedMilestone=(label:string|undefined)=>label&&<span className="trade-status-milestone"><Check size={15} aria-hidden="true"/>{label}</span>;
   // A single user-facing step spans pairing, payout authorization and chat
   // verification. Gaps between their worker requests are part of that step.
   const verifyingSecurity = securing && (
@@ -767,7 +787,15 @@ function ReadyTradeRoom({
     </>
   );
 
-const amounts = (
+  const conversation = canChat && chatReady && !closed;
+  const showAmounts = !conversation && !d.dispute && !closed;
+  const makerInstructions = d.contractDescription && (
+    <section className="contract-description trade-room-instructions" aria-label="Maker’s instructions">
+      <h3>Maker’s instructions</h3>
+      <p className="contract-description-text">{d.contractDescription}</p>
+    </section>
+  );
+  const amounts = (
     <section className={`trade-terms ${chatReady || d.dispute ? "is-compact" : ""}`} aria-label="Trade amounts and platform fees">
       <div className="trade-principal">
         <div>
@@ -804,9 +832,9 @@ const amounts = (
       ) : (
         depositTerms
       )}
+      {showAmounts && makerInstructions}
     </section>
   );
-  const conversation = canChat && chatReady && !closed;
   const canOpenDispute = conversation && d.locks.length===3 && !d.outcome;
   const disputeAction = canOpenDispute && (
     <Button variant="quiet" disabled={busy || pendingFunding || !state.connected} onClick={() => ask("dispute")}>
@@ -927,7 +955,7 @@ const amounts = (
       <header className={`trade-introduction ${conversation ? "is-conversation" : ""}`}>
         {!conversation && !exceptional && (!closed || trade.state==="completed") && (
           <ol className="progress-rail" aria-label="Trade progress">
-            {["Offer", "Match", "Secure", "Pay", "Finish"].map((label, i) => (
+            {["Offer", "Public", "Match", "Pay", "Finish"].map((label, i) => (
               <li
                 key={label}
                 className={
@@ -944,7 +972,7 @@ const amounts = (
           </ol>
         )}
         <div className="trade-window"><DeadlineChip state={trade.state} terms={d} now={now}/></div>
-        <div className={`trade-personas ${!shownPeer ? "is-single" : ""}`} role="group" aria-label="You and your trading partner">
+        <div className={`trade-personas ${waitingForMatch ? "is-waiting" : !shownPeer ? "is-single" : ""}`} role="group" aria-label="You and your trading partner">
           <div className="trade-persona is-own">
             <span>{role?`You · ${role}`:"You · reviewing offer"}</span>
             <Persona
@@ -955,41 +983,32 @@ const amounts = (
               tint
             />
           </div>
-          {shownPeer && (
-            <>
-              <div className="trade-persona">
-                <span>
-                  {role === "buyer" || (!role && trade.maker_role === "seller")
-                    ? "Seller"
-                    : "Buyer"}
-                </span>
-                <Persona
-                  publicKey={shownPeer.actor}
-                  appearance={shownPeer.appearance}
-                  mood={closed ? "serene" : myTurn ? "curious" : "attentive"}
-                  tint
-                />
-
-              </div>
-            </>
+          {shownPeer ? (
+            <div className="trade-persona">
+              <span>
+                {role === "buyer" || (!role && trade.maker_role === "seller") ? "Seller" : "Buyer"}
+              </span>
+              <Persona
+                publicKey={shownPeer.actor}
+                appearance={shownPeer.appearance}
+                mood={closed ? "serene" : myTurn ? "curious" : "attentive"}
+                tint
+              />
+            </div>
+          ) : waitingForMatch && (
+            <p className="trade-taker-waiting" role="status">Waiting for a taker</p>
           )}
         </div>
-        {(waitingForMatch||headerWaiting)&&<p className="trade-presence trade-status-line" role="status">
-          {statusText(waitingForMatch?"Waiting for a taker":headerWaiting||undefined)}
+        {headerWaiting && <p className="trade-presence trade-status-line" role="status">
+          {statusText(headerWaiting)}
         </p>}
-        {securing && (
-          <div className="trade-security-status">
-            <p id="trade-next-action" className="trade-presence trade-status-line" role="status">{verifiedMilestone(milestone)}{statusText(waitingOnMaker?actionStatus:securityStatus)}</p>
-            {!waitingOnMaker&&(advancingContribution || verifyingSecurity && !verificationIssue) && <TradeWorking label="Securing trade funds"/>}
-          </div>
-        )}
+        {securing && <TradeProgress id="trade-next-action" className="trade-security-status"
+          message={waitingOnMaker?actionStatus:securityStatus} milestone={milestone} label="Securing trade funds"
+          working={!waitingOnMaker&&(advancingContribution || verifyingSecurity && !verificationIssue)}/>}
       </header>
       {conversation && chat}
       {!conversation && !d.dispute && (closed ? <Disclosure title="Trade amounts and platform fees">{amounts}</Disclosure> : amounts)}
-      {d.contractDescription&&<section className="contract-description">
-        <h3>Maker’s instructions</h3>
-        <p className="contract-description-text">{d.contractDescription}</p>
-      </section>}
+      {!showAmounts && makerInstructions}
       <section
         ref={actionArea}
         className={`trade-actions ${canChat && chatReady ? "is-conversation" : ""} ${d.dispute && !busy && !failure ? "is-passive" : ""}`}
@@ -999,15 +1018,8 @@ const amounts = (
         data-locked-outputs={d.locks.length}
         aria-label="Next trade action"
       >
-        {showActionStatus && (
-          <div className="trade-action-feedback">
-            <p id="trade-next-action" className="trade-next-action trade-status-line" role="status">
-              {verifiedMilestone(busy?milestone:undefined)}
-              {statusText(actionStatus)}
-            </p>
-            {busy&&!waitingOnMaker&&<TradeWorking/>}
-          </div>
-        )}
+        {showActionStatus && <TradeProgress id="trade-next-action" message={actionStatus}
+          milestone={busy?milestone:undefined} working={busy&&!waitingOnMaker}/>}
         {(inactiveDraft(trade,now)||expiredOffer(trade,now))&&<p role="status">{trade.state==="draft"?"This draft has expired. Create a new offer.":"The public timer ended. The deposit stays locked until the maker closes the offer."}</p>}
         {!role&&(!available||trade.state==="listed"&&!fundingTermsAvailable)&&<p role="status">This offer is no longer available. Return to the market to choose another.</p>}
         {taking && (
@@ -1046,9 +1058,8 @@ const amounts = (
             <Button variant="primary" onClick={onWallet}>Open wallet to fund</Button>
           </Notice>
         )}
-        {needsFunding && !state.connected && (
-          <div><p className="loading-status" role="status">Checking your available funds…</p>{!busy&&<TradeWorking label="Checking available funds"/>}</div>
-        )}
+        {needsFunding && !state.connected &&
+          <TradeProgress message="Checking your available funds…" label="Checking available funds" working={!busy}/>}
         {needsFunding && !continuingSellerPrincipal && !fundingWindowClosed && !inactiveDraft(trade,now) && (
           <Button
             variant="primary"
@@ -1330,9 +1341,8 @@ const amounts = (
       )}
       {(conversation || d.dispute) && amounts}
       {chatView && !chatReady && chatError && !securing && <Notice tone="caution" role="status">{chatError}</Notice>}
-      {active && role && !chatReady && !chatError && !d.dispute && trade.state !== "funded" && (
-        <div><p className="loading-status" role="status">Loading the signed conversation…</p>{!busy&&<TradeWorking label="Loading chat"/>}</div>
-      )}
+      {active && role && !chatReady && !chatError && !d.dispute && trade.state !== "funded" &&
+        <TradeProgress message="Loading the signed conversation…" label="Loading chat" working={!busy}/>}
 
       {showRenewalReview&&renewalFeeReview?.trade===trade.id&&renewalFeeReview.session===recovery.current.sessionActor&&
         <Dialog open onClose={()=>{if(!busy)setShowRenewalReview(false);}} title={renewalFeeReview.fee?"Pay the escrow renewal fee?":"Renew the current escrow?"}

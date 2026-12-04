@@ -16,7 +16,7 @@ Open an offer to check its price, deposit and payment window before accepting.
 
    ![Terms before accepting](../../../../public/assets/help/screens/buyer-offer-review.webp)
 
-3. Open the match in **Trades**. If the room is waiting for the person who listed the offer, you can come back later. Wait for the payment step before paying.
+3. Open the match in **Your trades**. If the room is waiting for the person who listed the offer, you can come back later. Wait for the payment step before paying.
 
    ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
 

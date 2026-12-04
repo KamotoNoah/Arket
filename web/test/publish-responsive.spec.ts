@@ -160,7 +160,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   expect(new Set(samples.map(sample=>sample.statusY)).size).toBe(1);
   expect(states).toBe(1);
   expect(continuity).toEqual({labels:['Securing trade funds…'],interrupted:false});
-  expect(beforeChat).toEqual({step:'Secure',paid:0,hasMeter:true});
+  expect(beforeChat).toEqual({step:'Match',paid:0,hasMeter:true});
   expect(animation).toBe('none');
  }finally{
   funding?.release();releasePairing();releasePayout();releaseChat();
@@ -195,7 +195,7 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
    }
   }finally{resumePublish();stopPublish?.();}
   await expect(maker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});const id=(await maker.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
-  await expect(maker.locator('.trade-introduction > .trade-presence')).toHaveText('Waiting for a taker');
+  await expect(maker.locator('.trade-personas .trade-taker-waiting')).toHaveText('Waiting for a taker');
   f.serviceHook(async(request,phase)=>{
    const data=JSON.parse(request.payload);
    if(phase==='request'&&!matchIDs.size&&request.operation==='writer'&&data.command?.scope?.trade_id===id)writerBeforeMatch.push(data.command.action);
@@ -219,7 +219,6 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
    await held!.entered;
    await navigate(maker,'Trades');
    await maker.getByRole('button',{name:'Back to your trades',exact:true}).click();
-   await maker.getByRole('group',{name:'Offer availability filter'}).getByRole('button',{name:'Open',exact:true}).click();
    await maker.getByRole('button',{name:'Pause offer',exact:true}).click();
    await expect.poll(async()=>(await f.trade(id)).state).toBe('paused');
    held!.release();

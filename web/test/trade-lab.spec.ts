@@ -83,6 +83,19 @@ test("every trade lab scene renders the product screen without wallet, API or da
       await page.goto(`/__dev/trade-lab?frame=1&state=${scene.id}&maker=buyer&viewer=buyer&viewport=phone`);
       await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state",scene.state);
       await expect(page.getByText("Visual preview · sample funds",{exact:true})).toBeVisible();
+      if(scene.id==="listed"){
+        await expect(page.locator('.progress-rail [aria-current="step"]')).toContainText("Public");
+        const waiting=page.locator(".trade-personas").getByRole("status");
+        await expect(waiting).toHaveText("Waiting for a taker");
+        expect(await waiting.evaluate(node=>getComputedStyle(node,"::before").animationName)).toBe("taker-wait");
+        await page.emulateMedia({reducedMotion:"reduce"});
+        expect(await waiting.evaluate(node=>getComputedStyle(node,"::before").animationName)).toBe("none");
+        await page.emulateMedia({reducedMotion:"no-preference"});
+      }
+      if(scene.id==="matched"){
+        await expect(page.locator('.progress-rail [aria-current="step"]')).toContainText("Match");
+        await expect(page.getByText("Waiting for a taker",{exact:true})).toHaveCount(0);
+      }
       expect(await page.evaluate(()=>({effects:(window as unknown as {labEffects:string[]}).labEffects,overflow:document.documentElement.scrollWidth>innerWidth})),scene.id).toEqual({effects:[],overflow:false});
     }
     expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
@@ -131,36 +144,28 @@ test("expanded lab shares bounded lists, availability and receipts without live 
  }finally{await context.close();}
 });
 
-for(const width of [390,1440])test(`offer filters, counts and disappearing-row keyboard focus share one view: ${width}`,async({browser,baseURL})=>{
+for(const width of [390,1440])test(`offer groups retain keyboard focus and support pagination: ${width}`,async({browser,baseURL})=>{
  const context=await browser.newContext({baseURL,viewport:{width,height:900},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
- const filters=page.getByRole("group",{name:"Offer availability filter"}),rows=page.locator("[data-owned-offer]");
- const open=async()=>{
-  await page.goto("/__dev/trade-lab?frame=1&surface=offers&count=5&seed=focus");
-  await filters.getByRole("button",{name:"Open",exact:true}).click();await expect(rows).toHaveCount(2);
- };
+ const offers=page.getByRole("region",{name:"Your public offers",exact:true});
+ const rows=page.locator("[data-owned-offer]");
  try{
-  await open();await filters.getByRole("button",{name:"Paused",exact:true}).click();
-  await expect(page.getByText("2 paused offers · 5 total",{exact:true})).toBeVisible();
-  const pausedIDs=await rows.evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-owned-offer")));
-  await rows.first().getByRole("button",{name:"Open offer",exact:true}).click();await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
-  await expect(filters.getByRole("button",{name:"Paused",exact:true})).toHaveAttribute("aria-pressed","true");
-  expect(await rows.evaluateAll(nodes=>nodes.map(node=>node.getAttribute("data-owned-offer")))).toEqual(pausedIDs);
-  await filters.getByRole("button",{name:"Open",exact:true}).click();
-  const nextID=await rows.last().getAttribute("data-owned-offer");
-  await rows.first().getByRole("button",{name:"Pause offer",exact:true}).focus();await page.keyboard.press("Enter");
-  await expect(rows).toHaveCount(1);await expect(page.locator(`[data-owned-offer="${nextID}"]`).getByRole("button",{name:"Pause offer",exact:true})).toBeFocused();
-  await expect(page.getByText("1 open offer · 5 total",{exact:true})).toBeVisible();
-  await page.keyboard.press("Enter");await expect(rows).toHaveCount(0);
-  await expect(filters.getByRole("button",{name:"Open",exact:true})).toBeFocused();await expect(page.getByText("0 open offers · 5 total",{exact:true})).toBeVisible();
-  await open();const previousID=await rows.first().getAttribute("data-owned-offer");
-  await rows.last().getByRole("button",{name:"Pause offer",exact:true}).focus();await page.keyboard.press("Enter");
-  await expect(rows).toHaveCount(1);await expect(page.locator(`[data-owned-offer="${previousID}"]`).getByRole("button",{name:"Pause offer",exact:true})).toBeFocused();
-  await open();await rows.first().getByRole("button",{name:"Pause offer",exact:true}).focus();await page.keyboard.press("Enter");
-  const create=page.getByRole("button",{name:"Create offer",exact:true});await create.focus();
-  await expect(rows).toHaveCount(1);await expect(create).toBeFocused();
-  await page.goto("/__dev/trade-lab?frame=1&surface=offers&count=50&seed=focus");await filters.getByRole("button",{name:"Paused",exact:true}).click();
-  await expect(page.getByText("8 paused offers · 25 loaded · More trades may contain other offers.",{exact:true})).toBeVisible();
-  await page.getByRole("button",{name:"More trades",exact:true}).click();await expect(page.getByText("17 paused offers · 50 total",{exact:true})).toBeVisible();
+  await page.goto("/__dev/trade-lab?frame=1&surface=offers&count=5&seed=focus");
+  await expect(rows).toHaveCount(5);
+  await expect(offers.locator("[data-owned-offer]")).toHaveCount(4);
+  await expect(page.getByRole("region",{name:"Unpublished offers",exact:true}).locator("[data-owned-offer]")).toHaveCount(1);
+  const row=offers.locator("[data-owned-offer]").filter({has:page.getByRole("button",{name:"Pause offer",exact:true})}).first();
+  const id=await row.getAttribute("data-owned-offer");
+  await row.getByRole("button",{name:"Pause offer",exact:true}).focus();
+  await page.keyboard.press("Enter");
+  const paused=offers.locator(`[data-owned-offer="${id}"]`);
+  await expect(paused.getByRole("button",{name:"Resume offer",exact:true})).toBeFocused();
+  await paused.getByRole("button",{name:"Open offer",exact:true}).click();
+  await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
+  await expect(paused.getByRole("button",{name:"Resume offer",exact:true})).toBeVisible();
+  await page.goto("/__dev/trade-lab?frame=1&surface=offers&count=50&seed=focus");
+  await expect(rows).toHaveCount(25);
+  await page.getByRole("button",{name:"More trades",exact:true}).click();
+  await expect(rows).toHaveCount(50);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);expect(await page.evaluate(()=>(window as any).labEffects)).toEqual([]);
  }finally{await context.close();}

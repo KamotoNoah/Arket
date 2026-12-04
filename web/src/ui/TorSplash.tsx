@@ -53,16 +53,16 @@ export function TorSplash({ route, report, online }: { route: TorRoute; report?:
   const waiting = online && route !== "retrying";
   return <div className="tor-splash">
     <img src="/assets/brand/wordmark.svg" width="120" alt="" />
-    <h1 aria-live="polite">{title}</h1>
+    <h1 aria-live="polite"><span key={title} className="progress-status-text">{title}</span></h1>
     <div className="tor-splash-meter">
+      {waiting && <div className="tor-splash-lines" aria-hidden="true">
+        {waitingLines.map(line => <span key={line}>{line}</span>)}
+      </div>}
       <div className="tor-splash-track" role="progressbar" aria-label="Tor bootstrap" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} data-waiting={waiting}>
         <span style={percent === undefined ? undefined : { width: `${percent}%` }} />
       </div>
       <p className="tor-splash-percent">{percent === undefined ? "—" : `${percent}%`}</p>
     </div>
-    {waiting && <div className="tor-splash-lines" aria-hidden="true">
-      {waitingLines.map(line => <span key={line}>{line}</span>)}
-    </div>}
     {route === "retrying" && online && <Notice tone="caution">Arket stays in Tor mode.</Notice>}
     {error && <Notice tone="caution">{error}</Notice>}
     {route === "retrying" && online && <Button variant="secondary" disabled={resetting} onClick={() => {

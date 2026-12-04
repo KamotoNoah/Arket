@@ -40,7 +40,7 @@ const BitcoinDisputeImport=lazy(()=>import("./wallet/BitcoinDispute").then(modul
 import {BackupIndicator} from "./wallet/BackupStatus";
 const TradeRoom=lazy(()=>import("./trade/TradeRoom").then(module=>({default:module.TradeRoom})));
 import { TradeNavigation } from "./trade/TradeNavigation";
-import {MarketOffers,OwnedOffers,TradeList,useOfferAvailability,defaultMarketFilter,type OfferFilter,type MarketFilter} from "./trade/TradeLists";
+import {MarketOffers,OwnedOffers,TradeList,isOffer,ownOffer,wasPublished,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "./trade/TradeLists";
 import { timings } from "./wallet/timings";
 import { closedTrade, tradeStatus, tradePeople } from "./trade/view";
 import {Brand} from "./ui/Brand";
@@ -128,7 +128,6 @@ function App() {
     setSettingsSection(section);
     setPage("Settings");
   }
-  const [offerFilter,setOfferFilter]=useState<OfferFilter>("all");
   const [closeReview,setCloseReview]=useState<string>();
   const availability=useOfferAvailability(wallet,market.upsert,identity.sessionActor,market.pendingAvailability);
   const [activityView, setActivityView] = useState<"history" | "wallet">("history");
@@ -144,7 +143,6 @@ function App() {
       setOfferDialog(false);
       setOfferOpened(false);
       setChatDrafts({});
-      setOfferFilter("all");
     }
   }, [unlocked]);
   const [creating, setCreating] = useState(false),
@@ -247,20 +245,23 @@ function App() {
     )
       void market.more("history");
   }, [route, activityView, market.ownReady, market.pages.history.loaded]);
-  const activeCount = `${market.trades.length}${market.pages.active.next ? "+" : ""}`;
-  // Home names only live contracts: an unmatched offer is not work in progress.
-  const tradesInProgress = market.trades.filter(trade => !["draft", "listed", "paused", "withdrawing"].includes(trade.state));
-  const homeTrades = route === "Home"
-    ? tradesInProgress.slice(0, 5).map(trade => ({ trade, actor: market.ownActor(trade) }))
-    : [];
-  // Trades remains reachable for empty and entirely paused accounts.
-  const nav = [
+  const tradesInProgress = market.trades.filter(trade => !isOffer(trade));
+  const ownedOffers = market.trades.filter(trade => ownOffer(trade, market.ownActor(trade)));
+  const publicOffers = ownedOffers.filter(wasPublished);
+  const tradesCount = tradesInProgress.length + publicOffers.length;
+  const nav: { name: Page; label?: string; icon: LucideIcon; count?: string }[] = [
     { name: "Home", icon: Home },
     { name: "Market", icon: ArrowLeftRight },
-    { name: "Trades", icon: Handshake, ...(market.trades.length?{count:activeCount}:{}) },
+    ...(tradesCount ? [{
+      name: "Trades" as const,
+      label: "Your trades",
+      icon: Handshake,
+      count: `${tradesCount}${market.pages.active.next ? "+" : ""}`,
+    }] : []),
     { name: "Activity", icon: Clock3 },
     { name: "Settings", icon: Settings },
-  ] as { name: typeof page; icon: LucideIcon; count?: string }[];
+  ];
+  const navIndex = nav.findIndex(({name}) => name === route);
   const walletTimingsJson = useMemo(
     () => JSON.stringify(identity.timings ?? {}),
     [identity.timings],
@@ -268,6 +269,11 @@ function App() {
   const restoringTrades =
     !!identity.marketRecoveryRequired && identity.preparation?.phase !== "paused";
   const ownTradesReady = !restoringTrades && market.ownReady;
+  const activePage = {
+    ...market.pages.active,
+    loaded: !restoringTrades && market.pages.active.loaded,
+    loading: restoringTrades || market.checking || market.pages.active.loading,
+  };
   if (torRoute && !torBootstrap.ready)
     return <TorSplash route={torRoute} report={torBootstrap.report} online={online} />;
   return (<>
@@ -319,12 +325,12 @@ function App() {
           <nav
             aria-label="Main navigation"
             style={{
-              "--nav-index": nav.findIndex(({ name }) => name === route),
+              "--nav-index": navIndex,
               "--nav-count": nav.length,
             } as CSSProperties}
           >
-            <span className="nav-selection" aria-hidden="true" />
-            {nav.map(({ name, icon: Icon, count }) => (
+            {navIndex >= 0 && <span className="nav-selection" aria-hidden="true" />}
+            {nav.map(({ name, label = name, icon: Icon, count }) => (
               <button
                 type="button"
                 key={name}
@@ -332,7 +338,7 @@ function App() {
                 onClick={() => (name === "Settings" ? openSettingsScreen() : setPage(name))}
               >
                 <Icon aria-hidden="true" />
-                <span>{name}</span>
+                <span>{label}</span>
                 {count ? <span className="nav-count" aria-hidden="true">{count}</span> : null}
               </button>
             ))}
@@ -357,7 +363,7 @@ function App() {
         id="main-content"
         ref={content}
         tabIndex={-1}
-        aria-label={route}
+        aria-label={tradesRoute ? "Your trades" : route}
         className={unlocked && route === "Home" ? "shell-content shell-content-home" : "shell-content"}
       >
         {unlocked && (!online||marketProblem) && (
@@ -379,7 +385,9 @@ function App() {
             settingsSection={settingsSection} onSettings={openSettingsScreen}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
             onCreateOffer={openOffer}
-            liveTrades={homeTrades}
+            liveTrades={route === "Home" ? tradesInProgress.slice(0, 5) : []}
+            publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
+            actorFor={market.ownActor}
             onOpenTrade={openTrade}
             onAllTrades={() => setPage("Trades",null)}
           />
@@ -444,18 +452,21 @@ function App() {
             hidden={walletView||route==="Home"}
           >
             <div className="trade-index-host" hidden={showTrade}>
-              {tradesRoute&&<>
-                <header className="page-title"><h1>Trades</h1></header>
-              </>}
               {route==="Market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
-                onMore={()=>void market.more("market")} onCreate={openOffer} onOwnOffers={()=>setPage("Trades",null)}/>:
-                tradesRoute?<div className="trades-sections"><TradeList trades={restoringTrades?[]:tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}
-                  page={{...activityPage,loaded:!restoringTrades&&activityPage.loaded,loading:restoringTrades||market.checking||activityPage.loading}}
-                  onMore={()=>void market.more("active")} showContinuation={false}/>
-                <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade} filter={offerFilter} onFilter={setOfferFilter}
-                  onClose={trade=>{openTrade(trade);setCloseReview(crypto.randomUUID());}} availability={availability}
-                  page={{...activityPage,loaded:!restoringTrades&&activityPage.loaded,loading:restoringTrades||market.checking||activityPage.loading}}
-                  onMore={()=>void market.more("active")} onCreate={openOffer}/></div>:
+                onMore={()=>void market.more("market")} onCreate={openOffer}
+                onOwnOffers={ownedOffers.length||activePage.next?()=>setPage("Trades",null):undefined}/>:
+                tradesRoute?<div className="trades-sections">
+                  <header className="page-title">
+                    <h1>Your trades</h1>
+                    <Button variant="secondary" onClick={openOffer}>Create offer</Button>
+                  </header>
+                  {!restoringTrades && tradesInProgress.length > 0 &&
+                    <TradeList trades={tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}
+                      page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
+                  <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
+                    onClose={trade=>{openTrade(trade);setCloseReview(crypto.randomUUID());}} availability={availability}
+                    page={activePage} onMore={()=>void market.more("active")} showEmpty={!tradesInProgress.length}/>
+                </div>:
                 route==="Activity"&&<TradeList trades={restoringTrades?[]:market.history}
                   actorFor={market.ownActor} onOpen={openTrade} history
                   page={activityPage}

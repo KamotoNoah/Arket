@@ -22,7 +22,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   await page.locator(".offer-persona-choice img").evaluateAll(images=>Promise.all(images.map(i=>(i as HTMLImageElement).decode())));
   const name=page.locator(".offer-persona-choice .identity-name");
   expect(await name.evaluate(el=>el.getBoundingClientRect().height<30)).toBe(true);
-  await expect(page.getByText("Each trade has his own pseudonymous persona.",{exact:true})).toBeInViewport({ratio:1});
+  await expect(page.getByRole("button",{name:"Change persona",exact:true})).toBeInViewport({ratio:1});
   await uiCapture(page,`annotations/${width}`,"offer-review",true);
   await page.getByRole("button",{name:"Create offer draft",exact:true}).click();
   const room=page.locator("[data-trade-panel]"),progress=room.getByRole("list",{name:"Trade progress"});
@@ -36,9 +36,9 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   await uiCapture(page,`annotations/${width}`,"draft",true);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
-  await expect(progress.locator('[aria-current="step"]')).toContainText("Match");
+  await expect(progress.locator('[aria-current="step"]')).toContainText("Public");
   await expect(progress.locator(".is-done")).toContainText("Offer");
-  await expect(room.locator(".trade-introduction > .trade-presence")).toHaveText("Waiting for a taker");
+  await expect(room.locator(".trade-personas .trade-taker-waiting")).toHaveText("Waiting for a taker");
   await expect(room.locator(".trade-next-action")).toHaveCount(0);
   const pause=await room.getByRole("button",{name:"Pause offer",exact:true}).boundingBox(),close=await room.getByRole("button",{name:"Close offer",exact:true}).boundingBox();
   expect(Math.abs(pause!.y-close!.y)).toBeLessThan(8);

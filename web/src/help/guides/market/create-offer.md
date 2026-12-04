@@ -16,7 +16,7 @@ As the maker, you set the amount, premium and payment methods. The trader who ac
 
    ![Setting the offer timers](../../../../public/assets/help/screens/390-timer.webp)
 
-4. Check **Review**, then pick your **Persona**. **Create offer draft** saves your choices privately.
+4. Check **Review**, then pick your **Persona**. **Create offer draft** saves your choices privately. To return to an unpublished offer, open **Market → Your offers → Unpublished offers**.
 
    ![Selecting a trade portrait](../../../../public/assets/help/screens/390-persona.webp)
 
@@ -26,7 +26,7 @@ As the maker, you set the amount, premium and payment methods. The trader who ac
 
 ## Pause, resume or close
 
-Find your offer in **Trades → Your offers**. **Pause offer** hides an unmatched listing and keeps the deposit locked. **Resume offer** makes it available again if it is still eligible. The public timer continues while it is paused.
+Find your offer in **Your trades → Your public offers**. **Pause offer** hides an unmatched listing and keeps the deposit locked. **Resume offer** makes it available again if it is still eligible. The public timer continues while it is paused.
 
 ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
 

@@ -20,7 +20,7 @@ If a Bitcoin deposit is marked **incoming**, open its conversion details. It may
 
 ## For a market trade
 
-Reopen the room under **Trades**. **Waiting for maker approval** means the maker’s wallet still needs to finish securing the match. When the buyer confirms **I've sent** with the amount and currency shown, the room records their payment report. The trade receipt shows when the Bitcoin payout completes and how much each trader received.
+Reopen the room under **Your trades**. **Waiting for maker approval** means the maker’s wallet still needs to finish securing the match. When the buyer confirms **I've sent** with the amount and currency shown, the room records their payment report. The trade receipt shows when the Bitcoin payout completes and how much each trader received.
 
 ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
 

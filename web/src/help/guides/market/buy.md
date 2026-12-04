@@ -10,7 +10,7 @@ You’ll need sats for a deposit even when you’re buying. The seller’s offer
 
    ![Terms before accepting](../../../../public/assets/help/screens/buyer-offer-review.webp)
 
-3. Approve the deposit and open the match in **Trades**. Wait for the payment step. Both deposits and the Bitcoin for sale must be locked first.
+3. Approve the deposit and open the match in **Your trades**. Wait for the payment step. Both deposits and the Bitcoin for sale must be locked first.
 
    ![The buyer’s deposit while waiting for the seller](../../../../public/assets/help/screens/buyer-deposit-observed.webp)
 

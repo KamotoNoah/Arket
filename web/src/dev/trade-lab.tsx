@@ -8,7 +8,7 @@ import {details, selectTradeAmount, type RulingApprovers} from "../trade/model";
 import {FinancialPending,type WalletReply} from "../wallet/types";
 import {LAB_SCENES,VIEWPORTS,LAB_SURFACES,LAB_SCENARIOS,LAB_TIME,labFixture,labRate,labCommand,labMessages,readSelection,normalizeSelection,selectionQuery,sceneInfo,type LabSelection,type SceneID,type TraderRole,type Viewport} from "./trade-scenes";
 import type {Trade} from "../protocol";
-import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,defaultMarketFilter,type OfferFilter,type MarketFilter} from "../trade/TradeLists";
+import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "../trade/TradeLists";
 import {RulingReview} from "../trade/RulingReview";
 import {DisputeAllocation,allocationDraft,allocationFromDraft} from "../trade/DisputeAllocation";
 import {returnContributions,allocateContributions} from "../trade/terms";
@@ -60,7 +60,6 @@ function TradePreview() {
   const [allocation,setAllocation]=useState(()=>allocationDraft(returnContributions(initial.maker))),[permission,setPermission]=useState<RulingApprovers>("either"),[rulingReview,setRulingReview]=useState(false);
   let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
-  const [offerFilter,setOfferFilter]=useState<OfferFilter>("all");
   const actorFor=(current:Trade)=>dataset.actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
   const onTrade=(current:Trade)=>{
@@ -133,11 +132,14 @@ function TradePreview() {
   const loading=initial.scenario==="loading",page={loaded:!loading,loading,next:all.length>limit?String(limit):undefined,error:""};
   const more=()=>setLimits(old=>({...old,[surface]:limit+25}));
   const open=(current:Trade)=>{setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
+  const create=()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade);
   const nav=(next:typeof surface)=>{setTrade(undefined);setSurface(next);setReceipt(undefined);};
   if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
   return <main className="lab-frame-page" data-lab-preview>
     {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
-    {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1></header>}
+    {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1>
+      {surface==="offers"&&!trade&&<Button onClick={create}>Create offer</Button>}
+    </header>}
     {initial.surface!=="room"&&standalonePreview&&<nav className="lab-surface-navigation" aria-label="Sample screens">{Object.entries(LAB_SURFACES).filter(([id])=>id!=="room").map(([id,label])=><Button key={id} variant="quiet" aria-current={surface===id?"page":undefined} onClick={()=>nav(id as typeof surface)}>{label}</Button>)}</nav>}
     {surface==="updates"&&<header className="shell-topbar"><span className="brand"><Brand/></span><div className="account-controls">
       <TradeUpdates recent={updateRows} cues={updateCue} hasUnread={updateUnread} unread={()=>updateUnread}
@@ -154,8 +156,8 @@ function TradePreview() {
       setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
     }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
       onCreate={()=>{const sample=labFixture({...initial,scene:"draft",viewer:initial.maker}).trade;open(sample);}} onOwnOffers={()=>nav("offers")}/>:
-    surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more} filter={offerFilter} onFilter={setOfferFilter}
-      onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}} onCreate={()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade)}/>:
+    surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more}
+      onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}}/>:
     surface==="arbitration"?<section aria-label="Sample ruling review" className="form-stack"><Button onClick={()=>setAllocation(allocationDraft(returnContributions(initial.maker)))}>Return contributions</Button>
       <DisputeAllocation trade={rulingTrade} draft={allocation} onChange={setAllocation}/><Field label="Who may approve"><select value={permission} onChange={event=>setPermission(event.target.value as RulingApprovers)}><option value="buyer">Buyer</option><option value="seller">Seller</option><option value="either">Either trader</option></select></Field>
       <Button disabled={!reviewedAllocation} onClick={()=>setRulingReview(true)}>Review ruling</Button><RulingReview open={rulingReview} trade={rulingTrade} allocation={reviewedAllocation} approvers={permission} onBack={()=>setRulingReview(false)} onConfirm={()=>{setRulingReview(false);setNote("Sample ruling confirmed. No signature or payment was created.");}}/>

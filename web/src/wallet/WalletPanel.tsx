@@ -74,7 +74,9 @@ export function WalletPanel({
   settingsSection: settingsTab = "wallet",
   onMarket,
   onCreateOffer,
-  liveTrades,
+  liveTrades = [],
+  publicOffers = [],
+  actorFor,
   onOpenTrade,
   onAllTrades,
 }: {
@@ -84,8 +86,9 @@ export function WalletPanel({
   settingsSection?: "wallet"|"recovery"|"preferences";
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
-  // Live contracts are the only work Home speaks of; each row links to its room.
-  liveTrades?: { trade: Trade; actor?: string }[];
+  liveTrades?: Trade[];
+  publicOffers?: Trade[];
+  actorFor?: (trade: Trade) => string | undefined;
   onOpenTrade?: (trade: Trade) => void;
   onAllTrades?: () => void;
 }) {
@@ -902,28 +905,29 @@ export function WalletPanel({
             </Button>
           </div>
         </section>
-        {view==="wallet" && !!liveTrades?.length && (
-          <section
-            className="home-live-trades"
-            aria-label={liveTrades.length === 1 ? "Trade in progress" : "Trades in progress"}
-          >
+        {view==="wallet" && (liveTrades.length > 0 || publicOffers.length > 0) && (
+          <section className="home-trades" aria-labelledby="home-trades-title">
             <div className="home-section-heading">
-              <h2>{liveTrades.length === 1 ? "Trade in progress" : "Trades in progress"}</h2>
+              <h2 id="home-trades-title">Your trades</h2>
               <Button variant="quiet" onClick={onAllTrades}>
                 View all trades
                 <ArrowUpRight aria-hidden="true" />
               </Button>
             </div>
-            <div className="trade-history-list">
-              {liveTrades.map(({ trade, actor }) => (
-                <TradeListRow
-                  key={trade.id}
-                  trade={trade}
-                  actor={actor}
-                  onOpen={() => onOpenTrade?.(trade)}
-                />
-              ))}
-            </div>
+            {[
+              {title: liveTrades.length === 1 ? "Trade in progress" : "Trades in progress", trades: liveTrades, offer: false},
+              {title: "Your public offers", trades: publicOffers, offer: true},
+            ].map(({title, trades, offer}) => trades.length > 0 && (
+              <section className="home-trade-group" key={title} aria-label={title}>
+                <h3>{title}</h3>
+                <div className="trade-history-list">
+                  {trades.map(trade => (
+                    <TradeListRow key={trade.id} trade={trade} actor={actorFor?.(trade)}
+                      offer={offer} onOpen={() => onOpenTrade?.(trade)}/>
+                  ))}
+                </div>
+              </section>
+            ))}
           </section>
         )}
       </div>

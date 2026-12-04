@@ -4,7 +4,7 @@ Before cancelling, check whether the buyer has sent payment. The trade room show
 
 ## I have an unmatched offer
 
-In **Trades → Your offers**, choose **Close offer** to review the return of your full publication deposit. Closing an unmatched offer is free. Pausing it only hides the listing.
+In **Your trades → Your public offers**, choose **Close offer** to review the return of your full publication deposit. Closing an unmatched offer is free. Pausing it only hides the listing.
 
 ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
 

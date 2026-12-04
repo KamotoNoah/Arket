@@ -41,8 +41,9 @@ export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:
   return {change,state:(id:string):AvailabilityState|undefined=>rows[id]??retained.filter(row=>row.id===id).map(row=>({action:row.action,pending:false,unknown:true}))[0]};
 }
 export type OfferAvailability=ReturnType<typeof useOfferAvailability>;
-export type OfferFilter="all"|"listed"|"paused"|"draft";
-export const ownOffer=(trade:Trade,actor?:string)=>trade.maker===actor&&["draft","listed","paused","withdrawing"].includes(trade.state);
+export const isOffer=(trade:Trade)=>["draft","listed","paused","withdrawing"].includes(trade.state);
+export const ownOffer=(trade:Trade,actor?:string)=>trade.maker===actor&&isOffer(trade);
+export const wasPublished=(trade:Trade)=>trade.state==="listed"||!!offerDisplay(trade).publicUntil;
 export type ListPage={next?:string;loading:boolean;loaded:boolean;error:string};
 export function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onMore:()=>void;label?:string}){
   return <>{page.error&&<Notice tone="danger">{page.error}</Notice>}
@@ -85,6 +86,12 @@ function offerFiat(trade:Trade){
   const {minimumFiat}=offerDisplay(trade);
   const range=minimumFiat&&minimumFiat!==trade.maximum_fiat_minor;
   return `${range?`${fiat(minimumFiat!,trade.fiat_currency)}–`:""}${fiat(trade.maximum_fiat_minor??trade.fiat_minor,trade.fiat_currency)}`;
+}
+function offerStatus(trade:Trade,now:number){
+  const view=offerDisplay(trade);
+  if(expiredOffer(trade,now,view))return "Public timer ended";
+  if(trade.state==="paused")return view.publicUntil?"Paused · Hidden from the market":"Offer wasn’t published";
+  return tradeStatus(trade);
 }
 function OfferAmount({trade}:{trade:Trade}){
   const {premiumBps,methods}=offerDisplay(trade);
@@ -129,7 +136,7 @@ export function MarketOffers({
   page: ListPage;
   onMore: () => void;
   onCreate: () => void;
-  onOwnOffers: () => void;
+  onOwnOffers?: () => void;
   filter: MarketFilter;
   onFilter: (filter: MarketFilter) => void;
   at?: number;
@@ -161,7 +168,7 @@ export function MarketOffers({
           {(["all","buy","sell"] as const).map(value => <Button key={value} variant="quiet" aria-pressed={direction === value}
             onClick={() => onFilter({ ...filter, direction:value })}>{value === "all" ? "All offers" : value === "buy" ? "Buy BTC" : "Sell BTC"}</Button>)}
         </div>
-        <Button variant="quiet" className="market-own-offers" onClick={onOwnOffers}>Your offers</Button>
+        {onOwnOffers && <Button variant="quiet" className="market-own-offers" onClick={onOwnOffers}>Your offers</Button>}
       </div>
       <div className="market-filters" role="group" aria-label="Filter and sort offers">
         <label className="market-filter-field">Currency
@@ -252,9 +259,7 @@ export function OwnedOffers({
   availability,
   page,
   onMore,
-  onCreate,
-  filter,
-  onFilter,
+  showEmpty = true,
   at,
 }: {
   trades: Trade[];
@@ -264,9 +269,7 @@ export function OwnedOffers({
   availability: OfferAvailability;
   page: ListPage;
   onMore: () => void;
-  onCreate: () => void;
-  filter: OfferFilter;
-  onFilter: (filter: OfferFilter) => void;
+  showEmpty?: boolean;
   at?: number;
 }) {
   const clock = useNow(at === undefined ? 30000 : 0);
@@ -275,13 +278,16 @@ export function OwnedOffers({
   const own = trades.filter(
     (trade) => ownOffer(trade, actorFor(trade)) && !inactiveDraft(trade, now, offerDisplay(trade)),
   );
-  const shown = own.filter((trade) => filter === "all" || trade.state === filter);
+  const groups = [
+    { title: "Your public offers", trades: own.filter(wasPublished) },
+    { title: "Unpublished offers", trades: own.filter(trade => !wasPublished(trade)) },
+  ];
   const section = useRef<HTMLElement>(null);
   const order = useRef<string[]>([]);
   const focused = useRef<{ id: string; node: HTMLElement } | undefined>(undefined);
   useLayoutEffect(() => {
     const previous = order.current;
-    order.current = shown.map((trade) => trade.id);
+    order.current = groups.flatMap(group => group.trades.map(trade => trade.id));
     const lost = focused.current;
     const root = section.current;
     if (!lost || lost.node.isConnected || !root) return;
@@ -298,8 +304,8 @@ export function OwnedOffers({
       : undefined;
     const target =
       row?.querySelector<HTMLButtonElement>(".offer-availability button, button:not(:disabled)") ??
-      root.querySelector<HTMLButtonElement>('.offer-filters [aria-pressed="true"]');
-    target?.focus();
+      root;
+    target.focus();
   });
   const changed = trades.filter((trade) => {
     const state = availability.state(trade.id);
@@ -309,19 +315,12 @@ export function OwnedOffers({
       (state?.pending || state?.unknown || state?.error)
     );
   });
-  const label =
-    filter === "listed"
-      ? "open "
-      : filter === "paused"
-        ? "paused "
-        : filter === "draft"
-          ? "draft "
-          : "";
   return (
     <section
       ref={section}
       className="trade-index"
-      aria-label="Your offers"
+      aria-label="Offer management"
+      tabIndex={-1}
       aria-busy={page.loading || (!page.loaded && !page.error)}
       onFocusCapture={(event) => {
         if ((event.target as HTMLElement).closest("dialog")) return;
@@ -334,43 +333,6 @@ export function OwnedOffers({
           focused.current = undefined;
       }}
     >
-      <div className="list-heading">
-        <h2>Your offers</h2>
-        <Button onClick={onCreate}>Create offer</Button>
-      </div>
-      <div className="offer-filters" role="group" aria-label="Offer availability filter">
-        {(
-          [
-            ["all", "All"],
-            ["listed", "Open"],
-            ["paused", "Paused"],
-            ["draft", "Draft"],
-          ] as const
-        ).map(([value, text]) => (
-          <Button
-            key={value}
-            variant="quiet"
-            aria-pressed={filter === value}
-            onClick={() => onFilter(value)}
-          >
-            {text}
-          </Button>
-        ))}
-      </div>
-      {(page.loaded || !!own.length) && (
-        <p className="caption">
-          {shown.length} {label}
-          {shown.length === 1 ? "offer" : "offers"}
-          {page.next && filter === "all" ? " loaded" : ""}
-          {filter !== "all" ? ` · ${own.length} ${page.next ? "loaded" : "total"}` : ""}
-          {page.next ? " · More trades may contain other offers." : ""}
-        </p>
-      )}
-      {own.some((trade) => trade.state === "paused") && (
-        <p className="caption">
-          Pausing hides an offer from the market and keeps its deposit locked.
-        </p>
-      )}
       {!page.loaded && page.loading && <p role="status">Loading your offers...</p>}
       {changed.map((trade) => {
         const state = availability.state(trade.id)!;
@@ -386,82 +348,62 @@ export function OwnedOffers({
           </Notice>
         );
       })}
-      <div className="managed-offers">
-        {shown.map((trade) => {
-          const state = availability.state(trade.id);
-          const view = offerDisplay(trade);
-          return (
-            <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
-              <div className="offer-person">
-                <Persona publicKey={trade.maker} appearance={view.appearance} name="short" tint />
-                <strong>{trade.maker_role === "buyer" ? "Buy Bitcoin" : "Sell Bitcoin"}</strong>
-              </div>
-              <OfferAmount trade={trade} />
-              <div className="offer-state">
-                <span>
-                  {expiredOffer(trade, now, view)
-                    ? "Public timer ended"
-                    : trade.state === "paused"
-                      ? view.publicUntil ? "Paused · Hidden from the market" : "Offer wasn’t published"
-                      : tradeStatus(trade)}
-                </span>
-                <strong>
-                  {trade.state === "draft"
-                    ? "Deposit not locked"
-                    : `${sats(trade.maker_bond_sats)} sats locked`}
-                </strong>
-              </div>
-              <div className="offer-actions">
-                <OfferAvailabilityControls trade={trade} availability={availability} at={now} />
-                <Button variant="quiet" disabled={state?.pending} onClick={() => onOpen(trade)}>
-                  {trade.state === "draft" ? "Continue" : "Open offer"}
-                </Button>
-                {trade.state === "draft" && !view.reserved && (
-                  <Button
-                    variant="quiet"
-                    aria-disabled={state?.pending || undefined}
-                    aria-busy={state?.pending || undefined}
-                    onClick={() => {
-                      if (!state?.pending) setDeleting(trade);
-                    }}
-                  >
-                    Delete draft
+      {groups.map(group => group.trades.length > 0 && (
+        <section key={group.title} className="managed-offers" aria-label={group.title}>
+          <h2>{group.title}</h2>
+          {group.trades.map((trade) => {
+            const state = availability.state(trade.id);
+            const view = offerDisplay(trade);
+            return (
+              <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
+                <div className="offer-person">
+                  <Persona publicKey={trade.maker} appearance={view.appearance} name="short" tint />
+                  <strong>{trade.maker_role === "buyer" ? "Buy Bitcoin" : "Sell Bitcoin"}</strong>
+                </div>
+                <OfferAmount trade={trade} />
+                <div className="offer-state">
+                  <span>{offerStatus(trade, now)}</span>
+                  <strong>
+                    {trade.state === "draft"
+                      ? "Deposit not locked"
+                      : `${sats(trade.maker_bond_sats)} sats locked`}
+                  </strong>
+                </div>
+                <div className="offer-actions">
+                  <OfferAvailabilityControls trade={trade} availability={availability} at={now} />
+                  <Button variant="quiet" disabled={state?.pending} onClick={() => onOpen(trade)}>
+                    {trade.state === "draft" ? "Continue" : "Open offer"}
                   </Button>
-                )}
-                {["listed", "paused"].includes(trade.state) && (
-                  <Button
-                    variant="quiet"
-                    disabled={state?.pending || state?.unknown}
-                    onClick={() => onClose(trade)}
-                  >
-                    Close offer
-                  </Button>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
-      {!shown.length && !changed.length && page.loaded && !page.error && (
-        <Empty
-          title={
-            page.next
-              ? "No matching offers in loaded trades"
-              : filter !== "all"
-                ? "No matching offers"
-                : "No offers yet"
-          }
-          action={
-            filter !== "all" ? (
-              <Button onClick={() => onFilter("all")}>Show all offers</Button>
-            ) : (
-              <Button onClick={onCreate}>Create offer</Button>
-            )
-          }
-        >
-          {page.next
-            ? "Load more trades to continue checking your offers."
-            : "Your open, paused and unfinished offers appear here."}
+                  {trade.state === "draft" && !view.reserved && (
+                    <Button
+                      variant="quiet"
+                      aria-disabled={state?.pending || undefined}
+                      aria-busy={state?.pending || undefined}
+                      onClick={() => {
+                        if (!state?.pending) setDeleting(trade);
+                      }}
+                    >
+                      Delete draft
+                    </Button>
+                  )}
+                  {["listed", "paused"].includes(trade.state) && (
+                    <Button
+                      variant="quiet"
+                      disabled={state?.pending || state?.unknown}
+                      onClick={() => onClose(trade)}
+                    >
+                      Close offer
+                    </Button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </section>
+      ))}
+      {showEmpty && !own.length && !changed.length && page.loaded && !page.error && (
+        <Empty title={page.next ? "No offers in loaded trades" : "No offers yet"}>
+          {page.next ? "Load more trades to continue checking your offers." : "Your public and unpublished offers appear here."}
         </Empty>
       )}
       <ListContinuation page={page} onMore={onMore} />
@@ -495,11 +437,14 @@ export function TradeListRow({
   trade,
   actor,
   onOpen,
+  offer = false,
 }: {
   trade: Trade;
   actor?: string;
   onOpen: () => void;
+  offer?: boolean;
 }) {
+  const now = useNow(offer ? 30000 : 0);
   const parsed = trade.details ? (JSON.parse(trade.details) as TradeDetails) : undefined;
   const people = tradePeople(trade, actor, parsed);
   return (
@@ -509,7 +454,7 @@ export function TradeListRow({
       data-activity-trade={trade.id}
       onClick={onOpen}
     >
-      <span className="history-personas" aria-label="You and your trading partner">
+      <span className="history-personas" aria-label={offer ? undefined : "You and your trading partner"}>
         <Persona
           publicKey={people.own?.actor ?? trade.maker}
           appearance={people.own?.appearance}
@@ -527,13 +472,15 @@ export function TradeListRow({
       </span>
       <span>
         <strong>{activityAction(trade, actor)}</strong>
-        <small>
+        {offer ? <small>
+          {offerFiat(trade)} {trade.fiat_currency} · {sats(trade.maker_bond_sats)} sats locked
+        </small> : <small>
           {fiat(trade.fiat_minor, trade.fiat_currency)} {trade.fiat_currency} ·{" "}
           {estimatedTrade(trade) ? "≈ " : ""}
           {sats(trade.principal_sats)} sats · {trade.id.slice(-6)}
-        </small>
+        </small>}
       </span>
-      <span className="status-label" data-tone={statusTone(trade)}>{tradeStatus(trade, actor, parsed)}</span>
+      <span className="status-label" data-tone={statusTone(trade)}>{offer ? offerStatus(trade, now) : tradeStatus(trade, actor, parsed)}</span>
     </button>
   );
 }

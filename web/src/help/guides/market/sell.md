@@ -10,7 +10,7 @@ Keep enough sats in your wallet for the sale and your deposit. Only approve the 
 
    ![The deposit and funding total](../../../../public/assets/help/screens/seller-deposit-review.webp)
 
-3. Open the room in **Trades**. When the payment step opens, send the buyer the details they need for the agreed payment method in chat.
+3. Open the room in **Your trades**. When the payment step opens, send the buyer the details they need for the agreed payment method in chat.
 
    ![The conversation after funding](../../../../public/assets/help/screens/seller-funded-chat.webp)
 
