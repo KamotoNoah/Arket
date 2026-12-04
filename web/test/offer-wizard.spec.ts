@@ -153,14 +153,28 @@ test("named offer templates reopen as editable drafts without carrying consent o
  try{
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(page,{role:"seller",minimum:"100.00",maximum:"200.00"});
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
-  await dialog.getByRole("button",{name:"Save preset",exact:true}).click();
+  const templates=dialog.getByRole("region",{name:"Offer presets",exact:true});
+  const saveFirst=dialog.getByRole("button",{name:"Save this order as preset",exact:true});
+  const manage=dialog.getByRole("button",{name:"Manage templates",exact:true});
+  await expect(templates).toHaveCount(0);
+  await prepareOfferReview(page,{role:"seller",minimum:"100.00",maximum:"200.00"});
+  await expect(saveFirst).toBeEnabled();
+  await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
+  await expect(manage).toHaveCount(0);
+  await expect(templates).toBeVisible();
+  const timing=await dialog.getByRole("region",{name:"Timing",exact:true}).boundingBox();
+  expect((await templates.boundingBox())!.y).toBeGreaterThanOrEqual(timing!.y+timing!.height);
+  await uiCapture(page,"templates/390","first-save-review",true);
+  await saveFirst.click();
   await dialog.getByLabel("Template name").fill("Weekend range");
   await dialog.getByRole("button",{name:"Save",exact:true}).click();
   await expect(dialog.getByLabel("Offer template",{exact:true})).not.toHaveValue("");
   const id=await dialog.getByLabel("Offer template",{exact:true}).inputValue(),reads=f.serviceCalls.filter(call=>call.operation==="rates").length;
   await dialog.getByRole("button",{name:"Revisit side",exact:true}).click();
+  const side=await dialog.getByRole("region",{name:"Offer side",exact:true}).boundingBox();
+  expect((await templates.boundingBox())!.y).toBeGreaterThanOrEqual(side!.y+side!.height);
+  await uiCapture(page,"templates/390","saved-templates-side",true);
   await dialog.getByLabel("Offer template",{exact:true}).selectOption("");await dialog.getByLabel("Offer template",{exact:true}).selectOption(id);
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog.getByLabel("Minimum amount (USD)")).toHaveValue("100.00");await expect(dialog.getByLabel("Maximum amount (USD)")).toHaveValue("200.00");
@@ -179,7 +193,7 @@ test("named offer templates reopen as editable drafts without carrying consent o
   await expect(manager).toContainText("No saved presets");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("Offer template").locator("option")).toHaveCount(1);
+  await expect(templates).toHaveCount(0);
   await uiCapture(page,"templates/390","deleted",true);
   expect(f.serviceCalls.filter(call=>call.operation==="command")).toHaveLength(0);
  }finally{await context.close();await f.close();}

@@ -531,7 +531,7 @@ export function WalletPanel({
               ))}
             </div>
             <h2>{setupStep === "choose" || setupStep === "locked"
-              ? "Put a few animals on an ark and someone opens a market."
+              ? "A Market on the Ark"
               : "Sell and buy Bitcoin non‑custodially, with people."}</h2>
           </aside>
         )}

@@ -252,8 +252,6 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       </div>
     }
   >
-    {open&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
-      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(PAYMENT):undefined}/>}
     <form
       id={formID}
       className="offer-wizard"
@@ -419,6 +417,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       </section>
       {(validation||error)&&<Notice tone="caution">{validation||error}</Notice>}
     </form>
+    {open&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
+      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(PAYMENT):undefined}/>}
   </Dialog>
  );
 }

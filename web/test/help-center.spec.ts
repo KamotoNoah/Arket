@@ -3,7 +3,7 @@ import { createWallet, navigate } from "./helpers";
 
 test("Help preserves a setup draft through search, article links and browser history", async ({ page }) => {
   await page.goto("/");
-  const welcome = page.getByRole("heading", { name: "Put a few animals on an ark and someone opens a market." });
+  const welcome = page.getByRole("heading", { name: "A Market on the Ark" });
   await expect(welcome).toBeVisible();
   await page.getByRole("button", { name: "Restore wallet", exact: true }).click();
   await expect(welcome).toHaveCount(0);

@@ -9,19 +9,25 @@ function OfferPresetControls({values,selected,onUse,onSave,onRename,onDelete,onR
  const [editing,setEditing]=useState<string>();
  const active=values.find(value=>value.id===(editing??selected));
  useEffect(()=>{setEditingName(active?.name??"");},[active]);
+ const hasPresets=values.length>0;
+ if(!hasPresets&&!canSave&&!managing&&!error)return null;
+ const saveAction=canSave&&<Button className="preset-save" disabled={pending||values.length>=20}
+   aria-expanded={saving} onClick={()=>{setName("");setSaving(!saving);}}>
+   <Save aria-hidden="true"/> {hasPresets?"Save preset":"Save this order as preset"}
+ </Button>;
  return <section className="offer-presets" aria-label="Offer presets">
-  <div className="preset-toolbar">
+  {hasPresets?<div className="preset-toolbar">
     <Field label="Offer template">
       <select aria-label="Offer template" value={selected} disabled={pending} onChange={event=>onUse(event.target.value)}>
-        <option value="">{values.length?"Custom offer":"No saved presets"}</option>
+        <option value="">Custom offer</option>
         {values.map(value=><option key={value.id} value={value.id}>{value.name}</option>)}
       </select>
     </Field>
     <div className="preset-actions">
-      {canSave&&<Button disabled={pending||values.length>=20} aria-expanded={saving} onClick={()=>{setName("");setSaving(!saving);}}><Save aria-hidden="true"/> Save preset</Button>}
+      {saveAction}
       <Button variant="quiet" onClick={()=>{setEditing(undefined);setManaging(true);}}>Manage templates</Button>
     </div>
-  </div>
+  </div>:saveAction}
   {saving&&canSave&&<div className="preset-inline">
     <Field label="Template name"><input value={name} maxLength={64} onChange={event=>setName(event.target.value)}/></Field>
     <Button variant="primary" disabled={pending||!name.trim()||values.length>=20}

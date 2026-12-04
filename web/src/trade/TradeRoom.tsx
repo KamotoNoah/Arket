@@ -1385,8 +1385,6 @@ function ReadyTradeRoom({
           {confirmation&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
           {financialReview?<>
             {reviewedSecure&&<p>Move your existing {sats(String(financialReview.lockedDeposit))}-sat deposit into the matched escrow, then lock {sats(String(reviewedAmount))} sats for the sale.</p>}
-            {financialReview.action==="publish"&&financialReview.terms.directFunding?.autoPairBuyer&&
-              <p>Publishing authorizes your wallet to move this deposit at the same value into the winning trade’s escrow. Your wallet does this when it next opens after a match.</p>}
             {financialReview.action==="match"&&(
               <section className="offer-persona-choice taker-persona-choice" aria-label="Your name and picture for this trade">
                 <Persona publicKey={financialReview.actor||financialReview.trade.maker} appearance={financialReview.choice.appearance} size={40}/>

@@ -63,7 +63,7 @@ test("template reads, writes, reopen and accounts keep one current collection",a
  try{
   await page.evaluate(async()=>{(window as any).review.failRead();await (window as any).review.show();});
   await expect(dialog.getByRole("button",{name:"Retry templates",exact:true})).toBeVisible();
-  await expect(dialog.getByLabel("Offer template",{exact:true})).toBeDisabled();
+  await expect(dialog.getByLabel("Offer template",{exact:true})).toHaveCount(0);
   const advance=dialog.getByRole("button",{name:"Continue",exact:true});
   await advance.click();
   const methods=dialog.getByRole("button",{name:"Payment methods",exact:true});
@@ -72,14 +72,14 @@ test("template reads, writes, reopen and accounts keep one current collection",a
   await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100.00");
   await advance.click();
   await advance.click();
-  await expect(dialog.getByRole("button",{name:"Save preset",exact:true})).toBeDisabled();
+  await expect(dialog.getByRole("button",{name:"Save this order as preset",exact:true})).toBeDisabled();
   expect(await page.evaluate(()=>(window as any).review.stats.writes)).toBe(0);
   await dialog.getByRole("button",{name:"Retry templates",exact:true}).click();await expect(dialog.getByLabel("Offer template")).toBeEnabled();
   await dialog.getByLabel("Offer template").selectOption("A");let manager=await openPresetManager(page);await manager.getByLabel("Template name").fill("Renamed A");
   await page.evaluate(()=>{(window as any).heldWrite=(window as any).review.holdWrite();});await manager.getByRole("button",{name:"Rename",exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>(window as any).heldWrite.entered)).toBe(true);
   await page.evaluate(async()=>{await (window as any).review.show("A",false);await (window as any).review.show("A",true);});
-  await expect(dialog.getByLabel("Offer template")).toBeDisabled();
+  await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
   await page.evaluate(()=>(window as any).heldWrite.resolve());await expect(dialog.getByLabel("Offer template").locator("option").filter({hasText:"Renamed A"})).toHaveCount(1);
   await page.evaluate(async()=>{await (window as any).review.show("A",false);(window as any).heldRead=(window as any).review.holdRead();await (window as any).review.show("A",true);});
   await expect.poll(()=>page.evaluate(()=>(window as any).heldRead.entered)).toBe(true);
@@ -135,7 +135,7 @@ for(const failed of [false,true])test(`template settings retain ordering across 
   await dialog.getByRole("button",{name:"Confirm offer terms",exact:true}).click();
   await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).review.stats.offers)).toBe(1);
-  await page.evaluate(()=>(window as any).review.show());await expect(dialog.getByLabel("Offer template")).toBeDisabled();
+  await page.evaluate(()=>(window as any).review.show());await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
   await page.evaluate(()=>(window as any).heldWrite.resolve());
   await expect(dialog.getByLabel("Offer template").locator("option").filter({hasText:failed?"Original A":"First save"})).toHaveCount(1);
   await dialog.getByLabel("Offer template").selectOption("A");manager=await openPresetManager(page);
