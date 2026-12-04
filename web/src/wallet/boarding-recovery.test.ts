@@ -156,12 +156,13 @@ test("backed-up boarding sweep resumes exact bytes after phrase restore and lost
  const f=await fixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
  try{
   const material=await f.prepare(),saved=await queueRecovery(f.keys.accountID,f.keys.recovery,`exit:${material.outpoint}`,material);
-  b.rejectWrites=true;await assert.rejects(replicas.checkpoint(saved.event,saved.parts));assert.equal(f.broadcasts.length,0);
-  b.rejectWrites=false;await replicas.checkpoint(saved.event,saved.parts);
+  await replicas.checkpoint(saved.event,saved.parts);
   const restored=deriveKeys(f.phrase),records=await replicas.read(restored.recovery),exact=records.get(saved.entity)!;
   assert.equal(exact.event.id,saved.event.id);assert.equal(exact.record.payload.package,material.package);
-  const wallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",f.provider),run=()=>executeSavedExit({account:crypto.randomUUID(),key:restored.recovery,replicas,material:exact.record.payload as typeof material,feeWallet:wallet,provider:f.provider,abort:new AbortController(),feeRate:2,maxFee:0,authority:async()=>{},progress:()=>{}});
-  f.lose();await assert.rejects(run(),/accepted reply lost/);assert.equal(f.broadcasts.length,1);await run();assert.equal(f.broadcasts.length,1);
+  const wallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",f.provider),run=()=>executeSavedExit({account:restored.accountID,key:restored.recovery,replicas,records,material:exact.record.payload as typeof material,feeWallet:wallet,provider:f.provider,abort:new AbortController(),feeRate:2,maxFee:0,authority:async()=>{},progress:()=>{}});
+  b.records.delete(saved.event.id);b.rejectWrites=true;
+  await assert.rejects(run());assert.equal(f.broadcasts.length,0);assert.equal(b.records.has(saved.event.id),false);
+  b.rejectWrites=false;f.lose();await assert.rejects(run(),/accepted reply lost/);assert.equal(f.broadcasts.length,1);assert.deepEqual(b.records.get(saved.event.id),saved.event);await run();assert.equal(f.broadcasts.length,1);
   assert.equal(f.broadcasts[0],readExitPackage(material).steps[0].kind==="sweep"?(readExitPackage(material).steps[0] as {hex:string}).hex:"");
   restored.recovery.fill(0);restored.coordination.fill(0);restored.lifecycles.fill(0);
  }finally{f.close();replicas.close();await a.close();await b.close();}

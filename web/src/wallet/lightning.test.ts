@@ -160,7 +160,7 @@ async function bitcoinSwap(f:Awaited<ReturnType<typeof fixture>>,material:ExitMa
  };
  const identity=f.wallet().identity as MnemonicIdentity,feeWallet=await OnchainWallet.create(identity,"mutinynet",provider);
  const run=(authority=async()=>{},progress:Parameters<typeof executeSavedExit>[0]["progress"]=()=>{},abort=new AbortController())=>
-  executeSavedExit({account:f.account,key:f.key,replicas:f.replicas,material,feeWallet,provider,abort,feeRate:1,maxFee:0,authority,progress,lightning:{records,identity}});
+  executeSavedExit({account:f.account,key:f.key,replicas:f.replicas,material,feeWallet,provider,abort,feeRate:1,maxFee:0,authority,progress,records,lightning:{identity}});
  return {run,records,broadcasts,spent,identity,origins,provider,feeWallet,lose:()=>{lose=true;},outage:()=>{unavailable=true;},maturity:(time:number)=>{tip=time;}};
 }
 
@@ -233,7 +233,9 @@ test("combined claim rejects duplicate, missing, changed and insufficient fragme
 
 test("combined claim waits for every fragment, rejects a spent fragment, and checks first disclosure after awaited reads",async t=>{
  const f=await fixture();try{
-  const parts=await fragments(f,undefined,false),material=await parts.prepare(),chain=await bitcoinSwap(f,material);
+  const parts=await fragments(f,undefined,false),material=await parts.prepare();
+  await queueRecovery(f.account,f.key,`exit-combined:${f.record.id}`,material);
+  const chain=await bitcoinSwap(f,material);
   const late=material.inputs![1].outpoint.split(":")[0];chain.origins.set(late,Math.floor(Date.now()/1000));
   const abort=new AbortController();
   await assert.rejects(chain.run(async()=>{},event=>{if(event.status==="waiting_csv")abort.abort();},abort));assert.equal(chain.broadcasts.length,0);
@@ -247,12 +249,15 @@ test("combined claim waits for every fragment, rejects a spent fragment, and che
 test("combined claim backup interruption and phrase restore retain exact bytes; lost accepted replies reconcile after the deadline",async t=>{
  const f=await fixture();try{
   const parts=await fragments(f),material=await parts.prepare(),saved=await queueRecovery(f.account,f.key,`exit-combined:${f.record.id}`,material);
-  f.b.rejectWrites=true;await assert.rejects(f.replicas.checkpoint(saved.event,saved.parts));
+  const interrupted=await bitcoinSwap(f,material);
+  f.b.rejectWrites=true;await assert.rejects(interrupted.run());assert.equal(interrupted.broadcasts.length,0);
+  assert.equal(f.b.records.has(saved.event.id),false);
   f.b.rejectWrites=false;await f.restore(true);
   const restored=(await recoveryRecord(f.account,saved.entity))!;assert.equal(JSON.stringify(restored.event)===JSON.stringify(saved.event),true);
-  await f.replicas.checkpoint(restored.event,restored.parts);
   const recovered=decodeRecovery(f.key,restored.event,restored.parts).payload as ExitMaterial,chain=await bitcoinSwap(f,recovered);
   chain.lose();await assert.rejects(chain.run(),/response lost/);assert.equal(chain.broadcasts.length,1);
+  assert.deepEqual(f.b.records.get(saved.event.id),saved.event);
+  assert.equal(chain.broadcasts[0],readExitPackage(material).steps.find(step=>step.kind==="sweep")!.hex);
   t.mock.method(Date,"now",()=>Number(f.record.refundLocktime)*1000+1);
   await chain.run();assert.equal(chain.broadcasts.length,1);assert.equal(f.calls.submit,0);
  }finally{await f.close();}
@@ -316,6 +321,10 @@ test("Lightning Bitcoin recovery rejects altered terms, foreign locators, spent 
  const f=await fixture();try{
   await f.invoice();await f.fund();await f.collect();
   const material=decodeRecovery(f.key,(await recoveryRecord(f.account,`exit:${f.root.id}:0`))!.event).payload as ExitMaterial;
+  const missingTerms=await bitcoinSwap(f,material);
+  missingTerms.records.delete(`rfq:${f.record.id}`);
+  await assert.rejects(missingTerms.run(),/Lightning|conditional/);
+  assert.equal(missingTerms.broadcasts.length,0);
   for(const change of ["claimDelay","hash","signingDescriptor"]){
    const chain=await bitcoinSwap(f,material),record=chain.records.get(`rfq:${f.record.id}`)!.record;
    const altered=structuredClone(record);

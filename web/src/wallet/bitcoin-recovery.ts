@@ -5,7 +5,7 @@ import {hex,unhex,fromBase64} from "../protocol";
 import {CHAIN} from "../deployment";
 import {readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
 import type {BatchRequest} from "./boarding";
-import {queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,localRecovery,sameRecoveryValue} from "./recovery-store";
+import {saveRecovery,queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {decodeRecovery,type RecoveryRecord,type RecoveryHead} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
 import {lightningExitPolicy} from "./lightning";
@@ -109,13 +109,15 @@ export function bitcoinRecoveryProvider(url:string,abort:AbortController,fetcher
 type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:ExitMaterial;feeWallet:OnchainWallet;
  provider:OnchainProvider;abort:AbortController;feeRate:number;maxFee:number;authority:(transactions?:readonly Transaction[])=>Promise<void>;progress:(event:ExecutorEvent)=>void;
  records?:Map<string,RecoveryHead>;
+ boardingInput?:boolean;
+ activeReader?:()=>RecoveryReplicas|undefined;
  sponsorships?:string[];
  // Optional explicit scope across several saved graphs; never inferred from
  // trade state or used as a production automatic funding allowance.
  feeBudget?:{id:string;limit:number};
  verifyFee?:(child:string,prevouts:Record<string,string>)=>Promise<void>;
  feeReview?:string[];
- lightning?:{records:Map<string,{record:RecoveryRecord}>;identity:MnemonicIdentity}};
+ lightning?:{identity:MnemonicIdentity}};
 
 async function feeRecords(account:string,key:Uint8Array,destination:string){
  const values:BitcoinBroadcast[]=[];
@@ -671,9 +673,26 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  const {account,key,replicas,material,provider,abort}=o;
  if(pkg.sweepAddress!==o.feeWallet.address||pkg.mode!=="graph"||pkg.network!==CHAIN.sdk||!Number.isSafeInteger(o.maxFee)||o.maxFee<0||!Number.isFinite(o.feeRate)||o.feeRate<1)
   throw new Error("Bitcoin recovery needs its exact wallet destination, fee rate and explicit fee limit.");
- const lightning=o.lightning?await lightningExitPolicy(material,o.lightning.records,o.lightning.identity):undefined;
+ const lightning=o.lightning&&o.records?await lightningExitPolicy(material,o.records,o.lightning.identity):undefined;
  if(pkg.vtxos[0].path?.startsWith("vhtlc")&&!lightning)
   throw new Error("Lightning Bitcoin recovery needs its exact saved swap terms.");
+ const checkpointHead=async(head:RecoveryHead)=>{
+  await replicas.checkpoint(head.event,head.parts);
+  await saveRecovery(account,{entity:head.record.entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:0});
+ };
+ if(lightning){
+  const source=materialRecord(o.records,material),terms=o.records?.get(lightning.entity);
+  if(!source||!terms)throw new Error("Lightning Bitcoin recovery is missing its saved package or terms.");
+  await Promise.all([source,terms].map(async head=>{
+   const local=await recoveryRecord(account,head.record.entity);
+   if(replicas!==o.activeReader?.()||local?.event.id!==head.event.id||local.pending)await checkpointHead(head);
+  }));
+ }
+ if(o.boardingInput||material.source==="boarding"){
+  const head=o.records?.get(`exit:${material.outpoint}`);
+  if(!head||!sameRecoveryValue(head.record.payload,material))throw new Error("Original boarding recovery needs its exact saved sweep.");
+  await checkpointHead(head);
+ }
  const approved=new Map<string,BitcoinBroadcast>();
  // Count retained children too: a lost reply/reload cannot reset the package's
  // fee cap just because an earlier parent has since confirmed.

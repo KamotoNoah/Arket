@@ -1352,7 +1352,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         const expected=state.bitcoinRecovery.packages.find(value=>value.outpoint===material.outpoint)?.sponsorships?.map(value=>value.child)??[];
         if(JSON.stringify(command.sponsorships??[])!==JSON.stringify(expected))throw new Error("Saved fee sponsorship changed. Review its exact inputs, fees and destination again.");
       }
-      const conditional=await lightningExitPolicy(material,records,owner.bitcoin),identity=owner.bitcoin;
+      const identity=owner.bitcoin;
+      if(command.action==="sponsor")await lightningExitPolicy(material,records,identity);
       // Do not race an already-running automatic claim/boarding with independent
       // Bitcoin recovery. New receiving work yields while this foreground RPC runs.
       await receiving?.pending;
@@ -1385,27 +1386,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       detached = true;
       void (async()=>{
        if(command.action==="sponsor")return prepareFeeSponsorship({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,progress:()=>{}},command.parent??"");
-       if(conditional){
-        // Phrase-only recovery may have no local ACK flags. Re-check the exact
-        // negotiated policy AND complete package on both replicas before effects.
-        const packageRecord=[...records.values()].find(({record})=>record.payload===material||
-          Array.isArray(record.payload.exits)&&record.payload.exits.includes(material));
-        const terms=records.get(conditional.entity);
-        if(!packageRecord||!terms)throw new Error("Lightning Bitcoin recovery is missing its saved package or terms.");
-        await Promise.all([packageRecord,terms].map(async saved=>{
-         const local=await recoveryRecord(account,saved.record.entity);
-         if(reader!==readers.active||local?.event.id!==saved.event.id||local.pending)
-          await reader.checkpoint(saved.event,saved.parts);
-         await saveRecovery(account,{entity:saved.record.entity,event:saved.event,parts:saved.parts,digest:recoveryDigest(saved.record.payload),pending:0});
-        }));
-       }
-       if(original||material.source==="boarding"){
-        const saved=records.get(`exit:${material.outpoint}`);if(!saved)throw new Error("Original boarding recovery needs its exact saved sweep.");
-        await reader.checkpoint(saved.event,saved.parts);
-        await saveRecovery(account,{entity:saved.record.entity,event:saved.event,parts:saved.parts,digest:recoveryDigest(saved.record.payload),pending:0});
-       }
        return executeSavedExit({account,key,replicas:reader,material,feeWallet,provider,abort,feeRate,maxFee,authority,records,sponsorships:command.sponsorships,
-        lightning:{records,identity},
+        boardingInput:!!original,activeReader:()=>readers.active,lightning:{identity},
         progress:event=>{if(keys!==owner)return;state={...state,bitcoinRecovery:{...state.bitcoinRecovery!,phase:event.status==="waiting_csv"?"waiting":"running",
           stage:event.status==="waiting_csv"?"Waiting for Bitcoin CSV maturity":event.status==="broadcast"?"Bitcoin transaction sent; waiting for confirmation":event.status==="confirmed"?"Bitcoin transaction confirmed; checking the saved output":event.status==="skipped"?"Saved Bitcoin ancestry is already confirmed":"Checking Bitcoin recovery progress"}};self.postMessage({state});},
        });
