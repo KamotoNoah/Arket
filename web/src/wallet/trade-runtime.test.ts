@@ -101,6 +101,39 @@ test("saved match renews transport only after an authenticated funding refusal",
  assert.notEqual(attempts[0],attempts[1]);
 });
 
+test("foreground retry with the exact signed take only looks up its receipt",async()=>{
+ const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
+ const command:TradeCommand={trade_id:id,actor,action:"match",expected_revision:"1",command_id:crypto.randomUUID(),
+  network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({take:{},operation:"01".repeat(32)})};
+ const signed={command,signature:"saved signature"};
+ const saved:SavedCommand={id:command.command_id,signed,status:"pending"};
+ const trade={id,revision:"3",taker:actor,details:JSON.stringify({directFunding:{fundingWindow:3600},takerConsent:signed})} as Trade;
+ let available=false;
+ const calls:string[]=[];
+ const channel=serviceUnit(async(operation,options)=>{
+  calls.push(operation);
+  assert.equal(operation,"receipt");
+  assert.deepEqual(JSON.parse(options.body as string),signed);
+  return available?Response.json({command_id:saved.id,trade}):Response.json({}, {status:404});
+ });
+ const journal={operations:new Map(),saved:async()=>undefined};
+ const session=tradeSession({keys,connection:{wallet:{}},journal,standing:{},progress:()=>{},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
+ try{
+  await writeCommand(saved,()=>{});
+  const status=async()=>(await all<SavedCommand>("commands")).find(row=>row.id===saved.id)?.status;
+  assert.equal(await session.action(trade,"match"),trade);
+  assert.equal(await status(),"pending");
+  const differentConsent={...signed,signature:"another signature"};
+  const differentTrade={...trade,details:JSON.stringify({...details(trade),takerConsent:differentConsent})};
+  await assert.rejects(session.action(differentTrade,"match"),/Recover the exact take submission/);
+  assert.equal(await status(),"pending");
+  available=true;
+  assert.equal(await session.action(trade,"match"),trade);
+  assert.equal(await status(),"done");
+  assert.deepEqual(calls,["receipt","receipt"]);
+ }finally{session.close();}
+});
+
 test("background and foreground resume the original Take through financial admission",async()=>{
  const keys=deriveKeys(newPhrase());
  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});

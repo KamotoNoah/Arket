@@ -953,6 +953,12 @@ export function tradeSession(s:Session){
     const {operation,payout}=payload;
     return exclusive(`arket.take:${keys.accountID}:${operation}`,async()=>{
       guard();
+      if(observedTrade&&confirmsTake(observedTrade,saved)){
+        // The exact signed match suppresses further funding or return work.
+        // A missing coordinator receipt leaves the saved command pending.
+        await lookupReceipt(saved);
+        return observedTrade;
+      }
       if(observedTrade&&await retireRefusedTake(saved,operation))return observedTrade;
       const submit=journal.operations.get(operation)?.stages.get("submit")??await journal.saved(operation,"submit");
       guard();
@@ -1230,12 +1236,13 @@ export function tradeSession(s:Session){
   }
 
   function confirmsTake(trade:Trade,saved:SavedCommand){
+    if(trade.id!==saved.signed.command.trade_id||trade.taker!==saved.signed.command.actor)return false;
     const accepted=details(trade).takerConsent;
-    return trade.taker===saved.signed.command.actor&&accepted&&
+    return accepted&&
       sameRecoveryValue(accepted.command,saved.signed.command)&&accepted.signature===saved.signed.signature;
   }
 
-  async function sync(trade:Trade,member:TradeMember,securePrincipal=false){
+  async function sync(trade:Trade,member:TradeMember,securePrincipal=false,reconciledTake?:string){
     if(retiredTradeHeld(trade))return trade;
     // Resolve interrupted command receipts through the same durable owner.
     // A market hint may already show the accepted return, but it does not
@@ -1246,12 +1253,7 @@ export function tradeSession(s:Session){
         const payload=savedMatchPayload(saved.signed.command);
         if(!payload)throw new Error("Recover the exact take submission before continuing.");
         if(payload.take){
-          if(confirmsTake(trade,saved)){
-            // The signed match in the projection prevents another dispatch.
-            // Only its exact coordinator receipt closes the saved command.
-            await lookupReceipt(saved);
-            continue;
-          }
+          if(saved.id===reconciledTake)continue;
           const result=await finishTake(saved,trade);
           if(BigInt(result.revision)>BigInt(trade.revision))trade=result;
           continue;
@@ -1526,11 +1528,13 @@ export function tradeSession(s:Session){
       try{return await fundTake(trade,prospect,member);}
       finally{accepting.delete(trade.id);}
     }
+    let reconciledTake:string|undefined;
     if(action==="sync"){
       const actor=tradeActor(keys,trade.id);
       const pendingTake=await findPendingTake(trade,actor,true);
-      if(pendingTake&&!confirmsTake(trade,pendingTake)){
+      if(pendingTake){
         const accepted=await finishTake(pendingTake,trade);
+        reconciledTake=pendingTake.id;
         if(accepted.taker!==actor)return accepted;
         if(BigInt(accepted.revision)>BigInt(trade.revision))trade=accepted;
       }
@@ -1672,7 +1676,8 @@ export function tradeSession(s:Session){
         return post(trade,"release",{payout:d.payout});
       });
     }
-    return ["releasing","withdrawing","refunding"].includes(trade.state)?measured(keys.accountID,trade.id,"release resumption",()=>sync(trade,member)):sync(trade,member);
+    const resume=()=>sync(trade,member,false,reconciledTake);
+    return ["releasing","withdrawing","refunding"].includes(trade.state)?measured(keys.accountID,trade.id,"release resumption",resume):resume();
   }
   // This is delivery state for the existing command owner. The store owns
   // authority and bytes; this map joins in-flight work and its retry timer.
