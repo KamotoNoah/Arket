@@ -885,10 +885,10 @@ export function WalletPanel({
         <section className="wallet-market-entry" aria-labelledby="home-market-title">
           <header className="home-market-heading">
             <h2 id="home-market-title">Marketplace</h2>
-            <Button onClick={onCreateOffer}>
+            {onCreateOffer&&<Button onClick={onCreateOffer}>
               <Plus aria-hidden="true" />
               Create offer
-            </Button>
+            </Button>}
           </header>
           <div className="wallet-market-actions">
             <Button variant="quiet" className="home-market-action" data-side="buy" onClick={()=>onMarket("buy")}

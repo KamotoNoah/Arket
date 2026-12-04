@@ -138,8 +138,9 @@ function ReadyTradeRoom({
   const [showRenewalReview,setShowRenewalReview]=useState(false);
   const [renewalFeedback,setRenewalFeedback]=useState<{trade:string;message:string}>();
   const [working, setWorking] = useState(""),
-    [error, setError] = useState<Error>(),
+    [checkError, setCheckError] = useState<{id:string;revision:string;error:Error}>(),
     [tick, setTick] = useState(0);
+  const error=checkError?.id===trade.id&&checkError.revision===trade.revision?checkError.error:undefined;
   const progress=state.tradeFeedback?.[trade.id]??(state.tradeProgress?.id===trade.id?state.tradeProgress:undefined);
   const busy=!!working||!!progress?.pending;
   const [actionError, setActionError] = useState<{
@@ -321,16 +322,16 @@ function ReadyTradeRoom({
           if (BigInt(reply.trade.revision) >= requestedRevision.current || closedTrade(reply.trade, actor)) requested.current = false;
           onTrade(reply.trade);
         }
-        setError(undefined);
+        setCheckError(undefined);
       })
       .catch((e) => {
         if(!isAlive())return;
-        if(e instanceof FinancialBusy){attempt.current=0;setError(undefined);return;}
+        if(e instanceof FinancialBusy){attempt.current=0;setCheckError(undefined);return;}
         const failure =
           e instanceof Error
             ? e
             : new Error("This trade is saved. Try loading it again.");
-        setError(failure);
+        setCheckError({id:trade.id,revision:trade.revision,error:failure});
         clearTimeout(retry.current);
         if (!/invalid: event too large|banned:/.test(failure.message))
           retry.current = setTimeout(
@@ -414,7 +415,7 @@ function ReadyTradeRoom({
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
       refund:"Returning the locked funds...",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
     }[action]);
-    setError(undefined);
+    setCheckError(undefined);
     setActionError(undefined);
     const before = review?.trade??current.current,session=recovery.current.sessionActor;
     try {
@@ -434,7 +435,7 @@ function ReadyTradeRoom({
       const failure =
         e instanceof Error ? e : new Error("This action is saved. Check its result before starting another.");
       if (action === "sync" || failure instanceof FinancialPending) {
-        setError(failure);
+        setCheckError({id:before.id,revision:before.revision,error:failure});
       } else {
         setActionError({
           error: failure,
@@ -457,7 +458,7 @@ function ReadyTradeRoom({
     observedAfterClick.current = {};
     setWorking("Sending your statement...");
     setEvidenceError("");
-    setError(undefined);
+    setCheckError(undefined);
     try {
       feedbackCue("commit");
       const reply = await wallet.tradeEvidence(

@@ -2,6 +2,7 @@ package market
 
 import (
 	"arket/server/internal/bitcoin"
+	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
 	"bytes"
 	"context"
@@ -13,7 +14,6 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/btcsuite/btcd/btcutil"
-	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/txscript"
 	btcwire "github.com/btcsuite/btcd/wire"
 	"math"
@@ -157,8 +157,9 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 			return invalid
 		}
 	}
-	address, err := btcutil.DecodeAddress(p.FeeAddress, &chaincfg.SigNetParams)
-	if err != nil {
+	params, _ := deployment.BitcoinNetwork(Network)
+	address, err := btcutil.DecodeAddress(p.FeeAddress, params)
+	if err != nil || !address.IsForNet(params) {
 		return invalid
 	}
 	destination, err := txscript.PayToAddrScript(address)

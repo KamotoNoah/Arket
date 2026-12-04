@@ -1,5 +1,6 @@
 import { ArkAddress, P2A, canSpendOffchain, type VirtualCoin, type Wallet } from "@arkade-os/sdk";
 import { hex, unhex } from "../protocol";
+import {CHAIN} from "../deployment";
 import { financialPSBT, selectedInputs, type Submit } from "./psbt";
 import { verifyTradePayment, type TradeMember } from "../trade/model";
 import type {Trade} from "../protocol";
@@ -36,7 +37,7 @@ export function paymentOutput(request: Submit) {
     throw new Error("Payment needs a supported Bitcoin recipient output.");
   return {script:output.script,amount:output.amount};
 }
-export function paymentRecipient(request: Submit, operator: string, hrp = "tark") {
+export function paymentRecipient(request: Submit, operator: string, hrp: string = CHAIN.hrp) {
   const output=paymentOutput(request);
   return { address: new ArkAddress(unhex(operator),
     output.script.slice(2), hrp).encode(), amount: output.amount.toString() };

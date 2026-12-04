@@ -15,7 +15,7 @@ for name in ["connection.html", "index.html"]:
     (web / name).write_text('<!doctype html><title>Arket route regression</title><script src="/page.js" defer></script>')
 for name in ["page.js", "probe.js"]:
     shutil.copyfile(fixture / name, web / name)
-config = native / "tauri.conf.json"
+config = native / ("tauri.linux.conf.json" if platform == "linux" else "tauri.conf.json")
 doc = json.loads(config.read_text())
 csp = doc["app"]["security"]["csp"].replace("connect-src ", "connect-src https://route.arket.test:19650 ")
 if platform == "ios":

@@ -1,11 +1,12 @@
 import {webRelease,releaseDescriptor,requireReleaseIdentity} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
-import {relayHints,retryDelay,noteServiceRelayActivity} from "./wallet/recovery";
+import {relayHints,retryDelay,noteServiceRelayActivity,verifyRelayDeployment} from "./wallet/recovery";
 import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} from "nostr-tools/pure";
 import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
-import {SimplePool} from "nostr-tools/pool";
+import type {SimplePool} from "nostr-tools/pool";
+import {nativeOnionWebSocket,onionHost,onionWebSocket,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
@@ -66,7 +67,7 @@ export const channelSessionBytes = (nonce: string, actor: string, channel: strin
     JSON.stringify([
       "arket.session-channel.v1",
       NETWORK,
-      "arket-local-v1",
+      COORDINATOR,
       nonce,
       actor,
       channel,
@@ -285,8 +286,11 @@ export class CoordinatorChannel{
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
  constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
   if(webRelease)requireReleaseIdentity(connection,webRelease);
-  if(connection.network!==NETWORK||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
-  for(const url of connection.relays){this.routes.set(url,{frames:0,gap:true});this.routeSince.set(url,performance.now());}
+  if(connection.network!==NETWORK||(connection.coordinator??"arket-local-v1")!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
+  for(const url of connection.relays){
+    verifyRelayDeployment(new URL(url));
+    this.routes.set(url,{frames:0,gap:true});this.routeSince.set(url,performance.now());
+  }
   const wake=(url:string)=>{const route=this.routes.get(url)!;if(!route.ready)diagnosticStage("relay.ready",this.routeSince.get(url)??performance.now(),{route:this.connection.relays.indexOf(url)});route.ready=true;torRoute?.(true);for(const id of this.pending.keys())this.readReply(id);if(route.gap)for(const hint of this.hints.keys())hint();};
   // Each pending request owns indexed reply recovery. Replaying all wrappers
   // at connection startup can fill the socket before that read gets its turn.
@@ -555,10 +559,9 @@ export class CoordinatorChannel{
  close(){this.closed=true;noteServiceRelayActivity(this.connection.relays,0);for(const stop of this.hints.values())stop();this.hints.clear();this.stop?.();this.secret.fill(0);for(const p of this.pending.values()){this.finish(p.probe,"closed");p.abort.abort();p.reject(new Error("Service session closed."));}this.pending.clear();this.assembly.clear();if(this.ownsPool)this.pool.destroy();}
 }
 let connection:Promise<ServiceConnection>|undefined;
-const onionHost=(host:string)=>/^[a-z2-7]{56}\.onion$/.test(host);
 let defaultServiceRelay:string|undefined;
 export const defaultCoordinatorRelay=()=>defaultServiceRelay;
-export async function fetchServiceConnection(base:string,proxiedTor=false):Promise<ServiceConnection>{
+export async function fetchServiceConnection(base:string,proxiedTor=false,allowOnion=nativeOnionWebSocket):Promise<ServiceConnection>{
  const descriptor=new URL("/service.json",base);
  const read=async()=>{
    const response=await fetch(descriptor,{cache:"no-store"});
@@ -579,8 +582,8 @@ export async function fetchServiceConnection(base:string,proxiedTor=false):Promi
    if(torRelays.length>3)throw new Error("Too many installed Tor relays.");
    config.relays=torRelays.map(value=>{
      const route=new URL(value);
-     if(route.protocol!=="wss:"||route.username||route.password||route.search||route.hash)
-       throw new Error("The configured Tor relays must be absolute WSS URLs.");
+     if(!(route.protocol==="wss:"||allowOnion&&onionWebSocket(route))||route.username||route.password||route.search||route.hash)
+       throw new Error("Use WSS or an onion WebSocket supported by this Tor app for coordinator relays.");
      return route.href;
    });
    return config;
@@ -608,7 +611,7 @@ function serviceConnection(tor:boolean){
 
 // nostr-tools 2.24.1 drops the relay from its pool when connect times out
 // without closing the WebSocket. Retire that exact relay before owner retry.
-class ServicePool extends SimplePool {
+class ServicePool extends WalletRelayPool {
  private retired=new WeakSet<object>();
  override async ensureRelay(url:string,options?:Parameters<SimplePool["ensureRelay"]>[1]){
   const attempt=super.ensureRelay(url,options), relay=this.relays.get(normalizeURL(url));

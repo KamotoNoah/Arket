@@ -10,7 +10,7 @@ import {chromium,expect,type Page,type BrowserContext} from "@playwright/test";
 import {details,participant,binding,sellerPrincipalApproved,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyTradeConsent} from "../web/src/trade/model";
 import type {Trade} from "../web/src/protocol";
 import {normalizePhrase,deriveKeys} from "../web/src/wallet/keys";
-import {MUTINYNET} from "../web/src/wallet/ark";
+import {walletNetwork} from "../web/src/wallet/ark";
 import {verifyRuling} from "../web/src/wallet/dispute";
 import {verifyBitcoinAuthorization} from "../web/src/wallet/bitcoin-dispute";
 import {bitcoinRecoveryProvider} from "../web/src/wallet/bitcoin-recovery";
@@ -363,7 +363,7 @@ async function main(){
   try{
     const configChannel=new CoordinatorChannel(await fetchServiceConnection(opt.url));
     const config=await configChannel.call<import("../web/src/api.gen").components["schemas"]["WalletNetwork"]>("configuration").finally(()=>configChannel.close());
-    if(config.fixture!==false||config.arkURL!==MUTINYNET.url||config.signer!==MUTINYNET.signer)fail("A non-fixture pinned Mutinynet application is required.");
+    if(config.fixture!==false||config.arkURL!==walletNetwork.url||config.signer!==walletNetwork.signer)fail("A non-fixture pinned Mutinynet application is required.");
     await mkdir(opt.root,{recursive:true,mode:0o700});
     output({phase:"input",status:"Awaiting buyer then seller phrase/password pairs on hidden stdin. Existing profiles and saved operations are preserved."});
     for(const role of ["buyer","seller"]){
@@ -376,7 +376,7 @@ async function main(){
       context.on("request",request=>{if(measure)tracked.add(request);});
       context.on("requestfinished",request=>{
         if(!tracked.has(request))return;
-        const u=new URL(request.url()),key=u.origin===MUTINYNET.url?"Ark provider":u.origin===new URL(MUTINYNET.bitcoinURL).origin?"Bitcoin provider":undefined;
+        const u=new URL(request.url()),key=u.origin===walletNetwork.url?"Ark provider":u.origin===new URL(walletNetwork.bitcoinURL).origin?"Bitcoin provider":undefined;
         if(!key)return;
         const read=request.sizes().then(s=>{const t=traffic[key]??={requests:0,requestBytes:0,responseBytes:0,httpMs:0};t.requests++;t.requestBytes+=s.requestBodySize+s.requestHeadersSize;t.responseBytes+=s.responseBodySize+s.responseHeadersSize;t.httpMs+=Math.max(0,request.timing().responseEnd);}).catch(()=>{}).finally(()=>pending.delete(read));pending.add(read);
       });

@@ -55,6 +55,8 @@ ARKET_WEB_RELEASE="{\"origin\":\"https://mutynynet.market.example\",\"network\":
 
 On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Mainnet builds currently stop before wallet access even when the identity matches. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
 
+For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
+
 ## Build and run the app bundle
 
 Run `npm run package` to create a checksummed Linux archive under `.local/`.

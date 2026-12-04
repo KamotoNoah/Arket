@@ -3,6 +3,7 @@ import {withdrawalScript} from "./destination";
 import {ArkAddress,Ramps,Transaction,VtxoScript,getNetwork,isValidArkAddress,type ArkIntent,type ArkProvider,type Wallet,type SettleParams,type SignedIntent,type Intent,type IntentRepository,type OnchainProvider} from "@arkade-os/sdk";
 import {FinancialPending,type WalletState} from "./types";
 import {hex,fromBase64} from "../protocol";
+import {CHAIN} from "../deployment";
 import {recoveryDigest} from "./recovery-store";
 
 export type WithdrawalReview={id:string;address:string;amount:string;fee:string;total:string;change:string;changeAddress?:string;
@@ -20,7 +21,7 @@ export type ObservedIntent=ArkIntent&{unsubmitted?:string};
 export const intentBinding=(intent:ArkIntent)=>recoveryDigest({proof:intent.registerProof,message:intent.registerProofMessage,inputs:intent.proofInputs});
 export function withdrawalDetails(intent:SignedIntent<Intent.RegisterMessage>,decoded?:Transaction){
   const proof=decoded??Transaction.fromPSBT(fromBase64(intent.proof)),index=intent.message.onchain_output_indexes[0];
-  const output=proof.getOutput(index),address=proof.getOutputAddress(index,getNetwork("mutinynet"));
+  const output=proof.getOutput(index),address=proof.getOutputAddress(index,getNetwork(CHAIN.sdk));
   if(!address||!output.amount)throw new Error("Financial withdrawal recipient is missing.");
   const input=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1).witnessUtxo?.amount??0n).reduce((a,b)=>a+b,0n);
   const total=Array.from({length:proof.outputsLength},(_,i)=>proof.getOutput(i).amount??0n).reduce((a,b)=>a+b,0n);

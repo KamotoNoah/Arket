@@ -1,6 +1,7 @@
 package market
 
 import (
+	"arket/server/internal/deployment"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -35,7 +36,7 @@ type DisputeRefreshProof struct {
 	Signature      string `json:"signature"`
 }
 
-const defaultForfeitScriptHex = "001415048e41633084bfcae91d03b3c2bb7f6ac78440"
+const defaultForfeitScriptHex = deployment.ForfeitScript
 
 // Rulings are BIP340 signatures by the pinned arbiter, using the SDK's public
 // message signer. Persona commands remain Ed25519; the domains cannot alias.

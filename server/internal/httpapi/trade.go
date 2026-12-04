@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/ark"
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -18,7 +19,7 @@ import (
 )
 
 func (a *API) financialConfig() (operator, fee string) {
-	operator = "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a"[2:]
+	operator = deployment.Signer[2:]
 	if a.Fixture && a.WalletNetwork != nil {
 		operator = a.WalletNetwork.Signer[2:]
 	}
@@ -35,12 +36,12 @@ func (a *API) financialConfig() (operator, fee string) {
 	a.feeMu.Unlock()
 	owner, _ := market.Key(a.TradeAuthority.PublicKey)
 	server, _ := market.Key(operator)
-	contract := script.NewDefaultVtxoScript(owner, server, arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: 2048})
+	contract := script.NewDefaultVtxoScript(owner, server, arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: deployment.ExitDelay})
 	key, _, e := contract.TapTree()
 	if e != nil {
 		return operator, ""
 	}
-	fee, _ = (&arklib.Address{HRP: "tark", Signer: server, VtxoTapKey: key}).EncodeV0()
+	fee, _ = (&arklib.Address{HRP: deployment.ArkHRP, Signer: server, VtxoTapKey: key}).EncodeV0()
 	if fee != "" {
 		a.feeMu.Lock()
 		a.feeKey = cacheKey
@@ -174,6 +175,9 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 	if saved != nil {
 		return a.savedTradeResult(ctx, signed, *saved)
 	}
+	if a.marketAdmissionPaused() && (c.Action == "draft" || c.Action == "publish" || c.Action == "match" || c.Action == "resume") {
+		return applicationResult{}, marketPausedError()
+	}
 	var p market.TradePayload
 	if json.Unmarshal([]byte(c.Payload), &p) != nil {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
@@ -204,6 +208,9 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		if e != nil {
 			failure = &applicationError{404, "trade_missing", "Financial trade was not found."}
 			return
+		}
+		if a.marketAdmissionPaused() && c.Action == "funding" && t.State == "draft" {
+			return applicationResult{}, marketPausedError()
 		}
 		d, e = market.ReadDetails(t)
 		_, rangeError := market.SelectAmount(t, t.FiatMinor)

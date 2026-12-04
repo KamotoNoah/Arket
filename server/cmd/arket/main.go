@@ -3,13 +3,18 @@ package main
 import (
 	"arket/server/internal/ark"
 	"arket/server/internal/bitcoin"
+	"arket/server/internal/deployment"
 	"arket/server/internal/httpapi"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/joho/godotenv"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -85,6 +90,12 @@ func main() {
 	serviceRelays := flag.String("service-relays", "", "one to three coordinator and recovery relay URLs, comma separated")
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
 	relayProxy := flag.String("relay-proxy", "", "optional HTTP proxy target for the first loopback relay")
+	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local mainnet relay")
+	tlsCert := flag.String("tls-cert", "", "HTTPS certificate")
+	tlsKey := flag.String("tls-key", "", "HTTPS private key")
+	servicePin := flag.String("service-pubkey", "", "expected public key of the service signing file")
+	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
+	mainnetOffers := flag.Bool("mainnet-offers", false, "enable new offers and takes on a qualified mainnet deployment")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	flag.Parse()
 	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
@@ -100,6 +111,34 @@ func main() {
 	if err := validateLocal(*addr, *origin, *web); err != nil {
 		slog.Error("local configuration is invalid", "error", err)
 		os.Exit(1)
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		slog.Error("HTTPS requires both the certificate and key")
+		os.Exit(2)
+	}
+	if deployment.Mainnet {
+		u, _ := neturl.Parse(*origin)
+		if u.Scheme != "https" || *tlsCert == "" || *serviceKey == "" || *arbiterKey == "" ||
+			!market.ValidKey(*servicePin) || !market.ValidKey(*arbiterPin) || *servicePin == *arbiterPin ||
+			*fixture || *fixtureClockOffset != 0 || *disputeAcceptance || *serviceRelays == "" {
+			slog.Error("mainnet requires a fixed HTTPS origin, its own pinned keys and relay, and a production wallet configuration")
+			os.Exit(2)
+		}
+		if !pinnedSigningKey(*serviceKey, *servicePin) || !pinnedSigningKey(*arbiterKey, *arbiterPin) {
+			slog.Error("mainnet signing files must already exist, be private and match their pinned public keys")
+			os.Exit(2)
+		}
+		if *backupRelayProxy != "" && *relayProxy == "" {
+			slog.Error("the backup relay proxy needs the primary relay proxy")
+			os.Exit(2)
+		}
+		if err := validateMainnetRelays(*serviceRelays, *mainnetOffers); err != nil {
+			slog.Error("invalid mainnet recovery routes", "error", err)
+			os.Exit(2)
+		}
+	} else if *mainnetOffers || *backupRelayProxy != "" {
+		slog.Error("mainnet options require the arket_mainnet build")
+		os.Exit(2)
 	}
 	if *disputeAcceptance {
 		if err := validateIsolatedAcceptance(*addr, *origin, *arbiterKey, *serviceRelays, *fixture); err != nil {
@@ -154,24 +193,41 @@ func main() {
 		os.Exit(1)
 	}
 	defer closeTransport()
+	if deployment.Mainnet {
+		check, done := context.WithTimeout(ctx, 15*time.Second)
+		err = transport.Ready(check)
+		if err == nil {
+			err = checkMainnetChain(check)
+		}
+		done()
+		if err != nil {
+			slog.Error("mainnet provider verification failed", "error", err)
+			os.Exit(1)
+		}
+	}
 	go hub.Listen(ctx, url)
 	if *fixtureClockOffset != 0 && !*fixture {
 		slog.Error("the fixture clock offset requires -fixture")
 		os.Exit(2)
 	}
-	api := &httpapi.API{Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport}
+	api := &httpapi.API{Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
+		MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
 	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	if *disputeAcceptance {
-		api.Bitcoin = &bitcoin.Observer{URL: "https://mempool.mutinynet.arkade.sh/api"}
+		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}
 	}
 	if *arbiterKey != "" {
 		authority, e := market.NewAuthority(*arbiterKey)
-		if e != nil {
-			slog.Error("test arbiter initialization failed")
+		if e != nil || *arbiterPin != "" && authority.PublicKey != *arbiterPin {
+			slog.Error("arbiter initialization or public key verification failed")
 			os.Exit(1)
 		}
 		api.TradeAuthority = authority
-		if standing, e := market.LoadStandingAuthority(*arbiterKey + ".standing"); e != nil {
+		loadStanding := market.LoadStandingAuthority
+		if deployment.Mainnet {
+			loadStanding = market.LoadExistingStandingAuthority
+		}
+		if standing, e := loadStanding(*arbiterKey + ".standing"); e != nil {
 			slog.Error("standing issuer initialization failed", "error", e)
 			os.Exit(1)
 		} else {
@@ -193,15 +249,27 @@ func main() {
 	frontend := compressedAssets(*web, http.FileServer(http.Dir(*web)))
 	relays := strings.Split(*serviceRelays, ",")
 	if *relayProxy != "" {
-		target, e := neturl.Parse(*relayProxy)
-		if e != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" || target.User != nil ||
-			target.Port() == "" || *relayProxy != "http://"+target.Host || "ws://"+target.Host != relays[0] {
+		target, e := localRelayProxy(*relayProxy, relays[0])
+		if e != nil {
 			slog.Error("relay proxy must name the first loopback service relay")
 			os.Exit(1)
 		}
 		mux := http.NewServeMux()
 		api.ServiceBrowserRelays = append([]string{"/relay"}, relays[1:]...)
 		mux.Handle("/relay", http.StripPrefix("/relay", httputil.NewSingleHostReverseProxy(target)))
+		if *backupRelayProxy != "" {
+			if len(relays) != 2 || relays[0] == relays[1] {
+				slog.Error("local mainnet relay proxy requires two distinct relay routes")
+				os.Exit(2)
+			}
+			backup, err := localRelayProxy(*backupRelayProxy, relays[1])
+			if err != nil {
+				slog.Error("backup relay proxy must name the second loopback service relay")
+				os.Exit(2)
+			}
+			api.ServiceBrowserRelays[1] = "wss://" + strings.TrimPrefix(*origin, "https://") + "/recovery-relay"
+			mux.Handle("/recovery-relay", http.StripPrefix("/recovery-relay", httputil.NewSingleHostReverseProxy(backup)))
+		}
 		mux.Handle("/", frontend)
 		frontend = mux
 	}
@@ -227,7 +295,13 @@ func main() {
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(listener) }()
+	go func() {
+		if *tlsCert != "" {
+			served <- srv.ServeTLS(listener, *tlsCert, *tlsKey)
+			return
+		}
+		served <- srv.Serve(listener)
+	}()
 	var serveErr error
 	select {
 	case <-ctx.Done():
@@ -243,4 +317,89 @@ func main() {
 		slog.Error("http server failed", "error", serveErr)
 		os.Exit(1)
 	}
+}
+
+func localRelayProxy(proxy, route string) (*neturl.URL, error) {
+	u, err := neturl.Parse(proxy)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.User != nil ||
+		u.Port() == "" || proxy != "http://"+u.Host || route != "ws://"+u.Host {
+		return nil, errors.New("relay proxy must match its loopback service route")
+	}
+	return u, nil
+}
+
+func pinnedSigningKey(path, publicKey string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 32 {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	defer clear(raw)
+	var scalar btcec.ModNScalar
+	defer scalar.Zero()
+	if len(raw) != 32 || scalar.SetByteSlice(raw) || scalar.IsZero() {
+		return false
+	}
+	return hex.EncodeToString(schnorr.SerializePubKey(btcec.PrivKeyFromScalar(&scalar).PubKey())) == publicKey
+}
+
+func checkMainnetChain(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, deployment.BitcoinURL+"/block-height/0", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil || resp.StatusCode != http.StatusOK ||
+		strings.TrimSpace(string(body)) != "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f" {
+		return errors.New("Bitcoin reader returned a different genesis block")
+	}
+	return nil
+}
+
+func validateMainnetRelays(raw string, offers bool) error {
+	seen := map[string]bool{}
+	for _, route := range strings.Split(raw, ",") {
+		u, err := neturl.Parse(route)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+			return errors.New("invalid relay URL")
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		ip := net.ParseIP(host)
+		local := host == "localhost" || ip != nil && ip.IsLoopback()
+		if u.Scheme != "wss" && !(u.Scheme == "ws" && local) {
+			return errors.New("relay requires WSS or loopback WS")
+		}
+		port := u.Port()
+		if port == "" {
+			if u.Scheme == "ws" {
+				port = "80"
+			} else {
+				port = "443"
+			}
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errors.New("invalid relay port")
+		}
+		if local {
+			host = "localhost"
+		}
+		id := u.Scheme + "://" + net.JoinHostPort(host, strconv.Itoa(n)) + strings.TrimRight(u.EscapedPath(), "/")
+		if seen[id] {
+			return errors.New("duplicate relay URL")
+		}
+		seen[id] = true
+	}
+	if len(seen) > 3 || offers && len(seen) < 2 {
+		return errors.New("configure up to three distinct routes, with at least two for offers")
+	}
+	return nil
 }

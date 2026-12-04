@@ -4,6 +4,7 @@ import {
   type Wallet, type NormalizedExtendedVirtualCoin, type OnchainProvider, type VirtualCoin, type Identity,
 } from "@arkade-os/sdk";
 import { hex, unhex } from "../protocol";
+import {CHAIN,NETWORK} from "../deployment";
 import { decodeRecovery, type RecoveryRecord } from "./recovery";
 import { recoveryRecord, recoveryDigest, queueRecovery,recoveryByOutput } from "./recovery-store";
 import type { RecoveryOutbox } from "./recovery-outbox";
@@ -50,7 +51,7 @@ export const exitInputs=(value:ExitMaterial)=>value.inputs??[value];
 export type OwnedExitBuilder = (coin:Pick<VirtualCoin,"txid"|"vout"|"script"|"value">,
   transactions:Map<string,Transaction>,roots:Record<string,string>,destination:string)=>Promise<ExitMaterial>;
 const point = (coin: { txid: string; vout: number }) => `${coin.txid}:${coin.vout}`;
-export const bitcoinExitProvider = new EsploraProvider("https://mempool.mutinynet.arkade.sh/api");
+export const bitcoinExitProvider = new EsploraProvider(CHAIN.bitcoinURL);
 
 // No refund, payout or new authorization is signed. Preserve the exact escrow
 // on-chain. Replica retries use saved verified ancestors without Ark/Bitcoin.
@@ -127,31 +128,43 @@ export async function savedExit(account:string,key:Uint8Array,txid:string,vout:n
   }
 }
 type ExitVerifier = (encoded: string, roots: string, preserveEscrow: boolean) => boolean;
+type VerifierRuntime = {
+  arketVerifyExit?: ExitVerifier;
+  arketVerifyExitForNetwork?: (...args: [...Parameters<ExitVerifier>, typeof NETWORK]) => boolean;
+};
+function deploymentVerifier(runtime:VerifierRuntime):ExitVerifier|undefined {
+  if(NETWORK==="mutinynet")return runtime.arketVerifyExit;
+  const verify=runtime.arketVerifyExitForNetwork;
+  return verify && ((...args)=>verify(...args,NETWORK));
+}
 let verifier: Promise<ExitVerifier> | undefined;
 function exitVerifier() {
   return verifier ??= (async () => {
     // The runtime is shared when already loaded in this verified session.
-    const loaded=globalThis as typeof globalThis & { arketVerifyExit?: ExitVerifier };
-    if(loaded.arketVerifyExit) return loaded.arketVerifyExit;
+    const loaded=deploymentVerifier(globalThis as typeof globalThis & VerifierRuntime);
+    if(loaded)return loaded;
     // Lazy, local verification using the existing Go Bitcoin library. The
     // SDK has no full script verifier; neither graphs nor keys leave this worker.
     const runtimeURL = "/wasm_exec.js";
     await import(/* @vite-ignore */ runtimeURL);
     const runtime = globalThis as typeof globalThis & { Go: new () => {
       importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void>;
-    }; arketVerifyExit: ExitVerifier };
+    }} & VerifierRuntime;
     const go = new runtime.Go();
     const response = await fetch("/exit-verify.wasm");
     if (!response.ok) throw new Error("Recovery verifier could not load.");
     const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(),go.importObject);
     void go.run(instance);
-    return runtime.arketVerifyExit;
+    const ready=deploymentVerifier(runtime);
+    if(!ready)throw new Error("Recovery verifier is unavailable for this network.");
+    return ready;
   })().catch(error => { verifier = undefined; throw error; });
 }
 
 export function readExitPackage(value: ExitMaterial) {
   if(value.source!==undefined&&(value.source!=="boarding"||value.kind!=="exit"))throw new Error("Recovery exit source differs from its saved kind.");
   const pkg = deserializeExitPackage(value.package);
+  if(pkg.network!==CHAIN.sdk)throw new Error("The exit package belongs to another Bitcoin network.");
   const inputs=exitInputs(value);
   if(!Number.isSafeInteger(value.value)||value.inputs && (value.kind!=="exit"||!value.claim||!/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(value.claim)||inputs.length<2||inputs.length>100||
     inputs[0].outpoint!==value.outpoint||inputs.some(input=>input.script!==value.script)||
@@ -200,6 +213,7 @@ export function exitCollectionReader(provider:OnchainProvider,current:()=>boolea
 }
 
 export async function verifyExitMaterial(value: ExitMaterial, anchors = new Map<string, Promise<unknown>>(),reader:Pick<OnchainProvider,"getTxStatus">=bitcoinExitProvider) {
+  const pkg=await verifyExitGraph(value);
   // Initial provider capture/audit establishes root existence. Finalize derives
   // exclusively from these authenticated roots and verifies offline instead.
   for (const id of Object.keys(value.roots)) {
@@ -207,7 +221,7 @@ export async function verifyExitMaterial(value: ExitMaterial, anchors = new Map<
     const observation=anchors.get(id);
     try { await observation; } catch(error) { if(anchors.get(id)===observation)anchors.delete(id);throw error; }
   }
-  return verifyExitGraph(value);
+  return pkg;
 }
 
 export async function verifyExitGraph(value: ExitMaterial) {
@@ -228,7 +242,7 @@ export async function verifyBitcoinRoot(root:string,prevouts:Record<string,strin
   const tx=Transaction.fromRaw(fromHex(root)),output=tx.getOutput(0);
   const point=`${tx.id}:0`;
   if(!output.amount||output.amount<=0n||!(await exitVerifier())(serializeExitPackage({
-    version:1,mode:"graph",network:"mutinynet",createdAt:0,feeRate:1,sweepAddress:destination,
+    version:1,mode:"graph",network:CHAIN.sdk,createdAt:0,feeRate:1,sweepAddress:destination,
     totals:{txCount:1,totalFeeSats:0,fundingRequiredSats:0,recoveredSats:0},
     vtxos:[{outpoint:point,value:Number(output.amount)}],
     steps:[{kind:"bump",parentTxid:tx.id,parentHex:root,forVtxos:[point]}],
@@ -269,7 +283,7 @@ export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtend
   const [contract] = await collectContracts(wallet.contractRepository, { script: coin.script });
   if (contract?.type !== "default" && contract?.type !== "delegate") throw new Error("Recovery of trade contracts requires their complete exit authorization.");
   const view = exitWallet(wallet,reader);
-  const onchain = await OnchainWallet.create(wallet.identity, "mutinynet", view.onchainProvider);
+  const onchain = await OnchainWallet.create(wallet.identity, CHAIN.sdk, view.onchainProvider);
   // Reuse the same signed closure as finalize/Lightning collection. The SDK's
   // full graph preparer omits ConditionWitness on old HTLC claim ancestors.
   const {transactions,roots}=await captureExitAncestors(wallet,coin,view.onchainProvider);
@@ -302,10 +316,10 @@ export async function prepareSavedOwnedExit(wallet:Wallet,coin:Pick<VirtualCoin,
     if(name==="virtualTxRepository" || name==="exitDataCapture") return undefined;
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
   }});
-  const onchain=await OnchainWallet.create(wallet.identity,"mutinynet",reader);
+  const onchain=await OnchainWallet.create(wallet.identity,CHAIN.sdk,reader);
   if(onchain.address!==destination) throw new Error("Recovery exit wallet destination differs.");
   const pkg=await UnilateralExit.prepare({wallet:view,onchainWallet:onchain,sweepAddress:destination,
-    mode:"graph",networkName:"mutinynet",feeRate:claim?.feeRate??1,vtxos:[{txid:coin.txid,vout:coin.vout}]});
+    mode:"graph",networkName:CHAIN.sdk,feeRate:claim?.feeRate??1,vtxos:[{txid:coin.txid,vout:coin.vout}]});
   if(pkg.steps.length!==1 || pkg.steps[0].kind!=="sweep") throw new Error("Missing exact SDK owned-output sweep.");
   pkg.steps=[...steps,...pkg.steps];
   // This is saved recovery material, not a current CPFP fee quote. Execution

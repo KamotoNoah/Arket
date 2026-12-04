@@ -6,7 +6,7 @@ import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
 import {details,fundingTargets} from "../trade/model";
-import {MUTINYNET,PinnedArkProvider} from "./ark";
+import {walletNetwork,PinnedArkProvider} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
 import {verifySubmissionResponse} from "./psbt";
@@ -34,7 +34,7 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
     assert.equal(funding.contracts?.[0]?.descriptor,baseline);
     throw stop;
   }} as unknown as FinancialJournal;
-  const provider=new PinnedArkProvider(MUTINYNET.url,()=>journal,"fixture",{
+  const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture",{
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   const otherKey=await sdk.operatorIdentity.xOnlyPublicKey();

@@ -1,5 +1,6 @@
 import {ArkAddress,BIP21,Transaction,getNetwork,isValidArkAddress,isLightningInvoice,isBtcAddress} from "@arkade-os/sdk";
 import {hex} from "../protocol";
+import {CHAIN} from "../deployment";
 import {lightningInvoice} from "./invoice";
 
 export type PaymentDestination={rail:"ark"|"bitcoin"|"lightning";address:string;amount?:string};
@@ -76,7 +77,7 @@ export function paymentAddress(address: string, operator: string, hrp: string) {
 
 export function withdrawalScript(address:string){
   try{
-    const tx=new Transaction();tx.addOutputAddress(address,1n,getNetwork("mutinynet"));
+    const tx=new Transaction();tx.addOutputAddress(address,1n,getNetwork(CHAIN.sdk));
     return hex(tx.getOutput(0).script!);
   }catch{throw new Error("Financial withdrawal needs a Bitcoin address on your wallet’s network.");}
 }

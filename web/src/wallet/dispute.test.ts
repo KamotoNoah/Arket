@@ -50,7 +50,9 @@ test("frozen transcript digest matches the coordinator's golden vector",()=>{
  const proofs=[{command:base,signature:hex(Uint8Array.from({length:64},(_,i)=>i))},
   {command:{...base,command_id:"33333333-3333-4333-8333-333333333333",actor:"ff".repeat(32),
    payload:JSON.stringify({cipher:"xyz",commitment:"22".repeat(32)})},signature:"a5".repeat(64)}];
- assert.equal(chatTranscriptDigest(proofs),"8377440f0294773310c943420bcc20865b36a0611d4f2f6b545d9d815985031d");
+ assert.equal(chatTranscriptDigest(proofs),NETWORK==="mainnet"
+  ?"d16d1473b65270ee5f0dd229142d64ad25e4e40de17a55be62548f6cbe5c9c27"
+  :"8377440f0294773310c943420bcc20865b36a0611d4f2f6b545d9d815985031d");
  assert.equal(chatTranscriptDigest([]),"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945");
 });
 

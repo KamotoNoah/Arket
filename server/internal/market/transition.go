@@ -1,6 +1,7 @@
 package market
 
 import (
+	"arket/server/internal/deployment"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -507,7 +508,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	t.TakerFeeSats = strconv.FormatInt(tf, 10)
 	t.MakerBondSats = strconv.FormatInt(Deposit(sats), 10)
 	t.TakerBondSats = t.MakerBondSats
-	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: 2048, Locks: []Lock{}}
+	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: deployment.ExitDelay, Locks: []Lock{}}
 	d.PaymentMethods = p.PaymentMethods
 	d.PublicDuration = p.PublicDuration
 	if p.DirectFunding == nil || !ValidFundingWindow(p.DirectFunding.FundingWindow) {

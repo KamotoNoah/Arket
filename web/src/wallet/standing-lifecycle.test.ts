@@ -9,7 +9,7 @@ import {standingOwner} from "./standing-store";
 import {getSecret,putSecrets,listSecrets,secretKeys} from "./storage";
 import {commandReceipts,writeCommand,writeMember,rejectedJoin} from "../trade/storage";
 import {tradeSession} from "./trade-runtime";
-import {MUTINYNET} from "./ark";
+import {walletNetwork} from "./ark";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {details} from "../trade/model";
 import {financialPSBT} from "./psbt";
@@ -116,7 +116,7 @@ test("overlapping claims publish one projection and retain pending-only retries"
 for(const maker of ["buyer","seller"] as const)for(const failure of ["lost reply","failed pass commit"] as const)
 test(`independent return replaces standing across ${failure}, peer completion and reopened session: ${maker} maker`,async t=>{
  const role=maker==="buyer"?"seller":"buyer",f=await earlyCancelFixture(maker,role),keys=f[role],member=f[`${role}Member`];
- const prior=MUTINYNET.arbiter;MUTINYNET.arbiter=f.data.arbiter;
+ const prior=walletNetwork.arbiter;walletNetwork.arbiter=f.data.arbiter;
  const openStanding=()=>standingOwner(keys,keys.accountID,issuer,async()=>false);
  let standing=openStanding(),accepted=0,submissions=0,tradeReads=0,receipt:Response|undefined,acceptedID="",failCommit=false;
  const requests:{command:{command_id:string;expected_revision:string;payload:string}}[]=[];
@@ -173,5 +173,5 @@ test(`independent return replaces standing across ${failure}, peer completion an
   const declaration=await standing.admit({trade:crypto.randomUUID(),role:"maker"});
   assert.equal("count" in declaration&&declaration.count,1);
   assert.equal(current.state,"refunded");
- }finally{t.mock.restoreAll();session.close();MUTINYNET.arbiter=prior;f.close();}
+ }finally{t.mock.restoreAll();session.close();walletNetwork.arbiter=prior;f.close();}
 });

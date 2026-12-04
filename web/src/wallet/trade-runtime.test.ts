@@ -6,7 +6,7 @@ const fixtureChannel=serviceUnit((operation,options)=>serviceReply(operation,opt
 const access=async()=>fixtureChannel;
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
-import {tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {PairingObservationPending,tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
 import {deriveKeys,newPhrase,tradeIdentity} from "./keys";
 import {pendingCommands,all,writeCommand,writeMember} from "../trade/storage";
 import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
@@ -26,7 +26,7 @@ import {
 import {tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture} from "../../test/trade-fixture";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
-import {MUTINYNET} from "./ark";
+import {walletNetwork} from "./ark";
 import {FinancialJournal} from "./financial";
 import {financialPSBT, psbtString, withholdCheckpoints} from "./psbt";
 import {signDisputeRefresh} from "./trade";
@@ -148,8 +148,8 @@ test("background and foreground resume the original Take through financial admis
 });
 
 test("a definitive preparation revision race retires only that command; lost accepted retry keeps its receipt identity",async()=>{
- const f=await tradeCryptoFixture("seller"),original=serviceReply,prior=MUTINYNET.arbiter;
- MUTINYNET.arbiter=f.data.arbiter;await writeMember(f.sellerMember);
+ const f=await tradeCryptoFixture("seller"),original=serviceReply,prior=walletNetwork.arbiter;
+ walletNetwork.arbiter=f.data.arbiter;await writeMember(f.sellerMember);
  let raced=true,receipt:Response|undefined;const ids:string[]=[];
  serviceReply=async(path,options)=>{
   if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
@@ -175,13 +175,13 @@ test("a definitive preparation revision race retires only that command; lost acc
   assert.deepEqual(JSON.parse(pending[0].signed.command.payload),payload);
   assert.equal((await owner.sendReceipt(pending[0])).command_id,pending[0].signed.command.command_id);
   assert.equal(ids.length,2,"receipt recovery must not dispatch a replacement preparation");
- }finally{serviceReply=original;MUTINYNET.arbiter=prior;f.close();}
+ }finally{serviceReply=original;walletNetwork.arbiter=prior;f.close();}
 });
 
 for(const action of ["cancel_early","return_cancelled"] as const)
 test(`early return retries a refusal with fresh transport, then reopens an accepted lost reply: ${action}`,async()=>{
- const f=await tradeCryptoFixture("seller"),member=f.buyerMember,prior=MUTINYNET.arbiter;
- MUTINYNET.arbiter=f.data.arbiter;await writeMember(member);
+ const f=await tradeCryptoFixture("seller"),member=f.buyerMember,prior=walletNetwork.arbiter;
+ walletNetwork.arbiter=f.data.arbiter;await writeMember(member);
  let available=false,accepted=0,receipt:Response|undefined;
  const bodies:string[]=[],ids:string[]=[],refused=new Map<string,Awaited<ReturnType<ServiceAccess["send"]>>>();
  const channel=serviceUnit(async(operation,options)=>{
@@ -215,7 +215,7 @@ test(`early return retries a refusal with fresh transport, then reopens an accep
   assert.equal(accepted,1);assert.equal(ids.length,2);
   const pending=[];for await(const row of pendingCommands({trade:f.trade.id,actor:member.actor}))pending.push(row);
   assert.equal(pending.length,0);
- }finally{MUTINYNET.arbiter=prior;f.close();}
+ }finally{walletNetwork.arbiter=prior;f.close();}
 });
 
 test("current escrow renewal matches ordered lock fields across serialization", async () => {
@@ -238,8 +238,8 @@ for(const action of ["renew_escrow","withdraw","accept_ruling"] as const)
 test(`${action} retries a refusal and recovers a lost approval receipt with the same command`,async()=>{
  const f=action==="withdraw"?await withdrawalCryptoFixture("buyer"):await disputeCryptoFixture();
  const [keys,member]="member" in f?[f.maker,f.member]:[f.buyer,f.buyerMember];
- const d=details(f.trade),prior=MUTINYNET.arbiter;
- MUTINYNET.arbiter=d.arbiter;
+ const d=details(f.trade),prior=walletNetwork.arbiter;
+ walletNetwork.arbiter=d.arbiter;
  await writeMember(member);
  const bodies:string[]=[],requests:string[]=[];
  let receipt:Response|undefined,lookups=0;
@@ -287,7 +287,7 @@ test(`${action} retries a refusal and recovers a lost approval receipt with the 
   assert.equal((await retry())?.revision,String(BigInt(f.trade.revision)+1n));
   assert.equal(lookups,before+1,"the retained receipt must cover a stale trade view");
   assert.equal(requests.length,2,"the reopened approval must recover its receipt without another dispatch");
- }finally{MUTINYNET.arbiter=prior;f.close();}
+ }finally{walletNetwork.arbiter=prior;f.close();}
 });
 
 test("an administrative authorization stops before signing when its captured session changes",async()=>{
@@ -485,7 +485,7 @@ for(const mode of ["same ruling","changed ruling","changed generation","second c
 test(`ruling consent revision recovery retains exact authority: ${mode}`,async()=>{
  const f=await disputeCryptoFixture("buyer","seller"),original=serviceReply,bodies:string[]=[];
  const first=details(f.trade),payload={generation:first.generation,ruling:first.ruling!.command.command_id,rulingDigest:rulingDigest(first.ruling!),executor:"buyer"};
- const previousAuthority=MUTINYNET.arbiter;MUTINYNET.arbiter=first.arbiter;await writeMember(f.buyerMember);
+ const previousAuthority=walletNetwork.arbiter;walletNetwork.arbiter=first.arbiter;await writeMember(f.buyerMember);
  let current={...f.trade,revision:String(Number(f.trade.revision)+1)},reads=0;
  if(mode==="second conflict")current={...current,details:JSON.stringify({...first,executor:undefined,rulingSelection:undefined,rulingConsents:undefined})};
  if(mode==="changed ruling")current={...current,details:JSON.stringify({...first,ruling:await arbiterCommand(f.arbiter,f.trade,"ruling",JSON.parse(first.ruling!.command.payload))})};
@@ -519,7 +519,7 @@ test(`ruling consent revision recovery retains exact authority: ${mode}`,async()
   }
   const old=(await all<{status:string;signed:SignedTradeCommand}>("commands")).find(value=>value.signed.command.command_id===JSON.parse(bodies[0]).command.command_id)!;
   assert.equal(JSON.stringify(old.signed),bodies[0]);assert.equal(old.status,mode==="lost reply"?"done":"rejected");
- }finally{serviceReply=original;MUTINYNET.arbiter=previousAuthority;f.close();}
+ }finally{serviceReply=original;walletNetwork.arbiter=previousAuthority;f.close();}
 });
 
 
@@ -529,7 +529,7 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
  const payout=f.early,operation=f.template.arkTx.id;
  const pairing=mode==="paired completion"||mode==="changed paired completion"||mode==="unobserved pairing";
  const consent=f.data.releaseConsent;
- const trade={...f.trade,state:"releasing" as const,details:JSON.stringify({...f.data,released:payout,...(pairing?{outcome:"pairing",pairingConsent:consent}:{})})};
+ const trade={...f.trade,state:pairing?"matched" as const:"releasing" as const,details:JSON.stringify({...f.data,released:payout,...(pairing?{outcome:"pairing",pairingConsent:consent}:{})})};
  let current={...trade,revision:"6"},reads=0;
  if(mode==="changed trade")current={...current,id:crypto.randomUUID()};
  if(mode==="changed generation")current={...current,details:JSON.stringify({...details(current),generation:crypto.randomUUID()})};
@@ -554,6 +554,7 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
   if(mode==="lost reply")for(let i=0;i<101;i++)await writeCommand({id:`noise:${i}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:"another-trade",actor:"another-account",action:"chat"}}},()=>{});
   const commands=tradeCommands(f.seller,"01".repeat(32),undefined,access);
   if(mode==="current"||mode==="revision"||mode==="paired completion")await commands.completeArk(trade,operation);
+  else if(mode==="unobserved pairing")await assert.rejects(commands.completeArk(trade,operation),PairingObservationPending);
   else await assert.rejects(commands.completeArk(trade,operation));
   if(mode==="lost reply"){
    await commands.completeArk({...trade,revision:"6"},operation);
@@ -641,7 +642,7 @@ test(`receipt-first resumption preserves signed authority: ${mode}`,async t=>{
 });
 
 test("fresh standing closure sends directly and a reopened lost reply uses its exact receipt",async()=>{
- const f=await tradeCryptoFixture("buyer"),prior=MUTINYNET.arbiter;
+ const f=await tradeCryptoFixture("buyer"),prior=walletNetwork.arbiter;
  const payload={count:0,blinded:"",standing:{window:{sender:"61".repeat(32),box:"fixture"}}};
  const operations:string[]=[];
  let receipt:Response|undefined;
@@ -659,11 +660,11 @@ test("fresh standing closure sends directly and a reopened lost reply uses its e
  const owner=()=>tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel,undefined,
   async()=>({window:{secret:Array.from(new Uint8Array(32)),count:0,opened:true,closing:{trade:f.trade.id,payload}}}));
  try{
-  MUTINYNET.arbiter=f.data.arbiter;await writeMember(f.buyerMember);
+  walletNetwork.arbiter=f.data.arbiter;await writeMember(f.buyerMember);
   await assert.rejects(owner().command(f.trade,"standing",payload),/Closure reply lost/);
   await owner().command(f.trade,"standing",payload);
   assert.deepEqual(operations,["command","receipt"]);
- }finally{MUTINYNET.arbiter=prior;f.close();}
+ }finally{walletNetwork.arbiter=prior;f.close();}
 });
 
 for(const mode of ['success','lost reply','failed persistence','session replacement'] as const)test(`fresh command discloses its durably saved attempt without a reply search: ${mode}`,async t=>{
@@ -704,7 +705,7 @@ for(const mode of ['success','lost reply','failed persistence','session replacem
 
 
 for(const mode of ['coalesced review','failed allocation','closed session','newer selection'] as const)test(`selected review prepares one SDK descriptor without admitting a participant: ${mode}`,async()=>{
- const f=await tradeCryptoFixture('buyer'),prior=MUTINYNET.arbiter;MUTINYNET.arbiter=f.data.arbiter;
+ const f=await tradeCryptoFixture('buyer'),prior=walletNetwork.arbiter;walletNetwork.arbiter=f.data.arbiter;
  let allocations=0,release!:()=>void;const gate=new Promise<void>(r=>release=r),member=f.buyerMember;
  const wallet={async getNewAddresses(){allocations++;await gate;if(mode==='failed allocation'&&allocations===1)throw Error('allocation failed');return [{address:member.address,signingDescriptor:member.descriptor,contract:{type:"default",params:member.params,metadata:{signingDescriptor:member.descriptor}}}];}};
  const owner=tradeSession({keys:f.buyer,sessionActor:'01'.repeat(32),connection:{wallet},journal:{operations:new Map()},standing:{},access:async()=>fixtureChannel} as unknown as Parameters<typeof tradeSession>[0]);
@@ -720,7 +721,7 @@ for(const mode of ['coalesced review','failed allocation','closed session','newe
   else if(mode==='closed session'){await assert.rejects(first,/session changed/);await assert.rejects(second,/session changed/);}
   assert.equal((await all<{id:string}>('members')).filter(row=>row.id===f.trade.id).length,0);
   assert.equal((await all<{signed:SignedTradeCommand}>('commands')).filter(row=>row.signed.command.trade_id===f.trade.id).length,0);
- }finally{release();owner.close();MUTINYNET.arbiter=prior;f.close();}
+ }finally{release();owner.close();walletNetwork.arbiter=prior;f.close();}
 });
 
 for(const mode of [
@@ -732,10 +733,10 @@ for(const mode of [
 ] as const)
 test(`single-pass sync survives mid-flow disconnects without duplicate Ark effects and refuses corrupted data: ${mode}`,async()=>{
  const f=await earlyCancelFixture("buyer","buyer",false);
- const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
- MUTINYNET.arbiter=f.data.arbiter;
- MUTINYNET.signer="02"+f.data.operator;
- MUTINYNET.feeAddress=f.data.feeAddress;
+ const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,fee:walletNetwork.feeAddress};
+ walletNetwork.arbiter=f.data.arbiter;
+ walletNetwork.signer="02"+f.data.operator;
+ walletNetwork.feeAddress=f.data.feeAddress;
  const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
  const member={
   ...f.buyerMember,
@@ -937,19 +938,19 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   assert.equal(payoutCalls,mode==="disconnect during payout"?2:1);
  }finally{
   session.close();
-  MUTINYNET.arbiter=prior.arbiter;
-  MUTINYNET.signer=prior.signer;
-  MUTINYNET.feeAddress=prior.fee;
+  walletNetwork.arbiter=prior.arbiter;
+  walletNetwork.signer=prior.signer;
+  walletNetwork.feeAddress=prior.fee;
   f.close();
  }
 });
 
 test("near-expiry writer lease (< 90s remaining) and concurrent background reconcile renew cleanly before locking principal",async()=>{
  const f=await earlyCancelFixture("seller","seller",false,["maker_bond","taker_bond"]);
- const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
- MUTINYNET.arbiter=f.data.arbiter;
- MUTINYNET.signer="02"+f.data.operator;
- MUTINYNET.feeAddress=f.data.feeAddress;
+ const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,fee:walletNetwork.feeAddress};
+ walletNetwork.arbiter=f.data.arbiter;
+ walletNetwork.signer="02"+f.data.operator;
+ walletNetwork.feeAddress=f.data.feeAddress;
  const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
  const member={
   ...f.sellerMember,
@@ -1072,9 +1073,9 @@ test("near-expiry writer lease (< 90s remaining) and concurrent background recon
   assert.equal(details(locked).locks.length,3);
  }finally{
   session.close();
-  MUTINYNET.arbiter=prior.arbiter;
-  MUTINYNET.signer=prior.signer;
-  MUTINYNET.feeAddress=prior.fee;
+  walletNetwork.arbiter=prior.arbiter;
+  walletNetwork.signer=prior.signer;
+  walletNetwork.feeAddress=prior.fee;
   f.close();
  }
 });
@@ -1082,10 +1083,10 @@ test("near-expiry writer lease (< 90s remaining) and concurrent background recon
 for(const mode of ["restored","fresh","lost reply","missing receipt","missing lock after chat"] as const)test(`release sync uses exact authority: ${mode}`,async()=>{
  const fresh=mode==="fresh";
  const f=await earlyCancelFixture("seller","seller",false);
- const prior={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,fee:MUTINYNET.feeAddress};
- MUTINYNET.arbiter=f.data.arbiter;
- MUTINYNET.signer="02"+f.data.operator;
- MUTINYNET.feeAddress=f.data.feeAddress;
+ const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,fee:walletNetwork.feeAddress};
+ walletNetwork.arbiter=f.data.arbiter;
+ walletNetwork.signer="02"+f.data.operator;
+ walletNetwork.feeAddress=f.data.feeAddress;
  const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
  const member={
   ...f.sellerMember,
@@ -1251,9 +1252,9 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
 
  }finally{
   session.close();
-  MUTINYNET.arbiter=prior.arbiter;
-  MUTINYNET.signer=prior.signer;
-  MUTINYNET.feeAddress=prior.fee;
+  walletNetwork.arbiter=prior.arbiter;
+  walletNetwork.signer=prior.signer;
+  walletNetwork.feeAddress=prior.fee;
   f.close();
  }
 });

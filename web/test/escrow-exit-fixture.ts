@@ -1,6 +1,6 @@
 import { OnchainWallet, P2A, SingleKey, Transaction, type IndexerProvider, type OnchainProvider, type Wallet } from "@arkade-os/sdk";
 import {escrowContract, type EscrowBinding, type EscrowExitRequest} from "../src/wallet/contracts";
-import { arkOnly, MUTINYNET } from "../src/wallet/ark";
+import { arkOnly, walletNetwork } from "../src/wallet/ark";
 import { hex } from "../src/protocol";
 import { encodePSBT } from "./offchain-fixture";
 import type { BrowserContext } from "@playwright/test";
@@ -10,7 +10,7 @@ import type { BrowserContext } from "@playwright/test";
 export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overrides:Partial<EscrowBinding>={},signedRoot=false,anchorRoot=false,rootVersion=3,outputs=1,exactValue?:number) {
   const binding:EscrowBinding={tradeID:crypto.randomUUID(),generation:crypto.randomUUID(),role:"principal",maker:"seller",owner:"seller",
     keys:{buyer:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey()),seller:hex(await owner.xOnlyPublicKey()),
-      arbiter:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey()),operator:MUTINYNET.signer.slice(2)},delaySeconds:2048,...overrides};
+      arbiter:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey()),operator:walletNetwork.signer.slice(2)},delaySeconds:2048,...overrides};
   const contract=escrowContract(binding),funding=SingleKey.fromRandomBytes();
   const onchain=await OnchainWallet.create(funding,"mutinynet",arkOnly);
   const rootParent=new Transaction({version:2});rootParent.addInput({txid:"01".repeat(32),index:0});rootParent.addOutput({script:onchain.onchainP2TR.script!,amount:153000n});

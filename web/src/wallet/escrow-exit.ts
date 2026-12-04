@@ -2,6 +2,7 @@ import { createExitChainResolver, serializeExitPackage, Transaction, getArkPsbtF
   type ExitPackage, type OnchainProvider, type Wallet, type IndexerProvider } from "@arkade-os/sdk";
 import {escrowContract,escrowOutput,type EscrowBinding,type EscrowExitRequest} from "./contracts";
 import { hex, unhex, fromBase64 } from "../protocol";
+import {CHAIN} from "../deployment";
 import type { ExitMaterial } from "./exit";
 
 // SDK 0.4.79's exit resolver stops at a short page (it requests 500; the
@@ -72,7 +73,7 @@ export function assembleEscrowExit(request: EscrowExitRequest, destination: stri
     throw new Error("Recovery exit output differs from the exact escrow terms.");
   const point=`${txid}:${vout}`;
   return {kind:"escrow",outpoint:point,script,value,roots,escrow:binding,...request.holder?{holder:request.holder}:{},package:serializeExitPackage({
-    version:1,mode:"graph",network:"mutinynet",createdAt:Math.floor(Date.now()/1000),feeRate:1,sweepAddress:destination,
+    version:1,mode:"graph",network:CHAIN.sdk,createdAt:Math.floor(Date.now()/1000),feeRate:1,sweepAddress:destination,
     // No payout or fee quote: actual execution funds CPFP and retains escrow.
     totals:{txCount:steps.length*2,totalFeeSats:0,fundingRequiredSats:0,recoveredSats:0},
     vtxos:[{outpoint:point,value,path:"escrow:preserve"}],steps,

@@ -190,6 +190,9 @@ export interface components {
             checkpoints: string[];
         };
         WalletNetwork: {
+            network?: components["schemas"]["DeploymentNetwork"];
+            coordinator?: string;
+            marketEnabled?: boolean;
             delegateURL?: string;
             signer: string;
             arkURL: string;

@@ -1,0 +1,7 @@
+{
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self' blob:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://*.onion:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  }
+}

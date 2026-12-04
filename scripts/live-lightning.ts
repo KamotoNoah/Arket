@@ -8,7 +8,7 @@ import {chromium,expect,type Page,type BrowserContext} from "@playwright/test";
 import {normalizePhrase,deriveKeys} from "../web/src/wallet/keys";
 import {lightningInvoice} from "../web/src/wallet/invoice";
 import {paymentAmount} from "../web/src/protocol";
-import {MUTINYNET} from "../web/src/wallet/ark";
+import {walletNetwork} from "../web/src/wallet/ark";
 import type {WalletState} from "../web/src/wallet/types";
 import {walletScreen,walletPayment} from "./live-browser";
 
@@ -233,7 +233,7 @@ async function main(){
   try{
     const configChannel=new CoordinatorChannel(await fetchServiceConnection(opt.url));
     const config=await configChannel.call<import("../web/src/api.gen").components["schemas"]["WalletNetwork"]>("configuration").finally(()=>configChannel.close());
-    if(config.fixture!==false||config.arkURL!==MUTINYNET.url||config.signer!==MUTINYNET.signer||opt.rail==="lightning"&&!config.lightningEnabled||opt.rail==="bitcoin"&&!config.boardingEnabled)fail("A non-fixture pinned Mutinynet app is required.");
+    if(config.fixture!==false||config.arkURL!==walletNetwork.url||config.signer!==walletNetwork.signer||opt.rail==="lightning"&&!config.lightningEnabled||opt.rail==="bitcoin"&&!config.boardingEnabled)fail("A non-fixture pinned Mutinynet app is required.");
     await mkdir(opt.root,{recursive:true,mode:0o700});
     output({phase:"input",status:"Awaiting phrase/password pairs on hidden stdin. Existing profiles and saved operations are preserved."});
     for(const role of opt.self?["receiver"]:["receiver","payer"]){
@@ -246,7 +246,7 @@ async function main(){
       context.on("request",request=>{if(measure)tracked.add(request);});
       context.on("requestfinished",request=>{
         if(!tracked.has(request))return;
-        const u=new URL(request.url()),key=u.origin===MUTINYNET.url?"Ark provider":u.origin===new URL(MUTINYNET.bitcoinURL).origin?"Bitcoin provider":undefined;
+        const u=new URL(request.url()),key=u.origin===walletNetwork.url?"Ark provider":u.origin===new URL(walletNetwork.bitcoinURL).origin?"Bitcoin provider":undefined;
         if(!key)return;
         const read=request.sizes().then(s=>{const t=traffic[key]??={requests:0,requestBytes:0,responseBytes:0,httpMs:0};t.requests++;t.requestBytes+=s.requestBodySize+s.requestHeadersSize;t.responseBytes+=s.responseBodySize+s.responseHeadersSize;t.httpMs+=Math.max(0,request.timing().responseEnd);}).catch(()=>{}).finally(()=>pending.delete(read));pending.add(read);
       });

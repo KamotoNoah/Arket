@@ -45,7 +45,7 @@ import {queueRecovery} from "../src/wallet/recovery-store";
 import {FinancialJournal, finalizationObserved} from "../src/wallet/financial";
 import {WriterClient} from "../src/wallet/writer";
 import {pendingCommands,read,writeCommand,writeMember} from "../src/trade/storage";
-import {MUTINYNET} from "../src/wallet/ark";
+import {walletNetwork} from "../src/wallet/ark";
 import {tradeSession,type SavedCommand} from "../src/wallet/trade-runtime";
 
 globalThis.IDBKeyRange=IDBKeyRange;
@@ -291,8 +291,8 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     // The coordinator committed the match, but the wallet only has the local
     // command and a newer trade projection. Receipt recovery needs no Ark phase.
     const saved:SavedCommand={id:tradeCommandSlot(win.signed.command),signed:win.signed,status:"pending"};
-    const previous={arbiter:MUTINYNET.arbiter,signer:MUTINYNET.signer,feeAddress:MUTINYNET.feeAddress};
-    Object.assign(MUTINYNET,{arbiter,signer:f.info.signerPubkey,feeAddress});
+    const previous={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,feeAddress:walletNetwork.feeAddress};
+    Object.assign(walletNetwork,{arbiter,signer:f.info.signerPubkey,feeAddress});
     const session=tradeSession({
       keys:win.p.keys,sessionActor:win.p.keys.coordinationPublicKey,access:async()=>win.p.channel,
       connection:{wallet:win.p.wallet},journal:new FinancialJournal(win.p.keys.accountID,win.p.keys.recovery,undefined),
@@ -352,7 +352,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.deepEqual(await session.action(displayed,"sync"),displayed);
       assert.deepEqual(f.serviceCalls.slice(combinedStart).map(call=>call.operation),["trade"]);
       assert.deepEqual([f.calls.submitArk,f.calls.finalizeArk],before);
-    }finally{session.close();Object.assign(MUTINYNET,previous);}
+    }finally{session.close();Object.assign(walletNetwork,previous);}
     const loser=attempts.find(entry=>entry!==win)!;
     const retries=await Promise.all(attempts.map(entry=>entry.p.channel.send(entry.p.channel.prepare("command",entry.signed))));
     assert.deepEqual(retries.map(reply=>reply.status).sort(),[200,409]);

@@ -1,6 +1,7 @@
 package market
 
 import (
+	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -33,8 +34,8 @@ func OfferAvailability(t wire.Trade, d TradeDetails, c wire.TradeCommand, genera
 	return "", false
 }
 
-const Network = "mutinynet"
-const Coordinator = "arket-local-v1"
+const Network = deployment.Network
+const Coordinator = deployment.Coordinator
 const PolicyID = "arket-market-v4"
 
 var hexSignature = regexp.MustCompile(`^[0-9a-f]{128}$`)

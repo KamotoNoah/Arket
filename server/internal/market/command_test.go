@@ -54,6 +54,16 @@ func TestSharedVector(t *testing.T) {
 	if err = json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
+	if string(v.Command.Network) != Network {
+		if ValidateTradeCommand(v.Command) || ValidateWriter(v.Writer.Command) == nil {
+			t.Fatal("accepted the shared vector from another deployment")
+		}
+		g := v.SessionActor
+		if Verify(g.Actor, g.Signature, SessionActorBytes(g.Nonce, g.Session, g.Actor)) {
+			t.Fatal("accepted a session proof from another deployment")
+		}
+		return
+	}
 	if !ValidateTradeCommand(v.Command) {
 		t.Fatal("invalid current trade command")
 	}

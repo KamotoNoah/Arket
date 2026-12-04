@@ -3,6 +3,7 @@ package httpapi
 import (
 	"arket/server/internal/ark"
 	"arket/server/internal/bitcoin"
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -25,6 +26,7 @@ import (
 
 type API struct {
 	Service                   *ServiceChannel
+	ExpectedServicePubKey     string
 	ServiceBrowserRelays      []string
 	requestLogs               requestLog
 	Store                     *store.Store
@@ -32,6 +34,7 @@ type API struct {
 	Origin                    string
 	Fixture                   bool
 	BitcoinDisputesAcceptance bool
+	MainnetOffers             bool
 
 	// FixtureOnlyClockOffset shifts the coordinator's business clock in
 	// isolated local fixtures only, so tests can obtain a genuinely signed,
@@ -136,6 +139,12 @@ func (a *API) allowsOrigin(origin, host string) bool {
 	return originHost(u.Host, u.Scheme) == originHost(host, u.Scheme)
 }
 
+func (a *API) marketAdmissionPaused() bool { return deployment.Mainnet && !a.MainnetOffers }
+
+func marketPausedError() *applicationError {
+	return &applicationError{409, "market_paused", "New mainnet offers and takes are paused."}
+}
+
 func (a *API) Handler(frontend http.Handler) http.Handler {
 	// Marketplace admission is mandatory for every participant, so every
 	// coordinator carries a standing issuer. The fixture authority is the
@@ -193,7 +202,17 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 			fail(w, http.StatusForbidden, "host", "Use a valid application address.")
 			return
 		}
+		if deployment.Mainnet {
+			origin, err := url.Parse(a.Origin)
+			if err != nil || origin.Scheme != "https" || !strings.EqualFold(r.Host, origin.Host) {
+				fail(w, http.StatusForbidden, "host", "Use this release’s configured address.")
+				return
+			}
+		}
 		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+		if deployment.Mainnet {
+			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https://arkade.computer https://mempool.arkade.sh; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+		}
 		lab := r.URL.Path == "/__dev/trade-lab" || r.URL.Path == "/trade-lab.html"
 		if lab {
 			// Only local artwork may be fetched. The isolated presentation entry
@@ -206,7 +225,7 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" || lab {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/relay" || r.URL.Path == "/service.json" {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/relay" || r.URL.Path == "/recovery-relay" || r.URL.Path == "/service.json" {
 			w.Header().Set("Cache-Control", "no-store")
 			if origin := r.Header.Get("Origin"); origin != "" && !a.allowsOrigin(origin, r.Host) {
 				fail(w, 403, "origin", "Unrecognized origin.")

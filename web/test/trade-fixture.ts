@@ -3,6 +3,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {ArkAddress,SingleKey,Transaction,VtxoScript,CSVMultisigTapscript,MultisigTapscript,type Wallet} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys,escrowKey,tradeIdentity,signTrade} from "../src/wallet/keys";
 import {hex,unhex,NETWORK,COORDINATOR,POLICY,type Trade} from "../src/protocol";
+import {CHAIN} from "../src/deployment";
 import {
   binding,
   details,
@@ -31,9 +32,9 @@ import {signDisputeRefresh, signPayout} from "../src/wallet/trade";
 import {psbtString} from "../src/wallet/psbt";
 
 function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
-  const script=new VtxoScript([CSVMultisigTapscript.encode({pubkeys:[owner],timelock:{type:"seconds",value:2048n}}).script,
+  const script=new VtxoScript([CSVMultisigTapscript.encode({pubkeys:[owner],timelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}}).script,
     MultisigTapscript.encode({pubkeys:[owner,operator]}).script]);
-  return new ArkAddress(operator,script.pkScript.slice(2),"tark").encode();
+  return new ArkAddress(operator,script.pkScript.slice(2),CHAIN.hrp).encode();
 }
 
 // Cryptographic fixture only: public SDK construction/signing and random keys,
@@ -48,7 +49,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   rate.signature=hex(await arbiter.signMessage(sha256(rateBytes(rate))));
   const matchedAt=Math.floor(Date.now()/1000),window=86400,paymentReadyAt=matchedAt+1;
   const data:TradeDetails={minimumFiat:"10000",window,matchedAt,paymentReadyAt,deadline:paymentReadyAt+window,paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach",rate,acceptedRate:rate,generation,maker:makerRole==="buyer"?bp:sp,taker:makerRole==="buyer"?sp:bp,
-    arbiter:a,operator:hex(op),feeAddress:fixtureAddress(unhex(a),op),delay:2048,...(paired?{makerBondPaired:true as const}:{}),locks:[],makerConsent:{} as TradeDetails["makerConsent"]};
+    arbiter:a,operator:hex(op),feeAddress:fixtureAddress(unhex(a),op),delay:CHAIN.exitDelay,...(paired?{makerBondPaired:true as const}:{}),locks:[],makerConsent:{} as TradeDetails["makerConsent"]};
   // The fixture carries the same authenticated match stamp the coordinator
   // signs at the live matched transition; when the caller supplies an
   // external arbiter, that coordinator stamps its own trade instead.

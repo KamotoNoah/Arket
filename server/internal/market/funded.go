@@ -1,6 +1,7 @@
 package market
 
 import (
+	"arket/server/internal/deployment"
 	"arket/server/internal/keyfile"
 	"bytes"
 	"context"
@@ -26,7 +27,6 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 
 	"github.com/btcsuite/btcd/btcutil/psbt"
-	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/txscript"
 	btcwire "github.com/btcsuite/btcd/wire"
 )
@@ -441,7 +441,7 @@ func ValidPerson(p Participant, operator string) bool {
 }
 func AddressScript(address, operator string) ([]byte, error) {
 	a, e := arklib.DecodeAddressV0(address)
-	if e != nil || a.HRP != "tark" || hex.EncodeToString(schnorr.SerializePubKey(a.Signer)) != operator {
+	if e != nil || a.HRP != deployment.ArkHRP || hex.EncodeToString(schnorr.SerializePubKey(a.Signer)) != operator {
 		return nil, errors.New("wrong Ark destination")
 	}
 	return script.P2TRScript(a.VtxoTapKey)
@@ -911,7 +911,8 @@ func AuthorityFromKey(raw []byte) (*Authority, error) {
 	// key file is private (0600), separate from every participant wallet.
 	hash := sha256.Sum256(raw)
 	password := hex.EncodeToString(hash[:])
-	if _, e = identity.Create(ctx, chaincfg.TestNet3Params, password, hex.EncodeToString(raw)); e != nil {
+	params, _ := deployment.BitcoinNetwork(Network)
+	if _, e = identity.Create(ctx, *params, password, hex.EncodeToString(raw)); e != nil {
 		return nil, e
 	}
 	if _, e = identity.Unlock(ctx, password); e != nil {

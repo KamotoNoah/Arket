@@ -23,6 +23,7 @@ import {
   type Submit,
 } from "../wallet/psbt";
 import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
+import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
 import {allocateContributions,contributionOwner,depositSats,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
 
@@ -587,7 +588,7 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
 export const ownedPayouts=(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDetails)=>payouts(value,parsed).flatMap((out,i)=>out.owner===role?[i]:[]);
 export const escrowAddress=(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails)=>{
   const trade=tradeOf(value),d=parsed??details(value);
-  return new ArkAddress(unhex(d.operator),escrowContract(binding(trade,role,d)).pkScript.slice(2),"tark").encode();
+  return new ArkAddress(unhex(d.operator),escrowContract(binding(trade,role,d)).pkScript.slice(2),CHAIN.hrp).encode();
 };
 export const tradeCommandBytes=(c:TradeCommand)=>new TextEncoder().encode(JSON.stringify([
   "arket.trade-command.v1",c.network,c.coordinator,c.action,c.command_id,c.actor,c.trade_id,c.expected_revision,c.payload,
@@ -748,7 +749,7 @@ export function rulingUsesBitcoin(value:TradeInput,parsed?:TradeDetails){
  catch{return false;}
 }
 
-const defaultForfeitScript=unhex("001415048e41633084bfcae91d03b3c2bb7f6ac78440");
+const defaultForfeitScript=unhex(CHAIN.forfeitScript);
 const verifiedDisputeRefreshes=new Set<string>();
 
 export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:TradeDetails,forfeitOutputScript=defaultForfeitScript,dust=330n,sponsor?:EscrowRenewalSponsor){

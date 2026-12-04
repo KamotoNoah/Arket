@@ -138,7 +138,7 @@ export class ExitCollector {
         do {
           this.requested = false;
           if (this.stopped || !this.allowed()) return;
-          const destination = await (this.destination ??= OnchainWallet.create(this.wallet.identity, "mutinynet", this.wallet.onchainProvider).then(wallet => wallet.address));
+          const destination = await (this.destination ??= OnchainWallet.create(this.wallet.identity, CHAIN.sdk, this.wallet.onchainProvider).then(wallet => wallet.address));
           const pending = [...this.dirty];
           let retrying = false;
           let reader:ReturnType<typeof exitCollectionReader>;
@@ -219,3 +219,4 @@ export class ExitCollector {
     return this.running;
   }
 }
+import {CHAIN} from "../deployment";

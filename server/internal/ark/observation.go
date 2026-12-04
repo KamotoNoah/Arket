@@ -1,6 +1,7 @@
 package ark
 
 import (
+	"arket/server/internal/deployment"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -178,7 +179,7 @@ func (o *Observer) BatchInputsRetired(ctx context.Context, commitment string, pr
 }
 
 func NewObserver() (*Observer, func(), error) {
-	reader, err := grpcindexer.NewClient("https://mutinynet.arkade.sh")
+	reader, err := grpcindexer.NewClient(deployment.ArkURL)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -137,6 +137,25 @@ func TestExitGraphVerifiesEveryAncestorAndSignedSweep(t *testing.T) {
 	if err := VerifyExitGraph(encoded(), roots); err != nil {
 		t.Fatal("valid graph refused", err)
 	}
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mainnet"); err == nil {
+		t.Fatal("Mutinynet package accepted in mainnet")
+	}
+	pkg["network"] = "bitcoin"
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mainnet"); err == nil {
+		t.Fatal("mainnet label accepted a Mutinynet destination")
+	}
+	mainnetAddress, err := btcutil.NewAddressTaproot(outputKey.SerializeCompressed()[1:], &chaincfg.MainNetParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg["sweepAddress"] = mainnetAddress.String()
+	if err := VerifyGraphForNetwork(encoded(), roots, false, "mainnet"); err != nil {
+		t.Fatal("valid mainnet graph refused", err)
+	}
+	if err := VerifyExitGraph(encoded(), roots); err == nil {
+		t.Fatal("mainnet package accepted in Mutinynet")
+	}
+	pkg["network"], pkg["sweepAddress"] = "mutinynet", address.String()
 	pkg["steps"] = steps[:1]
 	if err := VerifyEscrowGraph(encoded(), roots); err != nil {
 		t.Fatal("preserving the exact terminal output failed", err)

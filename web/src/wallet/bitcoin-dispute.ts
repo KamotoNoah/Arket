@@ -5,6 +5,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {gzipSync,gunzipSync} from "fflate";
 import {COORDINATOR,NETWORK,hex,unhex,toBase64,fromBase64,type Trade} from "../protocol";
+import {CHAIN} from "../deployment";
 import {binding,details,participant,payoutExecutor,rulingBundle,payouts,rulingConsent,rulingUsesBitcoin,rulingDigest,verifyTradeConsent,tradeCommandBytes} from "../trade/model";
 import {escrowContract} from "./contracts";
 import type {EscrowExitMaterial} from "./escrow-exit";
@@ -131,7 +132,7 @@ async function verifyDisputePackage(trade:Trade,value:BitcoinDisputePackage){
  }));
  await verifyBitcoinRoot(value.parent,parentRoots,value.feeAddress);
  const anchor=child.getInput(0),sponsorRoots:Record<string,string>={[parent.id]:value.parent},feeInputs=new Set<string>();let total=0n;
- const destination=new Transaction();destination.addOutputAddress(value.feeAddress,1n,getNetwork("mutinynet"));
+ const destination=new Transaction();destination.addOutputAddress(value.feeAddress,1n,getNetwork(CHAIN.sdk));
  if(hex(destination.getOutput(0).script!).slice(0,4)!=="5120"||destination.getOutput(0).script!.length!==34||
   parent.version!==3||parent.vsize>10000||child.version!==3||child.inputsLength<2||child.inputsLength>100||child.outputsLength!==1||
   !anchor.txid||hex(anchor.txid)!==parent.id||anchor.index!==parent.outputsLength-1||child.getOutput(0).amount!<330n||

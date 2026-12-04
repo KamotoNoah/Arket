@@ -247,6 +247,9 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	}
 	var secret nostr.SecretKey
 	copy(secret[:], raw)
+	if a.ExpectedServicePubKey != "" && secret.Public().Hex() != a.ExpectedServicePubKey {
+		return nil, errors.New("service key differs from the expected public key")
+	}
 	return a.startServiceChannel(ctx, secret, relays), nil
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {

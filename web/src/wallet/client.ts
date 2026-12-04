@@ -1,4 +1,5 @@
 import {DEPLOYMENT} from "../deployment";
+import {nativeOnionWebSocket} from "../relay-route";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
@@ -248,7 +249,7 @@ function start(): Worker {
   if(nativeTor)torRoute="connecting";
   const instance = new Worker(new URL("./worker.ts", import.meta.url), {
     type: "module",
-    name: nativeTor ? "arket-wallet-tor" : new URLSearchParams(globalThis.location?.search).get('diagnostics')==='1' ? "arket-wallet-diagnostics" : "arket-wallet",
+    name: nativeTor ? (nativeOnionWebSocket ? "arket-wallet-tor-onion" : "arket-wallet-tor") : new URLSearchParams(globalThis.location?.search).get('diagnostics')==='1' ? "arket-wallet-diagnostics" : "arket-wallet",
   });
   workerDiagnosticObserver?.(instance);
   instance.onmessage = (event) => {

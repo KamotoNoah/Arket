@@ -90,6 +90,7 @@ export type WalletState = {
   ordinaryOutcomeUnknown?:boolean;
   standing?:{count:number;tier:string;note?:string;pendingTrade?:string};
   marketRecoveryRequired?:boolean;
+  marketEnabled?:boolean;
   setupAvailable?: boolean;
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;

@@ -22,7 +22,7 @@ export function tradeFollowUp(options:{
   syncBusy?:()=>boolean;
   enqueue:(work:()=>Promise<void>)=>void;
   sync:(trade:Trade)=>Promise<Trade>;
-  failed:(trade:Trade,error:unknown)=>void;
+  failed:(trade:Trade,error:unknown,failures:number)=>void;
   syncReady?:(id:string)=>void;
 }){
   const pending=new Map<string,{trade:Trade;failures:number;retryAt:number}>();
@@ -56,14 +56,19 @@ export function tradeFollowUp(options:{
         const trade=item.trade;
         try{
           const result=await options.sync(trade);
-          if(!closed&&(item.trade===trade||BigInt(item.trade.revision)<=BigInt(result.revision)))pending.delete(trade.id);
-        }catch(error){
           if(closed)return;
-          if(error instanceof FinancialBusy)return;
-          item.retryAt=(error instanceof TradeFundsUnavailable||error instanceof WalletPaymentPending)&&item.trade===trade
+          if(result.state==="matched"&&BigInt(result.revision)>BigInt(trade.revision)){
+            observe(result);
+            item.failures=0;
+          }else if(item.trade===trade||BigInt(item.trade.revision)<=BigInt(result.revision)){
+            pending.delete(trade.id);
+          }
+        }catch(error){
+          if(closed||item.trade!==trade||error instanceof FinancialBusy)return;
+          item.retryAt=error instanceof TradeFundsUnavailable||error instanceof WalletPaymentPending
             ? Infinity : Date.now()+Math.min(500*2**item.failures++,60000);
           // A failing trade waits for its own deadline while others can run.
-          if(item.trade===trade)options.failed(trade,error);
+          options.failed(trade,error,item.failures);
         }
       }finally{
         queued=false;
@@ -77,8 +82,8 @@ export function tradeFollowUp(options:{
     const old=pending.get(trade.id);
     if(old){
       if(BigInt(trade.revision)<=BigInt(old.trade.revision))return;
+      if(old.retryAt===Infinity||old.trade.state!==trade.state){old.retryAt=0;old.failures=0;}
       old.trade=trade;
-      if(old.retryAt===Infinity){old.retryAt=0;old.failures=0;}
     }else{
       if(existingOnly||trade.state!=="matched")return;
       pending.set(trade.id,{trade,failures:0,retryAt:0});

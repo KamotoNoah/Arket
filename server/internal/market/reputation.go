@@ -52,6 +52,14 @@ type StandingAuthority struct {
 // under a pass signature is exactly the pass serial; both sides apply the
 // RFC's own domain separation.
 func LoadStandingAuthority(path string) (*StandingAuthority, error) {
+	return loadStandingAuthority(path, true)
+}
+
+func LoadExistingStandingAuthority(path string) (*StandingAuthority, error) {
+	return loadStandingAuthority(path, false)
+}
+
+func loadStandingAuthority(path string, create bool) (*StandingAuthority, error) {
 	if path == "" {
 		return nil, errors.New("standing keys need a path")
 	}
@@ -72,7 +80,7 @@ func LoadStandingAuthority(path string) (*StandingAuthority, error) {
 		if len(blocks) != StandingKeyCount {
 			return nil, errors.New("standing key file must hold one key per count")
 		}
-	} else if !os.IsNotExist(err) {
+	} else if !create || !os.IsNotExist(err) {
 		return nil, err
 	} else {
 		// First start: mint the issuer set once, beside the arbiter key.

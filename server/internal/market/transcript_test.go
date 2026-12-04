@@ -43,7 +43,11 @@ func TestDisputeTranscriptDigestVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "8377440f0294773310c943420bcc20865b36a0611d4f2f6b545d9d815985031d"; digest != want {
+	want := "8377440f0294773310c943420bcc20865b36a0611d4f2f6b545d9d815985031d"
+	if Network == "mainnet" {
+		want = "d16d1473b65270ee5f0dd229142d64ad25e4e40de17a55be62548f6cbe5c9c27"
+	}
+	if digest != want {
 		t.Fatalf("digest = %s, want %s", digest, want)
 	}
 	empty, err := DisputeTranscriptDigest([]wire.SignedTradeCommand{})

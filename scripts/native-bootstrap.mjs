@@ -5,14 +5,14 @@ const loopback = host => /(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1
 const readDescriptor = path => JSON.parse(readFileSync(path, "utf8"));
 const mutinynet = ({ network, service }) => network === "mutinynet" && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
 
-function nativeRoute(value) {
+function nativeRoute(value, allowOnion = false) {
   if (typeof value !== "string" || value.length > 512) throw new Error("Invalid native relay URL.");
   const route = new URL(value);
   // A loopback relay is the coordinator's own machine: no TLS is needed there.
-  // Everything else must be an absolute WSS URL, as the wallet itself requires.
   const localWS = route.protocol === "ws:" && ["localhost", "127.0.0.1", "[::1]"].includes(route.hostname);
-  if (!(localWS || route.protocol === "wss:") || !route.hostname || route.username || route.password || route.search || route.hash)
-    throw new Error("Native relays must use absolute WSS URLs, or loopback WS, without credentials, queries or fragments.");
+  const onionWS = allowOnion && route.protocol === "ws:" && onion(route.hostname);
+  if (!(localWS || onionWS || route.protocol === "wss:") || !route.hostname || route.username || route.password || route.search || route.hash)
+    throw new Error("Invalid native relay. Use WSS, loopback WS for Direct, or a v3 onion WebSocket for Tor.");
   return route;
 }
 
@@ -26,17 +26,26 @@ function nativeDescriptor(descriptor, torOverride) {
   const torRoutes = torOverride ?? configuredTor;
   if (!Array.isArray(torRoutes)) throw new Error("Expected an array of Tor relays.");
   const torRelays = torRoutes.map(value => {
-    const route = nativeRoute(value);
-    if (route.protocol !== "wss:") {
-      throw new Error("Tor routes must use absolute WSS URLs.");
+    const route = nativeRoute(value, true);
+    if (route.protocol !== "wss:" && !onion(route.hostname)) {
+      throw new Error("Tor routes must use WSS or a v3 onion WebSocket.");
     }
     return route.href;
   });
   if (torRelays.length > 3 || new Set(torRelays).size !== torRelays.length) throw new Error("Expected up to three distinct Tor relays.");
   if (!routes.length && !torRelays.length) throw new Error("At least one coordinator route is required.");
   const known = new Set([...routes,...torRelays]);
-  const expirationRelays = (descriptor.expirationRelays ?? []).filter(url=>url!=="/relay").map(url => nativeRoute(url).href).filter(url=>known.has(url));
-  return { network, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}) };
+  const expirationRelays = (descriptor.expirationRelays ?? []).filter(url=>url!=="/relay").map(url => nativeRoute(url, true).href).filter(url=>known.has(url));
+  const configuredAuth = descriptor.backupAuthRelays ?? {};
+  if (typeof configuredAuth !== "object" || Array.isArray(configuredAuth)) throw new Error("Expected a map of backup relay authentication addresses.");
+  const auth = new Map();
+  for (const [address, canonical] of Object.entries(configuredAuth)) {
+    const route = nativeRoute(address, true).href;
+    if (!known.has(route) || auth.has(route)) throw new Error("Backup authentication aliases must name distinct installed relay routes.");
+    auth.set(route, nativeRoute(canonical, true).href);
+  }
+  return { network, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),
+    ...(auth.size ? {backupAuthRelays:Object.fromEntries(auth)} : {}) };
 }
 
 function checkAlignment(web, platforms) {
@@ -53,6 +62,8 @@ function checkAlignment(web, platforms) {
       throw new Error(`${platform} Direct routes must use non-loopback WSS addresses.`);
     if (!torRelays?.length)
       throw new Error(`${platform} requires Tor relay routes for a coordinated build.`);
+    if (platform !== "Linux" && torRelays.some(route => new URL(route).protocol !== "wss:"))
+      throw new Error(`${platform} requires WSS for its Tor relay routes.`);
   }
 }
 

@@ -79,6 +79,39 @@ test("public WSS relay routes can be shared by Direct and Tor", t => {
   assert.deepEqual(JSON.parse(readFileSync(destination, "utf8")), input);
 });
 
+test("backup authentication aliases are bundled only for installed routes", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const canonical = "ws://127.0.0.1:8195/relay";
+  const destination = join(directory, "bundled.json");
+  const input = join(directory, "input.json");
+  const result=run(write(input,{...android,backupAuthRelays:{[tor]:canonical}}),destination);
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(destination,"utf8")).backupAuthRelays,{[tor]:canonical});
+  const unknown=run(write(input,{...android,backupAuthRelays:{"wss://other.example/relay":canonical}}),destination);
+  assert.notEqual(unknown.status,0);
+  assert.match(unknown.stderr,/installed relay routes/);
+});
+
+test("a v3 onion WebSocket is an installed Linux Tor route and backup alias", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-descriptors-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const onion = tor.replace("wss:", "ws:");
+  const canonical = "ws://127.0.0.1:8195/relay";
+  const descriptor = { ...linux, torRelays: [onion], backupAuthRelays: { [onion]: canonical } };
+  const input = join(directory, "input.json");
+  const output = join(directory, "bundled.json");
+  const result = run(write(input, descriptor), output);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), descriptor);
+
+  for (const invalid of [
+    { ...descriptor, relays: [onion] },
+    { ...descriptor, torRelays: ["ws://relay.example.test/relay"] },
+    { ...descriptor, torRelays: [`${onion}?secret=invalid`] },
+  ]) assert.notEqual(run(write(input, invalid), output).status, 0);
+});
+
 test("both installed Tor wallets can read bootstrap progress", () => {
   const config = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
   const capabilities = config.app.security.capabilities;

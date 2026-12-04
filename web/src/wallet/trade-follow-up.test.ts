@@ -38,6 +38,20 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
   }finally{session.close();}
 });
 
+test("an advanced matched receipt continues once without another market hint",async()=>{
+  const queue:(()=>Promise<void>)[]=[],revisions:string[]=[];
+  const paired=trade("first","2");
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+    sync:async value=>{revisions.push(value.revision);return paired;}});
+  try{
+    session.observe(trade("first","1"));
+    await queue.shift()!();
+    await queue.shift()!();
+    assert.deepEqual(revisions,["1","2"]);
+    assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
 test("a failed trade keeps its backoff while a healthy trade progresses and close cancels retries",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
   const queue:(()=>Promise<void>)[]=[],calls:string[]=[],failed:string[]=[];
@@ -53,6 +67,24 @@ test("a failed trade keeps its backoff while a healthy trade progresses and clos
     t.mock.timers.tick(1);assert.equal(queue.length,1);
     session.close();await queue.shift()!();
     assert.deepEqual(calls,["first","second"]);
+  }finally{session.close();}
+});
+
+test("a newer trade can progress immediately after a stale check fails",async()=>{
+  const queue:(()=>Promise<void>)[]=[],checked:Trade[]=[];
+  const matched=trade("first","1"),funded={...matched,state:"funded" as const,revision:"2"};
+  let reject!:(error:Error)=>void;
+  const held=new Promise<Trade>((_,fail)=>{reject=fail;});
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+    sync:async value=>{checked.push(value);return value===matched?held:value;}});
+  try{
+    session.observe(matched);
+    const work=queue.shift()!();
+    session.update(funded);
+    reject(new Error("Previous revision failed"));await work;
+    await queue.shift()!();
+    assert.deepEqual(checked,[matched,funded]);
+    assert.equal(queue.length,0);
   }finally{session.close();}
 });
 

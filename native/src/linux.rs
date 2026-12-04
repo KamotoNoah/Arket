@@ -136,6 +136,12 @@ fn open_wallet(
             .initialization_script(
                 "Object.defineProperty(window, 'arketTorRoute', { value: true });",
             );
+        #[cfg(target_os = "linux")]
+        {
+            builder = builder.initialization_script(
+                "Object.defineProperty(window, 'arketTorOnions', { value: true });",
+            );
+        }
     }
     builder.build()?;
     Ok(proxy.map(|(process, _)| process))

@@ -1,6 +1,7 @@
 package bitcoin
 
 import (
+	"arket/server/internal/deployment"
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/btcsuite/btcd/btcutil"
-	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
@@ -20,17 +20,19 @@ import (
 // btcd's script engine, including Taproot control blocks and key-path signatures.
 // This is offline material verification, never a Bitcoin maturity/spend-status check.
 func VerifyExitGraph(encoded string, roots map[string]string) error {
-	return verifyExitGraph(encoded, roots, false)
+	return VerifyGraphForNetwork(encoded, roots, false, "mutinynet")
 }
 
 // Escrow recovery transports only existing signed ancestors. The exact terminal
 // output stays unspent with its original script: a timeout grants no refund or
 // arbiter-only spend. Settlement is a separate, explicitly authorized action.
 func VerifyEscrowGraph(encoded string, roots map[string]string) error {
-	return verifyExitGraph(encoded, roots, true)
+	return VerifyGraphForNetwork(encoded, roots, true, "mutinynet")
 }
 
-func verifyExitGraph(encoded string, roots map[string]string, preserveEscrow bool) error {
+// VerifyGraphForNetwork binds both the package label and destination script to
+// the wallet's trusted deployment. The package never selects the network.
+func VerifyGraphForNetwork(encoded string, roots map[string]string, preserveEscrow bool, network string) error {
 	var pkg struct {
 		Version      int     `json:"version"`
 		Mode         string  `json:"mode"`
@@ -58,8 +60,9 @@ func verifyExitGraph(encoded string, roots map[string]string, preserveEscrow boo
 		} `json:"steps"`
 	}
 	invalid := errors.New("incomplete or invalid exit graph")
-	if len(encoded) > 512*1024 || len(roots) == 0 || len(roots) > 100 || json.Unmarshal([]byte(encoded), &pkg) != nil || pkg.FeeRate < 1 ||
-		pkg.Version != 1 || pkg.Mode != "graph" || pkg.Network != "mutinynet" || len(pkg.Vtxos) < 1 || len(pkg.Vtxos) > 100 ||
+	params, sdkNetwork := deployment.BitcoinNetwork(network)
+	if params == nil || len(encoded) > 512*1024 || len(roots) == 0 || len(roots) > 100 || json.Unmarshal([]byte(encoded), &pkg) != nil || pkg.FeeRate < 1 ||
+		pkg.Version != 1 || pkg.Mode != "graph" || pkg.Network != sdkNetwork || len(pkg.Vtxos) < 1 || len(pkg.Vtxos) > 100 ||
 		preserveEscrow && len(pkg.Vtxos) != 1 || (!preserveEscrow && len(pkg.Steps) == 0) || len(pkg.Steps) > 512 {
 		return invalid
 	}
@@ -70,8 +73,8 @@ func verifyExitGraph(encoded string, roots map[string]string, preserveEscrow boo
 		}
 		targets[target.Outpoint] = true
 	}
-	address, err := btcutil.DecodeAddress(pkg.SweepAddress, &chaincfg.SigNetParams)
-	if err != nil || !address.IsForNet(&chaincfg.SigNetParams) {
+	address, err := btcutil.DecodeAddress(pkg.SweepAddress, params)
+	if err != nil || !address.IsForNet(params) {
 		return invalid
 	}
 	destination, err := txscript.PayToAddrScript(address)

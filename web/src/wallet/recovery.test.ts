@@ -1,4 +1,5 @@
 import {COORDINATOR,NETWORK} from "../protocol";
+import {backupAuthTags} from "../release";
 import {RECOVERY_TAG} from "./recovery";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,6 +25,24 @@ const base: RecoveryRecord = {
   parent: null,
   payload: { profile: "fixture" },
 };
+
+test("preview backup authentication uses the canonical relay only on the same-origin route",()=>{
+  const canonical="ws://127.0.0.1:8195/relay", origin="https://preview.example";
+  const own=[["relay","wss://preview.example/relay"],["challenge","relay-nonce"]];
+  assert.deepEqual(backupAuthTags(own,origin,canonical),[...own,["relay",canonical]]);
+  const remote=[["relay","wss://relay.example/relay"],["challenge","relay-nonce"]];
+  assert.strictEqual(backupAuthTags(remote,origin,canonical),remote);
+});
+
+test("native backup authentication attaches aliases only for the installed routes",()=>{
+  const route=`wss://${"b".repeat(56)}.onion/relay`;
+  const canonical="ws://127.0.0.1:8195/relay";
+  const installed={[route]:canonical};
+  const tags=[["relay",route],["challenge","relay-nonce"]];
+  assert.deepEqual(backupAuthTags(tags,undefined,undefined,installed),[...tags,["relay",canonical]]);
+  const other=[["relay","wss://backup.example/relay"],["challenge","relay-nonce"]];
+  assert.strictEqual(backupAuthTags(other,undefined,undefined,installed),other);
+});
 
 test("same-author recovery signatures from another deployment cannot be restored",()=>{
  const key=generateSecretKey(),local=recoveryEvent(key,base);
@@ -437,6 +456,9 @@ test("two distinct relay URLs are mandatory and credentials or insecure remote U
   assert.throws(() =>
     validateReplicas(["ws://remote.example", "wss://two.example"]),
   );
+  const onion = `ws://${"a".repeat(56)}.onion/relay`;
+  assert.deepEqual(validateReplicas([onion, "wss://two.example"]), [onion, "wss://two.example/"]);
+  assert.throws(() => validateReplicas(["ws://short.onion/relay", "wss://two.example"]));
   assert.throws(() =>
     validateReplicas(["wss://user:pass@one.example", "wss://two.example"]),
   );

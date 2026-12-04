@@ -9,6 +9,7 @@ const profiles={
   mutinynet:{origin:"https://mutynynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
   mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-test",service:"12".repeat(32)},
 };
+const proxyPreview={network:"mutinynet",coordinator:"arket-local-v1",service:profiles.mutinynet.service};
 const dir=await mkdtemp(join(tmpdir(),"arket-web-release-"));
 let browser;
 try{
@@ -17,6 +18,10 @@ try{
       env:{...process.env,ARKET_WEB_RELEASE:JSON.stringify(profile)},stdio:"pipe",
     });
   }
+  const previewDir=join(dir,"proxy-preview");
+  execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",previewDir],{
+    env:{...process.env,ARKET_WEB_PROXY_PREVIEW:JSON.stringify(proxyPreview)},stdio:"pipe",
+  });
   browser=await chromium.launch({executablePath:process.env.ARKET_CHROMIUM});
   for(const [name,release] of Object.entries(profiles)){
     const other=name==="mainnet"?profiles.mutinynet:profiles.mainnet;
@@ -49,17 +54,43 @@ try{
       });
       try{
         await page.goto(origin);
-        if(scenario==="valid" && name==="mutinynet"){
+        if(scenario==="valid"){
           await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
         }else{
           await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
           assert.equal(workers,0);
           assert.equal(await page.evaluate(()=>window.vaultReads),0);
           assert.equal(descriptors,scenario==="wrong origin"?0:1);
-          if(scenario==="valid")assert.match(await page.getByRole("alert").textContent(),/qualification/);
         }
         console.log(name,scenario,"passed");
       }finally{await page.close();}
     }
+  }
+  for(const [origin,service,opens,reads] of [
+    ["https://first.proxy.example",proxyPreview.service,true],
+    ["https://second.proxy.example",proxyPreview.service,true],
+    ["https://first.proxy.example",profiles.mainnet.service,false,1],
+    ["http://first.proxy.example",proxyPreview.service,false,0],
+    ["http://127.0.0.1:8195",proxyPreview.service,true],
+  ]){
+    const page=await browser.newPage();
+    let descriptors=0;
+    await page.route("**/*",async route=>{
+      const url=new URL(route.request().url());
+      if(url.origin!==origin)return route.abort();
+      if(url.pathname==="/service.json"){
+        descriptors++;
+        return route.fulfill({json:{...proxyPreview,service,relays:["/relay"]}});
+      }
+      return route.fulfill({path:join(previewDir,url.pathname==="/"?"index.html":url.pathname)});
+    });
+    try{
+      await page.goto(origin);
+      if(opens)await page.getByRole("button",{name:"Restore wallet",exact:true}).waitFor();
+      else await page.getByRole("heading",{name:"Wallet unavailable"}).waitFor();
+      if(!opens)assert.equal(descriptors,reads);
+      else if(origin.startsWith("https:"))assert.ok(descriptors>0);
+      console.log("proxy preview",origin,opens?"opened":"blocked","as expected");
+    }finally{await page.close();}
   }
 }finally{await browser?.close();await rm(dir,{recursive:true,force:true});}

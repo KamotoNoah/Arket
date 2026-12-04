@@ -1,4 +1,5 @@
-import { SimplePool } from "nostr-tools/pool";
+import type { SimplePool } from "nostr-tools/pool";
+import { onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
 import {recordRecoveryCheck,timings} from "./timings";
 import {RecoveryFailure} from "./types";
 import { normalizeURL } from "nostr-tools/utils";
@@ -16,6 +17,7 @@ import {gzipSync,gunzipSync} from "fflate";
 import {deserializeExitPackage} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
+import {backupAuthTags} from "../release";
 
 const KIND = 78;
 const DOMAIN = "arket.recovery.v2";
@@ -70,6 +72,11 @@ type HintRetry={after:(relay:string)=>number;failed:(relay:string)=>void;ready:(
   authenticate?:(relay:string,connection:Awaited<ReturnType<SimplePool["ensureRelay"]>>)=>Promise<unknown>;
   authRequired?:(relay:string)=>void};
 const authenticationRequired=(reason:string)=>/^(?:ERROR:\s*)?auth-required:/.test(reason);
+export function verifyRelayDeployment(url:URL) {
+  if(!["localhost","127.0.0.1","[::1]"].includes(url.hostname.replace(/\.$/,"")))return;
+  const siblingPorts=NETWORK==="mainnet"?["8195","8196"]:["9101","9102"];
+  if(siblingPorts.includes(url.port))throw new Error("Use a relay for this Arket deployment.");
+}
 export function validateReplicas(relays: string[]): string[] {
   if (relays.length < 2 || relays.length > 3)
     throw new Error("Configure two or three different recovery relays.");
@@ -87,13 +94,15 @@ export function validateReplicas(relays: string[]): string[] {
       url.hash ||
       !(
         url.protocol === "wss:" ||
+        onionWebSocket(url) ||
         (url.protocol === "ws:" &&
           ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
       )
     )
       throw new Error(
-        "Use secure recovery relays, or localhost for development.",
+        "Use WSS, a v3 onion WebSocket, or localhost for development.",
       );
+    verifyRelayDeployment(url);
     return normalizeURL(url.href);
   });
   if (new Set(normalized).size !== normalized.length)
@@ -402,13 +411,13 @@ export class RecoveryReplicas {
   private readonly signBackup?: AuthSigner;
   constructor(relays: string[],pool?:SimplePool, backupKey?: Uint8Array) {
     this.relays = validateReplicas(relays);
-    this.pool=pool??new SimplePool({enablePing:false,enableReconnect:false});this.ownsPool=!pool;
+    this.pool=pool??new WalletRelayPool({enablePing:false,enableReconnect:false});this.ownsPool=!pool;
     // A NIP-42 identity belongs to its socket. Keep the backup author off
     // service and trade-recipient connections, including live subscriptions.
-    this.backupPool = backupKey ? new SimplePool({enablePing:false,enableReconnect:false}) : this.pool;
+    this.backupPool = backupKey ? new WalletRelayPool({enablePing:false,enableReconnect:false}) : this.pool;
     if (backupKey) this.signBackup = async event => {
       if (this.closed || event.kind !== 22242) throw new Error("Invalid recovery authentication request.");
-      return finalizeEvent(event, backupKey);
+      return finalizeEvent({...event,tags:backupAuthTags(event.tags)}, backupKey);
     };
     activeReplicas.add(this);
   }
@@ -604,7 +613,7 @@ export class RecoveryReplicas {
     const install=(relay:string,recipient?:string)=>{
       const ownGroups=recipient?[[recipient]]:groups;
       const route:Route={id:++routeSerial,relay,recipient,groups:ownGroups,pending:new Map(ownGroups.map(group=>[group,false])),
-        pool:recipient?new SimplePool({enablePing:false,enableReconnect:false}):this.pool,closed:false};
+        pool:recipient?new WalletRelayPool({enablePing:false,enableReconnect:false}):this.pool,closed:false};
       if(recipient&&signAuth)route.sign=async event=>{
         if(stopped()||route.closed)throw new Error("Delivery subscription closed.");
         const signed=await signAuth(recipient,event);
@@ -716,7 +725,8 @@ export class RecoveryReplicas {
     catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
     if(this.closed||route?.closed?.())throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
     const started=performance.now();timings.relayReads++;
-    const deadline = Date.now() + 5000;
+    const readTime = onionWebSocket(new URL(relay)) ? onionRelayRoundTrip : 5000;
+    const deadline = Date.now() + readTime;
     return new Promise((resolve, reject) => {
       let finished = false;
       let subscription: { close(reason?: string): void } | undefined;
@@ -732,14 +742,14 @@ export class RecoveryReplicas {
       };
       const timer = setTimeout(
         () => finish(new RecoveryFailure("unavailable","Recovery relay did not finish its readback.",relay)),
-        5000,
+        readTime,
       );
       // nostr-tools also invokes oneose on its own timeout. Keep that timeout
       // past our deadline so an unavailable replica cannot look conclusively empty.
       let authenticated=false;
       const subscribe=()=>{if(finished)return;try {
           subscription = connection.subscribe([filter], {
-            eoseTimeout: 6000, // Our five-second deadline wins over synthetic EOSE.
+            eoseTimeout: readTime + 1000, // The read deadline wins over synthetic EOSE.
             onevent: (event) => {
               if (finished) return;
               timings.readbackBytes+=new TextEncoder().encode(JSON.stringify(event)).length;

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
 )
@@ -20,7 +21,10 @@ func (a *API) browserRelayRoutes() []string {
 func (a *API) walletNetworkCall() WalletNetwork {
 	// SDK-owned durable RFQ attempts need Ark/solver availability, not a
 	// marketplace executor or synchronous recovery replicas.
-	config := WalletNetwork{Signer: "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a", ArkURL: "https://mutinynet.arkade.sh", BitcoinURL: "https://mempool.mutinynet.arkade.sh/api", BoardingEnabled: !a.Fixture, LightningEnabled: true, Fixture: a.Fixture}
+	config := WalletNetwork{
+		Signer: deployment.Signer, ArkURL: deployment.ArkURL, BitcoinURL: deployment.BitcoinURL,
+		BoardingEnabled: !a.Fixture, LightningEnabled: !deployment.Mainnet, Fixture: a.Fixture,
+	}
 	if !a.Fixture {
 		// Recovery uses the same deployment routes as the coordinator. Saved
 		// exact attempts keep their original locations until verified replacement.
@@ -30,9 +34,14 @@ func (a *API) walletNetworkCall() WalletNetwork {
 		}
 	}
 	// Only the isolated test harness supplies a loopback operator. Normal builds
-	// keep the fixed Mutinynet pin; no request can choose an upstream or signer.
+	// keep their deployment pin; no request chooses an upstream or signer.
 	if a.Fixture && a.WalletNetwork != nil {
 		config = *a.WalletNetwork
+	}
+	if deployment.Mainnet {
+		network := wire.DeploymentNetwork(deployment.Network)
+		coordinator := deployment.Coordinator
+		config.Network, config.Coordinator, config.MarketEnabled = &network, &coordinator, &a.MainnetOffers
 	}
 	if !a.Fixture && a.BitcoinDisputesAcceptance {
 		// Dedicated live acceptance uses its isolated service relays for recovery;

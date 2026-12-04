@@ -1,6 +1,7 @@
 package ark
 
 import (
+	"arket/server/internal/deployment"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -373,7 +374,11 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 	for index, swept := range [][]bool{{false, false, false}, {true, true, true}, {false, true, false}, {true, true, true}, {false, false, false}, {true}, {false, false, false}, {false, false, false}, {true, true}} {
 		mock := &mockBatchClient{
 
-			info:         &client.Info{Network: "mutinynet", SignerPubKey: "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a", ForfeitPubKey: hex.EncodeToString(forfeitPriv.PubKey().SerializeCompressed())},
+			info: &client.Info{
+				Network: deployment.SDKNetwork, SignerPubKey: deployment.Signer, ForfeitPubKey: hex.EncodeToString(forfeitPriv.PubKey().SerializeCompressed()),
+				CheckpointTapscript: deployment.Checkpoint, UnilateralExitDelay: deployment.ExitDelay, BoardingExitDelay: deployment.BoardingDelay,
+				ForfeitAddress: deployment.ForfeitAddress, Dust: 330, VtxoMinAmount: 330, VtxoMaxAmount: 50_000_000, MaxTxWeight: 40_000, MaxOpReturnOutputs: 2,
+			},
 			forfeitPub:   forfeitPriv.PubKey(),
 			eventsCapPub: hex.EncodeToString(cosigner.PubKey().SerializeCompressed()),
 			events:       make(chan client.BatchEventChannel, 32),

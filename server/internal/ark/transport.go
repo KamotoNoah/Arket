@@ -1,6 +1,7 @@
 package ark
 
 import (
+	"arket/server/internal/deployment"
 	"context"
 	"errors"
 	"sync"
@@ -22,7 +23,7 @@ type Transport struct {
 }
 
 func NewTransport() (*Transport, func(), error) {
-	c, err := grpcclient.NewClient("https://mutinynet.arkade.sh", "arket/0.1.0")
+	c, err := grpcclient.NewClient(deployment.ArkURL, "arket/0.1.0")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -41,8 +42,14 @@ func (t *Transport) Ready(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if info.Network != "mutinynet" || info.SignerPubKey != "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a" {
+	if info.Network != deployment.SDKNetwork || info.SignerPubKey != deployment.Signer {
 		return errors.New("Ark network or signer differs")
+	}
+	if deployment.Mainnet && (info.CheckpointTapscript != deployment.Checkpoint ||
+		info.UnilateralExitDelay != deployment.ExitDelay || info.BoardingExitDelay != deployment.BoardingDelay ||
+		info.ForfeitAddress != deployment.ForfeitAddress || info.Dust != 330 || info.VtxoMinAmount != 330 ||
+		info.VtxoMaxAmount != 50_000_000 || info.MaxTxWeight != 40_000 || info.MaxOpReturnOutputs != 2) {
+		return errors.New("mainnet Ark policy differs from this release")
 	}
 	t.checked = time.Now()
 	t.checkpoint = info.CheckpointTapscript

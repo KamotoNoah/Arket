@@ -135,7 +135,7 @@ export function MarketOffers({
   onOpen: (trade: Trade) => void;
   page: ListPage;
   onMore: () => void;
-  onCreate: () => void;
+  onCreate?: () => void;
   onOwnOffers?: () => void;
   filter: MarketFilter;
   onFilter: (filter: MarketFilter) => void;
@@ -242,8 +242,8 @@ export function MarketOffers({
         })}
       </div>}
       {!shown.length && page.loaded && !page.error && (
-        <Empty title={filtered ? "No matching offers" : "No open offers"} action={<Button onClick={onCreate}>Create offer</Button>}>
-          {page.next ? "Load more offers to check the remaining results." : filtered ? "Try other filters or create your own offer." : "Create an offer to get started."}
+        <Empty title={filtered ? "No matching offers" : "No open offers"} action={onCreate&&<Button onClick={onCreate}>Create offer</Button>}>
+          {page.next ? "Load more offers to check the remaining results." : filtered ? (onCreate?"Try other filters or create your own offer.":"Try other filters.") : onCreate?"Create an offer to get started.":undefined}
         </Empty>
       )}
       <ListContinuation page={page} onMore={onMore} label="offers" />

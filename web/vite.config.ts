@@ -1,4 +1,4 @@
-import {parseWebRelease} from "./src/release";
+import {parseWebProxyPreview,parseWebRelease} from "./src/release";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
@@ -7,9 +7,13 @@ import { helpMarkdown } from "./help-markdown.ts";
 const root = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig(({mode}) => {
   const release=process.env.ARKET_WEB_RELEASE===undefined?null:parseWebRelease(process.env.ARKET_WEB_RELEASE);
-  if(mode==="native"&&release)throw new Error("Web release pins apply to browser builds only.");
+  const proxyPreview=process.env.ARKET_WEB_PROXY_PREVIEW===undefined?null:parseWebProxyPreview(process.env.ARKET_WEB_PROXY_PREVIEW);
+  const nativeBackupAuthRelays=mode==="native"?JSON.parse(process.env.ARKET_NATIVE_BACKUP_AUTH_RELAYS??"{}"):{};
+  if(release&&proxyPreview)throw new Error("Choose either a fixed browser release or a proxied preview.");
+  if(mode==="native"&&(release||proxyPreview))throw new Error("Web release pins apply to browser builds only.");
   return {
-    define:{__ARKET_WEB_RELEASE__:JSON.stringify(release)},
+    define:{__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
+      __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
     root,
     plugins: [react(), helpMarkdown(), {
       name: "trade-lab-entry",
@@ -30,7 +34,7 @@ export default defineConfig(({mode}) => {
         app: fileURLToPath(new URL("./index.html", import.meta.url)),
         ...(mode === "native"
           ? { connection: fileURLToPath(new URL("./connection.html", import.meta.url)) }
-          : release ? {} : { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) }),
+          : release || proxyPreview ? {} : { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) }),
       } },
     },
   };

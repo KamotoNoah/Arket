@@ -2,6 +2,7 @@ import {retainedEscrowInputs} from "./boarding";
 import {verifyRuling} from "./dispute";
 import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent,type IntentRepository} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
+import {CHAIN} from "../deployment";
 import {readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
 import type {BatchRequest} from "./boarding";
 import {queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,localRecovery,sameRecoveryValue} from "./recovery-store";
@@ -387,7 +388,7 @@ export async function executeBitcoinDispute(o:{keys:WalletKeys;trade:Trade;packa
   const member=Reflect.get(target,name,target);return typeof member==="function"?member.bind(target):member;
  }});
  const points=locks.map(lock=>`${lock.txid}:${lock.vout}`);
- const plan:import("@arkade-os/sdk").ExitPackage={version:1,mode:"funded",network:"mutinynet",createdAt:0,
+ const plan:import("@arkade-os/sdk").ExitPackage={version:1,mode:"funded",network:CHAIN.sdk,createdAt:0,
   feeRate:value.feeRate,sweepAddress:value.feeAddress,totals:{txCount:2,totalFeeSats:value.feeSats,fundingRequiredSats:0,recoveredSats:0},
   vtxos:locks.map((lock,index)=>({outpoint:points[index],value:lock.value})),steps:[]};
  // Reuse the SDK's CSV continuation and interruption lifecycle. The guarded
@@ -668,7 +669,7 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
 export async function executeSavedExit(o:Options){return executeVerifiedExit(o,await verifyExitGraph(o.material));}
 async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPackage){
  const {account,key,replicas,material,provider,abort}=o;
- if(pkg.sweepAddress!==o.feeWallet.address||pkg.mode!=="graph"||pkg.network!=="mutinynet"||!Number.isSafeInteger(o.maxFee)||o.maxFee<0||!Number.isFinite(o.feeRate)||o.feeRate<1)
+ if(pkg.sweepAddress!==o.feeWallet.address||pkg.mode!=="graph"||pkg.network!==CHAIN.sdk||!Number.isSafeInteger(o.maxFee)||o.maxFee<0||!Number.isFinite(o.feeRate)||o.feeRate<1)
   throw new Error("Bitcoin recovery needs its exact wallet destination, fee rate and explicit fee limit.");
  const lightning=o.lightning?await lightningExitPolicy(material,o.lightning.records,o.lightning.identity):undefined;
  if(pkg.vtxos[0].path?.startsWith("vhtlc")&&!lightning)

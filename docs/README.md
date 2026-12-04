@@ -94,23 +94,48 @@ packages, back it up consistently, monitor free disk and verify recovery after r
 Public hosting still needs tested capacity and abuse controls. No retention SLA is
 implied by this local setup or by a public relay answering a query.
 
-For a private Linux Tor build, a Tor onion service can point port 443 at a
-loopback TLS listener forwarding the existing relay's WebSocket upgrades. Keep
-Tor service keys outside the package; the onion certificate must be trusted by
-the installed WebView. Go continues to use its existing route to the same relay.
-Build with the additional public route using:
+The installed Linux app can reach a v3 onion relay over WebSocket in Tor mode.
+Point onion port 80 at the existing loopback relay or its WebSocket reverse
+proxy. Keep the onion service keys outside the package and reuse the same
+hidden service directory when adding the port. Tor authenticates the onion
+address and encrypts traffic to the onion service. A `ws://…onion` address
+requires no certificate install. Regular `wss://` addresses use the WebView's
+TLS validation. Keep the existing TLS listener on onion port 443 for clients
+that use it. Go can keep its existing route to the same relay.
+
+```text
+HiddenServicePort 80 127.0.0.1:8196
+```
+
+Build the Linux app with its default Tor route:
 
 ```sh
-ARKET_NATIVE_TOR_RELAY='wss://<v3-onion-host>/relay,wss://relay-b.example.org,wss://relay-c.example.org' \
+ARKET_NATIVE_TOR_RELAY='ws://<v3-onion-host>/relay,wss://relay-b.example.org,wss://relay-c.example.org' \
   bash scripts/native-linux.sh /path/to/trusted-service.json
 ```
 
 Replace `<v3-onion-host>` with the full `.onion` hostname. The base descriptor
 retains its pinned public service key and Direct routes. `ARKET_NATIVE_TOR_RELAY`
-can list up to three comma-separated WSS routes. A shell with its Tor proxy
-configured uses this set in preference to the Direct routes. An onion website
-uses its advertised onion routes and keeps same-origin `/relay` first. The setting
-is read at build time.
+can list up to three comma-separated routes. The installed Linux wallet only
+dials these onion WebSockets after its Tor proxy has been applied. If Tor stops
+working, Arket keeps trying Tor. This setting is read at build time. Use WSS
+for Tor relay routes in the Android and shared installed-app builds.
+
+To select your own backup onion in the Linux app, open
+**Settings → Recovery & access → Advanced recovery service addresses** in Tor
+mode and enter the complete `ws://…onion/relay` URL supplied by the relay
+operator. Keep another original recovery address available while replacing a
+relay. **Check recovery backups** copies the signed records and reads them back
+before saving the addresses. This leaves the coordinator key pinned to the
+installed release. If you reopen the wallet in Direct mode, saved onion
+destinations stay configured and pause until you return to Tor.
+
+When Direct and Tor reach the same backup relay through different addresses,
+the installed descriptor can include a `backupAuthRelays` map. Map each
+installed alias to that relay's canonical NIP-42 service URL. The wallet adds
+that URL to the signed authentication event for that backup route. For a new
+user-selected relay that requires NIP-42, set its canonical service URL to the
+exact onion WebSocket address users enter.
 
 Build scripts resolve artifacts from `ARKET_ARTIFACTS` or the `.local/artifacts`
 symlink. Point it to an existing directory; set `ARKET_ARTIFACT_MOUNT` if the volume

@@ -1,19 +1,60 @@
 import type {components} from "./api.gen";
 type Network=components["schemas"]["DeploymentNetwork"];
-export type WebRelease={origin:string;network:Network;coordinator:string;service:string};
+type ReleaseIdentity={network:Network;coordinator:string;service:string};
+type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
+export type WebRelease={origin:string}&ReleaseIdentity;
 
 // Replaced at build time in both the browser and worker bundles.
 declare const __ARKET_WEB_RELEASE__:WebRelease|null;
-export const webRelease=typeof __ARKET_WEB_RELEASE__==="undefined"?null:__ARKET_WEB_RELEASE__;
+declare const __ARKET_WEB_PROXY_PREVIEW__:WebProxyPreview|null;
+declare const __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:Record<string,string>;
+const fixedRelease=typeof __ARKET_WEB_RELEASE__==="undefined"?null:__ARKET_WEB_RELEASE__;
+const proxyPreview=typeof __ARKET_WEB_PROXY_PREVIEW__==="undefined"?null:__ARKET_WEB_PROXY_PREVIEW__;
+const nativeBackupAuthRelays=typeof __ARKET_NATIVE_BACKUP_AUTH_RELAYS__==="undefined"?{}:__ARKET_NATIVE_BACKUP_AUTH_RELAYS__;
+const browserLocation=globalThis.location;
+// A preview behind a TLS terminator uses the browser's HTTPS origin while
+// retaining the build-time coordinator pin in both the page and its worker.
+export const webRelease=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
+  ?{...proxyPreview,origin:browserLocation.origin}:null);
+
+function validReleaseIdentity(value:ReleaseIdentity){
+  return ["mutinynet","mainnet"].includes(value.network)&&
+    typeof value.coordinator==="string"&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(value.coordinator)&&
+    typeof value.service==="string"&&/^[0-9a-f]{64}$/.test(value.service);
+}
 
 export function parseWebRelease(raw:string):WebRelease{
   const value=JSON.parse(raw) as WebRelease;
   const url=new URL(value.origin);
-  if(url.protocol!=="https:"||url.origin!==value.origin||
-    !["mutinynet","mainnet"].includes(value.network)||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(value.coordinator)||
-    typeof value.coordinator!=="string"||typeof value.service!=="string"||!/^[0-9a-f]{64}$/.test(value.service))
+  if(url.protocol!=="https:"||url.origin!==value.origin||!validReleaseIdentity(value))
     throw new Error("Invalid ARKET_WEB_RELEASE origin, network, coordinator or service key.");
   return {origin:value.origin,network:value.network,coordinator:value.coordinator,service:value.service};
+}
+
+export function parseWebProxyPreview(raw:string):WebProxyPreview{
+  const value=JSON.parse(raw) as WebProxyPreview;
+  if(!value||value.network!=="mutinynet"||!validReleaseIdentity(value))
+    throw new Error("ARKET_WEB_PROXY_PREVIEW requires a Mutinynet coordinator and service key.");
+  const {backupAuthRelay}=value;
+  if(backupAuthRelay!==undefined){
+    const relay=new URL(backupAuthRelay);
+    if(relay.username||relay.password||relay.search||relay.hash||
+       !(relay.protocol==="wss:"||relay.protocol==="ws:"&&["127.0.0.1","localhost","[::1]"].includes(relay.hostname)))
+      throw new Error("Invalid proxy preview backup relay identity.");
+  }
+  return {network:value.network,coordinator:value.coordinator,service:value.service,backupAuthRelay};
+}
+
+export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,canonical=proxyPreview?.backupAuthRelay,installed=nativeBackupAuthRelays){
+  const requested=tags.find(tag=>tag[0]==="relay")?.[1];
+  if(!requested)return tags;
+  const relay=new URL(requested);
+  const installedAlias=installed[relay.href];
+  if(installedAlias)return installedAlias===relay.href?tags:[...tags,["relay",installedAlias]];
+  if(!origin||!canonical||requested===canonical)return tags;
+  const appRelay=new URL("/relay",origin);
+  appRelay.protocol=appRelay.protocol==="https:"?"wss:":"ws:";
+  return relay.href===appRelay.href?[...tags,["relay",canonical]]:tags;
 }
 
 export function requireReleaseIdentity(descriptor:components["schemas"]["ServiceConnection"],release:WebRelease){
@@ -36,7 +77,6 @@ export async function releaseDescriptor(base:string,release:WebRelease){
 export async function verifyWalletStartup(base:string){
   if(webRelease){
     await releaseDescriptor(base,webRelease);
-    if(webRelease.network==="mainnet")throw new Error("Mainnet wallet access is awaiting provider qualification.");
     return;
   }
   const url=new URL(base);

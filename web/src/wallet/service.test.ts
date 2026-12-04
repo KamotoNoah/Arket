@@ -6,6 +6,7 @@ import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
 import {RecoveryReplicas} from "./recovery";
+import {WalletRelayPool} from "../relay-route";
 import {CoordinatorChannel,coordinatorPool,closeCoordinator,fetchServiceConnection,ServiceAssembly,ServiceBackpressure,openService,wrapService,replyToken,digest,savedServiceAttempt,restoreServiceAttempt,protectedServiceSeals,serviceAttemptEvents,type ServiceRequest,type ServiceResponse} from "../service";
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const until=async(check:()=>boolean,ms=1000)=>{for(let i=0;i<ms/10&&!check();i++)await wait(10);assert.ok(check());};
@@ -39,6 +40,32 @@ test("a Tor-only installed descriptor has no Direct route",async t=>{
  t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays:[],torRelays}));
  assert.deepEqual((await fetchServiceConnection("https://tauri.localhost/",true)).relays,torRelays);
  await assert.rejects(fetchServiceConnection("https://tauri.localhost/"),/No coordinator relay/);
+});
+
+test("certificate-free onion coordinator routes require the installed Tor capability",async t=>{
+ const onion=`ws://${"a".repeat(56)}.onion/relay`;
+ const base="tauri://localhost/",relays=["wss://relay.example/"];
+ let torRelays=[onion];
+ t.mock.method(globalThis,"fetch",async()=>Response.json({network:"mutinynet",service:"0".repeat(64),relays,torRelays}));
+ assert.deepEqual((await fetchServiceConnection(base,true,true)).relays,[onion]);
+ await assert.rejects(fetchServiceConnection(base,true),/Tor app/);
+ assert.deepEqual((await fetchServiceConnection(base,false,true)).relays,relays);
+ torRelays=["ws://relay.example/"];
+ await assert.rejects(fetchServiceConnection(base,true,true),/Tor app/);
+});
+
+test("a saved onion backup never opens a socket outside Tor",async ()=>{
+ const onion=`ws://${"a".repeat(56)}.onion/relay`;
+ let opened=false;
+ class UnexpectedSocket {
+  constructor(){opened=true;throw new Error("Unexpected socket");}
+ }
+ useWebSocketImplementation(UnexpectedSocket as unknown as typeof WebSocket);
+ try{
+  const pool=new WalletRelayPool();
+  await assert.rejects(pool.ensureRelay(onion),/requires Tor mode/);
+  assert.equal(opened,false);
+ }finally{useWebSocketImplementation(WebSocket);}
 });
 
 test("an onion site prefers its advertised same-origin relay without platform metadata",async t=>{

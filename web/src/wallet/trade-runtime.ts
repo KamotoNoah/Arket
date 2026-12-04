@@ -7,6 +7,7 @@ import {canRecoverOnchain,canSpendOffchain,collectContracts,contractSigner,Estim
 import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,POLICY,hex,unhex,sessionActorBytes,type Trade,type Receipt} from "../protocol";
+import {CHAIN} from "../deployment";
 import {
   canCancelEarly,
   fundingClosurePlan,
@@ -73,7 +74,7 @@ import {FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, typ
 import {queueRecovery,measured,recoveryDigest,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {coordinatorRecovery,openCoordinatorRecovery,verifyCoordinatorReceipt,type CoordinatorRecovery,type StoredCoordinatorRecovery} from "./coordinator-recovery";
 import type {RecoveryOutbox} from "./recovery-outbox";
-import {MUTINYNET,onchainAddress,observeArkFinalization,type connectArk} from "./ark";
+import {walletNetwork,onchainAddress,observeArkFinalization,type connectArk} from "./ark";
 import {serviceTiming} from "./timings";
 import {offerAvailability} from "./command-admission";
 import {FinancialPending,type WalletReply} from "./types";
@@ -81,6 +82,10 @@ import {encryptEvidence} from "./dispute";
 import {WriterSession} from "./writer";
 import {loadRetainedEscrowInputs} from "./boarding";
 import {decodeRecovery} from "./recovery";
+
+export class PairingObservationPending extends Error {
+  constructor(readonly trade:Trade){super("Confirming the paired deposit…");}
+}
 
 export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;sponsorRefused?:true;takeRefresh?:DisputeRefresh};
 export function savedMatchPayload(command:TradeCommand):{take?:unknown;directFunding?:unknown;operation?:string;payout?:Payout}|undefined{
@@ -147,7 +152,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
           {protocol:"arket.market.v1",kind:"trade-command",member,signed,phases:phases.map(({event,parts})=>({event,...(parts?{parts}:{})})),...(standingState?{standingState}:{})});
         guard();
         if(paid){await retainSponsor!(sponsor!);guard();}
-        signed.recovery=coordinatorRecovery(keys,MUTINYNET.arbiter,{trade_id:trade.id,generation:member.generation,
+        signed.recovery=coordinatorRecovery(keys,walletNetwork.arbiter,{trade_id:trade.id,generation:member.generation,
           operation_id:command.command_id,phase:action,request_digest:hex(sha256(tradeCommandBytes(command)))},record);
       }
       saved={id:slot,signed,status:"pending"};await writeCommand(saved,guard);guard();onCreated?.();
@@ -354,7 +359,15 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     for await(const value of pendingCommands<SavedCommand>({trade:trade.id,actor:tradeActor(keys,trade.id),action:"complete"}))
       if(value.signed.command.payload===packed){pending=value;break;}
     guard();
-    try{return pending?await send(pending):await post(trade,"complete",payload);}
+    async function submit(snapshot:Trade,saved?:SavedCommand){
+      try{return saved?await send(saved):await post(snapshot,"complete",payload);}
+      catch(error){
+        if((error as {code?:string}).code==="pairing_unobserved"&&snapshot.state==="matched"&&details(snapshot).outcome==="pairing")
+          throw new PairingObservationPending(snapshot);
+        throw error;
+      }
+    }
+    try{return await submit(trade,pending);}
     catch(error){
       if((error as {code?:string}).code!=="revision_changed")throw error;
       // Only a definitive rejection permits a command at a newer revision.
@@ -367,14 +380,14 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
         original.released&&financialPSBT(original.released.signedArkTx).id===operation&&latest.locks.some(lock=>lock.role==="maker_bond"&&lock.txid===operation&&lock.vout===0))return current;
       if(original.outcome==="early_refund"&&latest.outcome==="early_refund"){
         const actor=tradeActor(keys,trade.id),leg=latest.earlyCancellation?.returns[actor],before=original.earlyCancellation?.returns[actor];
-        if(leg&&!leg.batch&&before&&recoveryDigest(leg.consent)===recoveryDigest(before.consent)&&financialPSBT(leg.payout.signedArkTx).id===operation){if(leg.observed===operation)return current;return post(current,"complete",payload);}
+        if(leg&&!leg.batch&&before&&recoveryDigest(leg.consent)===recoveryDigest(before.consent)&&financialPSBT(leg.payout.signedArkTx).id===operation){if(leg.observed===operation)return current;return submit(current);}
       }
       if(latest.outcome!==original.outcome||
         !latest.released||!original.released||
         financialPSBT(latest.released.signedArkTx).id!==operation||financialPSBT(original.released.signedArkTx).id!==operation||
         recoveryDigest(latest.released)!==recoveryDigest(original.released))
         throw new Error("Financial completion outcome changed. Retain the exact operation.");
-      return post(current,"complete",payload);
+      return submit(current);
     }
   }
 
@@ -508,7 +521,7 @@ export function tradeSession(s:Session){
       writer=new class extends WriterSession{
         protected override channel(){return s.access?s.access():super.channel();}
       }(keys,()=>closed?undefined:journal,()=>{},()=>{},()=>{},
-        {trade_id:trade.id,generation,actor:tradeActor(keys,trade.id),authority:MUTINYNET.arbiter},s.device);
+        {trade_id:trade.id,generation,actor:tradeActor(keys,trade.id),authority:walletNetwork.arbiter},s.device);
       writers.set(scope,writer);
     }
     return writer;
@@ -563,7 +576,7 @@ export function tradeSession(s:Session){
       const member=trade?await read<TradeMember>("members",id):undefined;guard();
       if(reviewing?.work!==work)throw new Error("Financial review selection changed.");
       if(member){if(member.generation!==generation)throw new Error("Financial trade generation changed.");return member;}
-      const allocated=await measured(keys.accountID,id,"trade member allocation",()=>newTradeMember(wallet,keys,id,generation,MUTINYNET.arbiter));guard();return allocated;
+      const allocated=await measured(keys.accountID,id,"trade member allocation",()=>newTradeMember(wallet,keys,id,generation,walletNetwork.arbiter));guard();return allocated;
     }).catch(error=>{if(reviewing?.work===work)reviewing=undefined;throw error;});
     reviewing={scope,work};return work;
   }
@@ -572,14 +585,14 @@ export function tradeSession(s:Session){
     requireTradeIdle(journal.operations.values(),keys,cancellation);
   }
   function verifyTerms(trade:Trade){
-    verifyTradeConsent(trade,undefined,{wallet,operator:MUTINYNET.signer.slice(2),arbiter:MUTINYNET.arbiter,feeAddress:MUTINYNET.feeAddress,delay:2048,verifiedPairings});
+    verifyTradeConsent(trade,undefined,{wallet,operator:walletNetwork.signer.slice(2),arbiter:walletNetwork.arbiter,feeAddress:walletNetwork.feeAddress,delay:CHAIN.exitDelay,verifiedPairings});
   }
   const memberFor=async(trade:Trade)=>{
     guard();
     verifyTerms(trade);
     const cached=members.get(trade.id),member=cached??await read<TradeMember>("members",trade.id)??tradeMembers(journal).get(trade.id);
     guard();
-    if(!member||member.protocol!=="arket.market.v1"||member.coordinator?.authority!==MUTINYNET.arbiter||
+    if(!member||member.protocol!=="arket.market.v1"||member.coordinator?.authority!==walletNetwork.arbiter||
       member.coordinator.network!==NETWORK||member.actor!==tradeActor(keys,trade.id)||member.generation!==details(trade).generation)
       throw new Error("Financial trade membership must be recovered before continuing.");
     if(!cached){await installTradeMember(wallet,keys,member);guard();members.set(trade.id,member);}
@@ -587,7 +600,7 @@ export function tradeSession(s:Session){
     return member;
   };
   async function remember(member:TradeMember){
-    if(member.protocol!=="arket.market.v1"||member.coordinator?.authority!==MUTINYNET.arbiter||member.coordinator.network!==NETWORK)
+    if(member.protocol!=="arket.market.v1"||member.coordinator?.authority!==walletNetwork.arbiter||member.coordinator.network!==NETWORK)
       throw new Error("This saved trade belongs to another protocol or platform. Its records and reservations are retained.");
     await writeMember(member);
     members.set(member.id,member); // The public SDK just allocated/registered this contract.
@@ -667,7 +680,7 @@ export function tradeSession(s:Session){
       if(command.trade_id!==trade.id||command.actor!==member.actor)continue;
       const slot=tradeCommandSlot(command),existing=await read<SavedCommand>("commands",slot);guard();
       if(existing)continue;
-      const recovery=coordinatorRecovery(keys,MUTINYNET.arbiter,{trade_id:trade.id,generation:member.generation,
+      const recovery=coordinatorRecovery(keys,walletNetwork.arbiter,{trade_id:trade.id,generation:member.generation,
         operation_id:command.command_id,phase:command.action,request_digest:hex(sha256(tradeCommandBytes(command)))},saved);
       await retainRestoredCommand(slot,{...signed,recovery},guard);guard();
     }
@@ -1448,11 +1461,12 @@ export function tradeSession(s:Session){
     }return canonical;
   }
   async function start(terms:OfferTerms){
+    if(!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
     const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
     if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
-    verifyRate(rate,MUTINYNET.arbiter,true);
+    verifyRate(rate,walletNetwork.arbiter,true);
     if(!validFundingWindow(fundingWindow))throw new Error("Choose a funding window between one and eight hours, in five-minute steps.");
-    if(!MUTINYNET.arbiter)throw new Error("The marketplace platform is unavailable.");
+    if(!walletNetwork.arbiter)throw new Error("The marketplace platform is unavailable.");
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before starting a trade.");
     if(!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
     const candidate=reviewMember(),review=reviewing,member=await candidate,{id,generation}=member;await remember(member);
@@ -1495,6 +1509,7 @@ export function tradeSession(s:Session){
       const actor=tradeActor(keys,trade.id);
       const pendingTake=await findPendingTake(trade,actor);
       if(pendingTake)return finishTake(pendingTake,trade);
+      if(!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
       if(!appearance||!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
       if(!rate)throw new Error("Review the current exchange rate before accepting.");
       verifyRate(rate,d.arbiter,true);
@@ -1531,6 +1546,7 @@ export function tradeSession(s:Session){
         return sync(trade,member,true);
       }
     }
+    if(action==="publish"&&!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
     if(action==="publish"||action==="lock")return funding(trade,member,action);
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=details(trade);
@@ -1765,7 +1781,7 @@ export function tradeSession(s:Session){
         const status=await call<WindowStatus|null>("trade",{id:trade.id,standing_actor:actor,standing_window:scope.proof.window});
         if(!status)return;
         if(status.closed&&status.closure){
-          const accepted=status.closure,head=openCoordinatorRecovery(keys,MUTINYNET.arbiter,accepted.archive);
+          const accepted=status.closure,head=openCoordinatorRecovery(keys,walletNetwork.arbiter,accepted.archive);
           const saved=head.record.payload.standingState as StandingWindowState|undefined;
           const signed=head.record.payload.signed as SignedTradeCommand|undefined;
           if(head.binding.phase!=="standing"||head.binding.operation_id!==accepted.command||!saved?.window?.closing||

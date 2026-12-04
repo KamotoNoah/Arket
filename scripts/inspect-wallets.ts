@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import * as sdk from "@arkade-os/sdk";
-import { MUTINYNET } from "../web/src/wallet/ark";
+import { walletNetwork } from "../web/src/wallet/ark";
 
 // Read-only diagnostic: phrases enter over echo-disabled stdin, SDK storage is
 // RAM-only, automatic settlement is off and provider mutations reject. Never
@@ -31,7 +31,7 @@ try {
     const walletRepository = new sdk.InMemoryWalletRepository();
     const contractRepository = new sdk.InMemoryContractRepository();
     const intentRepository = new sdk.InMemoryIntentRepository();
-    const rawArk = new sdk.RestArkProvider(MUTINYNET.url);
+    const rawArk = new sdk.RestArkProvider(walletNetwork.url);
     const arkProvider = new Proxy(rawArk, { get(target, property) {
       const method = Reflect.get(target, property);
       if (typeof method !== "function") return method;
@@ -39,7 +39,7 @@ try {
       if (property !== "getInfo") return refused;
       return async () => {
         const info = await target.getInfo();
-        if (info.network !== "mutinynet" || info.signerPubkey !== MUTINYNET.signer)
+        if (info.network !== "mutinynet" || info.signerPubkey !== walletNetwork.signer)
           throw new Error("Operator mismatch.");
         return info;
       };
@@ -79,7 +79,7 @@ try {
         if(property === "getDelegateInfo")return target.getDelegateInfo.bind(target);
         return refused;
       }})} : {}),
-      arkProvider, indexerProvider: observed(new sdk.RestIndexerProvider(MUTINYNET.url),"ark"),
+      arkProvider, indexerProvider: observed(new sdk.RestIndexerProvider(walletNetwork.url),"ark"),
       onchainProvider, walletMode, settlementConfig: false,
       storage: { walletRepository, contractRepository, intentRepository },
     });

@@ -624,15 +624,18 @@ type TradeUpdateViewerRole string
 
 // WalletNetwork defines model for WalletNetwork.
 type WalletNetwork struct {
-	Arbiter                   *string `json:"arbiter,omitempty"`
-	ArkURL                    string  `json:"arkURL"`
-	BitcoinDisputesAcceptance *bool   `json:"bitcoinDisputesAcceptance,omitempty"`
-	BitcoinURL                string  `json:"bitcoinURL"`
-	BoardingEnabled           bool    `json:"boardingEnabled"`
-	DelegateURL               *string `json:"delegateURL,omitempty"`
-	FeeAddress                *string `json:"feeAddress,omitempty"`
-	Fixture                   bool    `json:"fixture"`
-	LightningEnabled          bool    `json:"lightningEnabled"`
+	Arbiter                   *string            `json:"arbiter,omitempty"`
+	ArkURL                    string             `json:"arkURL"`
+	BitcoinDisputesAcceptance *bool              `json:"bitcoinDisputesAcceptance,omitempty"`
+	BitcoinURL                string             `json:"bitcoinURL"`
+	BoardingEnabled           bool               `json:"boardingEnabled"`
+	Coordinator               *string            `json:"coordinator,omitempty"`
+	DelegateURL               *string            `json:"delegateURL,omitempty"`
+	FeeAddress                *string            `json:"feeAddress,omitempty"`
+	Fixture                   bool               `json:"fixture"`
+	LightningEnabled          bool               `json:"lightningEnabled"`
+	MarketEnabled             *bool              `json:"marketEnabled,omitempty"`
+	Network                   *DeploymentNetwork `json:"network,omitempty"`
 
 	// PaymentWindows Per-speed-class payment-and-confirmation policy (default and ceiling in whole-hour seconds) advertised so clients never hardcode it. Every default and ceiling is at or above the four-hour product minimum and falls on a whole hour.
 	PaymentWindows *[]struct {

@@ -3,6 +3,8 @@ package market
 import (
 	"arket/server/internal/wire"
 	"context"
+	"encoding/base64"
+	"fmt"
 
 	"encoding/json"
 	"os/exec"
@@ -10,6 +12,16 @@ import (
 	"strings"
 	"testing"
 )
+
+// Set the browser build constants before importing the SDK fixture. Fixtures
+// use synthetic outpoints and fresh keys even when the Go tests target mainnet.
+func marketSDKFixture(script string, args ...string) *exec.Cmd {
+	release := fmt.Sprintf(`globalThis.__ARKET_WEB_RELEASE__={network:%q,coordinator:%q}`, Network, Coordinator)
+	preload := "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(release))
+	cmd := exec.Command("node", append([]string{"--import", "tsx", "--import", preload, "--input-type=module", "-e", script}, args...)...)
+	cmd.Dir = "../../.."
+	return cmd
+}
 
 func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
 	authority, e := NewAuthority("")
@@ -20,8 +32,7 @@ func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			// Cross-language fixture uses the pinned browser SDK. Output contains public
 			// transaction/signature bytes only; all generated private keys stay in RAM.
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {escrowSigner} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);try{const wrong=f.template.arkTx.clone();wrong.updateOutput(0,{script:wrong.getOutput(1).script});const wrongRecipient={...f.early,signedArkTx:psbtString(await signer.sign(wrong))};process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient,checkpoint:f.checkpointTapscript}));}finally{raw.fill(0);f.close();}`, role, authority.PublicKey)
-			cmd.Dir = "../../.."
+			cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {escrowSigner} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);try{const wrong=f.template.arkTx.clone();wrong.updateOutput(0,{script:wrong.getOutput(1).script});const wrongRecipient={...f.early,signedArkTx:psbtString(await signer.sign(wrong))};process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient,checkpoint:f.checkpointTapscript}));}finally{raw.fill(0);f.close();}`, role, authority.PublicKey)
 			raw, e := cmd.Output()
 			if e != nil {
 				t.Fatal("public SDK fixture failed")
@@ -95,7 +106,7 @@ func TestPairBondRejectsValidMakerSignatureForDifferentDestination(t *testing.T)
 	}
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+			cmd := marketSDKFixture(`
 import {SingleKey} from '@arkade-os/sdk';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 import {binding,bondPairingTrade,details} from './web/src/trade/model.ts';
@@ -119,7 +130,6 @@ try {
  const wrongBond={signedArkTx:psbtString(await signer.sign(alternative.arkTx)),checkpointTxs:await Promise.all(alternative.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),pendingProof:psbtString(await signer.sign(alternative.proof))};
  process.stdout.write(JSON.stringify({trade,checkpoint:f.checkpointTapscript,exact,wrongTaker,shortBond,wrongBond}));
 } finally {raw.fill(0);f.close();}`, role, authority.PublicKey)
-			cmd.Dir = "../../.."
 			raw, err := cmd.Output()
 			if err != nil {
 				t.Fatal("public SDK pairing fixture failed:", err)
@@ -164,8 +174,7 @@ try {
 }
 
 func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[2],signed[0],signed[1]]}));}finally{f.close();}`)
-	cmd.Dir = "../../.."
+	cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[2],signed[0],signed[1]]}));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK checkpoint fixture failed")
@@ -217,7 +226,7 @@ func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := marketSDKFixture(`
 		import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 		import {signPayout} from './web/src/wallet/trade.ts';
 		import {settlementPlan,tradeCommandBytes} from './web/src/trade/model.ts';
@@ -245,7 +254,6 @@ func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
 		  const consent={command,signature:signTrade(tradeCommandBytes(command),buyer,trade.id)};
 		  process.stdout.write(JSON.stringify({trade,payout,consent,checkpoint:f.checkpointTapscript}));
 		}finally{f.close();}`, authority.PublicKey)
-	cmd.Dir = "../../.."
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("construct exact closure with pinned SDK: %v %s", err, raw)
@@ -359,8 +367,7 @@ func TestUnmatchedWithdrawalReturnsOnlyFullMakerBond(t *testing.T) {
 	}
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture(process.argv[1],process.argv[2]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
-			cmd.Dir = "../../.."
+			cmd := marketSDKFixture(`import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture(process.argv[1],process.argv[2]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 			raw, err := cmd.Output()
 			if err != nil {
 				t.Fatal("public SDK withdrawal fixture failed")
@@ -423,8 +430,7 @@ func TestPartialRefundUsesExactObservedSubsetAndBothConsents(t *testing.T) {
 		{"seller", `["maker_bond","taker_bond"]`}, {"seller", `["maker_bond","principal"]`},
 	} {
 		t.Run(item.role+"/"+item.locks, func(t *testing.T) {
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {refundCryptoFixture} from './web/test/trade-fixture.ts';const f=await refundCryptoFixture(process.argv[1],process.argv[2],JSON.parse(process.argv[3]));try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, item.role, authority.PublicKey, item.locks)
-			cmd.Dir = "../../.."
+			cmd := marketSDKFixture(`import {refundCryptoFixture} from './web/test/trade-fixture.ts';const f=await refundCryptoFixture(process.argv[1],process.argv[2],JSON.parse(process.argv[3]));try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, item.role, authority.PublicKey, item.locks)
 			raw, err := cmd.Output()
 			if err != nil {
 				t.Fatal("SDK partial refund fixture failed")
@@ -477,8 +483,7 @@ func TestSDKPairedDisputeNeedsOnlyOneParticipantAndArbiter(t *testing.T) {
 	for _, maker := range []string{"buyer", "seller"} {
 		for _, winner := range []string{"buyer", "seller"} {
 			t.Run(maker+"/"+winner, func(t *testing.T) {
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {disputeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';const f=await disputeCryptoFixture(process.argv[1],process.argv[2]);try{const winner=process.argv[2],loser=winner==='buyer'?'seller':'buyer';delete f.data.rulingConsents[f[loser+'Member'].actor];f.trade.details=JSON.stringify(f.data);const payout=await signPayout(f.wallet,f[winner],f[winner+'Member'],f.trade,f.approved);process.stdout.write(JSON.stringify({trade:f.trade,payout,arbiterOnly:f.approved,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, maker, winner)
-				cmd.Dir = "../../.."
+				cmd := marketSDKFixture(`import {disputeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';const f=await disputeCryptoFixture(process.argv[1],process.argv[2]);try{const winner=process.argv[2],loser=winner==='buyer'?'seller':'buyer';delete f.data.rulingConsents[f[loser+'Member'].actor];f.trade.details=JSON.stringify(f.data);const payout=await signPayout(f.wallet,f[winner],f[winner+'Member'],f.trade,f.approved);process.stdout.write(JSON.stringify({trade:f.trade,payout,arbiterOnly:f.approved,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, maker, winner)
 				raw, e := cmd.Output()
 				if e != nil {
 					t.Fatal("paired SDK fixture failed")
@@ -528,14 +533,15 @@ func TestSponsoredDisputeRefreshBindsTheWalletInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := marketSDKFixture(`
 import {DefaultVtxo, SingleKey} from '@arkade-os/sdk';
+import {CHAIN} from './web/src/deployment.ts';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 import {signDisputeRefresh} from './web/src/wallet/trade.ts';
 const fixture = await tradeCryptoFixture("buyer",process.argv[1]);
 try {
   const signer = SingleKey.fromRandomBytes();
-  const contract = new DefaultVtxo.Script({pubKey: await signer.xOnlyPublicKey(), serverPubKey: await fixture.operator.xOnlyPublicKey(), csvTimelock:{type:'seconds',value:2048n}});
+  const contract = new DefaultVtxo.Script({pubKey: await signer.xOnlyPublicKey(), serverPubKey: await fixture.operator.xOnlyPublicKey(), csvTimelock:{type:'seconds',value:BigInt(CHAIN.exitDelay)}});
   const coin = {txid:'db'.repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true},createdAt:new Date()};
   const sponsor = {coin,signer,script:Buffer.from(contract.pkScript).toString('hex'),feeSats:17};
   const refresh = await signDisputeRefresh(fixture.buyer,fixture.buyerMember,fixture.trade,sponsor);
@@ -548,7 +554,6 @@ try {
   process.stdout.write(JSON.stringify({trade:fixture.trade,actor:fixture.buyerMember.actor,refresh,redirectedRejected}));
 } finally {fixture.close();}
 `, authority.PublicKey)
-	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("sponsored SDK fixture failed: %v", err)

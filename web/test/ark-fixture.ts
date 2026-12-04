@@ -3,7 +3,7 @@ import {unlockWallet} from "./helpers";
 import type { BrowserContext, Route } from "@playwright/test";
 import { HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey, DefaultVtxo, DelegateVtxo, Transaction, OnchainWallet } from "@arkade-os/sdk";
 import { deriveKeys } from "../src/wallet/keys";
-import { MUTINYNET, arkOnly } from "../src/wallet/ark";
+import { walletNetwork, arkOnly } from "../src/wallet/ark";
 import { hex } from "../src/protocol";
 
 // Public configuration and synthetic outputs only. No SDK request escapes this
@@ -15,7 +15,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
   const delegateKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
   const script = new (delegated ? DelegateVtxo.Script : DefaultVtxo.Script)({ pubKey: child,
     delegatePubKey: Uint8Array.from(Buffer.from(delegateKey.slice(2), "hex")),
-    serverPubKey: Uint8Array.from(Buffer.from(MUTINYNET.signer.slice(2),"hex")),
+    serverPubKey: Uint8Array.from(Buffer.from(walletNetwork.signer.slice(2),"hex")),
     csvTimelock: { type: "seconds", value: 2048n } });
   const feeAddress = (await OnchainWallet.create(keys.bitcoin,"mutinynet",arkOnly)).address;
   keys.recovery.fill(0); keys.lifecycles.fill(0); keys.coordination.fill(0);
@@ -46,7 +46,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
   await context.route("**/service.json",route=>route.fulfill({json:config}));
   service.serviceHook(async(request,phase)=>{
     if(request.operation!=="configuration"||phase!=="request")return;
-    await service.fulfillService(request,200,{fixture:false,signer:MUTINYNET.signer,arkURL:MUTINYNET.url,bitcoinURL:MUTINYNET.bitcoinURL,boardingEnabled:false,lightningEnabled:false,recoveryRelays:["ws://127.0.0.1:1","ws://127.0.0.1:2"]});return false;
+    await service.fulfillService(request,200,{fixture:false,signer:walletNetwork.signer,arkURL:walletNetwork.url,bitcoinURL:walletNetwork.bitcoinURL,boardingEnabled:false,lightningEnabled:false,recoveryRelays:["ws://127.0.0.1:1","ws://127.0.0.1:2"]});return false;
   });
   let openInfo!:()=>void;const initialInfo=new Promise<void>(resolve=>{openInfo=resolve;});
   await context.route("https://delegator.mutinynet.arkade.sh/**", async route => {
@@ -144,7 +144,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
 
 export function arkFixtureInfo() {
   return {
-    version:"fixture",signerPubkey:MUTINYNET.signer,
+    version:"fixture",signerPubkey:walletNetwork.signer,
     forfeitPubkey:"02dfcaec558c7e78cf3e38b898ba8a43cfb5727266bae32c5c5b3aeb32c558aa0b",
     forfeitAddress:"tb1qz5zgustrxzztljhfr5pm8s4m0a4v0pzqzct90v",
     checkpointTapscript:"03080040b27520dfcaec558c7e78cf3e38b898ba8a43cfb5727266bae32c5c5b3aeb32c558aa0bac",

@@ -10,7 +10,7 @@ import {lightningInvoice} from "./invoice";
 import {lightningExitTerms} from "./lightning";
 import {hex} from "../protocol";
 import {newPhrase,deriveKeys} from "./keys";
-import {arkOnly,arkBalanceView,MUTINYNET} from "./ark";
+import {arkOnly,arkBalanceView,walletNetwork} from "./ark";
 import {receiveKeys} from "./lightning";
 import {lightningExitPolicy,prepareCombinedClaim} from "./lightning";
 import {executeSavedExit} from "./bitcoin-recovery";
@@ -27,10 +27,10 @@ const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAsse
 const go=new runtime.Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 
 async function fixture(){
-  const originalFetch=globalThis.fetch,originalSigner=MUTINYNET.signer;
+  const originalFetch=globalThis.fetch,originalSigner=walletNetwork.signer;
   const phrase=newPhrase(),operator=SingleKey.fromRandomBytes(),operatorKey=hex(await operator.xOnlyPublicKey());
-  MUTINYNET.signer="02"+operatorKey;
-  const rawInfo={...arkFixtureInfo(),signerPubkey:MUTINYNET.signer,forfeitPubkey:MUTINYNET.signer,
+  walletNetwork.signer="02"+operatorKey;
+  const rawInfo={...arkFixtureInfo(),signerPubkey:walletNetwork.signer,forfeitPubkey:walletNetwork.signer,
     checkpointTapscript:hex(CSVMultisigTapscript.encode({pubkeys:[await operator.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)};
   globalThis.fetch=async()=>Response.json(rawInfo);
   const info=await new RestArkProvider("https://fixture.invalid").getInfo();
@@ -140,9 +140,9 @@ async function fixture(){
         // Independent Bitcoin exit needs the phrase + authenticated swap and graph;
         // it neither starts a replacement claim nor waits on SDK/operator readiness.
       },
-      async close(){for(const client of clients)await client[Symbol.asyncDispose]();await store[Symbol.asyncDispose]();for(const wallet of wallets)await wallet.dispose();replicas.close();await a.close();await b.close();globalThis.fetch=originalFetch;MUTINYNET.signer=originalSigner;key.fill(0);},
+      async close(){for(const client of clients)await client[Symbol.asyncDispose]();await store[Symbol.asyncDispose]();for(const wallet of wallets)await wallet.dispose();replicas.close();await a.close();await b.close();globalThis.fetch=originalFetch;walletNetwork.signer=originalSigner;key.fill(0);},
     };
-  }catch(error){for(const client of clients)await client[Symbol.asyncDispose]();for(const wallet of wallets)await wallet.dispose();replicas.close();await a.close();await b.close();globalThis.fetch=originalFetch;MUTINYNET.signer=originalSigner;throw error;}
+  }catch(error){for(const client of clients)await client[Symbol.asyncDispose]();for(const wallet of wallets)await wallet.dispose();replicas.close();await a.close();await b.close();globalThis.fetch=originalFetch;walletNetwork.signer=originalSigner;throw error;}
 }
 
 async function bitcoinSwap(f:Awaited<ReturnType<typeof fixture>>,material:ExitMaterial){

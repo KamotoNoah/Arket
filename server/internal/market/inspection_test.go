@@ -3,14 +3,12 @@ package market
 import (
 	"arket/server/internal/wire"
 	"encoding/json"
-	"os/exec"
 	"strings"
 	"testing"
 )
 
 func TestInspectTradeProjectsExactSDKRecordsWithoutPrivatePayloads(t *testing.T) {
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('seller');try{f.data.maker.appearance='ab'.repeat(32);f.trade.details=JSON.stringify(f.data);process.stdout.write(JSON.stringify(f.trade));}finally{f.close();}`)
-	cmd.Dir = "../../.."
+	cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('seller');try{f.data.maker.appearance='ab'.repeat(32);f.trade.details=JSON.stringify(f.data);process.stdout.write(JSON.stringify(f.trade));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("SDK fixture failed")

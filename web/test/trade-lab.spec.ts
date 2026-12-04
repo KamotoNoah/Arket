@@ -44,6 +44,18 @@ for(const width of [1440,390])test(`compact trade confirmation, empty chat and p
   await expect(messages).toHaveText("Agree with seller on where to send the payment");
   expect((await messages.boundingBox())!.height).toBeLessThan(50);
   await uiCapture(page,`compact-trade/${width}`,"empty-chat",true);
+  await page.goto("/__dev/trade-lab?frame=1&state=disputed&maker=buyer&viewer=buyer");
+  const statement=page.getByRole("textbox",{name:"Statement for the platform"});
+  await expect(statement).toBeVisible();
+  const formBounds=(await statement.boundingBox())!;
+  const termsBounds=(await page.locator(".trade-principal").boundingBox())!;
+  expect(Math.abs(formBounds.x-termsBounds.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(formBounds.width-termsBounds.width)).toBeLessThanOrEqual(1);
+  await expect(page.getByRole("button",{name:"Send my statement"})).toBeDisabled();
+  await statement.fill("The payment has not arrived.");
+  await page.getByRole("radio",{name:/Share no chat/}).check();
+  await expect(page.getByRole("button",{name:"Send my statement"})).toBeEnabled();
+  await uiCapture(page,`compact-trade/${width}`,"statement",true);
   await page.goto("/__dev/trade-lab?frame=1&state=ruling-buyer&maker=seller&viewer=buyer");
   const dispute=page.getByRole("region",{name:"Dispute",exact:true});
   await expect(dispute.getByRole("list")).toHaveCount(0);

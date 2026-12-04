@@ -1,4 +1,4 @@
-import {DEPLOYMENT,NETWORK} from "../deployment";
+import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {escrowCoverage} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
@@ -96,46 +96,47 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
   reservationsKnown?:()=>boolean;
 };
 
-export const MUTINYNET = {
+export const walletNetwork = {
   standingKeys: undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["standingKeys"],
-  url: "https://mutinynet.arkade.sh",
-  signer: "03301078808e4f7bc0dadfe29e34b1df8eaf0108ef06b1722274075ebc107a127a",
-  bitcoinURL:"https://mempool.mutinynet.arkade.sh/api",
+  url: CHAIN.arkURL as string,
+  signer: CHAIN.signer as string,
+  bitcoinURL: CHAIN.bitcoinURL as string,
   boardingEnabled:false,
   fixture:false,
   lightningEnabled:false,
   bitcoinDisputesAcceptance:false,
+  marketEnabled:NETWORK==="mutinynet",
   arbiter:"",feeAddress:"",
   recoveryRelays: undefined as string[] | undefined,
-  delegateURL: "https://delegator.mutinynet.arkade.sh" as string|undefined,
+  delegateURL: CHAIN.delegateURL as string|undefined,
 };
-// Arkade Wallet's Mutinynet default; never send test authorizations to mainnet.
-export const MUTINYNET_DELEGATE="https://delegator.mutinynet.arkade.sh";
-let indexer = new RestIndexerProvider(MUTINYNET.url);
+let indexer = new RestIndexerProvider(walletNetwork.url);
 let configured:Promise<void>|undefined;
 export function applyWalletNetwork(config:import("../api.gen").components["schemas"]["WalletNetwork"]){
-  if(NETWORK!=="mutinynet")throw new Error("This release has no approved wallet provider for this network.");
-  const fixture=config.fixture===true && ["127.0.0.1","localhost","[::1]"].includes(self.location.hostname) &&
+  if((config.network??"mutinynet")!==NETWORK || (config.coordinator??"arket-local-v1")!==COORDINATOR)
+    throw new Error("Financial wallet configuration belongs to another deployment.");
+  const fixture=NETWORK==="mutinynet" && config.fixture===true && ["127.0.0.1","localhost","[::1]"].includes(self.location.hostname) &&
     new URL(config.arkURL).origin===self.location.origin && new URL(config.bitcoinURL).origin===self.location.origin;
   // A market-only fixture has no wallet provider. It must never fall through
   // to public Mutinynet now that ordinary opening needs no market setup.
   if(config.fixture===true&&!fixture)
     throw new Error("Financial wallet configuration has no isolated provider. No external wallet service was contacted.");
   if(!/^(02|03)[0-9a-f]{64}$/.test(config.signer) || !fixture &&
-    (config.signer!==MUTINYNET.signer || config.arkURL!==MUTINYNET.url || config.bitcoinURL!==MUTINYNET.bitcoinURL))
+    (config.signer!==CHAIN.signer || config.arkURL!==CHAIN.arkURL || config.bitcoinURL!==CHAIN.bitcoinURL))
     throw new Error("Financial wallet configuration differs from the pinned network.");
   const fixtureDelegate=fixture&&typeof config.delegateURL==="string"&&new URL(config.delegateURL).origin===self.location.origin?config.delegateURL:undefined;
   // The bundled origin serves assets, not the coordinator's /relay proxy.
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
-  Object.assign(MUTINYNET,{url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
-    bitcoinDisputesAcceptance:["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
-    delegateURL:fixture?fixtureDelegate:MUTINYNET_DELEGATE,
+  Object.assign(walletNetwork,{url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
+    bitcoinDisputesAcceptance:NETWORK==="mutinynet"&&["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
+    marketEnabled:config.marketEnabled??NETWORK==="mutinynet",
+    delegateURL:fixture?fixtureDelegate:CHAIN.delegateURL,
     boardingEnabled:config.boardingEnabled===true,lightningEnabled:config.lightningEnabled===true,
     arbiter:config.arbiter??"",feeAddress:config.feeAddress??"",
     recoveryRelays:Array.isArray(config.recoveryRelays)?configuredRecoveryRelays(config.recoveryRelays,self.location.origin,installedRelay):undefined,
     standingKeys:Array.isArray(config.standingKeys)?config.standingKeys:undefined});
-  indexer=new RestIndexerProvider(MUTINYNET.url);
+  indexer=new RestIndexerProvider(walletNetwork.url);
 }
 // The last validated configuration opens the wallet at once. Its live
 // verification follows when the route is ready and replaces the cached flags.
@@ -162,7 +163,7 @@ export function configureWalletNetwork(load?:()=>Promise<import("../api.gen").co
   })().catch(error=>{configured=undefined;throw error;});
 }
 export const observeArkFinalization: FinancialObserver = (request, response) =>
-  finalizationObserved(indexer, request, response, MUTINYNET.signer.slice(2));
+  finalizationObserved(indexer, request, response, walletNetwork.signer.slice(2));
 // Saved records remain available for exclusions, inspection and Bitcoin exits.
 // Only the SDK RFQ manager executes Lightning; never replay a retired attempt.
 function rejectGuardedLightning(record:FinancialRecord|undefined){
@@ -173,8 +174,14 @@ function rejectGuardedLightning(record:FinancialRecord|undefined){
 
 function operatorPin(expectedSigner: string) {
   return (info: import("@arkade-os/sdk").OperatorInfo) => {
-    if (info.network !== "mutinynet" || info.signerPubkey !== expectedSigner)
+    if (info.network !== CHAIN.sdk || info.signerPubkey !== expectedSigner)
       throw new Error("The Ark operator does not match this wallet’s configured network and signer.");
+    if (NETWORK==="mainnet" &&
+      (info.checkpointTapscript!==CHAIN.checkpoint || info.unilateralExitDelay!==BigInt(CHAIN.exitDelay) ||
+       info.boardingExitDelay!==BigInt(CHAIN.boardingDelay!) || info.forfeitAddress!==CHAIN.forfeitAddress ||
+       info.dust!==330n || info.vtxoMinAmount!==330n || info.vtxoMaxAmount!==50_000_000n ||
+       info.maxTxWeight!==40_000n || info.maxOpReturnOutputs!==2n))
+      throw new Error("The mainnet Ark operator's policy differs from this release.");
   };
 }
 
@@ -198,7 +205,7 @@ export class PinnedArkProvider extends RestArkProvider {
     private readonly spending?: SpendingSession,
     private readonly swaps?:AssetSwapRepository,
   ) {
-    super(url,{validateInfo:operatorPin(MUTINYNET.signer),eventSource:url=>{
+    super(url,{validateInfo:operatorPin(walletNetwork.signer),eventSource:url=>{
       const source=resolveEventSource()(url),stream=this.batchStream;
       // The SDK iterator can be paused at our backup barrier. Its public
       // transport hook still reports disconnects immediately, before dispatch.
@@ -267,7 +274,7 @@ export class PinnedArkProvider extends RestArkProvider {
           for(const input of saved.funding.inputs??[])await installOwnedContract(wallet,input);
           if(saved.funding.destination!==destination) throw new Error("Escrow recovery wallet destination differs.");
           for(const {binding} of saved.funding.targets)
-            if(binding.keys.operator!==MUTINYNET.signer.slice(2) ||
+            if(binding.keys.operator!==walletNetwork.signer.slice(2) ||
               binding.keys[binding.owner]!==await session.escrowOwner(binding))
               throw new Error("Escrow funding is not bound to this wallet, platform and trade generation.");
           // SDK restore cannot discover an unpaid HD change address while its
@@ -275,7 +282,7 @@ export class PinnedArkProvider extends RestArkProvider {
           // before submit, then restore it through SDK APIs without scans.
           for(const contract of saved.funding.contracts??[]){
             const output=financialPSBT(saved.request.signedArkTx).getOutput(contract.vout);
-            await installOwnedContract(wallet,{...contract,address:new ArkAddress(wallet.operatorPubkey,output.script!.slice(2),"tark").encode()});
+            await installOwnedContract(wallet,{...contract,address:new ArkAddress(wallet.operatorPubkey,output.script!.slice(2),CHAIN.hrp).encode()});
           }
         }
         if(saved.payment && saved.payment.destination!==destination)
@@ -333,7 +340,7 @@ export class PinnedArkProvider extends RestArkProvider {
           const response=(await this.getPendingTxs(intent)).find(tx=>tx.arkTxid===id);
           guard();
           if(response){
-            verifySubmissionResponse(submit.request,response,MUTINYNET.signer.slice(2));
+            verifySubmissionResponse(submit.request,response,walletNetwork.signer.slice(2));
             return response;
           }
           if(tradePayment)break;
@@ -539,7 +546,7 @@ export class PinnedArkProvider extends RestArkProvider {
   }
   async ordinaryObserved(id:string,address:string,amount:string){
     this.checkSession();
-    const script=hex(paymentAddress(address,MUTINYNET.signer.slice(2),this.wallet!.network.hrp).pkScript);
+    const script=hex(paymentAddress(address,walletNetwork.signer.slice(2),this.wallet!.network.hrp).pkScript);
     const {vtxos,page}=await this.wallet!.indexerProvider.getVtxos({outpoints:[{txid:id,vout:0}]});
     this.checkSession();
     if(page&&page.current<page.total||vtxos.length>1)throw new Error("Payment observation returned an unexpected output set.");
@@ -606,7 +613,7 @@ export class PinnedArkProvider extends RestArkProvider {
     await intents.getLockedVtxoOutpoints();
     this.checkSession();
     if(this.wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
-    paymentAddress(address,MUTINYNET.signer.slice(2),this.wallet.network.hrp);
+    paymentAddress(address,walletNetwork.signer.slice(2),this.wallet.network.hrp);
     const sats=paymentAmount(amount);
     const preparation=this.preparation={kind:"payment" as const,dispatched:false};
     try {
@@ -719,7 +726,7 @@ export class PinnedArkProvider extends RestArkProvider {
       // second dispatcher. Its normal observer finishes after seller release.
       await journal.observe(id,observeArkFinalization);return;
     }
-    await resumeFinancial(journal,this.financial(true,id,execution),id,MUTINYNET.signer.slice(2),async (tx,script)=>{
+    await resumeFinancial(journal,this.financial(true,id,execution),id,walletNetwork.signer.slice(2),async (tx,script)=>{
       const submit=await journal.saved(id,"submit");
       if(submit?.stage==="submit" && submit.payment?.trade){
         const shares=submit.payment.trade.checkpointTxs?.find(cp=>financialPSBT(cp).id===tx.id);
@@ -759,7 +766,7 @@ const onchainAddresses = new WeakMap<Identity, Promise<string>>();
 export function onchainAddress(identity: Identity): Promise<string> {
   let pending = onchainAddresses.get(identity);
   if (!pending) {
-    pending = OnchainWallet.create(identity, "mutinynet", arkOnly).then(
+    pending = OnchainWallet.create(identity, CHAIN.sdk, arkOnly).then(
       (wallet) => wallet.address,
     );
     onchainAddresses.set(identity, pending);
@@ -881,7 +888,7 @@ export async function connectArk(
   const started=performance.now();
   await configureWalletNetwork();
   const swaps=new IndexedDbAssetSwapRepository(`arket-swaps:${DEPLOYMENT}:${actor}`);
-  const transport=new PinnedArkProvider(MUTINYNET.url,journal,actor,spending,swaps);
+  const transport=new PinnedArkProvider(walletNetwork.url,journal,actor,spending,swaps);
   const provider = Object.assign(new CachingArkProvider(transport,30_000),{
     submitWithRecovery:transport.submitWithRecovery.bind(transport),
   });
@@ -897,8 +904,8 @@ export async function connectArk(
   try {
     // Reads are exposed only for explicit discovery/receiving. Routine
     // balance and send use Ark-only public methods; mutations remain guarded.
-    const explorer = new EsploraProvider(MUTINYNET.bitcoinURL);
-    const delegateProvider=MUTINYNET.delegateURL?new RestDelegateProvider(MUTINYNET.delegateURL):undefined;
+    const explorer = new EsploraProvider(walletNetwork.bitcoinURL);
+    const delegateProvider=walletNetwork.delegateURL?new RestDelegateProvider(walletNetwork.delegateURL):undefined;
     const wallet = await Wallet.create({
       identity,
       delegateProvider,
@@ -925,7 +932,7 @@ export async function connectArk(
     });
     transport.wallet=wallet;
     const batchObserver=observeBoarding(wallet.indexerProvider,explorer,spending?.withdrawalObserved);
-    const maintenanceProvider=new RestArkProvider(MUTINYNET.url,{validateInfo:transport.validateInfo,eventSource:url=>{
+    const maintenanceProvider=new RestArkProvider(walletNetwork.url,{validateInfo:transport.validateInfo,eventSource:url=>{
       const source=resolveEventSource()(url),round=transport.maintenance?.signal;
       source.addEventListener("error",()=>transport.maintenance?.interrupt(round));
       return source;
@@ -954,7 +961,7 @@ export async function connectArk(
       async discover(force=false){
         if(transport.maintenance?.active())throw new Error("A signing session is active. Finish it before discovery.");
         const delegate=delegateProvider;
-        const provider=`${MUTINYNET.url}:${MUTINYNET.signer}`;
+        const provider=`${walletNetwork.url}:${walletNetwork.signer}`;
         const skip=async(complete:boolean)=>!delegate||await delegateDiscoveryComplete(actor,provider,delegate.url,complete);
         await discoverWallet(wallet,delegate,()=>spending?.current?.()??true,
           !force&&await ordinaryDiscoveryComplete(actor,provider),async()=>{await ordinaryDiscoveryComplete(actor,provider,true);},
