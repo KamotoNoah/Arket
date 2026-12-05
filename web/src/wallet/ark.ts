@@ -675,7 +675,7 @@ export class PinnedArkProvider extends RestArkProvider {
           await this.maintenance.prepareTradeFunds(points,threshold,scope);
         }catch(error){
           if(!(error instanceof RenewalPaused) || error.reason!=="fee")throw error;
-          if(action!=="publish" || !coverage.longestListing)
+          if(action!=="publish")
             throw new TradeFundsUnavailable("Your wallet couldn’t confirm a free renewal for this trade. No fee was approved.");
           // A shorter listing can still use the original inputs. Recheck its
           // exact limit below before asking the maker to review new terms.
@@ -688,13 +688,14 @@ export class PinnedArkProvider extends RestArkProvider {
         coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
       }
       const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
-      if(action==="publish"){
-        if(maximum<publicSeconds)throw new TradeFundsUnavailable(maximum
-          ? `Your deposit can cover a listing of up to ${maximum/60} minutes. Choose a shorter listing to keep the full chat window.`
-          : "Available funds cannot cover the minimum 10-minute listing and payment window. Check your wallet before locking funds.");
+      if(!coversWindow){
+        if(coverage.expiresAt===undefined)
+          throw new TradeFundsUnavailable("Your wallet couldn’t verify when enough of your available Bitcoin expires. Refresh your wallet before trying again.");
+        if(action==="publish" && maximum>=600)
+          throw new TradeFundsUnavailable(`Create an offer with a listing of up to ${maximum/60} minutes to keep the full chat window.`);
+        const dates=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
+        throw new TradeFundsUnavailable(`Your deposit covers this trade until ${dates.format(coverage.expiresAt)}. These terms need coverage through ${dates.format(now+(window+publicSeconds)*1000)}, including dispute time. ${action==="publish"?"Create an offer with shorter timers or use funds that expire later.":"Use funds that expire later."}`);
       }
-      if(!coversWindow)
-        throw new TradeFundsUnavailable("Your Bitcoin could not be prepared for the full trade window. Try again before sending any payment.");
       let coins=preferred;
       if(coins.length>50){
         const minimumExpiry=now+(window+publicSeconds)*1000;

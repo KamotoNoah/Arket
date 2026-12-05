@@ -399,7 +399,7 @@ export const wallet = {
     if(state.marketRecoveryRequired)throw new RecoveryFailure(state.preparation?.issue?.kind??"incomplete",undefined,
       state.preparation?.issue?.service?`wss://${state.preparation.issue.service}`:undefined);
   },
-  listingLimit:(deposit:number,window:number)=>rpc({method:"listingLimit",deposit,window}).then(reply=>reply.listingLimit),
+  depositExpiry:(deposit:number)=>rpc({method:"depositExpiry",deposit}).then(reply=>reply.depositExpiry),
   async prepareTrade(trade?:import("../protocol").Trade){
     const instance=worker,session=state.sessionActor;await wallet.prepareMarketplace();
     if(worker!==instance||state.sessionActor!==session||state.status!=="unlocked")throw new Error("Wallet session changed.");

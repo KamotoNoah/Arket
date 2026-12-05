@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
-import {coverageWindow,methodAvailable,paymentWindowLabel,type SWIFTProfile} from "./payment-timing";
+import {ESCROW_RESERVE,coverageWindow,methodAvailable,paymentWindowLabel,type SWIFTProfile} from "./payment-timing";
 import {fetchWindowPolicies,type OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
 import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
@@ -124,7 +124,7 @@ function MethodPicker({value,onChange,currency,swiftProfiles}:{value:string[];cu
 }
 const SIDE=0,PAYMENT=1,TIMERS=2,REVIEW=3,PERSONA=4;
 const steps=["Side","Payment","Timers","Review","Persona"];
-export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,listingLimit}:{listingLimit?:(deposit:number,window:number)=>Promise<number|undefined>;open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
+export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,depositExpiry}:{depositExpiry?:(deposit:number)=>Promise<number|undefined>;open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
  const formID=useId();
  const [step,setStep]=useState(SIDE),[reviewEdit,setReviewEdit]=useState(false),[role,setRole]=useState<"buyer"|"seller">("buyer"),[appearance,setAppearance]=useState(freshPersonaAppearance);
  useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
@@ -192,14 +192,27 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
  const selectedWindow=window??windowPolicy?.default;
  const deposit=terms?Number(depositSats(BigInt(terms.principal))):undefined;
- const [limit,setLimit]=useState<number>();
+ const [expiry,setExpiry]=useState<number>();
+ const reviewingTimers=open && (step===TIMERS || step===REVIEW);
  useEffect(()=>{
    let active=true;
-   setLimit(undefined);
-   if(open && step===TIMERS && deposit && selectedWindow && listingLimit)
-     void listingLimit(deposit,coverageWindow(methods,selectedWindow,swift,instantWindow,methodOptions?.escrowReserve)+fundingWindow).then(result=>{if(active)setLimit(result);}).catch(()=>{});
+   setExpiry(undefined);
+   if(reviewingTimers && deposit && depositExpiry)
+     void depositExpiry(deposit).then(result=>{if(active)setExpiry(result);}).catch(()=>{});
    return ()=>{active=false;};
- },[open,step,deposit,selectedWindow,fundingWindow,listingLimit,account,methods,swift,instantWindow,methodOptions?.escrowReserve]);
+ },[reviewingTimers,deposit,depositExpiry,account]);
+ const coverageFor=(chat:number)=>coverageWindow(methods,chat,swift,instantWindow,methodOptions?.escrowReserve)+fundingWindow;
+ const available=expiry===undefined?undefined:Math.floor((expiry-Date.now())/1000);
+ const required=selectedWindow===undefined?undefined:coverageFor(selectedWindow)+publicDuration;
+ const needsRenewal=available!==undefined && required!==undefined && required>available;
+ const listing=needsRenewal?Math.floor((available-required+publicDuration)/60)*60:0;
+ const chat=needsRenewal && fixedOptions.length?Math.floor((available-publicDuration-fundingWindow-(methodOptions?.escrowReserve??ESCROW_RESERVE))/3600)*3600:0;
+ const timingNotice=needsRenewal && <p role="status">
+   Your deposit currently covers {formatWindow(Math.max(0,Math.floor(available/60))*60)}. These timers need {formatWindow(required)} including dispute time. Publishing with these timers requires a free renewal.{" "}
+   {listing>=600?<Button variant="quiet" onClick={()=>setPublicDuration(listing)}>List for {listing/60} minutes</Button>:
+     chat>=MIN_WINDOW && selectedWindow!==undefined && chat<selectedWindow && coverageFor(chat)+publicDuration<=available?
+       <Button variant="quiet" onClick={()=>setWindow(chat)}>Use a {formatWindow(chat)} chat</Button>:null}
+ </p>;
  const windowValid=selectedWindow!==undefined&&Number.isInteger(selectedWindow/3600)&&selectedWindow>=MIN_WINDOW&&selectedWindow<=(windowPolicy?.ceil??0);
  function edit(next:number){setReviewEdit(true);goTo(next);}
  function next(){
@@ -356,9 +369,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
         {step===TIMERS&&(
           <>
             <DurationPicker label="Public timer" help="Starts when your funded offer is published. It stops new matches when it ends, including while paused. Your deposit stays locked until you close the offer and return it." min={600} max={86400} step={60} value={publicDuration} onChange={setPublicDuration} presets={[3600,10800,21600,43200]}/>
-            {limit!==undefined && publicDuration>limit && <p role="status">{limit>=600?
-              <>You can list for {limit/60} minutes with your current deposit and keep the full chat window. <Button variant="quiet" onClick={()=>setPublicDuration(limit)}>Use {limit/60} minutes</Button></>:
-              "You can save a draft. Your wallet will check whether your funds can cover the trade when you publish."}</p>}
+            {timingNotice}
             <DurationPicker label="Funding window" help={fundingHelp} min={MIN_FUNDING_WINDOW} max={MAX_FUNDING_WINDOW} step={FUNDING_WINDOW_STEP} value={fundingWindow} onChange={setFundingWindow} presets={[DEFAULT_FUNDING_WINDOW,10800,21600]}/>
             {methods.filter(method=>method==="sepa"||method==="swift").map(method=><p key={method}>{paymentMethod(method)?.name} chat · {paymentWindowLabel(method,"",swift)}</p>)}
             {methods.includes("sepa-instant")&&<Field label="SEPA Instant chat"><select value={instantWindow} onChange={event=>setInstantWindow(Number(event.target.value))}><option value={86400}>24 hours</option><option value={14400}>4 hours · fast trade</option></select></Field>}
@@ -409,6 +420,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
                   <Pencil aria-hidden="true"/>
                 </Button>
               </header>
+              {timingNotice}
               <dl className="offer-review-timing">
                 <div><dt>Public timer</dt><dd>{formatWindow(publicDuration)}</dd></div>
                 <div><dt>Funding window <HelpTip label="funding window">{fundingHelp}</HelpTip></dt><dd>{formatWindow(fundingWindow)}</dd></div>

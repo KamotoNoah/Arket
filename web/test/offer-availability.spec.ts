@@ -141,7 +141,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await prepareOfferReview(page,{role:"buyer"});
   const dialog=page.getByRole("dialog");
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
-  const shorter=dialog.getByRole("button",{name:/^Use \d+ minutes$/});
+  const shorter=dialog.getByRole("button",{name:/^List for \d+ minutes$/});
   await expect(shorter).toBeVisible();
   const minutes=Number((await shorter.innerText()).match(/\d+/)![0]);
   const chatWindow=await dialog.getByLabel("Chat timer",{exact:true}).inputValue();
@@ -174,5 +174,35 @@ test("short funded listing stays private through lost publish reply and reload, 
   await expect(room).toHaveAttribute("data-trade-state","withdrawn",{timeout:30000});
   await expect(page.locator(".receipt")).toContainText(/Deposit returned\s*5,000 sats/);
   expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);
+ }finally{await context.close();await f.close();}
+});
+
+for(const [days,needsRenewal] of [[7,true],[30,false]] as const)test(`seven-day cash chat with a ${days}-day deposit`,async({browser})=>{
+ const f=await boardingFixture({fundingLifetime:days*86400}),context=await browser.newContext(),page=await context.newPage();
+ try{
+  await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=(await page.locator("[data-receive-code]").textContent())!;
+  await page.keyboard.press("Escape");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
+  await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+  await navigate(page,"Market");
+  await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(page,{role:"buyer",method:"Cash in person"});
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"Back",exact:true}).click();
+  await dialog.getByLabel("Chat timer",{exact:true}).press("End");
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  await expect(dialog).toContainText("168h");
+  const suggestion=dialog.getByRole("button",{name:"Use a 40h chat"});
+  if(needsRenewal){
+   await expect(dialog).toContainText("295h 30m");
+   await suggestion.click();
+   await expect(dialog).toContainText("Cash in person: 40h");
+   await expect(dialog).not.toContainText("requires a free renewal");
+  }else{
+   await expect(dialog).not.toContainText("requires a free renewal");
+  }
+  expect(f.calls.register).toBe(0);
  }finally{await context.close();await f.close();}
 });

@@ -71,10 +71,11 @@ export function escrowCoverage<T extends DatedCoin>(
     const expiry=coin.expiresAt!.getTime();
     const minutes=Math.floor((expiry-requiredUntil)/60000);
     return {
+      expiresAt:expiry,
       coins:dated.slice(0,index+1),
       longestListing:minutes>=10?Math.min(86400,minutes*60):0,
       coversWindow:expiry>=requiredUntil+publicSeconds*1000,
     };
   }
-  return {coins:[],longestListing:0,coversWindow:false};
+  return {expiresAt:undefined,coins:[],longestListing:0,coversWindow:false};
 }

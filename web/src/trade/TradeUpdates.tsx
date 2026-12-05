@@ -132,7 +132,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
           <button className="trade-update-row" aria-disabled={opening} onClick={()=>void show(row)}>
             <span className="trade-update-marker">{unread(row)&&<><span className="trade-update-dot" aria-hidden="true"/><span className="sr-only">Unread. </span></>}</span>
             <span><strong>{presentTradeUpdate(row).title}</strong>
-              <small>Trade {row.trade_id.slice(0,6)} <span aria-hidden="true">·</span> <time dateTime={row.occurred_at}>{time.format(new Date(row.occurred_at))}</time></small></span>
+              <small>Trade {row.trade_id.slice(-6)} <span aria-hidden="true">·</span> <time dateTime={row.occurred_at}>{time.format(new Date(row.occurred_at))}</time></small></span>
           </button>
         </li>)}
       </ul>}

@@ -109,7 +109,7 @@ test("observes and retries an 80-input publication with the larger SDK-signed re
   assert.equal(sdk.calls.finalize.length,1);
 });
 
-for (const scenario of ["covered", "free renewal", "fee required", "funding expired"] as const) {
+for (const scenario of ["covered", "free renewal", "renewed too short", "missing expiry", "fee required", "funding expired"] as const) {
   test(`trade funding prepares only needed funds before dispatch · ${scenario}`, async t=>{
     const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
     const actor=fixture.actor;
@@ -129,7 +129,10 @@ for (const scenario of ["covered", "free renewal", "fee required", "funding expi
     } as never);
     provider.wallet={
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
-      getSpendableVtxos:async()=>[scenario==="covered"||renewed?long:short,unrelated],
+      getSpendableVtxos:async()=>{
+        if(scenario==="missing expiry")return [{...short,expiresAt:undefined}];
+        return [scenario==="covered"||(renewed && scenario!=="renewed too short")?long:short,unrelated];
+      },
       send:async({selectedVtxos}:{selectedVtxos:{txid:string}[]})=>{
         sends++;
         assert.deepEqual(selectedVtxos.map(coin=>coin.txid),["fresh"]);
@@ -144,8 +147,10 @@ for (const scenario of ["covered", "free renewal", "fee required", "funding expi
     }} as unknown as NonNullable<typeof provider.maintenance>;
     const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
     await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"lock"),
-      error=>scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
-    assert.equal(renewed,scenario==="covered"?0:1);
-    assert.equal(sends,scenario==="fee required"||scenario==="funding expired"?0:1);
+      error=>scenario==="missing expiry"?error instanceof TradeFundsUnavailable&&/verify when/.test(error.message):
+        scenario==="renewed too short"?error instanceof TradeFundsUnavailable&&/need coverage through/.test(error.message):
+        scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
+    assert.equal(renewed,["covered","missing expiry"].includes(scenario)?0:1);
+    assert.equal(sends,["covered","free renewal"].includes(scenario)?1:0);
   });
 }

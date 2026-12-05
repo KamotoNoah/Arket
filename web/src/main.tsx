@@ -578,7 +578,7 @@ function App() {
         </div>
       </main>
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
-        <OfferWizard listingLimit={wallet.listingLimit} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
+        <OfferWizard depositExpiry={wallet.depositExpiry} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 
     </div>

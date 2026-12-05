@@ -533,6 +533,8 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       // Scan the existing SDK journal only when the selected funds need preparation.
       for await(const intent of iteratePages<TradeIntent,string>(page=>repository.getBatchRegistrationsPage(undefined,page))){
         guard();
+        // The caller rechecks fresh funds even when a previous renewal already finished.
+        if(intent.tradePreparation===scope && intent.state==="batch_succeeded")return;
         if(intent.tradePreparation===scope)
           throw new FinancialPending("This contribution already used its renewal attempt. Check the available funds.");
         if(["waiting_to_submit","waiting_for_batch","batch_in_progress"].includes(intent.state))

@@ -758,7 +758,7 @@ const admission=commandAdmission({
   deferTrade:deferTradeSync,
 });
 async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"resume"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
-  if(command.method==="listingLimit")return {listingLimit:observation?escrowCoverage(observation.coins,command.deposit,command.window,Date.now()).longestListing:undefined};
+  if(command.method==="depositExpiry")return {depositExpiry:observation?escrowCoverage(observation.coins,command.deposit,0,Date.now()).expiresAt:undefined};
   if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
   if(command.method==="service")throw new Error("Service requests use the session owner.");
@@ -2020,7 +2020,7 @@ self.onmessage = (
   }
   // Observer/persona grants sign session challenges, never spending intent.
   // Local access reads must remain available during SDK scans/financial waits.
-  if(command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"||command.method==="listingLimit"){
+  if(command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"||command.method==="depositExpiry"){
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
       ()=>handle(command,command.method==="tradeIDs"?display=>self.postMessage({id,display}):undefined),()=>"Trade access is unavailable. Unlock or reconnect to retry.","Trade access is unavailable. Unlock or reconnect to retry.");
     return;

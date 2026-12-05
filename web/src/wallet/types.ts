@@ -195,7 +195,7 @@ export type WalletCommand =
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
   | {method:"tradeIDs"}
-  | {method:"listingLimit";deposit:number;window:number}
+  | {method:"depositExpiry";deposit:number}
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
@@ -217,7 +217,7 @@ export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"r
 export type WalletReply = {
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
-  listingLimit?:number;
+  depositExpiry?:number;
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;
