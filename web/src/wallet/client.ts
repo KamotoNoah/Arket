@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
 import {readLockMinutes,reloadTicket,savedSession,writeLockMinutes,type LockMinutes} from "./reload-session";
-import { FinancialBusy,WalletPaymentPending,FinancialPending,RecoveryFailure,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
+import { FinancialBusy,WalletPaymentPending,FinancialPending,PublishRefusal,RecoveryFailure,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
 export const reconciling=(error:unknown)=>error instanceof FinancialPending;
 function download(name:string,blob:Blob){
   const url=URL.createObjectURL(blob);
@@ -279,7 +279,7 @@ function start(): Worker {
     if (!call) return;
     if(event.data.display){call.display?.(event.data.display);return;}
     calls.delete(event.data.id);
-    if (event.data.error) call.reject(event.data.recoveryIssue
+    if (event.data.error) call.reject(event.data.publishIssue?new PublishRefusal(event.data.publishIssue,event.data.error):event.data.recoveryIssue
       ?new RecoveryFailure(event.data.recoveryIssue.kind,undefined,event.data.recoveryIssue.service?`wss://${event.data.recoveryIssue.service}`:undefined)
       :event.data.pending==="wallet"?new WalletPaymentPending(event.data.error)
       :event.data.pending==="busy"?new FinancialBusy(event.data.error):event.data.pending==="effect"?new FinancialPending(event.data.error):new Error(event.data.error));
@@ -399,7 +399,6 @@ export const wallet = {
     if(state.marketRecoveryRequired)throw new RecoveryFailure(state.preparation?.issue?.kind??"incomplete",undefined,
       state.preparation?.issue?.service?`wss://${state.preparation.issue.service}`:undefined);
   },
-  depositExpiry:(deposit:number)=>rpc({method:"depositExpiry",deposit}).then(reply=>reply.depositExpiry),
   async prepareTrade(trade?:import("../protocol").Trade){
     const instance=worker,session=state.sessionActor;await wallet.prepareMarketplace();
     if(worker!==instance||state.sessionActor!==session||state.status!=="unlocked")throw new Error("Wallet session changed.");

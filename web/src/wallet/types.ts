@@ -43,6 +43,15 @@ export class WalletRefusal extends Error {}
 // changes, using the original approval and the normal financial queue.
 export class TradeFundsUnavailable extends WalletRefusal {}
 
+export type PublishIssue =
+  | {kind:"balance";shortfall:number}
+  | {kind:"wallet"}
+  | {kind:"timing";suggestion?:{publicDuration:number;window?:number;instantWindow?:number}};
+
+export class PublishRefusal extends TradeFundsUnavailable {
+  constructor(readonly issue:PublishIssue,message:string){super(message);}
+}
+
 export class RenewalPaused extends Error {
   constructor(readonly reason:"provider"|"fee"|"recovery",message:string){super(message);}
 }
@@ -195,7 +204,6 @@ export type WalletCommand =
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
   | {method:"tradeIDs"}
-  | {method:"depositExpiry";deposit:number}
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
@@ -217,7 +225,6 @@ export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"r
 export type WalletReply = {
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
-  depositExpiry?:number;
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;

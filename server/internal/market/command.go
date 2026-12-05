@@ -14,7 +14,7 @@ import (
 // CanDiscardDraft is checked before planning and again against the locked row.
 func CanDiscardDraft(t wire.Trade, d TradeDetails, c wire.TradeCommand, generation string) bool {
 	return c.Actor == t.Maker && t.State == "draft" && generation == d.Generation &&
-		t.Taker == nil && len(d.Locks) == 0 && len(d.Funding) == 0
+		t.Taker == nil && d.DiscardedAt == 0 && len(d.Locks) == 0 && len(d.Funding) == 0
 }
 
 // Availability shares matching's locked revision. It changes no funded terms,

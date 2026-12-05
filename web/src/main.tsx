@@ -135,7 +135,31 @@ function App() {
   const [activityView, setActivityView] = useState<"history" | "wallet">("history");
   const [offerDialog, setOfferDialog] = useState(false),[offerDraft,setOfferDraft]=useState(0);
   const [offerOpened,setOfferOpened]=useState(false);
-  function openOffer(){if(!offersEnabled)return;if(market.connectionError&&!market.checking)market.reconnect();setCreateError("");setOfferOpened(true);setOfferDialog(true);}
+  const [offerRevision,setOfferRevision]=useState<{trade:Trade;terms:OfferTerms;review:boolean;discarded?:boolean}>();
+  const creatingOffer=useRef(false);
+  function reviseOffer(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"window"|"instantWindow">>){
+    const d=readTradeDetails(trade);
+    setOfferRevision({trade,review:!!changes,terms:{
+      role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
+      fiat:trade.maximum_fiat_minor!,minimumFiat:d.minimumFiat,currency:trade.fiat_currency,
+      paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,
+      appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,window:d.window,
+      swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,
+      contractDescription:d.contractDescription,...changes,
+    }});
+    setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
+  }
+  function openOffer(){
+    if(!offersEnabled)return;
+    if(market.connectionError&&!market.checking)market.reconnect();
+    setCreateError("");
+    if(offerRevision&&!offerRevision.discarded){
+      setOfferDraft(n=>n+1);
+      setOfferRevision(undefined);
+    }
+    setOfferOpened(true);
+    setOfferDialog(true);
+  }
   useLayoutEffect(() => {
     if (!unlocked) {
       scrolls.current = { Home: 0, Market: 0, Trades: 0, Activity: 0, Settings: 0 };
@@ -144,27 +168,46 @@ function App() {
       setDestination(destinationRef.current);
       setOfferDialog(false);
       setOfferOpened(false);
+      setOfferRevision(undefined);
       setChatDrafts({});
     }
   }, [unlocked]);
   const [creating, setCreating] = useState(false),
     [createError, setCreateError] = useState("");
   async function createOffer(terms:OfferTerms) {
-    if(creating)return;
+    if(creatingOffer.current)return;
+    creatingOffer.current=true;
     const session=identity.sessionActor,navigation=navigationVersion.current;
     setCreating(true);setCreateError("");
     try {
       await wallet.prepareMarketplace();
+      if(sessionRef.current!==session)return;
+      if(offerRevision){
+        const {verifyRate}=await import("./trade/rates");
+        if(sessionRef.current!==session)return;
+        verifyRate(terms.rate,readTradeDetails(offerRevision.trade).arbiter,true);
+      }
+      if(offerRevision&&!offerRevision.discarded){
+        const result=await wallet.tradeAction(offerRevision.trade,"discard");
+        if(sessionRef.current!==session)return;
+        if(result.trade)market.upsert(result.trade);
+        if(result.availabilityFailure||!result.trade||!readTradeDetails(result.trade).discardedAt)
+          throw new Error(result.availabilityFailure??"Couldn’t confirm the original draft was closed. Try again.");
+        setOfferRevision({...offerRevision,discarded:true});
+      }
       const reply=await wallet.tradeStart(terms);
       if(reply.trade&&sessionRef.current===session){
         market.rememberActor(reply.trade.id,reply.trade.maker);
         market.upsert(reply.trade);
         setOfferDialog(false);
+        setOfferRevision(undefined);
         setOfferDraft(n=>n+1);
         if(navigationVersion.current===navigation)openTrade(reply.trade);
       }
-    }catch(e){setCreateError(e instanceof Error?e.message:"Could not prepare the offer.");}
-    finally{setCreating(false);}
+    }catch(e){
+      if(sessionRef.current===session)setCreateError(e instanceof Error?e.message:"Could not prepare the offer.");
+    }
+    finally{creatingOffer.current=false;setCreating(false);}
   }
   function focusTrade() {
     requestAnimationFrame(() => {
@@ -525,6 +568,7 @@ function App() {
                     return previous===next?old:{...old,[trade.id]:next};
                   })}
                   onTrade={market.upsert}
+                  onEditOfferTiming={reviseOffer}
                   onActor={(actor) => market.rememberActor(trade.id, actor)}
                   onWallet={() => setPage("Home")}
                 /></Suspense>
@@ -578,7 +622,7 @@ function App() {
         </div>
       </main>
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
-        <OfferWizard depositExpiry={wallet.depositExpiry} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
+        <OfferWizard revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 
     </div>

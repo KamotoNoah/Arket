@@ -126,29 +126,56 @@ test("short funded listing stays private through lost publish reply and reload, 
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
-  // A deposit inside the renewal window is renewed automatically. Renewal refuses
-  // without a trusted chain tip before it saves or reserves anything, so this
-  // short-expiry deposit stays spendable and unreserved for the whole review.
-  f.bitcoinOutage(true);
+  f.info.fees.intentFee.offchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();
   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
   f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
-  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+86400+7200+60);
+  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+7*86400+5400+1320*60);
   f.quietHints(false);f.hint();
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(page,{role:"buyer"});
+  await prepareOfferReview(page,{role:"buyer",method:"Cash in person",contractDescription:"Bring the reference number."});
+  const wizard=page.getByRole("dialog");
+  await wizard.getByRole("button",{name:"Back",exact:true}).click();
+  await wizard.getByLabel("Chat timer",{exact:true}).press("End");
+  await wizard.getByRole("button",{name:"Continue",exact:true}).click();
+  await confirmOffer(page);
+  const room=page.locator("[data-trade-state]"),original=(await room.getAttribute("data-trade-id"))!;
+  const before=await f.trade(original);
+  await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await expect(page.getByText("List for 21 hours instead? You can keep the full chat time.")).toBeVisible();
+  expect(f.calls.submitArk).toBe(0);
+  await uiCapture(page,"publish-timing","shorter-listing");
+  await page.getByRole("button",{name:"Edit timing",exact:true}).click();
+  const editor=page.getByRole("dialog");
+  await expect(editor.getByLabel("Public timer",{exact:true})).toHaveValue("86400");
+  await expect(editor.getByLabel("Chat timer",{exact:true})).toHaveValue(String(7*86400));
+  await page.keyboard.press("Escape");
+  expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();
+  await page.getByRole("button",{name:"Review 21-hour listing"}).click();
   const dialog=page.getByRole("dialog");
-  await dialog.getByRole("button",{name:"Back",exact:true}).click();
-  const shorter=dialog.getByRole("button",{name:/^List for \d+ minutes$/});
-  await expect(shorter).toBeVisible();
-  const minutes=Number((await shorter.innerText()).match(/\d+/)![0]);
-  const chatWindow=await dialog.getByLabel("Chat timer",{exact:true}).inputValue();
-  await shorter.click();await expect(dialog.getByLabel("Public timer",{exact:true})).toHaveValue(String(minutes*60));
-  await expect(dialog.getByLabel("Chat timer",{exact:true})).toHaveValue(chatWindow);
-  await dialog.getByRole("button",{name:"Continue",exact:true}).click();await confirmOffer(page);
-  const room=page.locator("[data-trade-state]"),id=(await room.getAttribute("data-trade-id"))!;
+  await expect(dialog).toContainText("Bring the reference number.");
+  await uiCapture(page,"publish-timing","timing-review");
+  const reviewTime=Date.now();
+  await page.clock.setFixedTime(new Date(reviewTime+16*60_000));
+  await dialog.getByRole("button",{name:"Save revised draft"}).click();
+  await expect(dialog).toContainText("exchange rate expired");
+  expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();
+  expect(f.calls.submitArk).toBe(0);
+  await page.clock.setFixedTime(new Date());
+  await dialog.getByRole("button",{name:"Update rate",exact:true}).click();
+  await dialog.getByRole("button",{name:"Save revised draft"}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(room).not.toHaveAttribute("data-trade-id",original);
+  const id=(await room.getAttribute("data-trade-id"))!;
+  const revised=await f.trade(id),revisedTerms=JSON.parse(revised.details!);
+  expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeTruthy();
+  expect(revisedTerms.publicDuration).toBe(21*3600);
+  expect(revised.trade_window).toBe(before.trade_window);
+  expect(revised.maximum_fiat_minor).toBe(before.maximum_fiat_minor);
+  expect(revisedTerms.contractDescription).toBe("Bring the reference number.");
+  expect(f.calls.submitArk).toBe(0);
   const stop=f.serviceHook(async(request,phase)=>{
     if(request.operation!=="command")return;
     const {command}=JSON.parse(request.payload);
@@ -177,14 +204,18 @@ test("short funded listing stays private through lost publish reply and reload, 
  }finally{await context.close();await f.close();}
 });
 
-for(const [days,needsRenewal] of [[7,true],[30,false]] as const)test(`seven-day cash chat with a ${days}-day deposit`,async({browser})=>{
- const f=await boardingFixture({fundingLifetime:days*86400}),context=await browser.newContext(),page=await context.newPage();
+for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day cash chat with a ${days}-day deposit and ${batchDays}-day renewal`,async({browser})=>{
+ const f=await boardingFixture({fundingLifetime:batchDays*86400}),context=await browser.newContext(),page=await context.newPage();
+ f.setNextBatchExpiry(batchDays*86400);
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
   const address=(await page.locator("[data-receive-code]").textContent())!;
   await page.keyboard.press("Escape");
+  f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
+  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+days*86400);
+  f.quietHints(false);f.hint();
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");
   await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
@@ -194,15 +225,16 @@ for(const [days,needsRenewal] of [[7,true],[30,false]] as const)test(`seven-day 
   await dialog.getByLabel("Chat timer",{exact:true}).press("End");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("168h");
-  const suggestion=dialog.getByRole("button",{name:"Use a 40h chat"});
-  if(needsRenewal){
-   await expect(dialog).toContainText("295h 30m");
-   await suggestion.click();
-   await expect(dialog).toContainText("Cash in person: 40h");
-   await expect(dialog).not.toContainText("requires a free renewal");
+  await expect(dialog).not.toContainText("requires a free renewal");
+  await confirmOffer(page);
+  await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  if(batchDays===7){
+    await expect(page.getByRole("button",{name:"Review shorter chat"})).toBeVisible();
+    expect(f.calls.submitArk).toBe(0);
   }else{
-   await expect(dialog).not.toContainText("requires a free renewal");
+    await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:15000});
+    expect(f.calls.submitArk).toBe(1);
+    expect(f.calls.register).toBe(days===batchDays?0:1);
   }
-  expect(f.calls.register).toBe(0);
  }finally{await context.close();await f.close();}
 });

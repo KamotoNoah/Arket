@@ -5,12 +5,13 @@ import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,
 import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
+import {ESCROW_RESERVE} from "../trade/payment-timing";
 import {details,fundingTargets} from "../trade/model";
 import {walletNetwork,PinnedArkProvider} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
 import {verifySubmissionResponse} from "./psbt";
-import {ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
+import {FinancialPending,PublishRefusal,ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
 
 for(const action of ["publish","take","lock"] as const)
 for(const type of ["default","delegate"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
@@ -152,5 +153,48 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
         scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
     assert.equal(renewed,["covered","missing expiry"].includes(scenario)?0:1);
     assert.equal(sends,["covered","free renewal"].includes(scenario)?1:0);
+  });
+}
+
+for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending"] as const){
+  test(`publishing reports the verified next action · ${scenario}`,async t=>{
+    const {trade:sample}=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"});
+    const now=Date.now(),day=86400,fundingWindow=5400;
+    const pending=new FinancialPending("Waiting for wallet confirmation.");
+    t.mock.method(Date,"now",()=>now);
+    const swift=scenario==="SWIFT";
+    const trade={...sample,state:"draft" as const,trade_window:7*day,
+      details:JSON.stringify({...details(sample),draftExpiresAt:Math.floor(now/1000)+1800,
+        paymentMethods:[swift?"swift":"cash"],swift:swift?{hours:168}:undefined,
+        reserve:ESCROW_RESERVE,publicDuration:day,directFunding:{fundingWindow},locks:[]})};
+    const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
+      current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+    } as never);
+    const paymentAndListing=scenario==="listing"?7*day+1319*60:7*day-3600;
+    provider.wallet={
+      isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+      getSpendableVtxos:async()=>{
+        if(scenario==="wallet")throw new Error("Provider unavailable");
+        return [{txid:"short",vout:0,value:scenario==="balance"?3000:150_000,
+          expiresAt:new Date(now+(ESCROW_RESERVE+fundingWindow+paymentAndListing)*1000)}];
+      },
+      send:async()=>assert.fail("Escrow was dispatched without the required coverage"),
+    } as unknown as Wallet;
+    let renewals=0;
+    provider.maintenance={prepareTradeFunds:async()=>{
+      renewals++;
+      if(scenario==="pending")throw pending;
+      throw new RenewalPaused("fee","Renewal requires a fee.");
+    }} as unknown as NonNullable<typeof provider.maintenance>;
+    const target={value:5000} as ReturnType<typeof fundingTargets>[number];
+    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,[{...target,vout:0}],"publish"),error=>{
+      if(scenario==="pending")return error===pending;
+      assert.ok(error instanceof PublishRefusal);
+      assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
+        scenario==="wallet"?{kind:"wallet"}:scenario==="listing"?{kind:"timing",suggestion:{publicDuration:21*3600}}:
+        swift?{kind:"timing"}:{kind:"timing",suggestion:{publicDuration:day,window:143*3600}});
+      return true;
+    });
+    assert.equal(renewals,scenario==="balance"||scenario==="wallet"?0:1);
   });
 }

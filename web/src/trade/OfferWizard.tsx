@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
-import {ESCROW_RESERVE,coverageWindow,methodAvailable,paymentWindowLabel,type SWIFTProfile} from "./payment-timing";
+import {methodAvailable,paymentWindowLabel,type SWIFTProfile} from "./payment-timing";
 import {fetchWindowPolicies,type OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
 import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
@@ -9,7 +9,7 @@ import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,MIN_PRINCIPAL} from "./terms";
 import {DEFAULT_FUNDING_WINDOW,FUNDING_WINDOW_STEP,MAX_FUNDING_WINDOW,MIN_FUNDING_WINDOW,MIN_WINDOW} from "./terms";
-import {currencies,currencyInfo,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 import {fetchRate} from "./client";
 import {MethodAsset} from "./PaymentMethod";
 
@@ -124,21 +124,28 @@ function MethodPicker({value,onChange,currency,swiftProfiles}:{value:string[];cu
 }
 const SIDE=0,PAYMENT=1,TIMERS=2,REVIEW=3,PERSONA=4;
 const steps=["Side","Payment","Timers","Review","Persona"];
-export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,depositExpiry}:{depositExpiry?:(deposit:number)=>Promise<number|undefined>;open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
+export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,revision}:{revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
  const formID=useId();
- const [step,setStep]=useState(SIDE),[reviewEdit,setReviewEdit]=useState(false),[role,setRole]=useState<"buyer"|"seller">("buyer"),[appearance,setAppearance]=useState(freshPersonaAppearance);
+ const initial=revision?.terms;
+ const [step,setStep]=useState(revision?(revision.review?REVIEW:TIMERS):SIDE);
+ const [reviewEdit,setReviewEdit]=useState(!!revision);
+ const [role,setRole]=useState<"buyer"|"seller">(initial?.role??"buyer");
+ const [appearance,setAppearance]=useState(()=>initial?.appearance||freshPersonaAppearance());
  useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
- const [currency,setCurrency]=useState("USD"),[methods,setMethods]=useState<string[]>([]),[range,setRange]=useState(false),[minimum,setMinimum]=useState(""),[maximum,setMaximum]=useState("");
- const [description,setDescription]=useState("");
+ const [currency,setCurrency]=useState(initial?.currency??"USD"),[methods,setMethods]=useState<string[]>(initial?.paymentMethods??[]),
+   [range,setRange]=useState(!!initial&&initial.minimumFiat!==initial.fiat),
+   [minimum,setMinimum]=useState(initial?minorText(initial.minimumFiat,initial.currency):""),
+   [maximum,setMaximum]=useState(initial?minorText(initial.fiat,initial.currency):"");
+ const [description,setDescription]=useState(initial?.contractDescription??"");
  const descriptionInput=useRef<HTMLTextAreaElement>(null),editDescription=useRef(false);
  const contractDescription=description.replace(/^[ \t\n]+|[ \t\n]+$/g,"");
  const descriptionLength=Array.from(contractDescription).length;
  const descriptionValid=validContractDescription(contractDescription);
- const [premium,setPremium]=useState("0");
- const [publicDuration,setPublicDuration]=useState(86400);
- const [fundingWindow,setFundingWindow]=useState(DEFAULT_FUNDING_WINDOW);
- const [instantWindow,setInstantWindow]=useState(86400);
- const [window,setWindow]=useState<number|undefined>(undefined);
+ const [premium,setPremium]=useState(String((initial?.premiumBps??0)/100));
+ const [publicDuration,setPublicDuration]=useState(initial?.publicDuration??86400);
+ const [fundingWindow,setFundingWindow]=useState(initial?.fundingWindow??DEFAULT_FUNDING_WINDOW);
+ const [instantWindow,setInstantWindow]=useState(initial?.instantWindow??86400);
+ const [window,setWindow]=useState(initial?.window);
  const [methodOptions,setMethodOptions]=useState<OfferTimingPolicy>();
  const [policyError,setPolicyError]=useState(false),[policyRetry,setPolicyRetry]=useState(0);
  useEffect(()=>{
@@ -158,8 +165,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    ceil:fixedOptions.length?Math.min(...fixedOptions.map(p=>p!.ceil)):MIN_WINDOW,
    default:fixedOptions.length?Math.min(Math.min(...fixedOptions.map(p=>p!.ceil)),Math.max(...fixedOptions.map(p=>p!.default))):MIN_WINDOW
  }:undefined;
- const [rate,setRate]=useState<ExchangeRate>(),[rateError,setRateError]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[validation,setValidation]=useState("");
- const rateRefresh=useRef(-1);
+ const [rate,setRate]=useState<ExchangeRate|undefined>(initial?.rate),[rateError,setRateError]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[validation,setValidation]=useState("");
+ const rateRefresh=useRef(initial?0:-1);
  const heading=useRef<HTMLHeadingElement>(null),moved=useRef(false);
  useLayoutEffect(()=>{if(moved.current){
    const target=editDescription.current?descriptionInput.current:heading.current;
@@ -167,13 +174,13 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    moved.current=false;editDescription.current=false;
  }},[step]);
  useEffect(()=>{
-   if(!open||step<PAYMENT||step>=REVIEW)return;
+   if(!open||step<PAYMENT||(!revision&&step>=REVIEW))return;
    if(rate?.currency===currency&&Date.now()-Date.parse(rate.as_of)<=15*60000&&Date.parse(rate.as_of)<=Date.now()+120000&&refresh===rateRefresh.current)return;
    const abort=new AbortController();setLoading(true);setRateError("");
    fetchRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
    return ()=>abort.abort();
  // Moving between payment and timers preserves one observation; Review freezes it.
- },[open,currency,refresh,step>=PAYMENT&&step<REVIEW]);
+ },[open,currency,refresh,step>=PAYMENT&&step<REVIEW,revision]);
  let terms:OfferTerms|undefined,amountError="",premiumBps=0;
  try { premiumBps=parsePremium(premium);
    if(premiumBps < -1000 || premiumBps > 5000)throw new Error("Enter a premium from −10% to 50%.");
@@ -191,28 +198,6 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  } catch(e){amountError=e instanceof Error?e.message:"Check your amount.";}
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
  const selectedWindow=window??windowPolicy?.default;
- const deposit=terms?Number(depositSats(BigInt(terms.principal))):undefined;
- const [expiry,setExpiry]=useState<number>();
- const reviewingTimers=open && (step===TIMERS || step===REVIEW);
- useEffect(()=>{
-   let active=true;
-   setExpiry(undefined);
-   if(reviewingTimers && deposit && depositExpiry)
-     void depositExpiry(deposit).then(result=>{if(active)setExpiry(result);}).catch(()=>{});
-   return ()=>{active=false;};
- },[reviewingTimers,deposit,depositExpiry,account]);
- const coverageFor=(chat:number)=>coverageWindow(methods,chat,swift,instantWindow,methodOptions?.escrowReserve)+fundingWindow;
- const available=expiry===undefined?undefined:Math.floor((expiry-Date.now())/1000);
- const required=selectedWindow===undefined?undefined:coverageFor(selectedWindow)+publicDuration;
- const needsRenewal=available!==undefined && required!==undefined && required>available;
- const listing=needsRenewal?Math.floor((available-required+publicDuration)/60)*60:0;
- const chat=needsRenewal && fixedOptions.length?Math.floor((available-publicDuration-fundingWindow-(methodOptions?.escrowReserve??ESCROW_RESERVE))/3600)*3600:0;
- const timingNotice=needsRenewal && <p role="status">
-   Your deposit currently covers {formatWindow(Math.max(0,Math.floor(available/60))*60)}. These timers need {formatWindow(required)} including dispute time. Publishing with these timers requires a free renewal.{" "}
-   {listing>=600?<Button variant="quiet" onClick={()=>setPublicDuration(listing)}>List for {listing/60} minutes</Button>:
-     chat>=MIN_WINDOW && selectedWindow!==undefined && chat<selectedWindow && coverageFor(chat)+publicDuration<=available?
-       <Button variant="quiet" onClick={()=>setWindow(chat)}>Use a {formatWindow(chat)} chat</Button>:null}
- </p>;
  const windowValid=selectedWindow!==undefined&&Number.isInteger(selectedWindow/3600)&&selectedWindow>=MIN_WINDOW&&selectedWindow<=(windowPolicy?.ceil??0);
  function edit(next:number){setReviewEdit(true);goTo(next);}
  function next(){
@@ -244,8 +229,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  return (
   <Dialog
     open={open}
-    onClose={onClose}
-    title="Create an offer"
+    onClose={creating?()=>{}:onClose}
+    title={revision?"Review offer timing":"Create an offer"}
     description={
       step>=REVIEW&&terms
         ? `Next, review your ${sats(String(depositSats(BigInt(terms.principal))))}-sat deposit. Nothing is locked yet.`
@@ -253,8 +238,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
     }
     footer={
       <div className="offer-wizard-actions">
-        {step>SIDE&&(
-          <Button disabled={creating} onClick={()=>{setReviewEdit(false);goTo(step-1);}}>
+        {(revision?step===REVIEW:step>SIDE)&&(
+          <Button disabled={creating} onClick={()=>{setReviewEdit(!!revision);goTo(step-1);}}>
             <ArrowLeft aria-hidden="true"/>Back
           </Button>
         )}
@@ -263,13 +248,13 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
           type="submit"
           form={formID}
           disabled={
-            creating ||
+            creating || (revision&&(loading||!!rateError)) ||
             (step===PAYMENT&&(!rate||loading||!!rateError||!methods.length)) ||
             (step>=REVIEW&&(!terms||!windowValid)) ||
             (step===TIMERS&&!windowValid)
           }
         >
-          {step===PERSONA?(creating?"Preparing your offer…":"Create offer draft"):step===REVIEW?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
+          {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===PERSONA?(creating?"Preparing your offer…":"Create offer draft"):step===REVIEW?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
           {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>
@@ -280,11 +265,12 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       className="offer-wizard"
       onSubmit={event=>{
         event.preventDefault();
-        if(step<PERSONA)next();
+        if(revision&&step===REVIEW){if(terms&&windowValid&&!creating&&!loading&&!rateError)void onCreate(terms);}
+        else if(step<PERSONA)next();
         else if(terms&&windowValid&&!creating)void onCreate(terms);
       }}
     >
-      <ol className="offer-steps" aria-label="Offer steps">
+      {!revision&&<ol className="offer-steps" aria-label="Offer steps">
         {steps.map((label,i)=>(
           <li key={label} aria-current={step===i?"step":undefined} data-complete={i<step}>
             <button
@@ -298,7 +284,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             </button>
           </li>
         ))}
-      </ol>
+      </ol>}
       <section
         key={step}
         className="offer-step"
@@ -369,7 +355,6 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
         {step===TIMERS&&(
           <>
             <DurationPicker label="Public timer" help="Starts when your funded offer is published. It stops new matches when it ends, including while paused. Your deposit stays locked until you close the offer and return it." min={600} max={86400} step={60} value={publicDuration} onChange={setPublicDuration} presets={[3600,10800,21600,43200]}/>
-            {timingNotice}
             <DurationPicker label="Funding window" help={fundingHelp} min={MIN_FUNDING_WINDOW} max={MAX_FUNDING_WINDOW} step={FUNDING_WINDOW_STEP} value={fundingWindow} onChange={setFundingWindow} presets={[DEFAULT_FUNDING_WINDOW,10800,21600]}/>
             {methods.filter(method=>method==="sepa"||method==="swift").map(method=><p key={method}>{paymentMethod(method)?.name} chat · {paymentWindowLabel(method,"",swift)}</p>)}
             {methods.includes("sepa-instant")&&<Field label="SEPA Instant chat"><select value={instantWindow} onChange={event=>setInstantWindow(Number(event.target.value))}><option value={86400}>24 hours</option><option value={14400}>4 hours · fast trade</option></select></Field>}
@@ -387,9 +372,9 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             <section className="offer-review-group" aria-labelledby={`${formID}-review-payment`}>
               <header className="offer-review-heading">
                 <h4 id={`${formID}-review-payment`}>Payment</h4>
-                <Button variant="quiet" className="icon-button" aria-label="Edit payment and amount" title="Edit payment and amount" onClick={()=>edit(PAYMENT)}>
+                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit payment and amount" title="Edit payment and amount" onClick={()=>edit(PAYMENT)}>
                   <Pencil aria-hidden="true"/>
-                </Button>
+                </Button>}
               </header>
               <div className="offer-review-amount">
                 <span>{side} Bitcoin for</span>
@@ -400,16 +385,17 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
               </div>
               <dl className="value-list offer-review-pricing">
                 <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
+                {revision&&<div><dt>Deposit</dt><dd>{sats(String(depositSats(BigInt(terms.principal))))} sats</dd></div>}
                 <div><dt>Platform fee</dt><dd>0.5% of the trade amount</dd></div>
               </dl>
             </section>
             {terms.contractDescription&&<section className="offer-review-group contract-description" aria-labelledby={`${formID}-review-description`}>
               <header className="offer-review-heading">
                 <h4 id={`${formID}-review-description`}>Contract description</h4>
-                <Button variant="quiet" className="icon-button" aria-label="Edit contract description" title="Edit contract description"
+                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit contract description" title="Edit contract description"
                   onClick={()=>{editDescription.current=true;edit(PAYMENT);}}>
                   <Pencil aria-hidden="true"/>
-                </Button>
+                </Button>}
               </header>
               <p className="contract-description-text">{terms.contractDescription}</p>
             </section>}
@@ -420,8 +406,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
                   <Pencil aria-hidden="true"/>
                 </Button>
               </header>
-              {timingNotice}
-              <dl className="offer-review-timing">
+                <dl className="offer-review-timing">
                 <div><dt>Public timer</dt><dd>{formatWindow(publicDuration)}</dd></div>
                 <div><dt>Funding window <HelpTip label="funding window">{fundingHelp}</HelpTip></dt><dd>{formatWindow(fundingWindow)}</dd></div>
                 {terms.window&&<div><dt>Chat window <HelpTip label="chat timer">{timerHelp}</HelpTip></dt><dd>{terms.paymentMethods.map(method=>`${paymentMethod(method)?.name??method}: ${paymentWindowLabel(method,formatWindow(terms.window!),terms.swift,terms.instantWindow)}`).join(" · ")}</dd></div>}
@@ -439,9 +424,14 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
           </section>
         )}
       </section>
-      {(validation||error)&&<Notice tone="caution">{validation||error}</Notice>}
+      {revision&&step===REVIEW&&policyError&&<Notice tone="caution">Couldn’t load timer options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
+      {revision&&rateError&&<Notice tone="caution">Couldn’t update the exchange rate. <Button onClick={()=>setRefresh(n=>n+1)}>Try again</Button></Notice>}
+      {revision&&amountError&&!loading&&!rateError&&<Notice tone="caution">{amountError}</Notice>}
+      {(validation||error)&&<Notice tone="caution">{validation||error}
+        {revision&&error&&<Button disabled={creating||loading} onClick={()=>setRefresh(n=>n+1)}>Update rate</Button>}
+      </Notice>}
     </form>
-    {open&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
+    {open&&!revision&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
       methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(PAYMENT):undefined}/>}
   </Dialog>
  );

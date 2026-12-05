@@ -27,6 +27,11 @@ func TestDiscardDraftRetainsDeposits(t *testing.T) {
 	if !CanDiscardDraft(trade, details, command, details.Generation) || CanDiscardDraft(trade, details, command, "stale") {
 		t.Fatal("discard did not bind the current draft generation")
 	}
+	details.DiscardedAt = 1
+	if CanDiscardDraft(trade, details, command, details.Generation) {
+		t.Fatal("already discarded draft could be discarded again")
+	}
+	details.DiscardedAt = 0
 	details.Locks = []Lock{{Role: "maker_bond"}}
 	if CanDiscardDraft(trade, details, command, details.Generation) {
 		t.Fatal("funded draft could be discarded")

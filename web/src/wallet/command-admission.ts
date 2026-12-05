@@ -1,4 +1,4 @@
-import { FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
+import { FinancialBusy, FinancialPending, RecoveryFailure, WalletPaymentPending, PublishRefusal, WalletRefusal, type WalletCommand, type WalletReply, type WalletState } from "./types";
 import {PaymentAmountError,type Trade} from "../protocol";
 import {timings} from "./timings";
 
@@ -7,7 +7,7 @@ import {timings} from "./timings";
 // admitted; configure/connect can be abandoned at either point.
 const handoverReads=new Set<WalletCommand["method"]>(["inspect","unlock","create","restore","protect","reveal","deviceVaultKey",
   "activity","destination","recovery","discover","restoreReservations","prepareExits","tradeIDs","tradeIdentity","authorize",
-  "depositExpiry","reviewTrade","serviceWatch","service","offerPresets","tradeUpdateRead","cacheTrades","lightningDetails",
+  "reviewTrade","serviceWatch","service","offerPresets","tradeUpdateRead","cacheTrades","lightningDetails",
   "quoteLightning","bitcoinDisputeState","tradeObserved","bitcoinDisputeDelivery","retryBackups","retryReputation","networkChanged","resume","lock"]);
 export function handoverAdmission(method:WalletCommand["method"]){
   if(method==="connect"||method==="configure")return "interruptible";
@@ -76,6 +76,7 @@ export function classifyCommandError(id:string,error:unknown,state:WalletState){
     id,
     state,
     pending:error instanceof WalletPaymentPending?"wallet":error instanceof FinancialBusy?"busy":error instanceof FinancialPending?"effect":undefined,
+    publishIssue:error instanceof PublishRefusal?error.issue:undefined,
     recoveryIssue:error instanceof RecoveryFailure?error.issue:undefined,
     error:walletErrorMessage(error)??"Arket could not complete this request.",
   };

@@ -1,6 +1,6 @@
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
-import {coverageWindow, checkFundingDates} from "../trade/payment-timing";
-import {escrowCoverage} from "../trade/terms";
+import {coverageWindow, checkFundingDates, ESCROW_RESERVE} from "../trade/payment-timing";
+import {escrowCoverage, MIN_WINDOW} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {collectContracts,collectIntents} from "@arkade-os/sdk";
@@ -72,7 +72,7 @@ import type {Trade} from "../protocol";
 import {details,retiredTradeHeld,validateTradePolicy,escrowAddress,payoutPeer,roleOf,checkpointTrade,ownedPayouts,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
-import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,TradeFundsUnavailable,WalletRefusal} from "./types";
+import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,PublishRefusal,TradeFundsUnavailable,WalletRefusal} from "./types";
 import {walletErrorMessage} from "./command-admission";
 
 // Invocation-local market hooks; unscoped recovery uses the same checks
@@ -641,15 +641,23 @@ export class PinnedArkProvider extends RestArkProvider {
     this.preparation={kind:"loading"};
     try{
       if(await this.ordinaryPending())throw new WalletPaymentPending("Open your wallet to check the earlier payment before locking more funds.");
+      const walletUnavailable=()=>new PublishRefusal({kind:"wallet"},"Couldn’t check your deposit. Try again.");
       const readFunding=()=>measured(this.account,member.id,"SDK funding input eligibility",()=>wallet.getSpendableVtxos({genericallySpendableOnly:true,requireSynced:true,maxSyncAgeMs:0,withRecoverable:false}).then(coins=>coins.filter(coin=>!coin.assets?.length))).catch(()=>{
         this.checkSession();
+        if(action==="publish")throw walletUnavailable();
         throw new WalletRefusal("Arket couldn’t refresh available Bitcoin from the wallet provider. Check the wallet connection and try again.");
       });
       let fresh=await readFunding();
       this.checkSession();
       const amount=targets.reduce((sum,t)=>sum+t.value,0);
-      if(fresh.reduce((sum,coin)=>sum+coin.value,0)<amount)
+      const checkBalance=()=>{
+        const shortfall=amount-fresh.reduce((sum,coin)=>sum+coin.value,0);
+        if(shortfall<=0)return;
+        if(action==="publish")throw new PublishRefusal({kind:"balance",shortfall},
+          `You need ${shortfall.toLocaleString()} more sats for this deposit.`);
         throw new TradeFundsUnavailable("There isn’t enough available Bitcoin to lock this trade amount. Check the balance in Wallet.");
+      };
+      checkBalance();
       const terms=details(snapshot);
       const fixed=snapshot.trade_window??0;
       if(fixed<=0)throw new Error("The trade payment window could not be verified.");
@@ -674,6 +682,11 @@ export class PinnedArkProvider extends RestArkProvider {
         try{
           await this.maintenance.prepareTradeFunds(points,threshold,scope);
         }catch(error){
+          if(error instanceof RenewalPaused&&error.reason==="provider"){
+            if(action==="publish")throw walletUnavailable();
+            throw new WalletRefusal("Arket couldn’t check whether these funds can be renewed. Try again.");
+          }
+          if(action==="publish"&&error instanceof BatchConnectionUnavailable)throw walletUnavailable();
           if(!(error instanceof RenewalPaused) || error.reason!=="fee")throw error;
           if(action!=="publish")
             throw new TradeFundsUnavailable("Your wallet couldn’t confirm a free renewal for this trade. No fee was approved.");
@@ -683,18 +696,41 @@ export class PinnedArkProvider extends RestArkProvider {
         this.checkSession();
         fresh=await readFunding();
         this.checkSession();
+        checkBalance();
         now=Date.now();
         window=budget(now);
         coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
       }
       const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
       if(!coversWindow){
-        if(coverage.expiresAt===undefined)
+        if(coverage.expiresAt===undefined){
+          if(action==="publish")throw walletUnavailable();
           throw new TradeFundsUnavailable("Your wallet couldn’t verify when enough of your available Bitcoin expires. Refresh your wallet before trying again.");
-        if(action==="publish" && maximum>=600)
-          throw new TradeFundsUnavailable(`Create an offer with a listing of up to ${maximum/60} minutes to keep the full chat window.`);
+        }
+        if(action==="publish"){
+          if(maximum>=600){
+            const publicDuration=maximum>=3600?Math.floor(maximum/3600)*3600:maximum;
+            throw new PublishRefusal({kind:"timing",suggestion:{publicDuration}},"Your deposit can cover a shorter listing.");
+          }
+          const funding=window-chatCoverage;
+          const reserve=terms.reserve??ESCROW_RESERVE;
+          for(const publicDuration of new Set([publicSeconds,600])){
+            const available=Math.floor((coverage.expiresAt-now)/1000)-funding-publicDuration-reserve;
+            const shorter=Math.min(fixed,Math.floor(available/3600)*3600);
+            if(shorter<MIN_WINDOW)continue;
+            const instant=methods.includes("sepa-instant")&&terms.instantWindow&&terms.instantWindow>available
+              ?MIN_WINDOW:terms.instantWindow;
+            const adjustedCoverage=coverageWindow(methods,shorter,terms.swift,instant,reserve);
+            if(adjustedCoverage>=chatCoverage||adjustedCoverage>available+reserve)continue;
+            throw new PublishRefusal({kind:"timing",suggestion:{publicDuration,
+              ...(shorter<fixed&&methods.some(method=>!["sepa","swift","sepa-instant"].includes(method))?{window:shorter}:{}),
+              ...(instant!==terms.instantWindow?{instantWindow:instant}:{})}},
+              "Your deposit can cover a shorter chat.");
+          }
+          throw new PublishRefusal({kind:"timing"},"Your deposit can’t cover these timers, even with a 10-minute listing. Adjust the timing or use different wallet funds.");
+        }
         const dates=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
-        throw new TradeFundsUnavailable(`Your deposit covers this trade until ${dates.format(coverage.expiresAt)}. These terms need coverage through ${dates.format(now+(window+publicSeconds)*1000)}, including dispute time. ${action==="publish"?"Create an offer with shorter timers or use funds that expire later.":"Use funds that expire later."}`);
+        throw new TradeFundsUnavailable(`Your deposit covers this trade until ${dates.format(coverage.expiresAt)}. These terms need coverage through ${dates.format(now+(window+publicSeconds)*1000)}, including dispute time. Use funds that expire later.`);
       }
       let coins=preferred;
       if(coins.length>50){

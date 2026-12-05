@@ -1,11 +1,11 @@
 import {captureTradeReview,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow} from "../ui/time";
-import {currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
+import {currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {fetchRate} from "./client";
 import {verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProps,type ReactNode} from "react";
 import type { WalletState } from "../wallet/types";
-import { FinancialBusy, FinancialPending, WalletPaymentPending } from "../wallet/types";
+import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
   details,retiredTradeHeld,
   contributionTotal,
@@ -42,6 +42,11 @@ export type TradeRoomActions = Pick<typeof import("../wallet/client").wallet,
 type ChatMessage=NonNullable<import("../wallet/types").WalletReply["messages"]>[number];
 export type ChatDraft={text:string;saving?:boolean;pending?:ChatMessage[];refused?:ChatMessage[];error?:string};
 const emptyChatDraft:ChatDraft={text:""};
+
+function offerDuration(seconds:number,adjective=false){
+  const [value,unit]=seconds%86400===0?[seconds/86400,"day"]:seconds%3600===0?[seconds/3600,"hour"]:[seconds/60,"minute"];
+  return adjective?`${value}-${unit}`:`${value} ${unit}${value===1?"":"s"}`;
+}
 
 const statusText=(message?:string)=>message&&<span key={message} className="trade-status-transition progress-status-text">{message}</span>;
 const verifiedMilestone=(label?:string)=>label&&<span key={label} className="trade-status-milestone progress-status-text"><Check size={15} aria-hidden="true"/>{label}</span>;
@@ -90,6 +95,7 @@ function ReadyTradeRoom({
   onTrade,
   onActor,
   onWallet,
+  onEditOfferTiming,
   chatRevision,
   chatDraft,
   updateChatDraft,
@@ -111,6 +117,7 @@ function ReadyTradeRoom({
   onTrade: (t: Trade) => void;
   onActor: (actor: string) => void;
   onWallet: () => void;
+  onEditOfferTiming?:(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"window"|"instantWindow">>)=>void;
   chatRevision: number;
   chatDraft?:ChatDraft;
   updateChatDraft?:(update:(old:ChatDraft)=>ChatDraft)=>void;
@@ -409,7 +416,7 @@ function ReadyTradeRoom({
     clickStart.current = performance.now();
     observedAfterClick.current = {};
     setWorking({
-      publish:"Publishing your offer...",match:"Checking offer and wallet…",lock:"Locking your trade funds...",
+      publish:"Preparing your deposit…",match:"Checking offer and wallet…",lock:"Locking your trade funds...",
       paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
       cancel_early:"Cancelling the trade...",return_cancelled:"Returning your funds...",
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
@@ -563,6 +570,18 @@ function ReadyTradeRoom({
   const retryFunding = actionError?.fundingAction === (trade.state==="draft"?"publish":"lock") &&
     needsFunding && !fundingWindowClosed && !continuingSellerPrincipal && !d.funding?.[actor]
     ? actionError.fundingAction : undefined;
+  const publishIssue=retryFunding==="publish"&&failure instanceof PublishRefusal?failure.issue:undefined;
+  const editTiming=publishIssue?.kind==="timing"&&onEditOfferTiming&&
+    actionError?.publication?.revision===trade.revision&&!inactiveDraft(trade,now);
+  const suggestion=publishIssue?.kind==="timing"?publishIssue.suggestion:undefined;
+  const publishWaiting=checking&&trade.state==="draft";
+  const publishFeedback=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    const notice=publishFeedback.current;
+    if(!visible||!notice)return;
+    notice.focus({preventScroll:true});
+    notice.scrollIntoView({block:"center",behavior:"instant"});
+  },[publishIssue,publishWaiting,visible]);
   const retryAcceptance = retryMatch && actionError?.fundingAction==="match";
   const needsRulingConsent =
     !!role &&
@@ -716,7 +735,7 @@ function ReadyTradeRoom({
   const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.released;
   const actionStatus = waitingOnMaker?"Waiting for maker approval":
     continuingSellerPrincipal && !fundingWindowClosed && !pendingFunding ? waiting :
-    busy ? progress?.pending ? progress.stage : working : waiting;
+    busy ? trade.state==="draft"&&progress?.funding&&progress.pending ? "Preparing your deposit…" : progress?.pending ? progress.stage : working : waiting;
   const milestone=waitingOnMaker?"Offer accepted"
     : actionStatus==="Confirming the match…"?"Your contribution is locked"
     : actionStatus==="Publishing the offer…"?"Offer deposit locked"
@@ -1056,18 +1075,18 @@ function ReadyTradeRoom({
           </div>
           </div>
         )}
-        {needsFunds && (
+        {needsFunds && publishIssue?.kind!=="balance" && (
           <Notice tone="caution" title="Add funds to continue">
-            <p>This step needs {sats(String(lockAmount))} sats. Your wallet does not have enough balance.</p>
+            <p>{trade.state==="draft"?`You need ${sats(String(lockAmount-BigInt(state.availableSats!)))} more sats for this deposit.`:`This step needs ${sats(String(lockAmount))} sats. Your wallet does not have enough balance.`}</p>
             <Button variant="primary" onClick={onWallet}>Open wallet to fund</Button>
           </Notice>
         )}
         {needsFunding && !state.connected &&
           <TradeProgress message="Checking your available funds…" label="Checking available funds" working={!busy}/>}
-        {needsFunding && !continuingSellerPrincipal && !fundingWindowClosed && !inactiveDraft(trade,now) && (
+        {needsFunding && !continuingSellerPrincipal && !fundingWindowClosed && !inactiveDraft(trade,now) && !publishIssue && (
           <Button
             variant="primary"
-            disabled={busy || verifyingSecurity || ownFundingPending || !state.connected || needsFunds}
+            disabled={busy || checking || verifyingSecurity || ownFundingPending || !state.connected || needsFunds}
             onClick={() =>
               ask(trade.state === "draft" ? "publish" : "lock")
             }
@@ -1201,12 +1220,28 @@ function ReadyTradeRoom({
           </div>
         )}
         {!closed && failure && (
+          <div ref={publishIssue||publishWaiting?publishFeedback:undefined} tabIndex={publishIssue||publishWaiting?-1:undefined}>
           <Notice
-            tone={actionError && !checking ? "danger" : "caution"}
+            tone={actionError && !checking && !publishIssue ? "danger" : "caution"}
             role={actionError && !checking ? "alert" : "status"}
           >
-            <p>{actionError||checking||reconcilePairing ? failure.message : workerFailure??"Arket couldn’t check this trade’s progress."}</p>
-            {fundingBlocked ? <>
+            <p>{suggestion
+              ? suggestion.window||suggestion.instantWindow
+                ? `Your deposit can cover a ${offerDuration(suggestion.window??suggestion.instantWindow!,true)} chat${suggestion.publicDuration!==d.publicDuration?` with a ${offerDuration(suggestion.publicDuration,true)} listing`:""}.`
+                : `List for ${offerDuration(suggestion.publicDuration)} instead? You can keep the full chat time.`
+              : publishWaiting&&!(failure instanceof WalletPaymentPending)?"Waiting for wallet confirmation…":actionError||checking||reconcilePairing ? failure.message : workerFailure??"Arket couldn’t check this trade’s progress."}</p>
+            {publishIssue?.kind==="timing"? editTiming&&<>
+              {suggestion&&<Button variant="primary" disabled={busy} onClick={()=>onEditOfferTiming(trade,suggestion)}>
+                {suggestion.window||suggestion.instantWindow?"Review shorter chat":`Review ${offerDuration(suggestion.publicDuration,true)} listing`}
+              </Button>}
+              <Button disabled={busy} onClick={()=>onEditOfferTiming(trade)}>Edit timing</Button>
+              {!suggestion&&<Button onClick={onWallet}>Open wallet</Button>}
+            </>:publishIssue?.kind==="balance"?<>
+              <Button onClick={onWallet}>Open wallet</Button>
+              {!needsFunds&&<Button disabled={busy||!state.connected} onClick={()=>ask("publish")}>Try again</Button>}
+            </>:
+            publishIssue?.kind==="wallet"?<Button disabled={busy||!state.connected} onClick={()=>ask("publish")}>Try again</Button>:
+            fundingBlocked ? <>
               <Button onClick={onWallet}>{fundingBlocked==="wallet-payment"?"Check wallet payment":"Open wallet"}</Button>
               <Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>{fundingBlocked==="funds"?"Check funds again":"Check progress"}</Button>
             </> : failure instanceof WalletPaymentPending ? <Button onClick={onWallet}>Check wallet payment</Button> : (actionError||checking||approvedFunding||reconcilePairing) && !needsRulingConsent && (
@@ -1221,6 +1256,7 @@ function ReadyTradeRoom({
               </Button>
             )}
           </Notice>
+          </div>
         )}
         {!failure&&(trade.state==="withdrawing"&&actor===trade.maker&&!d.released||earlyLeg?.batch&&!earlyLeg.observed||reconcilePairing)&&(
           <Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>Check progress</Button>

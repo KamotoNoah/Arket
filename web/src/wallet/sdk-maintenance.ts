@@ -299,7 +299,12 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         params=conversion.params;
       }
       await dispatchGuard();
-      await chainTip(); // The SDK can fall back to device time; effects cannot.
+      // The SDK can fall back to device time; effects cannot.
+      await chainTip().catch(error=>{
+        guard();
+        if(scope)throw new RenewalPaused("provider","Couldn’t check the Bitcoin chain for this renewal.");
+        throw error;
+      });
       if(!params?.inputs?.length||!params.outputs?.length)throw new Error("SDK maintenance needs exact selected inputs and a wallet destination.");
       if(withdrawal&&settlementBinding(params)!==withdrawal.binding)throw new Error("Financial withdrawal changes its exact approved inputs or outputs.");
       const locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
@@ -348,10 +353,10 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         throw new RenewalPaused("fee","This maintenance would deduct a fee. Automatic maintenance permits zero fees; nothing was submitted.");
       }
       if(scope){
-        const info=await provider.getInfo().catch(()=>{throw new RenewalPaused("fee","The provider could not quote this renewal.");});
+        const info=await provider.getInfo().catch(()=>{throw new RenewalPaused("provider","The provider could not quote this renewal.");});
         const fees=info.fees?.intentFee;
         if(!fees || !params.inputs.every(isVirtualCoin))
-          throw new RenewalPaused("fee","The provider could not quote this renewal.");
+          throw new RenewalPaused("provider","The provider could not quote this renewal.");
         const estimator=new Estimator(fees);
         const inputs=params.inputs.map(coin=>({amount:BigInt(coin.value),type:coin.isSwept?"recoverable" as const:"vtxo" as const,
           weight:0,birth:coin.createdAt,expiry:coin.expiresAt}));
@@ -387,6 +392,8 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if(!withdrawal&&!lifetime.signal.aborted&&options.current())options.changed({phase:"paused",reason:attemptID?unsubmitted?"recovery":"outcome":error instanceof RenewalPaused?error.reason:"provider",
         stage:attemptID?unsubmitted?"Arket could not save the cancellation. The saved transaction and its reserved funds are kept.":`${boarding?"Bitcoin conversion":"Renewal"} paused. Waiting for provider confirmation. Its funds stay reserved. Other available funds can still be spent.`:
           error instanceof RenewalPaused?error.message:"Maintenance could not start. Your funds are unchanged; retry when the provider is available."});
+      if(scope&&attemptID&&!(error instanceof FinancialPending))
+        throw new FinancialPending("Waiting for wallet confirmation.",{cause:error});
       if((withdrawal||conversion)&&attemptID)throw Object.assign(new FinancialPending("This transaction is saved. Its funds stay reserved until the provider confirms whether it completed or was cancelled.",{cause:error}),{operationID:attemptID});
       throw error;
     }).finally(()=>{if(work===running){
@@ -534,7 +541,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       for await(const intent of iteratePages<TradeIntent,string>(page=>repository.getBatchRegistrationsPage(undefined,page))){
         guard();
         // The caller rechecks fresh funds even when a previous renewal already finished.
-        if(intent.tradePreparation===scope && intent.state==="batch_succeeded")return;
+        if(intent.tradePreparation===scope && ["batch_succeeded","batch_failed","cancelled","delegation_not_submitted"].includes(intent.state))return;
         if(intent.tradePreparation===scope)
           throw new FinancialPending("This contribution already used its renewal attempt. Check the available funds.");
         if(["waiting_to_submit","waiting_for_batch","batch_in_progress"].includes(intent.state))
