@@ -80,7 +80,7 @@ export function presentTradeUpdate(event:TradeUpdate){
       attention=state!=="matched";
       break;
     case "escrow_follow_up":
-      title="Payment still unresolved. Open the trade to get help.";
+      title=state==="disputed"||state==="adjudicating"?"Open Arket to keep your disputed trade protected.":"Payment still unresolved. Open the trade to get help.";
       attention=true;
       break;
     case "payout":

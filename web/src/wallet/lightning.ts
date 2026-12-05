@@ -1,10 +1,10 @@
 import {NETWORK} from "../deployment";
-import mainnetSolver from "./mainnet-solver.json";
+import mainnetSolver from "./mainnet-solver.json" with { type: "json" };
 import {arkBalanceView} from "./ark";
 import { paymentAmount } from "../protocol";
 import {FinancialPending,WalletRefusal,lightningAttemptStatus,lightningRecordIssue,type WalletState, type WalletCommand} from "./types";
 import type { WalletKeys } from "./keys";
-import { ArkAddress, contractSigner, claimWithPreimageIdentity,
+import { arkade, ArkAddress, contractSigner, claimWithPreimageIdentity,
   HDDescriptorProvider,InMemoryWalletRepository,deriveDescriptorLeafPubKey,resolveDescriptorSigner,Transaction,scriptFromTapLeafScript,
   TxWeightEstimator,serializeExitPackage,type OnchainWallet,
   type MnemonicIdentity,type Wallet } from "@arkade-os/sdk";
@@ -62,7 +62,31 @@ export function lightningExitTerms(record:CorridorSwapRecord){
   if(record.family!=="rfq"||!["lightning_receive","lightning_send"].includes(record.kind)||!record.lockupParams)
     throw new Error("Lightning Bitcoin recovery needs current SDK terms.");
   const native={...record,amount:Number(record.give.amount),lockupSpendTxids:record.lockupSpendTxids?[...record.lockupSpendTxids]:undefined};
-  const script=rebuildRfqSwap(native,record.lockupParams).lockup!.script;
+  const lockup=rebuildRfqSwap(native,record.lockupParams).lockup!.script;
+  function arg(value:unknown,size:number){
+    if(value instanceof Uint8Array&&value.length===33&&size===32)value=value.subarray(1);
+    if(!(value instanceof Uint8Array)||value.length!==size)throw new Error("Lightning recovery contract argument differs.");
+    return value;
+  }
+  const script=lockup instanceof arkade.ArkadeProgramScript?{
+    pkScript:lockup.pkScript,
+    options:{
+      refundLocktime:lockup.args.refundLocktime,
+      preimageHash:arg(lockup.args.preimageHash,20),
+      receiver:arg(lockup.args.receiver,32),
+      sender:arg(lockup.args.sender,32),
+      server:arg(lockup.keys.operatorKey,32),
+    },
+    unilateralClaim:()=>lockup.functionByName("unilateralClaim")!.tapLeafScript,
+    unilateralRefundWithoutReceiver:()=>lockup.functionByName("unilateralRefundWithoutReceiver")!.tapLeafScript,
+    payoutScript:hex(Uint8Array.of(0x51,0x20,...arg(lockup.args.receiverScript,32))),
+  }:{
+    pkScript:lockup.pkScript,
+    options:lockup.options,
+    unilateralClaim:()=>lockup.unilateralClaim(),
+    unilateralRefundWithoutReceiver:()=>lockup.unilateralRefundWithoutReceiver(),
+    payoutScript:record.lockupParams.nonInteractiveClaimReceiverPkScript,
+  };
   const descriptor=rfqSignerOf(native)?.signingDescriptor,incoming=record.kind==="lightning_receive";
   const expectedAmount=Number(record.take.amount),fundAmount=Number(record.give.amount);
   const invoice=incoming?record.artifact?.kind==="invoice"?record.artifact.bolt11:undefined:
@@ -77,7 +101,7 @@ export function lightningExitTerms(record:CorridorSwapRecord){
     verifyReceiveInvoice({invoice,decode:lightningInvoice,paymentHash:facts.paymentHash,
       quote:{from_amount:fundAmount,valid_until:record.expiresAt} as Parameters<typeof verifyReceiveInvoice>[0]["quote"]});
     if(record.profile.expectedAmount!==expectedAmount||typeof record.profile.payoutAddress!=="string"||
-      hex(ArkAddress.decode(record.profile.payoutAddress).pkScript)!==record.lockupParams.nonInteractiveClaimReceiverPkScript||
+      hex(ArkAddress.decode(record.profile.payoutAddress).pkScript)!==script.payoutScript||
       record.refundLocktime-record.expiresAt<MIN_CLAIM_WINDOW_SECONDS)
       throw new Error("Lightning Bitcoin recovery payout or claim window differs.");
   }else if(facts.amountSats!==expectedAmount)throw new Error("Lightning Bitcoin refund invoice amount differs.");

@@ -1,3 +1,4 @@
+import type {OwnedContractType} from "./owned-contract";
 import { createExitChainResolver, serializeExitPackage, Transaction, getArkPsbtFields, ConditionWitness,
   type ExitPackage, type OnchainProvider, type Wallet, type IndexerProvider } from "@arkade-os/sdk";
 import {escrowContract,escrowOutput,type EscrowBinding,type EscrowExitRequest} from "./contracts";
@@ -48,10 +49,10 @@ export function exitIndexer(indexer:IndexerProvider):IndexerProvider {
 
 export type EscrowExitMaterial = ExitMaterial & { kind: "escrow"; escrow: EscrowBinding };
 export type EscrowFunding = { destination: string; targets: { vout: number; value: number; binding: EscrowBinding }[];
-  inputs?:{outpoint:string;type:"default"|"delegate";address:string;descriptor:string;params:Record<string,string>}[];
+  inputs?:{outpoint:string;type:OwnedContractType;address:string;descriptor:string;params:Record<string,string>}[];
   // Absent type means default: only default change was recordable before
   // delegate wallets existed, so absence carries exactly that meaning.
-  contracts?:{vout:number;type?:"default"|"delegate";descriptor:string;params:Record<string,string>}[];
+  contracts?:{vout:number;type?:OwnedContractType;descriptor:string;params:Record<string,string>}[];
   owned?:number[];
   // Change the SDK parked below the server dust limit as OP_RETURN + the
   // wallet's own vtxo key. It is bound money, recoverable by the SDK, not an

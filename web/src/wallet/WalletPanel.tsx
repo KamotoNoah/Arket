@@ -966,12 +966,12 @@ export function WalletPanel({
           {feedback("delegation")}
           {delegationReserved>0n&&<div>
             <p>{sats(String(delegationReserved))} sats are reserved until the renewal service acknowledges your saved authorization.</p>
-            {state.delegationEnabled&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Checking offline renewal…",()=>wallet.retryDelegation())}>Retry saved renewal</Button>}
           </div>}
-          <p className="caption">New receiving addresses support offline renewal. Keep this wallet open for the next renewal of your existing funds.</p>
+          {state.delegationEnabled&&state.delegateURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Checking offline renewal…",()=>wallet.retryDelegation())}>Check offline renewal</Button>}
+          <p className="caption">Funds received at an address watched by the service can renew offline. Keep your wallet open for the next renewal of other funds.</p>
           <Disclosure title="How offline renewal works">
-            <p>You sign a renewal that sends funds back to this wallet. The service cannot change the destination and does not receive your keys. Funds reserved for trades or unfinished payments are excluded.</p>
-            <p>Turning this off stops new renewal approvals. Renewals you already approved may still run. Automatic renewal never charges a fee.</p>
+            <p>The service can renew eligible funds back to the same wallet contract without your keys. Trade escrow has its own renewal process.</p>
+            <p>Turning this off stops new registrations. Existing watches can still renew the funds they cover. Automatic renewal never charges a fee.</p>
             {state.delegateURL&&<p className="caption">Service: {state.delegateURL}</p>}
           </Disclosure>
         </Section>

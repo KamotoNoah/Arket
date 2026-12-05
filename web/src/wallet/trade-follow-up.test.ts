@@ -38,6 +38,27 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
   }finally{session.close();}
 });
 
+test("an unlocked wallet follows refreshed disputes once per uncovered set of locks",async()=>{
+  const queue:(()=>Promise<void>)[]=[], revisions:string[]=[];
+  const locks=[{txid:"a",vout:0,role:"maker_bond",value:10,script:"ab"}];
+  const d={dispute:{},locks};
+  const make=(revision:string,data:unknown):Trade=>({...trade("case",revision),state:"disputed",details:JSON.stringify(data)});
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+    sync:async value=>{revisions.push(value.revision);return value;}});
+  try{
+    session.observe(make("1",d));
+    const refreshed={...d,refreshProof:{}};
+    session.observe(make("2",refreshed));session.observe(make("2",refreshed));
+    await queue.shift()!();
+    const covered={...refreshed,renewal:{command:{payload:JSON.stringify({locks})}}};
+    session.observe(make("3",covered));
+    session.observe(make("4",{...covered,locks:[{...locks[0],txid:"b"}]}));
+    await queue.shift()!();
+    session.observe(make("5",{...refreshed,executor:"buyer"}));
+    assert.deepEqual(revisions,["2","4"]);assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
 test("an advanced matched receipt continues once without another market hint",async()=>{
   const queue:(()=>Promise<void>)[]=[],revisions:string[]=[];
   const paired=trade("first","2");

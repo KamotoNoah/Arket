@@ -214,9 +214,9 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 				return
 			}
 		}
-		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://lnurl.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://executor.mutinynet.arkade.sh https://lnurl.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
 		if deployment.Mainnet {
-			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https://arkade.computer https://mempool.arkade.sh; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https://arkade.computer https://mempool.arkade.sh https://executor.arkade.sh; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
 			if a.MainnetLightning {
 				policy = strings.Replace(policy, "connect-src 'self'", "connect-src 'self' https://arkade-os.github.io/solver-registry/ https://lnurl.arkade.sh https://arkade.money", 1)
 			}

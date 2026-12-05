@@ -1,3 +1,4 @@
+import {ownedContractHandler,ownedContractKey} from "./owned-contract";
 import {RecoveryFailure} from "./types";
 import {
   financialPSBT,
@@ -15,7 +16,7 @@ import {
   verifyTapscriptSignatures,
   P2A,
   Extension,
-  DefaultContractHandler,DelegateContractHandler,deriveDescriptorLeafPubKey,ArkAddress,
+  deriveDescriptorLeafPubKey,ArkAddress,
   type ArkProvider,
   type IndexerProvider,
 } from "@arkade-os/sdk";
@@ -129,9 +130,9 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
     const inputs=selectedInputs(request);
     if(funding.inputs.length!==inputs.length||new Set(funding.inputs.map(c=>c.outpoint)).size!==inputs.length||
       funding.inputs.some(c=>{
-        const handler=c.type==="default"?DefaultContractHandler:c.type==="delegate"?DelegateContractHandler:undefined;
+        const handler=ownedContractHandler(c.type,c.params);
         const input=inputs.find(i=>`${i.txid}:${i.vout}`===c.outpoint);
-        return !handler||!input||typeof c.descriptor!=="string"||hex(handler.createScript(c.params).pkScript)!==input.script||hex(deriveDescriptorLeafPubKey(c.descriptor))!==c.params.pubKey||hex(ArkAddress.decode(c.address).pkScript)!==input.script;
+        return !handler||!input||typeof c.descriptor!=="string"||hex(handler.createScript(c.params).pkScript)!==input.script||hex(deriveDescriptorLeafPubKey(c.descriptor))!==ownedContractKey(c.type,c.params)||hex(ArkAddress.decode(c.address).pkScript)!==input.script;
       }))throw new Error("Financial funding input locators differ from exact inputs.");
   }
   const owned=funding.owned??[],subdust=funding.subdust??[];
@@ -143,7 +144,7 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
   if(funding.contracts){
     if(funding.contracts.length!==owned.length||new Set(funding.contracts.map(c=>c.vout)).size!==owned.length||
       funding.contracts.some(c=>!owned.includes(c.vout)||typeof c.descriptor!=="string"||
-        hex((c.type==="delegate"?DelegateContractHandler:DefaultContractHandler).createScript(c.params).pkScript)!==hex(tx.getOutput(c.vout).script!)))
+        hex(ownedContractHandler(c.type??"default",c.params)?.createScript(c.params).pkScript??new Uint8Array())!==hex(tx.getOutput(c.vout).script!)))
       throw new Error("Financial funding HD locators differ from exact owned outputs.");
   }
   // Old funded records may carry the retired review ID as their exact tag.

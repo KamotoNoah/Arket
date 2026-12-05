@@ -162,8 +162,8 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=202)`, currentDetails.Arbiter, escrowRenewalID(current, currentDetails)).Scan(&pending); err != nil {
 					return Result{}, err
 				}
-				_, approvedRenewal := market.CurrentEscrowRenewal(currentDetails)
-				if pending || c.Action == "accept_ruling" && currentDetails.Renewal != nil && approvedRenewal {
+				approval, approvedRenewal := market.CurrentEscrowRenewal(currentDetails)
+				if pending || c.Action == "accept_ruling" && currentDetails.Renewal != nil && approvedRenewal && approval.Refresh.FeeSats > 0 {
 					return result(409, wire.Failure{Code: "refresh_pending", Message: "Escrow renewal is awaiting confirmation."}), nil
 				}
 			}

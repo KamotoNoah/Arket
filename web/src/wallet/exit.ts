@@ -1,3 +1,4 @@
+import {ownedContractHandler} from "./owned-contract";
 import {collectContracts} from "@arkade-os/sdk";
 import {
   OnchainWallet, UnilateralExit, Transaction, EsploraProvider, serializeExitPackage, deserializeExitPackage,
@@ -281,7 +282,7 @@ export async function savedOwnedExit(account: string, key: Uint8Array, coin: Pic
 export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtendedVirtualCoin, reader=wallet.onchainProvider) {
   if (coin.assets?.length) throw new Error("Recovery of asset-bearing outputs is unsupported.");
   const [contract] = await collectContracts(wallet.contractRepository, { script: coin.script });
-  if (contract?.type !== "default" && contract?.type !== "delegate") throw new Error("Recovery of trade contracts requires their complete exit authorization.");
+  if (!contract || !ownedContractHandler(contract.type,contract.params)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
   const view = exitWallet(wallet,reader);
   const onchain = await OnchainWallet.create(wallet.identity, CHAIN.sdk, view.onchainProvider);
   // Reuse the same signed closure as finalize/Lightning collection. The SDK's

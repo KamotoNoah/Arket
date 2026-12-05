@@ -1,3 +1,4 @@
+import {ownedContractHandler,ownedContractKey,ownedContractTypes,type OwnedContractType} from "./owned-contract";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import {coverageWindow, checkFundingDates, ESCROW_RESERVE} from "../trade/payment-timing";
 import {escrowCoverage, MIN_WINDOW} from "../trade/terms";
@@ -19,7 +20,7 @@ import {
   EsploraProvider,
   RestDelegateProvider,
   toXOnlySignerHex,identityDescriptor,HDDescriptorProvider,SeedIdentity,deriveDescriptorLeafPubKey,
-  DefaultContractHandler,DelegateContractHandler,BoardingContractHandler,
+  DefaultContractHandler,DelegateContractHandler,BoardingContractHandler,RestExecutorProvider,
   RestArkProvider,
   RestIndexerProvider,
   type OnchainProvider,
@@ -365,7 +366,7 @@ export class PinnedArkProvider extends RestArkProvider {
         hex(output.script!).startsWith("6a") && output.amount===0n ||
         funding?.targets.some(target=>target.vout===vout) || funding?.subdust?.some(change=>change.vout===vout) || payment && vout===0) continue;
       const [contract]=await collectContracts(this.wallet!.contractRepository, {script:hex(output.script!)});
-      if(contract?.type!=="default"&&contract?.type!=="delegate")
+      if(!contract || !ownedContractHandler(contract.type,contract.params))
         throw new Error("Prepare exact funding terms and recovery coverage before dispatching an unknown output.");
     }
   }
@@ -436,24 +437,24 @@ export class PinnedArkProvider extends RestArkProvider {
           subdust.push({vout:i,script:outputScript,value:Number(output.amount)});continue;
         }
         const [contract]=await collectContracts(this.wallet.contractRepository, {script:outputScript});
-        if(contract?.type==="default"||contract?.type==="delegate"){
+        if(contract && ownedContractHandler(contract.type,contract.params)){
           // The SDK sends change to its active offchain script. Its baseline
           // contract uses the wallet identity and may omit descriptor metadata.
           const savedDescriptor=contract.metadata?.signingDescriptor;
           const descriptor=typeof savedDescriptor==="string"?savedDescriptor:
             outputScript===this.wallet.defaultContractScript?await identityDescriptor(this.wallet.identity):undefined;
-          if(descriptor===undefined||hex(deriveDescriptorLeafPubKey(descriptor))!==contract.params.pubKey)
+          if(descriptor===undefined||hex(deriveDescriptorLeafPubKey(descriptor))!==ownedContractKey(contract.type,contract.params))
             throw new Error("Financial funding change needs its public SDK signing descriptor.");
-          owned.push(i);contracts.push({vout:i,type:contract.type,descriptor,params:contract.params});
+          owned.push(i);contracts.push({vout:i,type:contract.type as OwnedContractType,descriptor,params:contract.params});
         }
       }
       const inputs:NonNullable<EscrowFunding["inputs"]>=[];
       for(const input of selectedInputs(request)){
         const [contract]=await collectContracts(this.wallet.contractRepository, {script:input.script});
-        if(!contract||contract.type!=="default"&&contract.type!=="delegate")throw new Error("Financial funding input contract is unknown.");
+        if(!contract || !ownedContractHandler(contract.type,contract.params))throw new Error("Financial funding input contract is unknown.");
         const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(this.wallet.identity);
         if(typeof descriptor!=="string")throw new Error("Financial funding input locator is missing.");
-        inputs.push({outpoint:`${input.txid}:${input.vout}`,type:contract.type,address:contract.address!,descriptor,params:contract.params});
+        inputs.push({outpoint:`${input.txid}:${input.vout}`,type:contract.type as OwnedContractType,address:contract.address!,descriptor,params:contract.params});
       }
       preparedFunding={destination,targets:f.targets,owned,contracts,subdust,inputs,trade:{member:f.member,snapshot:f.snapshot,action:f.action,...(f.standing?{standing:f.standing}:{}),...(f.retryTag?{retryTag:f.retryTag}:{})}};
       await journal.prepareFunding(request,preparedFunding,phase);
@@ -566,7 +567,7 @@ export class PinnedArkProvider extends RestArkProvider {
       // 0.4.79's default pending recovery omits settled inputs whose submit
       // reply was lost before finalization. Supply SDK-annotated ordinary inputs
       // for this explicit check; never use it as a routine history refresh.
-      const snapshots=await Promise.all(["default","delegate"].map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
+      const snapshots=await Promise.all(ownedContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
       const excluded=new Set(reservedInputs(this.journal()?.operations.values()??[],undefined,this.journal()?.retainedInputs.values()).map(input=>`${input.txid}:${input.vout}`));
       const coins=snapshots.flat().flatMap(contract=>contract.vtxos).filter(coin=>!excluded.has(`${coin.txid}:${coin.vout}`));
       this.checkSession();
@@ -809,7 +810,7 @@ export class PinnedArkProvider extends RestArkProvider {
         return combineTapscriptSigs(financialPSBT(shares),tx);
       }
       const [contract]=await collectContracts(wallet.contractRepository, {script});
-      if(contract?.type!=="default"&&contract?.type!=="delegate") throw new Error("Recovery exit resumption needs a known ordinary wallet contract. Discover HD funds separately.");
+      if(!contract || !ownedContractHandler(contract.type,contract.params)) throw new Error("Recovery exit resumption needs a known ordinary wallet contract. Discover HD funds separately.");
       const descriptor=contract.metadata?.signingDescriptor;
       const signer=typeof descriptor==="string"?await wallet.signerForDescriptor(descriptor):wallet.identity;
       return signer.sign(tx,[0]);
@@ -978,9 +979,20 @@ export async function connectArk(
     // balance and send use Ark-only public methods; mutations remain guarded.
     const explorer = new EsploraProvider(walletNetwork.bitcoinURL);
     const delegateProvider=walletNetwork.delegateURL?new RestDelegateProvider(walletNetwork.delegateURL):undefined;
+    const executorURL = walletNetwork.fixture ? undefined : CHAIN.executorURL;
+    const executorProvider = executorURL ? new RestExecutorProvider(executorURL) : undefined;
+    if (executorProvider) {
+      const register = executorProvider.registerDelegation.bind(executorProvider);
+      executorProvider.registerDelegation = (...args) => {
+        if (spending?.delegating?.() !== true)
+          throw new Error("Offline renewal is paused.");
+        return register(...args);
+      };
+    }
     const wallet = await Wallet.create({
       identity,
       delegateProvider,
+      executorProvider,
       walletMode: "hd",
       settlementConfig: false,
       oneShotSubmit: false,
@@ -1022,6 +1034,16 @@ export async function connectArk(
       chainTip:()=>explorer.getChainTip(),
       exclusive:action=>journal()?.run(action)??action(),
     });
+    let registration: Promise<void> | undefined;
+    const registerOfflineRenewal = () => {
+      if (!executorProvider || spending?.delegating?.() !== true) return Promise.resolve();
+      registration ??= (async () => {
+        const executor = await wallet.getExecutorManager();
+        await executor?.registerRenewal({renewalWindow: 1800, maxFee: 0},
+          NETWORK === "mainnet" ? {emulatorPubkey: "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e"} : undefined);
+      })().finally(() => { registration = undefined; });
+      return registration;
+    };
     diagnosticStage("sdk.connect",started);
     return {
       inputBindingsKnown:true,
@@ -1035,16 +1057,26 @@ export async function connectArk(
         const delegate=delegateProvider;
         const provider=`${walletNetwork.url}:${walletNetwork.signer}`;
         const skip=async(complete:boolean)=>!delegate||await delegateDiscoveryComplete(actor,provider,delegate.url,complete);
+        const ordinaryDone = !force && await ordinaryDiscoveryComplete(actor,provider);
+        if (executorProvider && !ordinaryDone) {
+          await registerOfflineRenewal().catch(() => {});
+          await wallet.restore();
+        }
         await discoverWallet(wallet,delegate,()=>spending?.current?.()??true,
-          !force&&await ordinaryDiscoveryComplete(actor,provider),async()=>{await ordinaryDiscoveryComplete(actor,provider,true);},
+          ordinaryDone,async()=>{await ordinaryDiscoveryComplete(actor,provider,true);},
           !force&&await skip(false),async()=>{await skip(true);});
       },
       observeBoarding:batchObserver,
       get maintenanceStarted(){return transport.maintenance!.started;},
-      delegateURL:delegateProvider?.url,
+      delegateURL:executorURL??delegateProvider?.url,
+      registerOfflineRenewal,
       startMaintenance:()=>transport.maintenance!.start(),
       delegate:()=>transport.maintenance!.delegate(),
       async retryDelegation(){
+        if(executorProvider){
+          try{await registerOfflineRenewal();if(!delegate?.resume)return;}
+          catch{throw new FinancialPending("Offline renewal could not connect. Try again later.");}
+        }
         if(!delegate?.resume)throw new FinancialPending("Offline renewal is unavailable.");
         try{await delegate.resume();}
         catch(error){
@@ -1121,7 +1153,7 @@ export function arkBalanceView(wallet: ArkReads,observedContracts?:import("@arka
       const manager=await (target as Wallet).getContractManager();
       return new Proxy(manager,{get(owner,method,view){
         if(method==="getContractsWithVtxos")return (...[filter,pageSize,options]:Parameters<typeof manager.getContractsWithVtxos>)=>
-          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:["default","delegate"]},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS});
+          observedContracts?Promise.resolve(observedContracts):owner.getContractsWithVtxos({...filter,type:ownedContractTypes},pageSize,{...options,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS});
         return Reflect.get(owner,method,view);
       }});
     };
@@ -1133,7 +1165,7 @@ async function readArkSnapshot(wallet: ArkReads,inputBindingsKnown:boolean,local
   // One read-scoped SDK snapshot, never a persisted/display authorization cache.
   // Both public SDK projections use the same ordinary, unspent contract scope.
   // History retains its separate full scope; dispatch still reads fresh exclusions.
-  const manager=await wallet.getContractManager(),filter={type:["default","delegate"]};
+  const manager=await wallet.getContractManager(),filter={type:ownedContractTypes};
   const contracts=local?await manager.getStoredContractsWithVtxos(filter,{unspentOnly:true}):
     await manager.getContractsWithVtxos(filter,undefined,{unspentOnly:true,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS,requireSynced:inputBindingsKnown});
   const reporting=arkBalanceView(wallet,contracts);

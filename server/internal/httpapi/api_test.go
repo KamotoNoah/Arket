@@ -58,7 +58,7 @@ func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T
 			want = "no-cache"
 		}
 		policy := reply.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"https://delegator.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
+		for _, directive := range []string{"https://delegator.mutinynet.arkade.sh", "https://executor.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
 			if !strings.Contains(policy, directive) {
 				t.Errorf("%s lacks %s", path, directive)
 			}

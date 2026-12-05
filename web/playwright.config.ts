@@ -30,7 +30,7 @@ export default defineConfig({
     actionTimeout: 8000,
     trace: "off",
     screenshot: "off",
-    baseURL: "http://127.0.0.1:8195",
+    baseURL: "http://127.0.0.1:28195",
     headless: true,
     launchOptions: chromiumExecutable ? { executablePath: chromiumExecutable } : {},
   },
@@ -38,14 +38,14 @@ export default defineConfig({
     command:
       // The isolated fixture coordinator shifts its business clock so the
       // elapsed-window journey receives a genuinely signed past deadline.
-      `go run ./cmd/arket -addr 127.0.0.1:8195 -origin http://127.0.0.1:8195 -web ../web/dist -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
+      `go run ./cmd/arket -addr 127.0.0.1:28195 -origin http://127.0.0.1:28195 -web ../web/dist -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
     cwd: fileURLToPath(new URL("../server", import.meta.url)),
     env: {
       ...artifactEnv,
       ARKET_DATABASE_URL: process.env.ARKET_TEST_DATABASE_URL ?? "",
     },
     timeout: 120_000,
-    url: "http://127.0.0.1:8195",
+    url: "http://127.0.0.1:28195",
     reuseExistingServer: false,
   },
 });

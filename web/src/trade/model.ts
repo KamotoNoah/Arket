@@ -128,6 +128,11 @@ export function currentEscrowRenewal(d: TradeDetails): boolean {
   const {locks} = JSON.parse(d.renewal.command.payload);
   return sameEscrowLocks(locks, d.locks);
 }
+export function needsDisputeRenewal(trade:Trade,parsed?:TradeDetails):boolean{
+  if(trade.state!=="disputed"||!trade.details)return false;
+  const d=parsed??details(trade);
+  return !!d.dispute&&!!d.refreshProof&&!d.executor&&!currentEscrowRenewal(d);
+}
 export const details=(value:TradeInput):TradeDetails=>{
   if(isSettlementPlan(value))return value.details;
   return readTradeDetails(value);

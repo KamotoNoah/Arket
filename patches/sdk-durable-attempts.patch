@@ -1,8 +1,8 @@
 diff --git a/packages/sdk/src/contracts/contractManager.ts b/packages/sdk/src/contracts/contractManager.ts
-index 57fb73c..7b2acfa 100644
+index e735fb6..bdbe480 100644
 --- a/packages/sdk/src/contracts/contractManager.ts
 +++ b/packages/sdk/src/contracts/contractManager.ts
-@@ -350,7 +350,10 @@ export interface IContractManager extends Disposable {
+@@ -377,7 +377,10 @@ export interface IContractManager extends Disposable {
       * `INIT_WALLET`) waits for that. Through the service worker, {@link getSyncState} is cached
       * right after the read, so it usually reports `syncing` until the next proxy call refreshes it.
       */
@@ -11,10 +11,10 @@ index 57fb73c..7b2acfa 100644
 +        filter?: GetContractsFilter,
 +        options?: { unspentOnly?: boolean },
 +    ): Promise<ContractWithVtxos[]>;
- 
+
      /**
       * Settles when the `lazyInitialization` boot (look-ahead drain, reconcile, watcher start)
-@@ -661,6 +664,7 @@ export interface ContractManagerConfig {
+@@ -700,6 +703,7 @@ export interface ContractManagerConfig {
      vtxoSyncOverlapMs?: number;
      /** Enables onchain coin discovery and watching; needs `network` too. */
      onchainProvider?: OnchainProvider;
@@ -22,7 +22,7 @@ index 57fb73c..7b2acfa 100644
      network?: Network;
      /** Fired after a new onchain-scoped contract is saved: the onchain address set changed. */
      onOnchainContractCreated?: () => void;
-@@ -803,7 +807,7 @@ export class ContractManager implements IContractManager {
+@@ -842,7 +846,7 @@ export class ContractManager implements IContractManager {
          assertNonNegativeMs("vtxoSyncOverlapMs", config.vtxoSyncOverlapMs);
          // A copy, so a caller mutating its object later cannot skip the check.
          this.config = { ...config };
@@ -31,7 +31,7 @@ index 57fb73c..7b2acfa 100644
              this.onchainWatcher = new OnchainContractWatcher({
                  onchainProvider: config.onchainProvider,
                  network: config.network,
-@@ -827,8 +831,15 @@ export class ContractManager implements IContractManager {
+@@ -866,8 +870,15 @@ export class ContractManager implements IContractManager {
       */
      static async create(config: ContractManagerConfig): Promise<ContractManager> {
          const cm = new ContractManager(config);
@@ -47,9 +47,9 @@ index 57fb73c..7b2acfa 100644
 +            throw error;
 +        }
      }
- 
+
      /**
-@@ -1720,29 +1731,18 @@ export class ContractManager implements IContractManager {
+@@ -1759,29 +1770,18 @@ export class ContractManager implements IContractManager {
                  });
              }
          }
@@ -66,7 +66,7 @@ index 57fb73c..7b2acfa 100644
 -        }));
 +        return this.getVtxosForContracts(contracts, options);
      }
- 
+
 -    async getStoredContractsWithVtxos(filter?: GetContractsFilter): Promise<ContractWithVtxos[]> {
 +    async getStoredContractsWithVtxos(
 +        filter?: GetContractsFilter,
@@ -83,9 +83,9 @@ index 57fb73c..7b2acfa 100644
 -        }));
 +        return this.getVtxosForContracts(contracts, options);
      }
- 
+
      private requestCatchUpSync(contracts: Contract[]): void {
-@@ -2197,7 +2197,7 @@ export class ContractManager implements IContractManager {
+@@ -2260,7 +2260,7 @@ export class ContractManager implements IContractManager {
                  throw new Error("markOnchainSpendPending needs an onchainProvider");
              const keys = new Set(outpoints.map(vtxoOutpoint));
              const contracts = await collectContracts(this.config.contractRepository);
@@ -94,7 +94,7 @@ index 57fb73c..7b2acfa 100644
                  (v) => v.isUnrolled && !v.isSpent && keys.has(vtxoOutpoint(v)),
              );
              const unknown = [...keys].filter((k) => !rows.some((v) => vtxoOutpoint(v) === k));
-@@ -2258,6 +2258,7 @@ export class ContractManager implements IContractManager {
+@@ -2321,6 +2321,7 @@ export class ContractManager implements IContractManager {
          const pending = await this.readPendingSpends();
          const owners = new Set([
              ...(await this.getVtxosForContracts(contracts, { unspentOnly: true }))
@@ -102,41 +102,48 @@ index 57fb73c..7b2acfa 100644
                  .filter((v) => v.isUnrolled)
                  .map((v) => v.contractScript),
              ...Object.values(pending).map((p) => p.script),
-@@ -2542,20 +2543,12 @@ export class ContractManager implements IContractManager {
+@@ -2605,7 +2606,7 @@ export class ContractManager implements IContractManager {
      private async getVtxosForContracts(
          contracts: Contract[],
          options?: { unspentOnly?: boolean },
 -    ): Promise<ExtendedContractVtxo[]> {
--        const res = await Promise.all(
--            contracts.map((contract) =>
--                getVtxosForContract(this.config.walletRepository, contract, options).then((vtxos) =>
--                    vtxos.map(
--                        (vtxo): ExtendedContractVtxo => ({
--                            ...vtxo,
--                            contractScript: contract.script,
--                        }),
--                    ),
--                ),
--            ),
--        );
--        return res.flat();
 +    ): Promise<ContractWithVtxos[]> {
-+        return Promise.all(contracts.map(async (contract) => ({
-+            contract,
-+            vtxos: (await getVtxosForContract(this.config.walletRepository, contract, options))
-+                .map((vtxo): ExtendedContractVtxo => ({ ...vtxo, contractScript: contract.script })),
-+        })));
+         // Re-derived rather than read back: no repository backend persists `operatorKeyTweaks`.
+         // Spends re-derive them too (`withOperatorKeyTweaks`), for coins read elsewhere.
+         const tweaked = contracts.filter(carriesOperatorKeyTweaks);
+@@ -2618,8 +2619,9 @@ export class ContractManager implements IContractManager {
+             contracts.map((contract) => {
+                 const operatorKeyTweaks = cache.get(contract.script)?.operatorKeyTweaks;
+                 return getVtxosForContract(this.config.walletRepository, contract, options).then(
+-                    (vtxos) =>
+-                        vtxos.map(
++                    (vtxos) => ({
++                        contract,
++                        vtxos: vtxos.map(
+                             (vtxo): ExtendedContractVtxo => ({
+                                 ...vtxo,
+                                 contractScript: contract.script,
+@@ -2632,10 +2634,11 @@ export class ContractManager implements IContractManager {
+                                     : {}),
+                             }),
+                         ),
++                    }),
+                 );
+             }),
+         );
+-        return res.flat();
++        return res;
      }
- 
+
      /** Sync virtual outputs for the given contracts (default: the watched set). */
 diff --git a/packages/sdk/src/index.ts b/packages/sdk/src/index.ts
-index 62fff98..789396f 100644
+index f9ed974..800d854 100644
 --- a/packages/sdk/src/index.ts
 +++ b/packages/sdk/src/index.ts
-@@ -1325,3 +1325,9 @@ export type {
-     ExecutorContractKeys,
-     ExecutorDefault,
- } from "./script/executor/executorTemplate";
+@@ -1345,3 +1345,9 @@ export {
+     UnifiedClaimDelegationError,
+     unifiedClaimDelegation,
+ } from "./script/executor/unifiedClaim";
 +
 +export {
 +    type OffchainTxAttempt,
@@ -144,22 +151,22 @@ index 62fff98..789396f 100644
 +    OffchainTxUncertainError,
 +} from "./utils/arkTransaction";
 diff --git a/packages/sdk/src/providers/ark.ts b/packages/sdk/src/providers/ark.ts
-index 829f429..e3f74d7 100644
+index e7ad8c0..5907d5a 100644
 --- a/packages/sdk/src/providers/ark.ts
 +++ b/packages/sdk/src/providers/ark.ts
 @@ -333,6 +333,8 @@ export interface TxNotificationEvent {
  }
- 
+
  export interface OperatorProvider {
 +    /** Application identity policy shared by transport refreshes and offline reads. */
 +    readonly validateInfo?: (info: OperatorInfo) => void;
      /** Fetch the operator's configuration and fee settings. */
      getInfo(): Promise<OperatorInfo>;
- 
-@@ -424,11 +426,14 @@ export class RestOperatorProvider implements OperatorProvider {
+
+@@ -433,11 +435,14 @@ export class RestOperatorProvider implements OperatorProvider {
      /** Overrides {@link configureEventSource} for this provider's streams. */
      protected readonly eventSource?: EventSourceFactory;
- 
+
 +    readonly validateInfo?: (info: OperatorInfo) => void;
 +
      constructor(
@@ -170,9 +177,9 @@ index 829f429..e3f74d7 100644
          this.eventSource = options.eventSource;
 +        this.validateInfo = options.validateInfo;
      }
- 
+
      /**
-@@ -644,6 +649,7 @@ export class RestOperatorProvider implements OperatorProvider {
+@@ -653,6 +658,7 @@ export class RestOperatorProvider implements OperatorProvider {
              vtxoMaxAmount: BigInt(fromServer.vtxoMaxAmount ?? -1),
              vtxoMinAmount: BigInt(fromServer.vtxoMinAmount ?? 0),
          };
@@ -187,7 +194,7 @@ index 9c43cd0..c297ee5 100644
 @@ -51,6 +51,10 @@ export class CachingOperatorProvider implements OperatorProvider {
          this.unsubscribe();
      }
- 
+
 +    get validateInfo() {
 +        return this.inner.validateInfo;
 +    }
@@ -209,14 +216,14 @@ index e06eb9b..decda40 100644
              },
 @@ -96,8 +97,7 @@ export class RestDelegateProvider implements DelegateProvider {
          });
- 
+
          if (!response.ok) {
 -            const errorText = await response.text();
 -            throw new Error(`Failed to delegate: ${errorText}`);
 +            throw new Error(`Delegation was not acknowledged (HTTP ${response.status})`);
          }
      }
- 
+
 diff --git a/packages/sdk/src/providers/onchain.ts b/packages/sdk/src/providers/onchain.ts
 index 0192052..fdcbaaf 100644
 --- a/packages/sdk/src/providers/onchain.ts
@@ -235,12 +242,12 @@ index 0192052..fdcbaaf 100644
 -        if (!tx.status.confirmed) {
 -            return { confirmed: false };
 -        }
- 
+
          const response = await baseFetch(`${this.baseUrl}/tx/${txid}/status`);
          if (!response.ok) {
 @@ -373,9 +363,12 @@ export class EsploraProvider implements OnchainProvider {
          }
- 
+
          const data = await response.json();
 -        if (!data.confirmed) {
 -            return { confirmed: false };
@@ -250,7 +257,7 @@ index 0192052..fdcbaaf 100644
 +            throw new Error("Invalid transaction status response");
          }
 +        if (!data.confirmed) return { confirmed: false };
- 
+
          return {
              confirmed: data.confirmed,
 diff --git a/packages/sdk/src/repositories/inMemory/intentRepository.ts b/packages/sdk/src/repositories/inMemory/intentRepository.ts
@@ -273,7 +280,7 @@ index bec58d0..0ed061e 100644
 +    intentReservesInputs,
  } from "../intentRepository";
  import { assertPageRequest, pageResult, type PageRequest, type PageResult } from "../page";
- 
+
 @@ -20,13 +24,20 @@ export class InMemoryBatchRegistrationRepository implements BatchRegistrationRep
      async saveBatchRegistration(intent: BatchRegistration): Promise<void> {
          assertIntentIdUnique(intent, this.byId.values());
@@ -285,7 +292,7 @@ index bec58d0..0ed061e 100644
              updatedAt: Date.now(),
          });
      }
- 
+
 +    async updateIntentObservation(expected: IntentObservationBinding, observation: IntentObservation): Promise<boolean> {
 +        const current = this.byId.get(expected.proofTxId);
 +        if (!current || !sameIntentObservationBinding(current, expected) || observation.txid !== current.commitmentTransactionId) return false;
@@ -299,7 +306,7 @@ index bec58d0..0ed061e 100644
 @@ -44,11 +55,10 @@ export class InMemoryBatchRegistrationRepository implements BatchRegistrationRep
          return pageResult(rows, page.limit, (intent) => intent.proofTxId);
      }
- 
+
 -    async getLockedVtxoOutpoints(): Promise<Outpoint[]> {
 +    async getLockedVtxoOutpoints(exceptIntentTxId?: string): Promise<Outpoint[]> {
          const out: Outpoint[] = [];
@@ -309,9 +316,9 @@ index bec58d0..0ed061e 100644
 +            if (i.proofTxId !== exceptIntentTxId && intentReservesInputs(i.state)) for (const o of i.proofInputs) out.push({ ...o });
          return out;
      }
- 
+
 @@ -67,6 +77,7 @@ export class InMemoryBatchRegistrationRepository implements BatchRegistrationRep
- 
+
  const clone = (i: BatchRegistration): BatchRegistration => ({
      ...i,
 +    withdrawalObservation: i.withdrawalObservation ? {...i.withdrawalObservation} : undefined,
@@ -355,7 +362,7 @@ index a4c9353..05e2440 100644
  import { assertPageRequest, pageResult, type PageRequest, type PageResult } from "../page";
  import { awaitTransaction, promisifyRequest } from "./idbUtils";
 @@ -64,18 +68,36 @@ export class IndexedDBBatchRegistrationRepository implements BatchRegistrationRe
- 
+
      async clear(): Promise<void> {
          const db = await this.getDB();
 -        const transaction = db.transaction([STORE_INTENTS], "readwrite");
@@ -363,7 +370,7 @@ index a4c9353..05e2440 100644
          transaction.objectStore(STORE_INTENTS).clear();
          await awaitTransaction(transaction);
      }
- 
+
      async saveBatchRegistration(intent: BatchRegistration): Promise<void> {
          const db = await this.getDB();
 -        const transaction = db.transaction([STORE_INTENTS], "readwrite");
@@ -374,7 +381,7 @@ index a4c9353..05e2440 100644
 +        request.onsuccess = () => store.put(toStored({...retainIntentObservation(intent, request.result && fromStored(request.result)), updatedAt: Date.now()}));
          await awaitTransaction(transaction);
      }
- 
+
 +    async updateIntentObservation(expected: IntentObservationBinding, observation: IntentObservation): Promise<boolean> {
 +        const db = await this.getDB();
 +        const transaction = db.transaction([STORE_INTENTS], "readwrite", {durability: "strict"});
@@ -397,7 +404,7 @@ index a4c9353..05e2440 100644
 @@ -121,14 +143,13 @@ export class IndexedDBBatchRegistrationRepository implements BatchRegistrationRe
          });
      }
- 
+
 -    async getLockedVtxoOutpoints(): Promise<Outpoint[]> {
 +    async getLockedVtxoOutpoints(exceptIntentTxId?: string): Promise<Outpoint[]> {
          const db = await this.getDB();
@@ -410,7 +417,7 @@ index a4c9353..05e2440 100644
 +            if (i.intentTxId !== exceptIntentTxId && intentReservesInputs(i.state)) for (const o of i.intentVtxos) out.push(o);
          return out;
      }
- 
+
 diff --git a/packages/sdk/src/repositories/indexedDB/schema.ts b/packages/sdk/src/repositories/indexedDB/schema.ts
 index fc0656e..0ab1e68 100644
 --- a/packages/sdk/src/repositories/indexedDB/schema.ts
@@ -423,7 +430,7 @@ index fc0656e..0ab1e68 100644
  // An older SDK cannot reopen a newer database.
 -export const DB_VERSION = 6;
 +export const DB_VERSION = 7;
- 
+
  export const CONTRACT_WATCH_INDEX = "watchState";
  export const CONTRACT_TYPE_WATCH_INDEX = "typeWatchState";
 @@ -95,12 +96,12 @@ export function initDatabase(
@@ -440,7 +447,7 @@ index fc0656e..0ab1e68 100644
 +            vtxosStore.createIndex("scriptUnspent", ["script", "unspent", "address", "txid", "vout"], { unique: false });
          }
      }
- 
+
 @@ -199,14 +200,27 @@ export function initDatabase(
      if (oldVersion >= 1 && oldVersion < 4 && transaction) {
          const vtxosStore = transaction.objectStore(STORE_VTXOS);
@@ -454,7 +461,7 @@ index fc0656e..0ab1e68 100644
          }
          backfillVtxoIndexFields(transaction);
      }
- 
+
 +    // Rebuild only the two indexes in the native upgrade transaction. Stored
 +    // coins, signing material and intents are untouched; abort rolls back both.
 +    if (oldVersion > 0 && oldVersion < 7 && transaction) {
@@ -493,7 +500,7 @@ index ba1358c..ddf15a8 100644
  import {
      DB_VERSION,
 @@ -82,14 +81,100 @@ export class IndexedDBWalletRepository implements WalletRepository {
- 
+
      async saveVtxos(address: string, vtxos: ExtendedVirtualCoin[]): Promise<void> {
          try {
 +            if (!vtxos.length) return;
@@ -697,7 +704,7 @@ index ba1358c..ddf15a8 100644
 @@ -447,6 +525,35 @@ export class IndexedDBWalletRepository implements WalletRepository {
      }
  }
- 
+
 +// Compare the complete serialized record, including index fields. Unknown
 +// structured-clone types conservatively write; never guess that they are equal.
 +function sameStoredValue(a: unknown, b: unknown): boolean {
@@ -743,7 +750,7 @@ index 517377e..a8ba522 100644
 +    | "delegation_pending"
 +    | "delegation_scheduled"
 +    | "delegation_not_submitted";
- 
+
  /** Every registration state, in lifecycle order. Single source of truth so a new
   *  state is handled by every state-derived helper (terminal/non-terminal). */
 @@ -18,18 +21,28 @@ export const ALL_BATCH_REGISTRATION_STATES: readonly BatchRegistrationState[] =
@@ -754,18 +761,18 @@ index 517377e..a8ba522 100644
 +    "delegation_scheduled",
 +    "delegation_not_submitted",
  ];
- 
+
  export const BATCH_REGISTRATION_TERMINAL_STATES: ReadonlySet<BatchRegistrationState> = new Set([
      "batch_failed",
      "batch_succeeded",
      "cancelled",
 +    "delegation_not_submitted",
  ]);
- 
+
  export function isTerminalBatchRegistrationState(s: BatchRegistrationState): boolean {
      return BATCH_REGISTRATION_TERMINAL_STATES.has(s);
  }
- 
+
 +/** Acknowledged renewal authorizations remain executable, but do not prevent
 + * ordinary spending. A lost acknowledgement reserves only its exact inputs. */
 +export function intentReservesInputs(s: BatchRegistrationState): boolean {
@@ -788,7 +795,7 @@ index 517377e..a8ba522 100644
 +    /** Input VTXOs locked by this intent. */
      proofInputs: Outpoint[];
  }
- 
+
 +export type IntentObservationBinding = Pick<BatchRegistration,
 +    "proofTxId" | "registerProof" | "registerProofMessage" | "proofInputs" | "commitmentTransactionId">;
 +export type IntentObservation = {binding: string; txid: string; confirmed: boolean; checkedAt: number};
@@ -829,7 +836,7 @@ index 517377e..a8ba522 100644
 -    getLockedVtxoOutpoints(): Promise<Outpoint[]>;
 +    getLockedVtxoOutpoints(exceptIntentTxId?: string): Promise<Outpoint[]>;
  }
- 
+
  /** Collects in primary key order; sort by `createdAt` for chronological display. */
 diff --git a/packages/sdk/src/repositories/realm/intentRepository.ts b/packages/sdk/src/repositories/realm/intentRepository.ts
 index 24abb99..c54d3e0 100644
@@ -863,7 +870,7 @@ index 24abb99..c54d3e0 100644
          proofInputs: JSON.parse(o.intentVtxosJson),
      };
 @@ -46,6 +52,8 @@ export class RealmBatchRegistrationRepository implements BatchRegistrationReposi
- 
+
      async saveBatchRegistration(intent: BatchRegistration): Promise<void> {
          this.realm.write(() => {
 +            const [previous] = [...this.realm.objects("ArkIntent").filtered("intentTxId == $0", intent.proofTxId)].map(toIntent);
@@ -883,7 +890,7 @@ index 24abb99..c54d3e0 100644
 @@ -80,6 +90,19 @@ export class RealmBatchRegistrationRepository implements BatchRegistrationReposi
          });
      }
- 
+
 +    async updateIntentObservation(expected: IntentObservationBinding, observation: IntentObservation): Promise<boolean> {
 +        let matched = false;
 +        this.realm.write(() => {
@@ -903,7 +910,7 @@ index 24abb99..c54d3e0 100644
 @@ -97,10 +120,10 @@ export class RealmBatchRegistrationRepository implements BatchRegistrationReposi
          return pageResult(rows, page.limit, (intent) => intent.proofTxId);
      }
- 
+
 -    async getLockedVtxoOutpoints(): Promise<Outpoint[]> {
 +    async getLockedVtxoOutpoints(exceptIntentTxId?: string): Promise<Outpoint[]> {
          const out: Outpoint[] = [];
@@ -912,7 +919,7 @@ index 24abb99..c54d3e0 100644
 +            if (o.proofTxId !== exceptIntentTxId && intentReservesInputs(o.state)) out.push(...o.proofInputs);
          return out;
      }
- 
+
 diff --git a/packages/sdk/src/repositories/realm/schemas.ts b/packages/sdk/src/repositories/realm/schemas.ts
 index 9c3b670..8e1ecec 100644
 --- a/packages/sdk/src/repositories/realm/schemas.ts
@@ -1014,7 +1021,7 @@ index c2b4719..437bb0c 100644
              );
          });
      }
- 
+
 +    async updateIntentObservation(expected: IntentObservationBinding, observation: IntentObservation): Promise<boolean> {
 +        await this.ensureInit();
 +        let matched = false;
@@ -1036,7 +1043,7 @@ index c2b4719..437bb0c 100644
 @@ -175,12 +209,12 @@ export class SQLiteBatchRegistrationRepository implements BatchRegistrationRepos
          return pageResult(rows, page.limit, (intent) => intent.proofTxId);
      }
- 
+
 -    async getLockedVtxoOutpoints(): Promise<Outpoint[]> {
 +    async getLockedVtxoOutpoints(exceptIntentTxId?: string): Promise<Outpoint[]> {
          await this.ensureInit();
@@ -1058,13 +1065,13 @@ index c2b4719..437bb0c 100644
          proofInputs: JSON.parse(r.intent_vtxos_json),
      };
 diff --git a/packages/sdk/src/utils/arkTransaction.ts b/packages/sdk/src/utils/arkTransaction.ts
-index 95c18ba..903476c 100644
+index f034a18..4f9268b 100644
 --- a/packages/sdk/src/utils/arkTransaction.ts
 +++ b/packages/sdk/src/utils/arkTransaction.ts
-@@ -846,6 +846,49 @@ export function assertArkTxSignedOverCheckpoints(
+@@ -854,6 +854,49 @@ export function assertArkTxSignedOverCheckpoints(
      });
  }
- 
+
 +/** Exact local work for a single offchain spend. No private signer state. */
 +export interface OffchainTxAttempt {
 +    id: string;
@@ -1111,7 +1118,7 @@ index 95c18ba..903476c 100644
  /**
   * Submit a pre-built offchain transaction to the operator and finalize it.
   *
-@@ -870,20 +913,18 @@ export async function submitOffchainTx(
+@@ -878,20 +921,18 @@ export async function submitOffchainTx(
      offchainTx: OffchainTx,
      signer: OffchainTxSigner,
      hooks?: { beforeSubmit?: () => Promise<void>; afterFinalize?: () => Promise<void> },
@@ -1143,10 +1150,10 @@ index 95c18ba..903476c 100644
      if (batchSigned && batchSigned.length !== offchainTx.checkpoints.length) {
          throw new Error(
              `signer returned ${batchSigned.length} signed checkpoints, expected ${offchainTx.checkpoints.length}`,
-@@ -896,30 +937,144 @@ export async function submitOffchainTx(
+@@ -904,30 +945,144 @@ export async function submitOffchainTx(
              : undefined)
      )?.map((c) => withArkInputWitness(c, signedArkTx));
- 
+
 -    // Mark pending before submitting — if the caller crashes between submit and
 -    // finalize, its recovery hook can retry from persisted state.
 -    await hooks?.beforeSubmit?.();
@@ -1310,12 +1317,12 @@ index 95c18ba..903476c 100644
              try {
                  assertAllowedSighashTypes(server);
              } catch (error) {
-@@ -928,79 +1083,124 @@ export async function submitOffchainTx(
+@@ -936,79 +1091,124 @@ export async function submitOffchainTx(
                  );
              }
          });
 -    }
- 
+
 -    const verify = options?.verifyServerSignatures;
 -    if (verify) {
 -        // Fail closed: `finalArkTx` is optional in the wire type and
@@ -1381,7 +1388,7 @@ index 95c18ba..903476c 100644
 -    }
 -
 -    const result = { arkTxid, finalArkTx: response.finalArkTx, signedCheckpointTxs };
- 
+
 -    let finalCheckpoints: string[];
 -    if (userSignedCheckpoints) {
 -        // The signer's array is positional against `offchainTx.checkpoints`, so
@@ -1462,7 +1469,7 @@ index 95c18ba..903476c 100644
 -            }),
 -        );
 -    }
- 
+
 -    await provider.finalizeTx(arkTxid, finalCheckpoints);
 -    await hooks?.afterFinalize?.();
 +        if (store) {
@@ -1483,7 +1490,7 @@ index 95c18ba..903476c 100644
 +        await provider.finalizeTx(arkTxid, finalCheckpoints);
 +        if (store) await save({ ...saved!, phase: "finalized" });
 +        await hooks?.afterFinalize?.();
- 
+
 -    return result;
 +        return { arkTxid, signedCheckpointTxs, finalArkTx: response.finalArkTx };
 +    };
@@ -1498,9 +1505,9 @@ index 95c18ba..903476c 100644
 +          })
 +        : execute();
  }
- 
+
  // A rebuilt checkpoint comes back without the condition witness (e.g. a swap
-@@ -1064,6 +1264,7 @@ export async function signAndSubmitOffchainTx(params: {
+@@ -1072,6 +1272,7 @@ export async function signAndSubmitOffchainTx(params: {
      /** Forwarded to {@link submitOffchainTx}; omitted, nothing is checked. */
      verifyServerSignatures?: VerifyServerSignatures;
      oneShot?: boolean;
@@ -1508,7 +1515,7 @@ index 95c18ba..903476c 100644
  }): Promise<string> {
      const offchainTx = buildOffchainTx(params.inputs, params.outputs, params.serverUnrollScript);
      // Single key: every input is signed by the same identity (all indexes), and
-@@ -1076,6 +1277,7 @@ export async function signAndSubmitOffchainTx(params: {
+@@ -1084,6 +1285,7 @@ export async function signAndSubmitOffchainTx(params: {
      const { arkTxid } = await submitOffchainTx(params.provider, offchainTx, signer, undefined, {
          verifyServerSignatures: params.verifyServerSignatures,
          oneShot: params.oneShot,
@@ -1524,7 +1531,7 @@ index 47d7797..2082d6e 100644
  import { ArkTransaction, Asset, BuiltinTxTag, TxKey, TxType, VirtualCoin } from "../wallet";
 -import { normalizeVtxo, type NormalizedVirtualCoin } from "../wallet/vtxo";
  import { isGatedVtxo, type GatedContracts } from "../contracts/spendability";
- 
+
 +type HistoryCoin = Pick<VirtualCoin,
 +    "txid" | "script" | "value" | "createdAt" | "status" | "arkTxId" | "settledBy" | "assets"
 +> & { isSpent: boolean; commitmentTxIds: string[] };
@@ -1553,7 +1560,7 @@ index 47d7797..2082d6e 100644
 @@ -89,7 +92,7 @@ function isSettledBoardingReceive(tx: ArkTransaction): boolean {
      return tx.type === TxType.TxReceived && tx.settled && tx.key.boardingTxid !== "";
  }
- 
+
 -function subtractAssets(spent: VirtualCoin[], change: VirtualCoin[]): Asset[] | undefined {
 +function subtractAssets(spent: HistoryCoin[], change: HistoryCoin[]): Asset[] | undefined {
      const map = new Map<string, bigint>();
@@ -1583,9 +1590,9 @@ index 47d7797..2082d6e 100644
 +        txid, script, value, createdAt, status, isSpent: isSpent ?? false,
 +        arkTxId, settledBy, commitmentTxIds: commitmentTxIds ?? [], assets,
 +    })).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
- 
+
      const localCreatedAt = localCreatedAtByTxid(normalized);
- 
+
 diff --git a/packages/sdk/src/wallet/arkInfoSnapshot.ts b/packages/sdk/src/wallet/arkInfoSnapshot.ts
 index c1359b5..1f41c74 100644
 --- a/packages/sdk/src/wallet/arkInfoSnapshot.ts
@@ -1617,7 +1624,7 @@ index 6516f7d..d537e55 100644
 @@ -40,6 +40,15 @@ import { getNetwork, NetworkName } from "../networks";
  import { createAssetPacket } from "./asset";
  import { Extension } from "../extension";
- 
+
 +import { collectContracts } from "../repositories/contractRepository";
 +import { collectBatchRegistrations, type BatchRegistration } from "../repositories/intentRepository";
 +import type { Wallet } from "./wallet";
@@ -1633,7 +1640,7 @@ index 6516f7d..d537e55 100644
 @@ -63,17 +72,69 @@ export interface IDelegateManager {
          failed: { outpoints: Outpoint[]; error: unknown }[];
      }>;
- 
+
 +    /** Application consent/session policy; storage, signing and exact recovery stay in the SDK. */
 +    setPolicy?(check: () => Promise<void>, maxFee?: bigint): void;
 +
@@ -1643,7 +1650,7 @@ index 6516f7d..d537e55 100644
      /** Fetch delegate metadata such as pubkey, fee, and delegate address. */
      getDelegateInfo(): Promise<DelegateInfo>;
  }
- 
+
  /** @deprecated The delegator is retired; use {@link getExecutorManager}. */
  export class DelegateManagerImpl implements IDelegateManager {
 +    private policy: () => Promise<void> = async () => {};
@@ -1699,7 +1706,7 @@ index 6516f7d..d537e55 100644
 -        readonly identity: Identity,
 +        readonly wallet: DelegateWallet,
      ) {}
- 
+
      async getDelegateInfo(): Promise<DelegateInfo> {
 @@ -88,36 +149,105 @@ export class DelegateManagerImpl implements IDelegateManager {
          delegated: Outpoint[];
@@ -1743,13 +1750,13 @@ index 6516f7d..d537e55 100644
          }
 +        return this.delegationWork;
 +    }
- 
+
 +    private async delegateAvailable(vtxos: ContractVtxo[], destination: string, delegateAt?: Date) {
 +        await this.policy();
 +        const repository = this.wallet.intentRepository;
 +        if (!repository) throw new Error("Delegation requires durable SDK intent storage");
          const destinationScript = ArkAddress.decode(destination).pkScript;
- 
+
 -        // Server info and delegate info come from different providers and share nothing.
 -        const [arkInfo, delegateInfo] = await Promise.all([
 -            this.arkInfoProvider.getInfo(),
@@ -1778,7 +1785,7 @@ index 6516f7d..d537e55 100644
 +            if (recoveryError) throw recoveryError;
 +            return {delegated: [], failed: previousFailures};
 +        }
- 
+
 +        const arkInfo = await this.arkInfoProvider.getInfo();
 +        const delegateInfo = await this.delegateProvider.getDelegateInfo();
 +        if (!/^\d+$/.test(delegateInfo.fee) || BigInt(delegateInfo.fee) > this.maxFee) throw new Error("Delegation requires fee consent");
@@ -1805,7 +1812,7 @@ index 6516f7d..d537e55 100644
 +            if (recoveryError) throw recoveryError;
 +            return { delegated: [], failed: previousFailures };
          }
- 
+
          const delegateAll = async (group: NormalizedExtendedVirtualCoin[]) => {
              try {
                  await delegate(
@@ -1827,7 +1834,7 @@ index 6516f7d..d537e55 100644
 -            return { delegated: group, failed: [] };
 +            return { delegated: group, failed: previousFailures };
          };
- 
+
          // if explicit delegateAt is provided, delegate all virtual outputs at once without sorting
 @@ -176,7 +306,9 @@ export class DelegateManagerImpl implements IDelegateManager {
          const result = await Promise.allSettled(
@@ -1842,11 +1849,11 @@ index 6516f7d..d537e55 100644
                      delegateInfo,
 @@ -187,7 +319,7 @@ export class DelegateManagerImpl implements IDelegateManager {
          );
- 
+
          const delegated: Outpoint[] = [];
 -        const failed: { outpoints: Outpoint[]; error: unknown }[] = [];
 +        const failed: { outpoints: Outpoint[]; error: unknown }[] = [...previousFailures];
- 
+
          for (const [index, resultItem] of result.entries()) {
              const vtxos = groupsList[index][1];
 @@ -212,7 +344,9 @@ export class DelegateManagerImpl implements IDelegateManager {
@@ -1876,14 +1883,14 @@ index 6516f7d..d537e55 100644
 +        if (vtxos.length === 0) {
 +            throw new Error("unable to delegate: no vtxos provided");
 +        }
- 
+
 -    if (!delegateProvider) {
 -        throw new Error("unable to delegate: delegate provider not configured");
 -    }
 +        if (!delegateProvider) {
 +            throw new Error("unable to delegate: delegate provider not configured");
 +        }
- 
+
 -    if (!delegateAt) {
 -        const now = { timestamp: new Date() };
 -        const expiryTimestamp = vtxos
@@ -1948,7 +1955,7 @@ index 6516f7d..d537e55 100644
          }
 -    }
 -    const { fees, dust, forfeitAddress, network } = arkInfo;
- 
+
 -    const delegateAtSeconds = delegateAt.getTime() / 1000;
 -    const estimator = estimatorAt(fees.intentFee, delegateAt);
 +        const outputFee = outputs.reduce((fee, output) => {
@@ -1961,7 +1968,7 @@ index 6516f7d..d537e55 100644
 +                }).satoshis
 +            );
 +        }, 0);
- 
+
 -    let amount = 0n;
 -    for (const coin of vtxos) {
 -        const inputFee = estimator.evalOffchainInput({
@@ -1979,7 +1986,7 @@ index 6516f7d..d537e55 100644
 -    // getDelegateInfo() normalizes delegateAddress, so it is always populated here.
 -    const delegateAddress = delegateInfo.delegateAddress;
 +        amount -= BigInt(outputFee);
- 
+
 -    const outputs = [];
 -    const delegateFee = BigInt(Number(fee));
 +        if (delegateFee < 0n || delegateFee * 10n > amount) throw new Error("Delegate fee outside permitted range");
@@ -1987,7 +1994,7 @@ index 6516f7d..d537e55 100644
 +        if (isSubdust(amount, dust)) {
 +            throw new Error("Amount is below dust limit, cannot delegate");
 +        }
- 
+
 -    if (delegateFee > 0n) {
          outputs.push({
 -            script: ArkAddress.decode(delegateAddress).pkScript,
@@ -1996,7 +2003,7 @@ index 6516f7d..d537e55 100644
 +            amount: amount,
          });
 -    }
- 
+
 -    const outputFee = outputs.reduce((fee, output) => {
 -        if (!output.amount || !output.script) return fee;
 -        return (
@@ -2018,7 +2025,7 @@ index 6516f7d..d537e55 100644
 +            destinationScript,
          );
 -    }, 0);
- 
+
 -    if (isSubdust(amount - BigInt(outputFee), dust)) {
 -        throw new Error("Amount is below dust limit, cannot delegate");
 -    }
@@ -2030,7 +2037,7 @@ index 6516f7d..d537e55 100644
 +            Address(getNetwork(network as NetworkName)).decode(forfeitAddress),
          );
 -    }
- 
+
 -    amount -= delegateFee;
 -    if (isSubdust(amount, dust)) {
 -        throw new Error("Amount is below dust limit, cannot delegate");
@@ -2049,7 +2056,7 @@ index 6516f7d..d537e55 100644
 +                    return base64.encode(forfeit.toPSBT());
 +                }),
 +        );
- 
+
 -    outputs.push({
 -        script: destinationScript,
 -        amount: amount,
@@ -2069,7 +2076,7 @@ index 6516f7d..d537e55 100644
 +    // Network observation/submission never holds the whole-wallet transaction lock.
 +    await discloseDelegation(wallet, delegateProvider, record, policy, true);
 +}
- 
+
 -    const registerIntent = await makeSignedDelegateIntent(
 -        identity,
 -        vtxos,
@@ -2128,7 +2135,7 @@ index 6516f7d..d537e55 100644
 +        throw error;
 +    }
  }
- 
+
  async function makeDelegateForfeitTx(
 @@ -496,3 +673,17 @@ function estimatorAt(intentFee: OperatorInfo["fees"]["intentFee"], at: Date): Es
          offchainOutput: intentFee.offchainOutput?.replace("now()", now),
@@ -2149,7 +2156,7 @@ index 6516f7d..d537e55 100644
 +    return new Date(delegateAt > now ? delegateAt : now + 2_000);
 +}
 diff --git a/packages/sdk/src/wallet/index.ts b/packages/sdk/src/wallet/index.ts
-index 68ff24b..051ed4b 100644
+index 593a5d6..fe126b3 100644
 --- a/packages/sdk/src/wallet/index.ts
 +++ b/packages/sdk/src/wallet/index.ts
 @@ -181,6 +181,8 @@ export interface ReadonlyWalletConfig extends BaseWalletConfig {
@@ -2159,17 +2166,17 @@ index 68ff24b..051ed4b 100644
 +    /** Read Bitcoin coins on explicit operations only. Skips startup import and address monitoring. */
 +    manualOnchainSync?: boolean;
  }
- 
+
  /**
 @@ -505,6 +507,8 @@ export type InputExpiryFloor = {
- 
+
  /** Object form of `IWallet.send`'s arguments; the variadic form has no slot for options. */
  export interface SendParams {
 +    /** Durable extension-owned exact attempt (e.g. an RFQ funding record). */
 +    attempt?: import("../utils/arkTransaction").OffchainTxAttemptStore;
      /** One or more recipients — the variadic arguments of the other form. */
      recipients: [Recipient, ...Recipient[]];
- 
+
 diff --git a/packages/sdk/src/wallet/intentReconciliation.ts b/packages/sdk/src/wallet/intentReconciliation.ts
 index 3b6e12c..ed95afd 100644
 --- a/packages/sdk/src/wallet/intentReconciliation.ts
@@ -2183,7 +2190,7 @@ index 3b6e12c..ed95afd 100644
 +export const NON_TERMINAL_INTENT_STATES: readonly BatchRegistrationState[] = ALL_BATCH_REGISTRATION_STATES.filter(
 +    (s) => !isTerminalBatchRegistrationState(s) && !s.startsWith("delegation_"),
 +);
- 
+
  /** Minimal indexer surface the reconciler needs. */
  export type IntentReconcilerIndexer = Pick<IndexerProvider, "getVtxos">;
 @@ -73,7 +74,7 @@ export async function classifyIntent(
@@ -2192,7 +2199,7 @@ index 3b6e12c..ed95afd 100644
  ): Promise<BatchRegistration | undefined> {
 -    if (isTerminalBatchRegistrationState(intent.state)) return undefined;
 +    if (isTerminalBatchRegistrationState(intent.state) || intent.state.startsWith("delegation_")) return undefined;
- 
+
      const inputs = intent.proofInputs;
      const consumed = inputs.map((o) => vtxosByOutpoint.get(outpointKey(o)));
 @@ -186,6 +187,9 @@ type ReleaseDeps = Pick<
@@ -2206,11 +2213,11 @@ index 3b6e12c..ed95afd 100644
              states: [...NON_TERMINAL_INTENT_STATES],
          });
 diff --git a/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts b/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
-index 1bd5294..d5e5473 100644
+index 80c9b1f..10d987a 100644
 --- a/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
 +++ b/packages/sdk/src/wallet/serviceWorker/wallet-message-handler.ts
-@@ -440,7 +440,7 @@ export type ResponseGetContractsWithVtxos = ResponseEnvelope & {
- 
+@@ -445,7 +445,7 @@ export type ResponseGetContractsWithVtxos = ResponseEnvelope & {
+
  export type RequestGetStoredContractsWithVtxos = RequestEnvelope & {
      type: "GET_STORED_CONTRACTS_WITH_VTXOS";
 -    payload: { filter?: GetContractsFilter };
@@ -2218,7 +2225,7 @@ index 1bd5294..d5e5473 100644
  };
  export type ResponseGetStoredContractsWithVtxos = ResponseEnvelope & {
      type: "STORED_CONTRACTS_WITH_VTXOS";
-@@ -1903,6 +1903,7 @@ export class WalletMessageHandler
+@@ -1922,6 +1922,7 @@ export class WalletMessageHandler
                      const manager = await readonlyWallet.getContractManager();
                      const contracts = await manager.getStoredContractsWithVtxos(
                          message.payload.filter,
@@ -2227,11 +2234,11 @@ index 1bd5294..d5e5473 100644
                      return this.tagged({
                          id,
 diff --git a/packages/sdk/src/wallet/serviceWorker/wallet.ts b/packages/sdk/src/wallet/serviceWorker/wallet.ts
-index ab7ad99..f0ceec4 100644
+index 08012da..9603271 100644
 --- a/packages/sdk/src/wallet/serviceWorker/wallet.ts
 +++ b/packages/sdk/src/wallet/serviceWorker/wallet.ts
-@@ -1699,12 +1699,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
- 
+@@ -1717,12 +1717,13 @@ export class ServiceWorkerReadonlyWallet implements IReadonlyWallet {
+
              async getStoredContractsWithVtxos(
                  filter?: GetContractsFilter,
 +                options?: { unspentOnly?: boolean },
@@ -2252,7 +2259,7 @@ index f69a2bf..37d4c10 100644
 @@ -2829,6 +2829,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
          return this.getSweepWallet().network;
      }
- 
+
 +    /** Explicit catch-up after enabling delegation; the SDK manager remains the owner. */
 +    async delegateVtxos(): Promise<void> {
 +        const delegate = await this.wallet.getDelegateManager();
@@ -2271,7 +2278,7 @@ index f69a2bf..37d4c10 100644
 @@ -2886,13 +2898,18 @@ export class VtxoManager implements AsyncDisposable, IVtxoManager {
                      });
                  }
- 
+
 -                if (delegateManager) {
 +                if (delegateManager && event.contract.type === "delegate") {
                      delegateManager.delegate(event.vtxos, destination).catch((e) => {
@@ -2279,7 +2286,7 @@ index f69a2bf..37d4c10 100644
                      });
                  }
              });
- 
+
 +            if (delegateManager) {
 +                // One startup catch-up owned by this SDK lifecycle; no extra poller.
 +                // Pending attempts resume even though selection excludes their inputs.
@@ -2301,13 +2308,13 @@ index 9c176c3..22ce442 100644
 +    // These independent lifecycle facts need no expiry normalization or copy.
 +    return !!vtxo.isSpent || !!vtxo.spentBy || !!vtxo.settledBy;
  }
- 
+
  /**
 diff --git a/packages/sdk/src/wallet/wallet.ts b/packages/sdk/src/wallet/wallet.ts
-index 2454502..69fd5cc 100644
+index f941ac9..77584c3 100644
 --- a/packages/sdk/src/wallet/wallet.ts
 +++ b/packages/sdk/src/wallet/wallet.ts
-@@ -109,6 +109,7 @@ import {
+@@ -116,6 +116,7 @@ import {
      signAndSubmitOffchainTx,
      submitOffchainTx,
      type OffchainTxSigner,
@@ -2315,7 +2322,7 @@ index 2454502..69fd5cc 100644
  } from "../utils/arkTransaction";
  import { toXOnly } from "../utils/keys";
  import { Transaction } from "../utils/transaction";
-@@ -186,7 +187,7 @@ import { AssetManager, ReadonlyAssetManager } from "./asset-manager";
+@@ -193,7 +194,7 @@ import { AssetManager, ReadonlyAssetManager } from "./asset-manager";
  import { Extension, type ExtensionPacket } from "../extension";
  import { DelegateVtxo } from "../script/delegate";
  import { DelegateManagerImpl, findDestinationOutputIndex, IDelegateManager } from "./delegate";
@@ -2324,21 +2331,21 @@ index 2454502..69fd5cc 100644
  import { ContractManager } from "../contracts/contractManager";
  import { DefaultContractHandler } from "../contracts/handlers/default";
  import { delegateDiscoveryKeys } from "../contracts/handlers/delegate";
-@@ -846,9 +847,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -868,9 +869,11 @@ export class ReadonlyWallet implements IReadonlyWallet {
      private _contractManagerInitializing?: Promise<ContractManager>;
      protected readonly watcherConfig?: ReadonlyWalletConfig["watcherConfig"];
      protected vtxoSyncOverlapMs?: number;
 +    protected manualOnchainSync = false;
- 
+
      protected copySyncOverlapTo(wallet: ReadonlyWallet): void {
          wallet.vtxoSyncOverlapMs = this.vtxoSyncOverlapMs;
 +        wallet.manualOnchainSync = this.manualOnchainSync;
      }
- 
+
      /** Opt-in intent-lifecycle repository; `undefined` ⇒ intent persistence is a no-op. */
-@@ -1225,10 +1228,29 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -1247,10 +1250,29 @@ export class ReadonlyWallet implements IReadonlyWallet {
              config.storage?.contractRepository ?? new IndexedDBContractRepository();
- 
+
          // Independent of operator info, so its round trip overlaps that one instead of following it.
 -        const delegatePubKeyPromise = config.delegateProvider
 -            ?.getDelegateInfo()
@@ -2367,10 +2374,10 @@ index 2454502..69fd5cc 100644
 +                return cached ? toXOnly(hex.decode(cached.pubkey), "cached delegate key") : undefined;
 +            } finally { clearTimeout(timeout); }
 +        })();
- 
+
          // The cache is NOT written here but after construction validates the response
          // (saveValidatedArkInfoSnapshot in create()), so a bad live response can't poison it.
-@@ -1387,6 +1409,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -1409,6 +1431,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              setup.executorProvider,
          );
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
@@ -2378,7 +2385,7 @@ index 2454502..69fd5cc 100644
          wallet.intentRepository = config.storage?.intentRepository;
          wallet.lazyInitialization = config.lazyInitialization ?? false;
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
-@@ -2666,6 +2689,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2688,6 +2711,7 @@ export class ReadonlyWallet implements IReadonlyWallet {
              onVtxosPersisted,
              onVtxosSpent,
              watcherConfig: this.watcherConfig,
@@ -2386,16 +2393,16 @@ index 2454502..69fd5cc 100644
              vtxoSyncOverlapMs: this.vtxoSyncOverlapMs,
              lookAhead: this.lookAheadConfig(),
              // Without it every height-typed CLTV reads as unsatisfied, and seconds-typed timelocks
-@@ -2790,6 +2814,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
+@@ -2812,6 +2836,8 @@ export class ReadonlyWallet implements IReadonlyWallet {
              throw error;
          }
- 
+
 +        if (this.manualOnchainSync) return manager;
 +
          // After the baseline registrations, so an upgrade from a build that never
          // persisted the boarding contract still finds its legacy utxos.
          try {
-@@ -3879,6 +3905,10 @@ export class Wallet
+@@ -3901,6 +3927,10 @@ export class Wallet
       * transactions for the same inputs; with `concurrentSpending`, only until inputs are reserved.
       */
      private _txLock: Promise<void> = Promise.resolve();
@@ -2405,11 +2412,11 @@ index 2454502..69fd5cc 100644
 +    }
      // Every input (boarding included) of an intent a live settle owns; reconciliation skips them.
      private readonly _settlingOutpoints = new Set<string>();
- 
-@@ -4073,7 +4103,58 @@ export class Wallet
+
+@@ -4095,7 +4125,58 @@ export class Wallet
          return this._concurrentSpending ? this._withTxLock(run) : run();
      }
- 
+
 +    /** Resume exact signed extension work, with no selection or new Ark signature. */
 +    resumeOffchainAttempt(attempt: OffchainTxAttemptStore): Promise<string> {
 +        return this._resumeOffchainAttempt({
@@ -2465,7 +2472,7 @@ index 2454502..69fd5cc 100644
          let release!: () => void;
          const lock = new Promise<void>((r) => (release = r));
          const prev = this._txLock;
-@@ -4082,6 +4163,7 @@ export class Wallet
+@@ -4104,6 +4185,7 @@ export class Wallet
              try {
                  return await fn(release);
              } finally {
@@ -2473,7 +2480,7 @@ index 2454502..69fd5cc 100644
                  release();
              }
          });
-@@ -4368,7 +4450,7 @@ export class Wallet
+@@ -4400,7 +4482,7 @@ export class Wallet
          this.settlementConfig =
              settlementConfig !== undefined ? settlementConfig : { ...DEFAULT_SETTLEMENT_CONFIG };
          this._delegateManager = delegateProvider
@@ -2482,9 +2489,9 @@ index 2454502..69fd5cc 100644
              : undefined;
          this._executorManager = executorProvider
              ? new ExecutorManagerImpl(executorProvider, this)
-@@ -4676,7 +4758,8 @@ export class Wallet
+@@ -4708,7 +4790,8 @@ export class Wallet
          }
- 
+
          wallet.vtxoSyncOverlapMs = config.vtxoSyncOverlapMs;
 -        wallet.intentRepository = config.storage?.intentRepository;
 +        wallet.manualOnchainSync = config.manualOnchainSync === true;
@@ -2492,7 +2499,7 @@ index 2454502..69fd5cc 100644
          wallet.virtualTxRepository = config.storage?.virtualTxRepository;
          wallet.exitDataCapture = config.storage?.exitDataCapture;
          wallet._concurrentSpending = config.concurrentSpending === true;
-@@ -5272,10 +5355,16 @@ export class Wallet
+@@ -5309,10 +5392,16 @@ export class Wallet
                      const inputTxId = hex.encode(settlementInput.txid);
                      if (inputTxId !== input.txid) continue;
                      if (settlementInput.index !== input.vout) continue;
@@ -2511,7 +2518,7 @@ index 2454502..69fd5cc 100644
                      });
                      const script = settlementPsbt.getInput(i).witnessUtxo?.script;
                      if (!script) {
-@@ -6882,6 +6971,8 @@ export class Wallet
+@@ -6965,6 +7054,8 @@ export class Wallet
       */
      async send(...args: [SendParams] | [Recipient, ...Recipient[]]): Promise<string> {
          const params = asSendParams(args);
@@ -2520,9 +2527,9 @@ index 2454502..69fd5cc 100644
          const validUntil = captureSendDeadline(params.validUntil);
          const inputExpiryFloor = captureInputExpiryFloor(params.inputExpiryFloor);
          assertSendDeadline(validUntil);
-@@ -6896,12 +6987,14 @@ export class Wallet
+@@ -6979,12 +7070,14 @@ export class Wallet
      }
- 
+
      private async _sendImpl(
 -        { recipients: args, selectedVtxos, maxChangeFee }: SendParams,
 +        { recipients: args, selectedVtxos, maxChangeFee, attempt }: SendParams,
@@ -2536,7 +2543,7 @@ index 2454502..69fd5cc 100644
          if (args.length === 0) {
              // The variadic tuple type rules out `send()`; only a JS caller gets here.
              throw new Error("At least one receiver is required");
-@@ -7280,6 +7373,7 @@ export class Wallet
+@@ -7363,6 +7456,7 @@ export class Wallet
              outputs,
              {
                  sentAmount,
@@ -2544,7 +2551,7 @@ index 2454502..69fd5cc 100644
                  changeAmount: BigInt(changeAmount),
                  changeVout: changeReceiver ? changeIndex : 0,
                  offchainTapscript,
-@@ -7376,10 +7470,11 @@ export class Wallet
+@@ -7459,10 +7553,11 @@ export class Wallet
              recordSentHistory?: boolean;
              /** Where the change went; `offchainTapscript` when absent. */
              change?: ChangeDestination;
@@ -2557,16 +2564,16 @@ index 2454502..69fd5cc 100644
      ): Promise<string> {
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
          assertNoPersistentReservation(inputs, this.persistentReservedOutpoints);
-@@ -7392,7 +7487,7 @@ export class Wallet
+@@ -7475,7 +7570,7 @@ export class Wallet
                  inputs,
                  outputs,
                  persist.serverUnrollScript,
 -                options,
 +                { ...options, attempt: persist.attempt },
              );
- 
+
              await this.updateDbAfterOffchainTx(
-@@ -7517,7 +7612,7 @@ export class Wallet
+@@ -7600,7 +7695,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type = this.serverUnrollScript,
@@ -2575,7 +2582,7 @@ index 2454502..69fd5cc 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          const validUntil = captureSendDeadline(options?.validUntil);
          assertSendDeadline(validUntil);
-@@ -7542,7 +7637,7 @@ export class Wallet
+@@ -7625,7 +7720,7 @@ export class Wallet
          inputs: ExtendedVirtualCoin[],
          outputs: TransactionOutput[],
          serverUnrollScript: CSVMultisigTapscript.Type,
@@ -2584,7 +2591,7 @@ index 2454502..69fd5cc 100644
      ): Promise<{ arkTxid: string; signedCheckpointTxs: string[] }> {
          this.assertNoDeferredPendingTxRecovery();
          await assertNoIntentLockedInputs(inputs, this.intentRepository);
-@@ -7621,47 +7716,50 @@ export class Wallet
+@@ -7705,47 +7800,50 @@ export class Wallet
                  this.arkProvider,
                  offchainTx,
                  signer,
@@ -2710,7 +2717,7 @@ index 8b29e97..6a0aaef 100644
 @@ -37,7 +37,38 @@ export function intentRepositoryConformance(
              expect((await collectBatchRegistrations(r)).length).toBe(1);
          });
- 
+
 -        it("rejects reusing an intentId for a different intentTxId, without losing the original", async () => {
 +        it("atomically retains observation and lifecycle writes in both orders", async () => {
 +            const r = await make();
@@ -2750,7 +2757,7 @@ index 8b29e97..6a0aaef 100644
 @@ -210,6 +241,18 @@ export function intentRepositoryConformance(
              ]);
          });
- 
+
 +        it("retains exact pending delegation inputs while leaving acknowledged renewals spendable", async () => {
 +            const r = await make();
 +            await r.saveBatchRegistration(intent("pending", {state: "delegation_pending", delegationOptions: {rejectReplace: false}, proofInputs: [{txid: "pending-input", vout: 0}]}));
@@ -2839,7 +2846,7 @@ index cd15ff1..e09cd46 100644
 + });
 +});
 diff --git a/packages/sdk/test/forfeit-expired-unswept.test.ts b/packages/sdk/test/forfeit-expired-unswept.test.ts
-index eb5cb63..8750d5f 100644
+index 4c49bcc..c28fcc5 100644
 --- a/packages/sdk/test/forfeit-expired-unswept.test.ts
 +++ b/packages/sdk/test/forfeit-expired-unswept.test.ts
 @@ -1,3 +1,4 @@
@@ -2855,7 +2862,7 @@ index eb5cb63..8750d5f 100644
 +import { VtxoScript, type TapLeafScript } from "../src/script/base";
  import type { ExtendedCoin, ExtendedVirtualCoin } from "../src/wallet";
  import type { BatchFinalizationEvent } from "../src/providers/ark";
- 
+
 @@ -157,7 +158,7 @@ describe("delegation forfeits a VTXO past expiry that is not swept", () => {
          const delegateProvider = {
              getDelegateInfo: vi.fn(async () => ({
@@ -2878,10 +2885,10 @@ index eb5cb63..8750d5f 100644
 @@ -184,7 +186,7 @@ describe("delegation forfeits a VTXO past expiry that is not swept", () => {
      async function delegateForfeits(input: ExtendedVirtualCoin): Promise<string[]> {
          const { manager, delegateProvider } = harness();
- 
+
 -        const result = await manager.delegate([input as any], ARK_ADDRESS, DELEGATE_AT);
 +        const result = await manager.delegate([{...input,contractScript: hex.encode(VtxoScript.decode(input.tapTree).pkScript)} as any], ARK_ADDRESS, DELEGATE_AT);
- 
+
          // Surfaces a harness failure, which `delegate` otherwise swallows into `failed`.
          expect(result.failed.map((f) => String(f.error))).toEqual([]);
 diff --git a/packages/sdk/test/history-indexes.test.ts b/packages/sdk/test/history-indexes.test.ts
@@ -3303,7 +3310,7 @@ index 3d93819..5a81f28 100644
  import { openDatabase, closeDatabase } from "../src/repositories/indexedDB/manager";
 @@ -97,6 +104,36 @@ async function expectMatchesOracle(repo: IndexedDBWalletRepository, scripts: str
  }
- 
+
  describe("IndexedDB unspentOnly reads", () => {
 +    it("decodes live input tap trees once, retaining the exact cross-bucket spend check", async () => {
 +        const count = 120;
@@ -3359,7 +3366,7 @@ index 3d93819..5a81f28 100644
 -        expect(indexes).toEqual(["getAll:scriptUnspent", "getAll:txid"]);
 +        expect(indexes).toEqual(["getAll:scriptUnspent", "getAllKeys:txid"]);
      });
- 
+
      it("keeps master's empty-script behaviour on the script page read", async () => {
 diff --git a/packages/sdk/test/repositories/migrations.test.ts b/packages/sdk/test/repositories/migrations.test.ts
 index 7288f30..d015921 100644
@@ -3467,7 +3474,7 @@ index ea9012c..82cd8ac 100644
 @@ -147,6 +147,12 @@ describe("getStoredContractsWithVtxos through the service worker", () => {
                  contractScript: contract.script,
              });
- 
+
 +            const [unspent] = await manager.getStoredContractsWithVtxos(
 +                { script: contract.script },
 +                { unspentOnly: true },
@@ -3484,12 +3491,12 @@ index ac8f665..882eb39 100644
 @@ -72,7 +72,7 @@ function makeIdleOnchain() {
      } as any;
  }
- 
+
 -async function makeWallet(infoOverrides: Partial<any> = {}) {
 +async function makeWallet(infoOverrides: Partial<any> = {}, manualOnchainSync = false) {
      const identity = SingleKey.fromHex("1".repeat(64));
      const info = makeInfo(infoOverrides);
- 
+
 @@ -85,6 +85,7 @@ async function makeWallet(infoOverrides: Partial<any> = {}) {
          // Disable background settlement so no renewal loop races our
          // contract-manager assertions.
@@ -3501,7 +3508,7 @@ index ac8f665..882eb39 100644
 @@ -267,6 +268,24 @@ describe("boarding contract: legacy utxos migration at boot", () => {
          expect(await collectUtxos(wallet.walletRepository, address)).toHaveLength(1);
      });
- 
+
 +    it("manual Bitcoin sync opens a funded legacy cache without importing rows or contacting the explorer", async () => {
 +        const { wallet, onchainProvider } = await makeWallet({}, true);
 +        try {
@@ -3543,9 +3550,9 @@ index abe84a5..3d2a9e0 100644
 +    manager.setPolicy(async () => {}, 1000000n);
      return { registered, result: manager.delegate(vtxos, TEST_DEFAULT_ARK_ADDRESS) };
  }
- 
+
 diff --git a/packages/swap/src/claim.ts b/packages/swap/src/claim.ts
-index ac7982b..2116162 100644
+index 3946043..7685fc6 100644
 --- a/packages/swap/src/claim.ts
 +++ b/packages/swap/src/claim.ts
 @@ -22,6 +22,7 @@ import {
@@ -3565,62 +3572,63 @@ index ac7982b..2116162 100644
      },
  ): Promise<{ txid: string; amount: number; left: number; spent: readonly LockupVtxo[] }> {
      if (input.vtxos.length === 0) throw new Error("nothing to claim: no funded outputs");
-@@ -137,7 +140,8 @@ export async function pushClaim(
- 
-     assertPreimageMatches(input.preimage, input.contract.options.preimageHash);
- 
+@@ -138,7 +141,7 @@ export async function pushClaim(
+     const terms = lockupTerms(input.contract);
+     assertPreimageMatches(input.preimage, terms.preimageHash);
+
 -    const serverUnrollScript = await operatorUnrollScript(operator, input.network);
-+    const serverUnrollScript =
-+        input.serverUnrollScript ?? (await operatorUnrollScript(operator, input.network));
- 
-     const leaf = input.contract.claim();
- 
-@@ -153,6 +157,7 @@ export async function pushClaim(
++    const serverUnrollScript = input.serverUnrollScript ?? (await operatorUnrollScript(operator, input.network));
+
+     const path = lockupSpendPath(input.contract, "claim");
+
+@@ -154,6 +157,7 @@ export async function pushClaim(
          serverUnrollScript,
-         verifyServerSignatures: { serverPubkey: input.contract.options.server },
+         verifyServerSignatures: { serverPubkey: terms.server },
          oneShot: input.oneShot,
 +        attempt: input.attempt,
      });
      return { txid, amount: locked, left: live.length - vtxos.length, spent: vtxos };
  }
 diff --git a/packages/swap/src/client/accept.ts b/packages/swap/src/client/accept.ts
-index 918f25b..9a66487 100644
+index 25925fb..1513815 100644
 --- a/packages/swap/src/client/accept.ts
 +++ b/packages/swap/src/client/accept.ts
-@@ -34,6 +34,8 @@ import {
+@@ -1,3 +1,4 @@
++import { serializeLockupParams } from "../lockupContract";
+ /**
+  * `accept()`: where value moves, and the one ordering it moves in.
+  *
+@@ -36,6 +37,7 @@ import {
      getAllNormalizedVtxos,
      SendDeadlineExceededError,
      type ExtendedVirtualCoin,
-+    VHTLCV2ContractHandler,
 +    Wallet,
      type IWallet,
      type Recipient,
      type SendParams,
-@@ -337,10 +339,22 @@ const corridorRecord = (
-         kind: KIND_OF[preparation.route],
-         rfqId: preparation.rfqId,
-         lockupAddress: preparation.lockup.address,
-+        lockupParams: VHTLCV2ContractHandler.serializeParams(preparation.lockup.script.options),
+@@ -350,10 +352,20 @@ const corridorRecord = (
+         ...(preparation.contractVersion === undefined
+             ? {}
+             : { contractVersion: preparation.contractVersion }),
++        lockupParams: serializeLockupParams(preparation.lockup.script),
          lockupPkScript: hex.encode(preparation.lockup.pkScript),
          lock: { hash: quote.lock.hash },
          refundLocktime: quote.refundLocktime,
--        profile: profileOf(preparation, quote.lock.hash),
+-        profile: profileOf(preparation, quote.lock.hash, executorClaim),
 +        profile: {
-+            ...profileOf(preparation, quote.lock.hash),
++            ...profileOf(preparation, quote.lock.hash, executorClaim),
 +            ...(preparation.route === "arkade->lightning"
 +                ? {
 +                      quote: preparation.wire.raw,
-+                      invoiceExpiresAt:
-+                          quote.route.take.instrument.kind === "invoice"
-+                              ? quote.route.take.instrument.expiresAt
-+                              : quote.expiresAt,
++                      invoiceExpiresAt: quote.route.take.instrument.kind === "invoice"
++                          ? quote.route.take.instrument.expiresAt : quote.expiresAt,
 +                  }
 +                : {}),
 +        },
      };
  };
- 
-@@ -416,6 +430,10 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
+
+@@ -432,6 +444,10 @@ const acceptQuoteBody = async (input: AcceptInput): Promise<Swap> => {
          if (fundingWasNotSubmitted(stored)) return answer(stored);
          if (stored.fundingTxid !== undefined) return answer(stored);
          if (!fundsFromWallet(stored.route)) return answer(stored);
@@ -3631,7 +3639,7 @@ index 918f25b..9a66487 100644
          // No send ever started: any deposit at its script belongs to another identical swap.
          if (stored.fundingSend === "unsent") {
              const expiresAt = Math.min(stored.expiresAt, quote.expiresAt);
-@@ -672,7 +690,9 @@ const fundAndStamp = async (
+@@ -713,7 +729,9 @@ const fundAndStamp = async (
          }
          if (changed) await repository.saveSwapRecord(record);
          started = true;
@@ -3642,7 +3650,7 @@ index 918f25b..9a66487 100644
              recipients: [recipient],
              maxChangeFee: 0,
              ...(validUntil === undefined ? {} : { validUntil }),
-@@ -708,7 +728,11 @@ const stampFunding = async (
+@@ -749,7 +767,11 @@ const stampFunding = async (
      fundingTxid: string,
      now: number,
  ): Promise<SwapRecord> => {
@@ -3656,10 +3664,10 @@ index 918f25b..9a66487 100644
          await repository.saveSwapRecord(stamped);
      } catch (error) {
 diff --git a/packages/swap/src/client/client.ts b/packages/swap/src/client/client.ts
-index 0650f1b..6def21a 100644
+index 147fcbe..1a07515 100644
 --- a/packages/swap/src/client/client.ts
 +++ b/packages/swap/src/client/client.ts
-@@ -110,6 +110,9 @@ export interface SwapClientConfig {
+@@ -112,6 +112,9 @@ export interface SwapClientConfig {
       * `InMemoryAssetSwapRepository`. Without one, `accept()` throws `MissingCorridorDep`.
       */
      readonly repository?: AssetSwapRepository;
@@ -3669,16 +3677,16 @@ index 0650f1b..6def21a 100644
      readonly discovery?: DiscoveryConfig;
      /** Dependency overrides only: they never enable a route or pick a solver. */
      readonly corridors?: CorridorOverrides;
-@@ -355,6 +358,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
+@@ -358,6 +361,7 @@ export const createSwapClient = (config: SwapClientConfig): SwapClient => {
              network: async () => (await resolved()).base.networkName,
              ...(config.policy?.drive === undefined ? {} : { mode: config.policy.drive }),
              indexer,
 +            restoreFamilies: config.restoreFamilies,
          }));
- 
+
      let context:
 diff --git a/packages/swap/src/client/drive.ts b/packages/swap/src/client/drive.ts
-index 831d13b..3f6dcb5 100644
+index 57dd3ef..408d953 100644
 --- a/packages/swap/src/client/drive.ts
 +++ b/packages/swap/src/client/drive.ts
 @@ -17,6 +17,7 @@
@@ -3689,7 +3697,7 @@ index 831d13b..3f6dcb5 100644
      contractSigner,
      getNetwork,
      identityDescriptor,
-@@ -161,6 +162,7 @@ export interface SwapDriveConfig {
+@@ -163,6 +164,7 @@ export interface SwapDriveConfig {
      /** No repository is legal and shipped: `ready` resolves, nothing arms, and
       * `accept()` keeps its own refusal. */
      readonly repository?: AssetSwapRepository;
@@ -3697,7 +3705,7 @@ index 831d13b..3f6dcb5 100644
      /**
       * The client's corridors, for the L1 chain source and claim/refund callbacks a drive pass
       * needs. Lazy, so a client with `null` onchain deps that never drives an onchain swap never
-@@ -191,6 +193,7 @@ export interface SwapDrive {
+@@ -193,6 +195,7 @@ export interface SwapDrive {
       */
      readonly ready: Promise<void>;
      start(): Promise<void>;
@@ -3705,16 +3713,16 @@ index 831d13b..3f6dcb5 100644
      stop(): Promise<void>;
      dispose(): Promise<void>;
      onUpdate(fn: (update: SwapUpdate) => void): Unsubscribe;
-@@ -253,6 +256,8 @@ export const readableRecord = (record: SwapRecord): boolean => {
- 
+@@ -258,6 +261,8 @@ export const readableRecord = (record: SwapRecord): boolean => {
+
  export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      const { wallet, operator, repository, corridors, indexer } = config;
 +    const restoreRfq = config.restoreFamilies?.includes("rfq") ?? true;
 +    const restoreOffers = config.restoreFamilies?.includes("offer") ?? true;
      const mode: DriveMode = config.mode ?? "auto";
      const now = config.now ?? (() => Math.floor(Date.now() / 1000));
- 
-@@ -375,6 +380,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+
+@@ -380,6 +385,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          if (fundingWasNotSubmitted(record)) return "cancelled";
          // Offers have no live object (the watcher works over the store): the record IS the state.
          if (record.family === "offer") return recordOutcome(record);
@@ -3733,7 +3741,7 @@ index 831d13b..3f6dcb5 100644
          if (current === undefined) {
              // Not `recordOutcome` for a terminal record: it ignores state and would report a
              // settled swap as `funding`.
-@@ -385,6 +402,12 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -390,6 +407,12 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // `pending` before any pass is the accept-time word, not an answer.
          if (state === "pending" && !passed.has(record.id)) return recordOutcome(record);
          if (isRfqSwapTerminal(state)) return corridorOutcome(current.kind, state);
@@ -3746,7 +3754,7 @@ index 831d13b..3f6dcb5 100644
          if (
              LOCKUP_OWNER[current.kind] === "trader" &&
              refunding.has(record.id) &&
-@@ -462,7 +485,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -467,7 +490,10 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // Marked HERE, not after the poll returns: a mid-pass transition would otherwise emit a
          // spurious `funding` between the state it left and the one it reached.
          passed.add(id);
@@ -3756,9 +3764,9 @@ index 831d13b..3f6dcb5 100644
 +        // otherwise readers see the old row and deduplication swallows completion.
 +        if (!isRfqSwapTerminal(swap.state)) emit(id);
      };
- 
+
      // ── the corridor driver ──────────────────────────────────────────────────
-@@ -712,6 +738,16 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -757,6 +783,16 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
              repository: corridorStore(),
              network: pinnedNetwork,
          });
@@ -3775,17 +3783,16 @@ index 831d13b..3f6dcb5 100644
          manager.setCallbacks({
              refundArkade: async (swap) => {
                  const id = bridge?.quoteIdOf(swap.rfqId);
-@@ -873,7 +909,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -919,7 +955,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          }
          const contracts = await contractsOf();
          const stored = rfqRecordOf(record);
--        const params = await lockupContractParams(contracts, record.lockupAddress);
-+        const params =
-+            record.lockupParams ?? (await lockupContractParams(contracts, record.lockupAddress));
-         const swap = rebuildRfqSwap(stored, params);
-         live.set(record.id, swap);
-         // Idempotent; its immediate poll matters for a resumed swap already past a deadline.
-@@ -904,16 +941,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+-        const params = await lockupContractParams(
++        const params = record.lockupParams ?? await lockupContractParams(
+             contracts,
+             record.lockupAddress,
+             record.contractVersion,
+@@ -954,16 +990,18 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // unresolved until an onchain record registers), and this is how they get wired.
          wireCallbacks();
          // Idempotent: `start()` no-ops when running; the watcher is rebuilt only after `stop()`.
@@ -3806,7 +3813,7 @@ index 831d13b..3f6dcb5 100644
              lapseTimer = setInterval(() => {
                  cancelLapsed();
                  retireLapsedUnsent();
-@@ -1059,12 +1098,14 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1109,12 +1147,14 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      const restore = async (): Promise<void> => {
          // Not awaited: each migrated row hydrates from the indexer, which `ready` must not wait
          // on. Racing the record path is safe: both verify the script and write the same program.
@@ -3824,16 +3831,16 @@ index 831d13b..3f6dcb5 100644
          const retiredScripts = new Set<string>();
          for (const record of [...corridor, ...offer]) {
              records.set(record.id, record);
-@@ -1090,7 +1131,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1140,7 +1180,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          const store = corridorStore();
          for (const record of [...liveCorridor, ...recheckable]) store.index(record);
          // LEGACY(v1)
 -        const liveLegacy = await legacyLiveRfqSwaps(repository);
 +        const liveLegacy = restoreRfq ? await legacyLiveRfqSwaps(repository) : [];
- 
+
          if (liveCorridor.length > 0 || liveLegacy.length > 0) {
              // A contract-manager failure is not a repository failure: logged, never propagated
-@@ -1124,7 +1165,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1174,7 +1214,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          // After the corridor half, which resolves the contract registry this needs.
          let offers = offer;
          try {
@@ -3842,18 +3849,18 @@ index 831d13b..3f6dcb5 100644
                  offer.flatMap((record) =>
                      record.status === "recoverable" && record.fundingTxid !== undefined
                          ? [record.fundingTxid]
-@@ -1135,7 +1176,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1185,7 +1225,7 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
              // History/indexer outage, not the repository: never fails `ready`.
              console.warn("[swap] the offer deposit restore did not complete", error);
          }
 -        await registerRestoredOffers(offers);
 +        if (restoreOffers) await registerRestoredOffers(offers);
- 
+
          // Before arming, so a refusal the first pass clears is still visible once.
          emitAll();
-@@ -1167,12 +1208,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1217,12 +1257,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
      const ready = (): Promise<void> => (readyPromise ??= restore());
- 
+
      const stop = async (): Promise<void> => {
 -        // Registrations first: a queued adoption would otherwise arm AFTER the stop. In-flight
 -        // money actions run to completion — stop/start is a pause.
@@ -3868,19 +3875,19 @@ index 831d13b..3f6dcb5 100644
          // Contract rows are NOT undone: dropping one unwatches a funded lockup.
          watcher?.stop();
          await watcher?.idle();
-@@ -1309,6 +1351,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+@@ -1359,6 +1400,8 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
          },
- 
+
          stop: async () => {
 +            startRequested = false;
 +            await manager.stop();
              // Awaits only an in-flight restore; never starts one just to stop.
              await readyPromise?.catch(() => {});
              await stop();
-@@ -1370,6 +1414,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
- 
+@@ -1420,6 +1463,13 @@ export const createSwapDrive = (config: SwapDriveConfig): SwapDrive => {
+
          recover,
- 
+
 +        fund: async (record) => {
 +            if (!startRequested) throw new Error("Swap effects have not been admitted.");
 +            await contractsOf();
@@ -3892,12 +3899,12 @@ index 831d13b..3f6dcb5 100644
      };
  };
 diff --git a/packages/swap/src/client/driveRecords.ts b/packages/swap/src/client/driveRecords.ts
-index 93b97b4..5c468ea 100644
+index f6f8a16..7b3a0b1 100644
 --- a/packages/swap/src/client/driveRecords.ts
 +++ b/packages/swap/src/client/driveRecords.ts
-@@ -63,6 +63,13 @@ export const rfqRecordOf = (record: CorridorSwapRecord): RfqSwapRecord => ({
-     kind: record.kind,
+@@ -64,6 +64,13 @@ export const rfqRecordOf = (record: CorridorSwapRecord): RfqSwapRecord => ({
      lockupAddress: record.lockupAddress,
+     ...(record.contractVersion === undefined ? {} : { contractVersion: record.contractVersion }),
      profile: record.profile,
 +    amount: Number(record.give.amount),
 +    fundingDeadline: record.fundingDeadline,
@@ -3909,7 +3916,7 @@ index 93b97b4..5c468ea 100644
      ...(record.fundingTxid === undefined ? {} : { fundingTxid: record.fundingTxid }),
      rfqId: record.rfqId,
      state: record.state,
-@@ -115,6 +122,11 @@ export const withRfqState = (
+@@ -116,6 +123,11 @@ export const withRfqState = (
      return {
          ...origin,
          state: state.state,
@@ -3922,10 +3929,10 @@ index 93b97b4..5c468ea 100644
          updatedAt: state.updatedAt,
          ...mutableHalfOf(state),
 diff --git a/packages/swap/src/client/record.ts b/packages/swap/src/client/record.ts
-index 8af9c6e..868007f 100644
+index c64ff9a..6f3cf60 100644
 --- a/packages/swap/src/client/record.ts
 +++ b/packages/swap/src/client/record.ts
-@@ -179,6 +179,13 @@ interface OfferSwapRecordFields extends SwapRecordCommon {
+@@ -180,6 +180,13 @@ interface OfferSwapRecordFields extends SwapRecordCommon {
   * storing the tree again would be two sources for one covenant.
   */
  export interface CorridorSwapRecord extends SwapRecordCommon {
@@ -3941,14 +3948,15 @@ index 8af9c6e..868007f 100644
      readonly state: RfqSwapState;
 diff --git a/packages/swap/src/durableRfq.ts b/packages/swap/src/durableRfq.ts
 new file mode 100644
-index 0000000..6e045cf
+index 0000000..5c9d29d
 --- /dev/null
 +++ b/packages/swap/src/durableRfq.ts
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1102 @@
 +import { sha256 } from "@noble/hashes/sha2.js";
 +import { base64, hex } from "@scure/base";
 +import {
 +    ArkAddress,
++    arkade,
 +    collectPages,
 +    type PageRequest,
 +    assertValidServerUnrollScript,
@@ -3967,6 +3975,7 @@ index 0000000..6e045cf
 +    type Wallet,
 +    DefaultContractHandler,
 +    DelegateContractHandler,
++    ExecutorContractHandler,
 +    getArkPsbtFields,
 +    VtxoTaprootTree,
 +    type Outpoint,
@@ -3975,6 +3984,7 @@ index 0000000..6e045cf
 +    deriveDescriptorLeafPubKey,
 +    selectVirtualCoins,
 +} from "@arkade-os/sdk";
++import { lockupTerms, lockupSpendPath } from "./lockupContract";
 +import { pushClaim } from "./claim";
 +import {
 +    findLockupVtxos,
@@ -3993,6 +4003,19 @@ index 0000000..6e045cf
 +import type { RfqSwap, RfqSwapRecordStore } from "./swapManager";
 +import { rebuildRfqSwap, type RfqSwapRecord } from "./rfqRecord";
 +
++const walletContractHandlers = {
++    default: DefaultContractHandler,
++    delegate: DelegateContractHandler,
++    executor: ExecutorContractHandler,
++};
++type WalletContractType = keyof typeof walletContractHandlers;
++
++function isWalletContract(contract: {type: string; params: Record<string, string>}):
++    contract is {type: WalletContractType; params: Record<string, string>} {
++    return Object.hasOwn(walletContractHandlers, contract.type) &&
++        (contract.type !== "executor" || contract.params.template === "renewal");
++}
++
 +/** Public input/plan plus exact signed work. Stored in the existing RFQ row. */
 +export interface RfqOffchainAttempt {
 +    kind: "claim" | "refund" | "fund";
@@ -4001,7 +4024,7 @@ index 0000000..6e045cf
 +    checkpointTapscript: string;
 +    transaction: OffchainTxAttempt;
 +    inputContracts?: Array<{
-+        type: "default" | "delegate";
++        type: WalletContractType;
 +        params: Record<string, string>;
 +        descriptor: string;
 +        script: string;
@@ -4068,7 +4091,7 @@ index 0000000..6e045cf
 +            const [owned] = await collectContracts(wallet.contractRepository, {
 +                script: hex.encode(destination),
 +            });
-+            if (!owned || (owned.type !== "default" && owned.type !== "delegate") || !owned.address)
++            if (!owned || !isWalletContract(owned) || !owned.address)
 +                throw new Error("Swap payout needs its saved SDK wallet contract.");
 +            const descriptor =
 +                typeof owned.metadata?.signingDescriptor === "string"
@@ -4083,9 +4106,7 @@ index 0000000..6e045cf
 +            });
 +        }
 +        for (const contract of contracts) {
-+            const script = (
-+                contract.type === "default" ? DefaultContractHandler : DelegateContractHandler
-+            ).createScript(contract.params);
++            const script = walletContractHandlers[contract.type].createScript(contract.params);
 +            const signer = await contractSigner(wallet, contract.descriptor);
 +            if (
 +                hex.encode(script.pkScript) !== contract.script ||
@@ -4215,7 +4236,7 @@ index 0000000..6e045cf
 +                            });
 +                            if (
 +                                !contract ||
-+                                (contract.type !== "default" && contract.type !== "delegate") ||
++                                !isWalletContract(contract) ||
 +                                !contract.address
 +                            )
 +                                throw new Error("Funding input has no owned SDK contract.");
@@ -4225,7 +4246,7 @@ index 0000000..6e045cf
 +                                    : await identityDescriptor(wallet.identity);
 +                            await contractSigner(wallet, descriptor);
 +                            return {
-+                                type: contract.type as "default" | "delegate",
++                                type: contract.type,
 +                                params: contract.params,
 +                                descriptor,
 +                                script,
@@ -4244,7 +4265,7 @@ index 0000000..6e045cf
 +                    });
 +                    if (
 +                        !contract ||
-+                        (contract.type !== "default" && contract.type !== "delegate") ||
++                        !isWalletContract(contract) ||
 +                        !contract.address
 +                    )
 +                        throw new Error("Funding change has no owned SDK contract.");
@@ -4362,9 +4383,7 @@ index 0000000..6e045cf
 +        if (prior) {
 +            for (const input of prior.inputContracts ?? []) {
 +                await contractSigner(wallet, input.descriptor);
-+                const restored = (
-+                    input.type === "default" ? DefaultContractHandler : DelegateContractHandler
-+                ).createScript(input.params);
++                const restored = walletContractHandlers[input.type].createScript(input.params);
 +                if (hex.encode(restored.pkScript) !== input.script)
 +                    throw new Error("Saved input contract differs.");
 +                await (await wallet.getContractManager()).createContract({
@@ -4453,7 +4472,7 @@ index 0000000..6e045cf
 +            const [contract] = await collectContracts(this.execution.wallet.contractRepository, {
 +                script: hex.encode(output.script!),
 +            });
-+            if (!contract || (contract.type !== "default" && contract.type !== "delegate"))
++            if (!contract || !isWalletContract(contract))
 +                throw new RfqRecoveryError("record_changed");
 +            const descriptor =
 +                typeof contract.metadata?.signingDescriptor === "string"
@@ -4478,6 +4497,15 @@ index 0000000..6e045cf
 +            if (record.recovery === "conflict") throw new RfqRecoveryError("record_changed");
 +            if (!swap.lockup) throw new Error("Swap covenant is missing.");
 +            const script = swap.lockup.script;
++            const unified = script instanceof arkade.ArkadeProgramScript;
++            const signerKey = kind === "claim" ? "receiver" : "sender";
++            const owner = unified ? script.args[signerKey] : script.options[signerKey];
++            const receiverProgram = unified ? script.args.receiverScript : undefined;
++            const payoutScript = unified
++                ? receiverProgram instanceof Uint8Array && receiverProgram.length === 32
++                    ? Uint8Array.of(0x51, 0x20, ...receiverProgram) : undefined
++                : script.options.nonInteractiveParameters?.receiverPkScript;
++            const terms = lockupTerms(script);
 +            if (
 +                record.lockupAddress !== swap.lockup.address ||
 +                hex.encode(script.pkScript) !== hex.encode(swap.lockupPkScript)
@@ -4488,15 +4516,14 @@ index 0000000..6e045cf
 +            const identity = await contractSigner(this.execution.wallet, signer.signingDescriptor);
 +            const key = await identity.xOnlyPublicKey();
 +            if (
-+                hex.encode(key) !==
-+                hex.encode(kind === "claim" ? script.options.receiver : script.options.sender)
++                !(owner instanceof Uint8Array) || hex.encode(key) !== hex.encode(owner.length === 33 ? owner.subarray(1) : owner)
 +            ) {
 +                throw new Error("Swap signer does not own this covenant leaf.");
 +            }
 +            if (
 +                kind === "claim" &&
-+                hex.encode(ArkAddress.decode(String(record.profile.payoutAddress)).pkScript) !==
-+                    hex.encode(script.options.nonInteractiveParameters!.receiverPkScript)
++                (!payoutScript || hex.encode(ArkAddress.decode(String(record.profile.payoutAddress)).pkScript) !==
++                    hex.encode(payoutScript))
 +            )
 +                throw new Error("Claim destination differs from the agreed payout.");
 +            const binding = rfqBinding(record);
@@ -4521,7 +4548,7 @@ index 0000000..6e045cf
 +                    ? await preimageForSwapRecord(this.execution.wallet, rfqClaimSecretOf(record)!)
 +                    : undefined;
 +            const signing = preimage ? claimWithPreimageIdentity(identity, preimage) : identity;
-+            const leaf = kind === "claim" ? script.claim() : script.refundWithoutReceiver();
++            const leaf = lockupSpendPath(script, kind === "claim" ? "claim" : "refundWithoutReceiver").tapLeafScript;
 +            const check = () => {
 +                if (!active()) throw new Error("Swap session closed.");
 +                this.execution.beforeEffect?.(inputs);
@@ -4530,7 +4557,7 @@ index 0000000..6e045cf
 +                if (
 +                    kind === "claim" &&
 +                    !prior?.transaction.response &&
-+                    this.now() >= Number(script.options.refundLocktime) - 60
++                    this.now() >= Number(terms.refundLocktime) - 60
 +                )
 +                    throw new Error("Claim window closed; no new preimage disclosure.");
 +            };
@@ -4611,7 +4638,7 @@ index 0000000..6e045cf
 +                            !Number.isSafeInteger(tip.height) ||
 +                            tip.height < 0 ||
 +                            !/^[0-9a-f]{64}$/.test(tip.hash) ||
-+                            BigInt(tip.time) <= script.options.refundLocktime
++                            BigInt(tip.time) <= terms.refundLocktime
 +                        )
 +                            throw new Error(
 +                                "Refund has not reached Bitcoin median-time-past maturity.",
@@ -5080,14 +5107,14 @@ index ead9aff..e2bf4cd 100644
      if (rfq.indexNames.contains(LEGACY_STATE_ID_INDEX)) rfq.deleteIndex(LEGACY_STATE_ID_INDEX);
  }
 @@ -170,7 +185,7 @@ export class IndexedDbAssetSwapRepository implements AssetSwapRepository {
- 
+
      async saveSwapRecord(record: SwapRecord): Promise<void> {
          await this.write(STORE_SWAP_RECORDS, (store) => {
 -            store.put(record);
 +            store.put({ ...record, reservationPending: Number(swapHasReservations(record)) });
          });
      }
- 
+
 @@ -181,7 +196,7 @@ export class IndexedDbAssetSwapRepository implements AssetSwapRepository {
              const existing = store.getKey(record.id);
              existing.onsuccess = () => {
@@ -5108,17 +5135,17 @@ index ead9aff..e2bf4cd 100644
          });
 @@ -203,13 +218,35 @@ export class IndexedDbAssetSwapRepository implements AssetSwapRepository {
      }
- 
+
      async getSwapRecord(id: string): Promise<SwapRecord | undefined> {
 -        return promisifyRequest((await this.readStore(STORE_SWAP_RECORDS)).get(id));
 +        const stored = await promisifyRequest((await this.readStore(STORE_SWAP_RECORDS)).get(id));
 +        return stored === undefined ? undefined : publicRecord(stored);
      }
- 
+
      async getSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>> {
          return this.pageStore(STORE_SWAP_RECORDS, page);
      }
- 
+
 +    async getReservedSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>> {
 +        assertPageRequest(page);
 +        const store = await this.readStore(STORE_SWAP_RECORDS);
@@ -5162,10 +5189,10 @@ index ead9aff..e2bf4cd 100644
 +    return record as SwapRecord;
 +}
 diff --git a/packages/swap/src/protocol.ts b/packages/swap/src/protocol.ts
-index f36776d..fea1c79 100644
+index 2b135cb..6750814 100644
 --- a/packages/swap/src/protocol.ts
 +++ b/packages/swap/src/protocol.ts
-@@ -289,3 +289,10 @@ export {
+@@ -290,3 +290,10 @@ export {
      watchOfferSwaps,
      type WatchOfferSwapsParams,
  } from "./watch";
@@ -5177,10 +5204,10 @@ index f36776d..fea1c79 100644
 +    type RfqOffchainAttempt,
 +} from "./durableRfq";
 diff --git a/packages/swap/src/refund.ts b/packages/swap/src/refund.ts
-index ec511bd..86a5058 100644
+index c01f718..6a2a7e9 100644
 --- a/packages/swap/src/refund.ts
 +++ b/packages/swap/src/refund.ts
-@@ -28,6 +28,7 @@ import {
+@@ -29,6 +29,7 @@ import {
      type Asset,
      type IContractManager,
      type Identity,
@@ -5188,7 +5215,7 @@ index ec511bd..86a5058 100644
      type OperatorProvider,
      type Network,
      RestIndexerProvider,
-@@ -543,6 +544,8 @@ export async function pushRefundWithoutReceiver(
+@@ -540,6 +541,8 @@ export async function pushRefundWithoutReceiver(
          /** @see operatorUnrollScript */
          network?: Network;
          oneShot?: boolean;
@@ -5197,22 +5224,21 @@ index ec511bd..86a5058 100644
      },
  ): Promise<{ txid: string; amount: number; left: number; spent: readonly LockupVtxo[] }> {
      if (input.vtxos.length === 0) throw new Error("nothing to refund: no funded outputs");
-@@ -557,7 +560,8 @@ export async function pushRefundWithoutReceiver(
+@@ -553,7 +556,7 @@ export async function pushRefundWithoutReceiver(
          );
      }
- 
+
 -    const serverUnrollScript = await operatorUnrollScript(operator, input.network);
-+    const serverUnrollScript =
-+        input.serverUnrollScript ?? (await operatorUnrollScript(operator, input.network));
- 
-     const leaf = input.contract.refundWithoutReceiver();
++    const serverUnrollScript = input.serverUnrollScript ?? (await operatorUnrollScript(operator, input.network));
+
+     const path = lockupSpendPath(input.contract, "refundWithoutReceiver");
      const vtxos = boundedLockupSpend(input.vtxos);
-@@ -571,6 +575,8 @@ export async function pushRefundWithoutReceiver(
+@@ -567,6 +570,8 @@ export async function pushRefundWithoutReceiver(
          outputs: [{ script: refundPkScript, amount: BigInt(amount) }, ...lockupAssetOutputs(vtxos)],
          serverUnrollScript,
          oneShot: input.oneShot,
 +        attempt: input.attempt,
-+        verifyServerSignatures: {serverPubkey: input.contract.options.server},
++        verifyServerSignatures: {serverPubkey: lockupTerms(input.contract).server},
      });
      return {
          txid,
@@ -5247,7 +5273,7 @@ index 1adef50..bc6155a 100644
 @@ -184,6 +187,27 @@ export class RealmAssetSwapRepository implements AssetSwapRepository {
          return this.pageRealm(SWAP_RECORDS, "id", page);
      }
- 
+
 +    async getReservedSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>> {
 +        assertPageRequest(page);
 +        // Existing rows use the schema's unknown sentinel until their first query.
@@ -5346,7 +5372,7 @@ index 6257b15..1c72278 100644
 @@ -284,6 +301,17 @@ export class SQLiteAssetSwapRepository implements AssetSwapRepository {
          return this.pageTable<SwapRecord>(this.swapRecords, "id", page);
      }
- 
+
 +    async getReservedSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>> {
 +        assertPageRequest(page);
 +        await this.ensureInit();
@@ -5374,7 +5400,7 @@ index 7ee8860..9de87cd 100644
 +    getReservedSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>>;
      /** Drop one, once it is past retention. */
      removeSwapRecord(id: string): Promise<void>;
- 
+
 @@ -121,6 +124,7 @@ export class InMemoryAssetSwapRepository implements AssetSwapRepository {
      readonly version = 6 as const;
      private readonly swaps = new Map<string, AssetSwap>();
@@ -5385,7 +5411,7 @@ index 7ee8860..9de87cd 100644
      private readonly markets = new Map<string, MarketsCacheEntry>();
 @@ -174,12 +178,18 @@ export class InMemoryAssetSwapRepository implements AssetSwapRepository {
      }
- 
+
      async saveSwapRecord(record: SwapRecord): Promise<void> {
 +        this.storeRecord(record);
 +    }
@@ -5395,14 +5421,14 @@ index 7ee8860..9de87cd 100644
 +        if (swapHasReservations(record)) this.reservedRecords.set(record.id, record);
 +        else this.reservedRecords.delete(record.id);
      }
- 
+
      async createSwapRecordIfAbsent(record: SwapRecord): Promise<boolean> {
          if (this.records.has(record.id)) return false;
 -        this.records.set(record.id, record);
 +        this.storeRecord(record);
          return true;
      }
- 
+
 @@ -187,7 +197,7 @@ export class InMemoryAssetSwapRepository implements AssetSwapRepository {
          const record = this.records.get(id);
          const claimed = record && claimedFunding(record);
@@ -5411,11 +5437,11 @@ index 7ee8860..9de87cd 100644
 +        this.storeRecord(claimed);
          return true;
      }
- 
+
 @@ -199,7 +209,12 @@ export class InMemoryAssetSwapRepository implements AssetSwapRepository {
          return pageMap(this.records, page);
      }
- 
+
 +    async getReservedSwapRecordsPage(page: PageRequest): Promise<PageResult<SwapRecord>> {
 +        return pageMap(this.reservedRecords, page);
 +    }
@@ -5424,7 +5450,7 @@ index 7ee8860..9de87cd 100644
 +        this.reservedRecords.delete(id);
          this.records.delete(id);
      }
- 
+
 @@ -230,6 +245,7 @@ export class InMemoryAssetSwapRepository implements AssetSwapRepository {
          this.swaps.clear();
          this.rfqSwaps.clear();
@@ -5434,7 +5460,7 @@ index 7ee8860..9de87cd 100644
          this.markets.clear();
      }
 @@ -266,3 +282,11 @@ export const collectRfqSwaps = (
- 
+
  export const collectSwapRecords = (repository: Pick<AssetSwapRepository, "getSwapRecordsPage">) =>
      collectPages((page: PageRequest<string>) => repository.getSwapRecordsPage(page));
 +
@@ -5446,7 +5472,7 @@ index 7ee8860..9de87cd 100644
 +         (record.kind === "lightning_send" && !!record.recovery && !record.attempts?.some(a => a.kind === "fund")));
 +}
 diff --git a/packages/swap/src/rfqRecord.ts b/packages/swap/src/rfqRecord.ts
-index f873a2f..34be270 100644
+index 9cf4dc8..9de77f6 100644
 --- a/packages/swap/src/rfqRecord.ts
 +++ b/packages/swap/src/rfqRecord.ts
 @@ -1,3 +1,4 @@
@@ -5454,8 +5480,17 @@ index f873a2f..34be270 100644
  /**
   * The serializable projection of a monitored RFQ swap.
   *
-@@ -83,6 +84,13 @@ export interface RfqSwapOrigin {
- 
+@@ -13,7 +14,7 @@
+  * from are public; `preimageHex` appears only when the SDK says P cannot be re-derived at all.
+  */
+ import { ArkAddress, ArkadeContractHandler, VHTLCV2ContractHandler } from "@arkade-os/sdk";
+-import { isUnifiedLockup, lockupTerms, type SwapLockupScript } from "./lockupContract";
++import { isUnifiedLockup, lockupTerms, serializeLockupParams, type SwapLockupScript } from "./lockupContract";
+ import { hex } from "@scure/base";
+ import type { LightningReceiveSwap, LightningSendSwap, OnchainSendSwap } from "./swapManager";
+ // Not from `swapManager`: the manager persists through this file, so that edge would be a cycle.
+@@ -87,6 +88,13 @@ export interface RfqSwapOrigin {
+
  /** The stored record: the origin plus the manager's mutable state. */
  export interface RfqSwapRecord extends RfqSwapOrigin {
 +    fundingConstraints?: import("./client/record").SwapRecordCommon["fundingConstraints"];
@@ -5468,28 +5503,28 @@ index f873a2f..34be270 100644
      rfqId: string;
      state: RfqSwapState;
      createdAt: number;
-@@ -201,6 +209,9 @@ export function createRfqSwapRecord(
+@@ -205,6 +213,9 @@ export function createRfqSwapRecord(
      const handler = rfqCorridorHandlers.getOrThrow(origin.kind);
      return {
          ...origin,
 +        ...(swap.lockup
-+            ? { lockupParams: VHTLCV2ContractHandler.serializeParams(swap.lockup.script.options) }
++            ? { lockupParams: serializeLockupParams(swap.lockup.script) }
 +            : {}),
          ...managerState(swap),
          profile: { ...origin.profile, ...handler.project(swap) },
      };
-@@ -235,6 +246,9 @@ export function updateRfqSwapRecord(
+@@ -239,6 +250,9 @@ export function updateRfqSwapRecord(
      // other source.
      return {
          ...origin,
 +        ...(swap.lockup
-+            ? { lockupParams: VHTLCV2ContractHandler.serializeParams(swap.lockup.script.options) }
++            ? { lockupParams: serializeLockupParams(swap.lockup.script) }
 +            : {}),
          ...managerState(swap),
          profile: { ...stored.profile, ...handler.project(swap) },
      };
 diff --git a/packages/swap/src/swapManager.ts b/packages/swap/src/swapManager.ts
-index ab84fc6..1a2c039 100644
+index 82e80b5..01e7839 100644
 --- a/packages/swap/src/swapManager.ts
 +++ b/packages/swap/src/swapManager.ts
 @@ -1,3 +1,4 @@
@@ -5497,16 +5532,16 @@ index ab84fc6..1a2c039 100644
  /**
   * Driving a set of live RFQ swaps to their end: calling the corridor building blocks at
   * the right moment, remembering where each swap got to, and emitting events.
-@@ -384,7 +385,7 @@ export type AvailableRfqSwapManagerCallbacks = Omit<
+@@ -407,7 +408,7 @@ export type AvailableRfqSwapManagerCallbacks = Omit<
      Partial<Pick<RfqSwapManagerCallbacks, "claimOnchain" | "claimLockup" | "saveSwap">>;
- 
+
  // The actions the manager executes on a caller's behalf.
 -export type RfqSwapActionName = "claimOnchain" | "claimLockup" | "refundArkade";
 +export type RfqSwapActionName = "fund" | "claimOnchain" | "claimLockup" | "refundArkade";
- 
+
  /**
   * The `needs_counterparty` reasons that describe THIS PROCESS'S CONFIGURATION rather than
-@@ -530,6 +531,7 @@ export interface RfqRestoreResult {
+@@ -553,6 +554,7 @@ export interface RfqRestoreResult {
  /** The observation seams. None is owned by the manager and none holds keys; there is no
   * `RfqTransport` on purpose (see the module doc). */
  export interface RfqSwapManagerDeps {
@@ -5514,7 +5549,7 @@ index ab84fc6..1a2c039 100644
      /** Arkade access: how every swap's resolution is determined. */
      indexer: LockupSpendIndexer;
      /** L1 access. Required to monitor onchain-send swaps. */
-@@ -647,12 +649,17 @@ export class RfqSwapManager {
+@@ -670,12 +672,17 @@ export class RfqSwapManager {
       * through `saveSwap`. */
      private readonly dirty = new Set<string>();
      /** Race guard: one action at a time per swap. */
@@ -5523,17 +5558,17 @@ index ab84fc6..1a2c039 100644
 +    private readonly inProgress = new Map<string, boolean>();
      private activePolls = 0;
      private readonly pollWaiters = new Set<() => void>();
- 
+
      private timer: ReturnType<typeof setTimeout> | null = null;
      private running = false;
 +    private executionEpoch = 0;
 +    private restorePending = false;
 +    private restoring?: Promise<RfqRestoreResult>;
 +    private execution?: RfqOffchainExecution;
- 
+
      constructor(deps: RfqSwapManagerDeps, config: RfqSwapManagerConfig = {}) {
          assertTimerMs("pollIntervalMs", config.pollIntervalMs);
-@@ -662,6 +669,22 @@ export class RfqSwapManager {
+@@ -685,6 +692,22 @@ export class RfqSwapManager {
              pollIntervalMs: config.pollIntervalMs ?? 5_000,
              now: config.now ?? (() => Math.floor(Date.now() / 1000)),
          };
@@ -5556,10 +5591,10 @@ index ab84fc6..1a2c039 100644
          if (config.events?.onSwapUpdate) this.swapUpdateListeners.add(config.events.onSwapUpdate);
          if (config.events?.onSwapCompleted) {
              this.swapCompletedListeners.add(config.events.onSwapCompleted);
-@@ -672,10 +695,34 @@ export class RfqSwapManager {
+@@ -695,10 +718,34 @@ export class RfqSwapManager {
          }
      }
- 
+
 +    setExecution(execution: RfqExecution): void {
 +        if (this.execution) return;
 +        if (!this.deps.repository) throw new Error("Durable swap repository missing");
@@ -5590,9 +5625,9 @@ index ab84fc6..1a2c039 100644
 +              }
 +            : callbacks;
      }
- 
+
      onSwapUpdate(listener: SwapUpdateListener): () => void {
-@@ -719,7 +766,8 @@ export class RfqSwapManager {
+@@ -742,7 +789,8 @@ export class RfqSwapManager {
              const removedAt = this.removed.get(record.rfqId);
              let swap: RfqSwap;
              try {
@@ -5602,27 +5637,26 @@ index ab84fc6..1a2c039 100644
              } catch (error) {
                  failed.push({
                      rfqId: record.rfqId,
-@@ -744,6 +792,7 @@ export class RfqSwapManager {
+@@ -767,6 +815,7 @@ export class RfqSwapManager {
                  await restore(record);
          }
- 
+
 +        if (this.execution && !options.includeTerminal) this.restorePending = failed.length > 0;
          if (this.running) {
              await this.pollMany(restored.filter((swap) => this.monitored.has(swap.rfqId)));
          }
-@@ -848,7 +897,10 @@ export class RfqSwapManager {
+@@ -871,8 +920,8 @@ export class RfqSwapManager {
                      "pass options.params",
              );
          }
--        return (record) => lockupContractParams(contracts, record.lockupAddress);
-+        return (record) =>
-+            record.lockupParams
-+                ? Promise.resolve(record.lockupParams)
-+                : lockupContractParams(contracts, record.lockupAddress);
+-        return (record) =>
+-            lockupContractParams(contracts, record.lockupAddress, record.contractVersion);
++        return async (record) =>
++            record.lockupParams ?? lockupContractParams(contracts, record.lockupAddress, record.contractVersion);
      }
- 
+
      /**
-@@ -885,6 +937,7 @@ export class RfqSwapManager {
+@@ -909,6 +958,7 @@ export class RfqSwapManager {
       */
      async stop(): Promise<void> {
          this.running = false;
@@ -5630,7 +5664,7 @@ index ab84fc6..1a2c039 100644
          if (this.timer) {
              clearTimeout(this.timer);
              this.timer = null;
-@@ -921,6 +974,12 @@ export class RfqSwapManager {
+@@ -945,6 +995,12 @@ export class RfqSwapManager {
              // At the door, not the first write: by then funding is broadcast, and the
              // deterministic throw would recur every poll.
              assertSameSwap(origin, swap);
@@ -5643,15 +5677,15 @@ index ab84fc6..1a2c039 100644
              this.origins.set(swap.rfqId, origin);
              // Write on the first pass even if unchanged: otherwise a funded lockup has no
              // record for as long as it sits `pending`.
-@@ -934,6 +993,7 @@ export class RfqSwapManager {
+@@ -958,6 +1014,7 @@ export class RfqSwapManager {
          // A throwing read is a storage failure, not a miss: propagate rather than admit.
          const stored = await repository.getRfqSwap(swap.rfqId);
          if (!stored) throw new RfqSwapOriginRequired(swap.rfqId);
 +        await this.execution?.admit(stored);
          this.origins.set(swap.rfqId, rfqSwapOriginOf(stored));
      }
- 
-@@ -999,6 +1059,13 @@ export class RfqSwapManager {
+
+@@ -1023,6 +1080,13 @@ export class RfqSwapManager {
       * do not overlap per swap: a concurrent call is a no-op for a swap already in progress.
       */
      async poll(): Promise<void> {
@@ -5664,8 +5698,8 @@ index ab84fc6..1a2c039 100644
 +        }
          await this.pollMany([...this.monitored.values()]);
      }
- 
-@@ -1091,6 +1158,7 @@ export class RfqSwapManager {
+
+@@ -1115,6 +1179,7 @@ export class RfqSwapManager {
          this.unsubscribeContracts = this.deps.contracts.onContractEvent((event: ContractEvent) => {
              if (event.type === "connection_reset") {
                  // Events may have been missed while the stream was down.
@@ -5673,7 +5707,7 @@ index ab84fc6..1a2c039 100644
                  void this.poll().catch(() => {});
                  return;
              }
-@@ -1098,7 +1166,7 @@ export class RfqSwapManager {
+@@ -1122,7 +1187,7 @@ export class RfqSwapManager {
              const swap = this.byLockupScript.get(event.contractScript);
              // Not one of ours — a wallet's other contracts share this stream.
              if (!swap) return;
@@ -5681,8 +5715,8 @@ index ab84fc6..1a2c039 100644
 +            void this.pollSwap(swap, true).catch(() => {});
          });
      }
- 
-@@ -1193,20 +1261,31 @@ export class RfqSwapManager {
+
+@@ -1217,20 +1282,31 @@ export class RfqSwapManager {
       * Safety property: terminal state is not finalized until its record is persisted to
       * every configured sink. A failed save leaves the swap dirty and monitored for retry.
       */
@@ -5718,7 +5752,7 @@ index ab84fc6..1a2c039 100644
                  if (persisted) {
                      this.dirty.delete(swap.rfqId);
                      this.settleWaiters(swap);
-@@ -1214,8 +1293,16 @@ export class RfqSwapManager {
+@@ -1238,8 +1314,16 @@ export class RfqSwapManager {
                  }
              } finally {
                  // Release after every write and callback, even when a save fails.
@@ -5735,19 +5769,23 @@ index ab84fc6..1a2c039 100644
              }
          }
      }
-@@ -1228,9 +1315,11 @@ export class RfqSwapManager {
+@@ -1252,6 +1336,7 @@ export class RfqSwapManager {
          // Monitored only until a failed save lands: a fresh read must not rewrite the ending.
          if (isRfqSwapTerminal(swap.state)) return;
- 
+
 +        const epoch = this.executionEpoch;
          // 0. Register the lockup (no-op after the first pass).
          await this.ensureRegistered(swap);
- 
+         if (swap.kind === "lightning_receive") {
+@@ -1262,6 +1347,7 @@ export class RfqSwapManager {
+             }
+         }
+
 +        if (this.execution && epoch !== this.executionEpoch) return;
          // 1. Ask the chain. Anything but a hash-verified claim or fully observed spend is
          //    "nothing learned" and must not end the swap.
          let fate: LockupFate;
-@@ -1258,7 +1347,7 @@ export class RfqSwapManager {
+@@ -1291,7 +1377,7 @@ export class RfqSwapManager {
              fate = { fate: "unknown" };
          }
          if (
@@ -5756,7 +5794,7 @@ index ab84fc6..1a2c039 100644
              fate.fate !== "exited" &&
              fate.fate !== "returned"
          ) {
-@@ -1268,6 +1357,39 @@ export class RfqSwapManager {
+@@ -1301,6 +1387,39 @@ export class RfqSwapManager {
              const windowOpen = fate.fate === "open" && this.config.now() < swap.refundLocktime;
              if (pending !== "none" && !windowOpen) return;
          }
@@ -5796,16 +5834,16 @@ index ab84fc6..1a2c039 100644
          if (fate.fate === "claimed" || fate.fate === "returned") {
              // Before `setState`, so its single write already names the ending transaction.
              this.stampLockupSpends(swap, fate.spends);
-@@ -1282,6 +1404,8 @@ export class RfqSwapManager {
+@@ -1315,6 +1434,8 @@ export class RfqSwapManager {
              return;
          }
- 
+
 +        if (this.execution && fate.fate === "unknown") return;
 +
          // 2. The trader's claim. The receive leg ends the pass here: step 3 would push a
          //    refund on the solver's leaf, failing forever against a key we do not hold.
          if (swap.kind === "lightning_receive") {
-@@ -1363,6 +1487,7 @@ export class RfqSwapManager {
+@@ -1396,6 +1517,7 @@ export class RfqSwapManager {
       * After the window the trader has no move; the manager only watches.
       */
      private async driveReceiveClaim(swap: LightningReceiveSwap, revealed: boolean): Promise<void> {
@@ -5813,29 +5851,29 @@ index ab84fc6..1a2c039 100644
          const now = this.config.now();
          // `P` is public: a claim of ours is recorded, or the lockup's own spends reveal it.
          const claimOut = swap.claimTxid !== undefined || revealed;
-@@ -1377,6 +1502,7 @@ export class RfqSwapManager {
+@@ -1410,6 +1532,7 @@ export class RfqSwapManager {
                  this.emitFailed(swap, error);
                  return;
              }
 +            if (this.execution && epoch !== this.executionEpoch) return;
              return this.claimIfFunded(swap, vtxos, claimOut);
          }
- 
-@@ -1453,6 +1579,7 @@ export class RfqSwapManager {
+
+@@ -1486,6 +1609,7 @@ export class RfqSwapManager {
          if (!this.config.enableAutoActions) return;
- 
+
          try {
 +            if (this.execution && !this.execution.canExecute()) return;
              const { txid, spent } = await this.callbacks.claimLockup(swap, toClaim, {
                  partiallyClaimed,
              });
-@@ -1764,11 +1891,13 @@ export class RfqSwapManager {
+@@ -1831,11 +1955,13 @@ export class RfqSwapManager {
      }
- 
+
      private async driveArkadeRefund(swap: RfqSwap): Promise<void> {
 +        const epoch = this.executionEpoch;
          const now = this.config.now();
- 
+
          // Every pass: reports "nobody can refund" while the solver can still act, and lifts
          // it once the signing wallet is restored.
          const refusal = await this.probeRefusal(swap);
@@ -5843,7 +5881,7 @@ index ab84fc6..1a2c039 100644
          if (refusal) {
              // Before the window a live L1 claim keeps its label; after it the refusal wins
              // (see setOnchainState).
-@@ -1806,11 +1935,19 @@ export class RfqSwapManager {
+@@ -1873,11 +1999,19 @@ export class RfqSwapManager {
                  // record a late settlement as a refund. Wait for step 1 to see the spend.
                  return;
              }
@@ -5865,7 +5903,7 @@ index ab84fc6..1a2c039 100644
              if (error instanceof RefundNotLocallyPossibleError) {
                  // A missing capability, not a failure: one call, not a retry storm ending in
                  // a `failed` that claims an action failed.
-@@ -1945,8 +2082,9 @@ export class RfqSwapManager {
+@@ -2012,8 +2146,9 @@ export class RfqSwapManager {
       * dirty and unfinalized). The canonical repository write goes FIRST and a failure skips
       * `saveSwap`, so the secondary sink never gets ahead of the primary.
       */
@@ -5877,9 +5915,9 @@ index ab84fc6..1a2c039 100644
          if (!this.callbacks?.saveSwap) return true;
          try {
              await this.callbacks.saveSwap(swap);
-@@ -1959,12 +2097,13 @@ export class RfqSwapManager {
+@@ -2026,12 +2161,13 @@ export class RfqSwapManager {
      }
- 
+
      /** The canonical write. True when there is no repository to write to. */
 -    private async saveRecord(swap: RfqSwap): Promise<boolean> {
 +    private async saveRecord(swap: RfqSwap, epoch = this.executionEpoch): Promise<boolean> {
@@ -5893,7 +5931,7 @@ index ab84fc6..1a2c039 100644
                  ? updateRfqSwapRecord(stored, swap)
                  : createRfqSwapRecord(this.originOrThrow(swap), swap);
 diff --git a/packages/swap/test/client/accept.test.ts b/packages/swap/test/client/accept.test.ts
-index 4f6fc81..1121ad3 100644
+index 5db4667..c1afb2d 100644
 --- a/packages/swap/test/client/accept.test.ts
 +++ b/packages/swap/test/client/accept.test.ts
 @@ -1,4 +1,11 @@
@@ -5908,10 +5946,10 @@ index 4f6fc81..1121ad3 100644
  /**
   * `accept()`: the ordering, the crash windows, and what a duplicate does.
   *
-@@ -113,6 +120,74 @@ const ALL_ROUTES: RouteName[] = [...FUNDING_ROUTES, ...RECEIVE_ROUTES];
- 
+@@ -118,6 +125,74 @@ const ALL_ROUTES: RouteName[] = [...FUNDING_ROUTES, ...RECEIVE_ROUTES];
+
  const quoteFor = (h: Harness, route: RouteName): Promise<Quote> => h.client.quote(ROUTES[route]());
- 
+
 +for (const current of [false, true])
 +    for (const source of ["local", "incoming", "fresh"] as const)
 +        it(`preserves ${source} conflict authority through ${current ? "client" : "RFQ"} backup import`, async () => {
@@ -5983,10 +6021,10 @@ index 4f6fc81..1121ad3 100644
  const evictPreparationFor = async (h: Harness, id: string): Promise<void> => {
      for (let i = 0; i < 64; i++) {
          await quoteFor(h, "spot");
-@@ -206,6 +281,21 @@ describe("accept() — the ordering", () => {
+@@ -212,6 +287,21 @@ describe("accept() — the ordering", () => {
          expect((await h.repository.getSwapRecord(quote.id))?.fundingTxid).toBe(FUNDING_TXID);
      });
- 
+
 +    it("does not overwrite durable attempt material while stamping funding", async () => {
 +        const h = await setup();
 +        const quote = await quoteFor(h, "lightningSend");
@@ -6006,10 +6044,10 @@ index 4f6fc81..1121ad3 100644
          const repository = new InMemoryAssetSwapRepository();
          const h = await setup({ repository });
 diff --git a/packages/swap/test/refund.test.ts b/packages/swap/test/refund.test.ts
-index c1d2f8d..6b36547 100644
+index 951466a..9ace348 100644
 --- a/packages/swap/test/refund.test.ts
 +++ b/packages/swap/test/refund.test.ts
-@@ -119,10 +119,25 @@ const fakeOperator = (
+@@ -123,10 +123,25 @@ const fakeOperator = (
              submitted.push({ tx, checkpoints });
              return {
                  arkTxid: Transaction.fromPSBT(base64.decode(tx)).id,
@@ -6045,7 +6083,7 @@ index 819b6b6..49107e8 100644
 +++ b/packages/swap/test/repository.test.ts
 @@ -132,6 +132,28 @@ const backends: [string, () => AssetSwapRepository][] = [
  ];
- 
+
  describe.each(backends)("AssetSwapRepository (%s)", (_, create) => {
 +    it("queries unresolved attempts independently of terminal labels and updates the index with the exact row", async () => {
 +        await using repository = create();
@@ -6073,12 +6111,12 @@ index 819b6b6..49107e8 100644
          await using repository = create();
          await repository.saveSwap(swap(""));
 diff --git a/packages/swap/test/swapManager.test.ts b/packages/swap/test/swapManager.test.ts
-index 15cef4f..c2e5d30 100644
+index 31d7bb4..c9daaec 100644
 --- a/packages/swap/test/swapManager.test.ts
 +++ b/packages/swap/test/swapManager.test.ts
-@@ -4141,6 +4141,63 @@ describe("RfqSwapManager — the lockup as a contract", () => {
+@@ -4175,6 +4175,63 @@ describe("RfqSwapManager — the lockup as a contract", () => {
      });
- 
+
      describe("the subscription", () => {
 +        for (const reset of [false, true])
 +            for (const stop of [false, true])
@@ -6140,3 +6178,129 @@ index 15cef4f..c2e5d30 100644
          it("runs a pass for the named swap the moment an event arrives", async () => {
              const s = spies();
              const contracts = fakeContracts();
+diff --git a/packages/swap/src/lockupContract.ts b/packages/swap/src/lockupContract.ts
+index a75b63d..74101fa 100644
+--- a/packages/swap/src/lockupContract.ts
++++ b/packages/swap/src/lockupContract.ts
+@@ -21,6 +21,17 @@ export type SwapLockupScript =
+     | InstanceType<typeof VHTLC.ScriptV2>
+     | InstanceType<typeof arkade.ArkadeProgramScript>;
+
++export function serializeLockupParams(script: SwapLockupScript): Record<string, string> {
++    if (!(script instanceof arkade.ArkadeProgramScript)) {
++        return VHTLCV2ContractHandler.serializeParams(script.options);
++    }
++    return ArkadeContractHandler.serializeParams({
++        program: script.program,
++        args: script.args,
++        ...script.keys,
++    });
++}
++
+ export function isUnifiedLockup(script: SwapLockupScript): boolean {
+     if (!(script instanceof arkade.ArkadeProgramScript)) return false;
+     if (script.program === UnifiedHTLC.program) return true;
+@@ -176,13 +187,7 @@ export async function registerLockupContract(
+             throw new Error("unsupported Arkade HTLC lockup program");
+         }
+         const type = program ? ArkadeContractHandler.type : SWAP_LOCKUP_CONTRACT_TYPE;
+-        const params = program
+-            ? ArkadeContractHandler.serializeParams({
+-                  program: script.program,
+-                  args: script.args,
+-                  ...script.keys,
+-              })
+-            : VHTLCV2ContractHandler.serializeParams(script.options);
++        const params = serializeLockupParams(script);
+         await registerContractCoverage(
+             hex.encode(script.pkScript),
+             () =>
+diff --git a/packages/swap/src/rfq.ts b/packages/swap/src/rfq.ts
+index 8b47105..139b765 100644
+--- a/packages/swap/src/rfq.ts
++++ b/packages/swap/src/rfq.ts
+@@ -838,14 +838,19 @@ async function exchangeVersionedQuote(
+ export async function requestUnifiedHtlcQuote(
+     transport: RfqTransport,
+     makeRequest: (rfqId: string) => Record<string, unknown>,
+-): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: typeof UNIFIED_HTLC_V1 }> {
++    allowLegacy = false,
++): Promise<{ quote: RfqQuote; rfqId: string; contractVersion: typeof UNIFIED_HTLC_V1 | undefined }> {
+     const rfqId = newRfqId();
+     const quote = await transport.requestQuote({
+         ...makeRequest(rfqId),
+         rfq_id: rfqId,
+         [RFQ_CONTRACT_VERSIONS_KEY]: [UNIFIED_HTLC_V1],
+     });
+-    if (quote[RFQ_CONTRACT_VERSION_KEY] !== UNIFIED_HTLC_V1) {
++    const version = quote[RFQ_CONTRACT_VERSION_KEY];
++    // Existing Lightning solvers return an unversioned VHTLC quote. The
++    // caller still derives the exact legacy script and verifies the address.
++    if (allowLegacy && version === undefined) return { quote, rfqId, contractVersion: undefined };
++    if (version !== UNIFIED_HTLC_V1) {
+         throw new SolverResponseInvalid(
+             `solver chose contract version ${String(quote[RFQ_CONTRACT_VERSION_KEY])}; expected ${UNIFIED_HTLC_V1}`,
+         );
+diff --git a/packages/swap/src/client/quoteRfq.ts b/packages/swap/src/client/quoteRfq.ts
+index f0f9c64..0c13178 100644
+--- a/packages/swap/src/client/quoteRfq.ts
++++ b/packages/swap/src/client/quoteRfq.ts
+@@ -1,3 +1,4 @@
++import { BITCOIN_EMULATOR_PUBKEY, MUTINYNET_EMULATOR_PUBKEY } from "@arkade-os/sdk";
+ /**
+  * The RFQ backend: one addressed request per route, verified before it is returned and persisted by
+  * nobody. Four routes cross a corridor and lock a VHTLC; the fifth (arkade->arkade) derives an
+@@ -256,12 +257,15 @@ const lockupOf = (derived: {
+     pkScript: derived.swapPkScript,
+ });
+
+-const covenantInputs = (input: RfqQuoteInput): CovenantInputs => {
++const covenantInputs = (input: RfqQuoteInput, legacy = false): CovenantInputs => {
+     const network = networkFromOperatorInfo(input.info);
+     const arkade = input.corridors.get("arkade").deps;
++    const legacyEmulator = legacy
++        ? network.hrp === "ark" ? BITCOIN_EMULATOR_PUBKEY : MUTINYNET_EMULATOR_PUBKEY
++        : undefined;
+     return {
+         operatorPubkey: toXOnly(hex.decode(input.info.signerPubkey), "ark signer key"),
+-        emulatorPubkey: emulatorPubkeyFor(input.info, arkade.emulatorPubkey),
++        emulatorPubkey: emulatorPubkeyFor(input.info, arkade.emulatorPubkey ?? legacyEmulator),
+         claimDelay: unilateralClaimDelay(Number(input.info.unilateralExitDelay)),
+         hrp: network.hrp,
+     };
+@@ -620,7 +624,6 @@ const quoteLightningSend = async (
+     // A leg we fund needs only the refund key (P belongs to the payee). One address read, so
+     // the refund address and refund script cannot come from two different rotations.
+     const secrets = await provisionRefundKey(input.wallet);
+-    const covenant = covenantInputs(input);
+
+     const {
+         quote: wire,
+@@ -633,7 +636,9 @@ const quoteLightningSend = async (
+             refundAddress: secrets.address,
+             senderPubkey: secrets.pubkey,
+         }),
++        true,
+     );
++    const covenant = covenantInputs(input, contractVersion === undefined);
+     verifyPair(wire.pair, pair);
+     const parsed = parseRfqQuote(wire, input.policy);
+     // Exact-out: `to_amount` is the invoice verbatim and `from_amount` adds the fee.
+@@ -716,7 +721,6 @@ const quoteLightningReceive = async (
+     ]);
+     const paymentHash = hex.encode(secrets.paymentHash);
+     const lightning = input.corridors.get("lightning").deps;
+-    const covenant = covenantInputs(input);
+
+     const {
+         quote: wire,
+@@ -734,7 +738,9 @@ const quoteLightningReceive = async (
+             }),
+             pinned.value,
+         ),
++        true,
+     );
++    const covenant = covenantInputs(input, contractVersion === undefined);
+     verifyPair(wire.pair, pair);
+     const parsed = parseRfqQuote(wire, input.policy);
+     verifyQuotedAmount({ pair, pinned, give: parsed.give, take: parsed.take });

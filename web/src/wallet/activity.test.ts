@@ -263,7 +263,7 @@ test("committed SDK hints and reset reconciliation reuse freshness; opening and 
     getSyncState:()=>({mode:degraded?"degraded":"online"}),
     async getContractsWithVtxos(actualFilter:unknown,pageSize:unknown,actualOptions:typeof options&{maxSyncAgeMs:number}){
       if(actualFilter!==filter){
-        assert.deepEqual(actualFilter,{type:["default","delegate"]});
+        assert.deepEqual(actualFilter,{type:["default","delegate","executor"]});
         assert.equal(actualOptions.unspentOnly,true);return [];
       }
       assert.equal(actualFilter,filter,"history must retain gated contracts");assert.equal(pageSize,100);

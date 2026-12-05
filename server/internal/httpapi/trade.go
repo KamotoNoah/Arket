@@ -223,7 +223,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		}
 		// A stale signed ruling is definitively unaccepted; report revision
 		// conflict before comparing the now-changed evidence set.
-		if (arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled") && c.ExpectedRevision != t.Revision {
+		if (arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
 			failure = &applicationError{409, "revision_changed", "Trade changed. Check the current state before approving another action."}
 			return
 		}
@@ -570,7 +570,8 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return
 		}
 		coins, needed, err := a.checkDisputeLocks(ctx, t, d)
-		if err != nil || !needed {
+		advanceFreeApproval := unselected && !sponsored && d.RefreshProof != nil
+		if err != nil || !needed && !advanceFreeApproval {
 			reject("renewal is available when the exact escrow needs more Ark lifetime.")
 			return
 		}
@@ -587,6 +588,11 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			}
 		}
 		d.Renewal = &signed
+		if advanceFreeApproval && d.EscrowExpiresAt > 0 {
+			// Let the monitor try the saved approval first. If renewal still
+			// has not completed halfway through its window, keep the reminder.
+			d.FollowUpAt = max(d.FollowUpAt, d.EscrowExpiresAt-int64(ark.DisputeRefreshWindow/(2*time.Second)))
+		}
 	case "ruling":
 		if !arbiter || t.State != "disputed" || d.Ruling != nil || d.Dispute == nil || len(d.Funding) > 0 || !slices.Equal(p.EvidenceIDs, market.EvidenceIDs(d)) {
 			reject("ruling must cover the current dispute statements and frozen transcript disclosures.")
@@ -633,6 +639,11 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return
 		}
 		if selectRuling {
+			// Selection supersedes an unused free approval. The store fences an in-flight batch.
+			if approval, ok := market.CurrentEscrowRenewal(d); ok && approval.Refresh.FeeSats == 0 {
+				d.Renewal = nil
+				market.SetEscrowFollowUp(&d, d.EscrowExpiresAt)
+			}
 			commit = func(next *market.TradeDetails) error {
 				proof, err := a.TradeAuthority.SelectRuling(ctx, t, *next, signed)
 				if err == nil {

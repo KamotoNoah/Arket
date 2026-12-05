@@ -18,6 +18,7 @@ export const CHAIN = Object.freeze(NETWORK === "mainnet" ? {
   checkpoint: "039e0440b27520b43a8363118c084a04d4f6a50ebfa58e81957f8cceceb2aee0ab64c9fd2d9977ac",
   forfeitAddress: "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs",
   forfeitScript: "0014109a20d315ac590cac5d5a543eeaf6e454a27b34",
+  executorURL: "https://executor.arkade.sh",
   delegateURL: undefined,
 } as const : {
   sdk: "mutinynet",
@@ -30,5 +31,6 @@ export const CHAIN = Object.freeze(NETWORK === "mainnet" ? {
   checkpoint: undefined,
   forfeitAddress: undefined,
   forfeitScript: "001415048e41633084bfcae91d03b3c2bb7f6ac78440",
+  executorURL: "https://executor.mutinynet.arkade.sh",
   delegateURL: "https://delegator.mutinynet.arkade.sh",
 } as const);

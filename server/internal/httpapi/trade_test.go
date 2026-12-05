@@ -1781,7 +1781,9 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				if openerRole == "buyer" && mode == "swept" {
 					f.reader.mu.Lock()
 					f.reader.coins = slices.DeleteFunc(f.reader.coins, func(coin types.Vtxo) bool { return coin.Spent })
-					f.reader.coins[0].ExpiresAt = time.Now().Add(time.Hour)
+					for i := range f.reader.coins {
+						f.reader.coins[i].ExpiresAt = time.Now().Add(30 * 24 * time.Hour)
+					}
 					f.reader.mu.Unlock()
 					a := market.TradePayload{Generation: refreshedDetails.Generation, Dispute: refreshedDetails.Dispute.Command.CommandId, Locks: refreshedDetails.Locks, Refresh: &fixture.Again}
 					invalid := a
@@ -1793,6 +1795,16 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 					// The first API owner was intentionally stopped earlier. A fresh
 					// owner uses the retained receipts, including the second approval.
 					fresh.Offchain = second
+					approvedDetails, err := market.ReadDetails(receipt.Trade)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, status, err := fresh.reviewEscrowFunding(t.Context(), receipt.Trade, approvedDetails); err != nil || status != "" || second.calls != 0 {
+						t.Fatalf("advance approval executed early: %q %v", status, err)
+					}
+					f.reader.mu.Lock()
+					f.reader.coins[0].ExpiresAt = time.Now().Add(time.Hour)
+					f.reader.mu.Unlock()
 					result, failure := fresh.arbiterCall(t.Context(), arbiterSigned(t, f.authority, receipt.Trade, "review", map[string]any{"at": time.Now().Unix()}))
 					if failure != nil {
 						t.Fatalf("start second refresh: %+v", failure)
@@ -1879,6 +1891,11 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				opener.call(t, "arbiter", ruling, 200, &receipt)
 				ruled := receipt.Trade
 				ruledDetails, _ := market.ReadDetails(ruled)
+				if mode == "accepted" {
+					advance := market.TradePayload{Generation: ruledDetails.Generation, Dispute: ruledDetails.Dispute.Command.CommandId, Locks: ruledDetails.Locks, Refresh: &fixture.Again}
+					opener.call(t, "command", tradeSigned(opener, ruled, "renew_escrow", advance), 200, &receipt)
+					ruled = receipt.Trade
+				}
 				approval := market.TradePayload{Generation: ruledDetails.Generation, Ruling: ruledDetails.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*ruledDetails.Ruling), Executor: openerRole}
 				signedApproval := tradeSigned(opener, ruled, "accept_ruling", approval)
 				f.reader.mu.Lock()
@@ -1894,6 +1911,9 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 						opener.call(t, "command", signedApproval, 200, &receipt)
 						ruled = receipt.Trade
 						ruledDetails, _ = market.ReadDetails(ruled)
+						if mode == "accepted" && ruledDetails.Renewal != nil {
+							t.Fatal("unused renewal survived settlement selection")
+						}
 						payout, err := market.ParsePSBT(ruledDetails.Released.SignedArkTx)
 						if err != nil {
 							t.Fatal(err)

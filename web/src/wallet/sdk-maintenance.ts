@@ -1,3 +1,4 @@
+import {ownedContractHandler,ownedContractKey,ownedContractTypes} from "./owned-contract";
 import {collectIntents,collectContracts,iteratePages,Estimator,isVirtualCoin} from "@arkade-os/sdk";
 import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap";
 import {
@@ -308,7 +309,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if(!params?.inputs?.length||!params.outputs?.length)throw new Error("SDK maintenance needs exact selected inputs and a wallet destination.");
       if(withdrawal&&settlementBinding(params)!==withdrawal.binding)throw new Error("Financial withdrawal changes its exact approved inputs or outputs.");
       const locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
-      const contracts=await collectContracts(wallet.contractRepository, {type:["default","delegate","boarding"]});
+      const contracts=await collectContracts(wallet.contractRepository, {type:[...ownedContractTypes,"boarding"]});
       const byScript=new Map(contracts.map(contract=>[contract.script,contract]));
       let inputValue=0n,outputValue=0n,boardingValue=0n;
       const boardingInputs:typeof params.inputs=[];
@@ -332,14 +333,14 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         }
         const address=ArkAddress.decode(output.address),script=hex(address.pkScript);
         const contract=byScript.get(script);
-        if(!contract||!["default","delegate"].includes(contract.type))
+        if(!contract||!ownedContractHandler(contract.type,contract.params))
           throw new Error("Automatic maintenance must return funds to this wallet.");
         // SDK index zero has no rotated descriptor metadata. Its baseline
         // descriptor is valid only when it proves this exact contract key.
         const descriptor=typeof contract.metadata?.signingDescriptor==="string"
           ?contract.metadata.signingDescriptor:await identityDescriptor(wallet.identity);
         const signer=await contractSigner(wallet,descriptor);
-        if(hex(await signer.xOnlyPublicKey())!==contract.params.pubKey)
+        if(hex(await signer.xOnlyPublicKey())!==ownedContractKey(contract.type,contract.params))
           throw new Error("The maintenance destination descriptor does not own its output.");
       }
       if(withdrawal){
@@ -412,9 +413,14 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   // One SDK manager, one underlying wallet and its transaction lock. The view
   // supplies Arket's ordinary-input domain; SDK selection/fees/rounds/retry remain
   // upstream. recoverVtxos otherwise uses raw getVtxos, including trade contracts.
+  const onchain=new Proxy(wallet.onchainProvider,{get(target,name){
+    if(name==="getChainTip")return chainTip;
+    const value=Reflect.get(target,name,target);
+    return typeof value==="function"?value.bind(target):value;
+  }});
   const view=new Proxy(wallet,{get(target,name){
     if(name==="settle")return (...[params,callback,hooks]:Parameters<Wallet["settle"]>)=>maintain(params,callback,undefined,undefined,hooks);
-    if(name==="onchainProvider")return {...wallet.onchainProvider,getChainTip:chainTip};
+    if(name==="onchainProvider")return onchain;
     if(name==="arkProvider")return native;
     // Keep the SDK's selection, including its in-flight input holds, while
     // routing its one boarding read through this view's pause/progress boundary.
@@ -452,7 +458,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       }
     };
     if(name==="getVtxos")return async(...args:Parameters<Wallet["getVtxos"]>)=>{
-      const contracts=await collectContracts(target.contractRepository, {type:["default","delegate"]});
+      const contracts=await collectContracts(target.contractRepository, {type:ownedContractTypes});
       const scripts=new Set(contracts.map(c=>c.script)),locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
       return (await target.getVtxos(...args)).filter(c=>scripts.has(c.script)&&!locked.has(`${c.txid}:${c.vout}`));
     };
@@ -475,7 +481,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     const version=++reviewVersion;
     const [intents,contracts]=await Promise.all([
       collectIntents(repository,{states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]}),
-      collectContracts(wallet.contractRepository,{type:["default","delegate","boarding"]}),
+      collectContracts(wallet.contractRepository,{type:[...ownedContractTypes,"boarding"]}),
     ]);guard();if(version!==reviewVersion||work||conversionReview)return;
     const views:NonNullable<WalletState["conversion"]>[]=[];
     for(const saved of intents){

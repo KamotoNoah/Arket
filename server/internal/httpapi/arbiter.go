@@ -212,11 +212,11 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			if err != nil {
 				return t, "Escrow funding could not be verified. The case remains open.", nil
 			}
-			// An explicit renewal already reserves these exact locks. A revised
-			// provider expiry cannot restore the payout that it superseded.
+			// Free approvals in an open dispute can be collected well before expiry.
+			// An accepted payout retired for renewal must still finish that renewal.
 			var ok bool
 			authorization, ok = market.CurrentEscrowRenewal(d)
-			if attempt == nil && !needed && !(d.Renewal != nil && ok) {
+			if attempt == nil && !needed && !(d.Renewal != nil && ok && (t.State != "disputed" || authorization.Refresh.FeeSats > 0)) {
 				return t, "", nil
 			}
 			if !ok {

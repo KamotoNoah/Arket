@@ -6,7 +6,7 @@ for(const line of (await readFile(new URL('../patches/sdk-durable-attempts.sha25
   if(actual!==expected)throw new Error('SDK patch artifact does not match: '+file);
 }
 const lock=JSON.parse(await readFile(new URL('../package-lock.json',import.meta.url),'utf8'));
-for(const [name,version] of [['sdk','0.5.17-arket.2'],['swap','0.1.19-arket.2']]){
+for(const [name,version] of [['sdk','0.5.20-arket.1'],['swap','0.1.22-arket.1']]){
   const pkg=JSON.parse(await readFile(new URL('../node_modules/@arkade-os/'+name+'/package.json',import.meta.url),'utf8'));
   if(pkg.version!==version)throw new Error('Unexpected SDK dependency version: '+name);
   const bytes=await readFile(new URL('../patches/arkade-os-'+name+'-'+version+'.tgz',import.meta.url));

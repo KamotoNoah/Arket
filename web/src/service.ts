@@ -436,7 +436,10 @@ export class CoordinatorChannel{
   try{await Promise.race([write,stopped]);}finally{signal.removeEventListener("abort",abort);}
  }
  async send(attempt:ServiceAttempt,lifetime?:AbortSignal,beforeSend?:()=>void):Promise<ServiceResponse>{
-  const deadline=AbortSignal.timeout(20000);
+  // Requests above the coordinator's stored catch-up page need time to replay
+  // and verify hundreds of wrappers before the coordinator can send a reply.
+  const remaining=Math.max(0,attempt.request.expires*1000-Date.now());
+  const deadline=AbortSignal.timeout(Math.min(remaining,attempt.seals.length>512?45000:20000));
   const signal=lifetime?AbortSignal.any([lifetime,deadline]):deadline;
   if(this.closed||attempt.request.reply!==this.publicKey||attempt.route.service!==this.connection.service||attempt.request.expires<=Date.now()/1000||attempt.sessionBinding!==undefined&&attempt.sessionBinding!==digest(this.session??""))throw new Error("Service session changed. Resume the original command.");
   if(this.pending.has(attempt.request.id))throw new ServiceError(409,"channel_busy","This exact request is already awaiting its reply.");

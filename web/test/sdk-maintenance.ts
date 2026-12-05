@@ -52,7 +52,12 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
    }else operation=owner.renew();
    operation=operation.then(id=>({id}),error=>({error}));
   }
-  await entered.promise;
+  let refreshTimer:ReturnType<typeof setTimeout>|undefined;
+  const missingRefresh=new Promise<never>((_,reject)=>{
+   refreshTimer=setTimeout(()=>reject(new Error(`The balance refresh never started. Maintenance states: ${JSON.stringify(states)}`)),35000);
+  });
+  try{await Promise.race([entered.promise,missingRefresh]);}
+  finally{clearTimeout(refreshTimer);}
   const uncertain=kind==="interrupted renewal";
   const succeeded=(await collectIntents(stored)).filter(intent=>intent.state==="batch_succeeded");
   assert.equal(succeeded.length,uncertain?0:1);assert.equal(f.calls.finalize,uncertain?0:1);
@@ -172,7 +177,9 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
    assert.equal((await collectIntents(stored)).filter(i=>i.state==="batch_succeeded").length,1);
    if(reserved)assert.ok((await collectIntents(stored)).every(intent=>intent.proofInputs.every(point=>point.txid!==reserved)),"renewal cannot use uncertain RFQ inputs");
   }else{
-   await assert.rejects(maintenance.renew());
+   if(["RFQ reserved","market reserved","reserved"].includes(interruption))
+    assert.deepEqual(await maintenance.renew(),{stage:"No Ark funds are ready to renew yet."});
+   else await assert.rejects(maintenance.renew());
    assert.equal(f.calls.register,["lost reply","storage after registration","forfeit storage","session changed during forfeits","stream disconnected"].includes(interruption)?1:0);
    if(interruption==="storage after registration")assert.equal(f.calls.confirm,0);
    if(interruption==="forfeit storage")assert.equal(f.calls.finalize,0);
@@ -180,7 +187,8 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
    if(interruption==="lost reply"){
     const pending=await collectIntents(stored);assert.equal(pending.length,1);assert.notEqual(pending[0].state,"cancelled");
     assert.ok((await intents.getLockedVtxoOutpoints()).some(p=>p.txid===id));
-    await assert.rejects(maintenance.renew());assert.equal(f.calls.register,1);
+    assert.deepEqual(await maintenance.renew(),{stage:"No Ark funds are ready to renew yet."});
+    assert.equal(f.calls.register,1);
    }
   }
   if(reserved)assert.equal((await swaps.getSwapRecord("saved-rfq") as CorridorSwapRecord)?.attempts?.[0].transaction.phase,"submit_attempted","maintenance cannot resolve or release the saved attempt");

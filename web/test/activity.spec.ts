@@ -123,6 +123,7 @@ test("Activity loads history lazily, keeps navigation responsive and retries an 
  const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage(),entered=gate(),release=gate();
  const historyURLs:string[]=[],details:string[]=[],financial:string[]=[],external:string[]=[];let rejectMore=true;
  const history=Array.from({length:75},(_,i)=>row(i+1));
+ const updatedFirst={...history[0],revision:"4",state:"refunded" as const};
  page.on("request",request=>{
   const url=new URL(request.url());
   if(url.protocol.startsWith("http")&&url.origin!==new URL(f.url).origin)external.push(url.origin);
@@ -134,9 +135,9 @@ test("Activity loads history lazily, keeps navigation responsive and retries an 
    historyURLs.push(JSON.stringify(input));
    if(!input.after){entered.resolve();await release.promise;await f.fulfillService(request,200,{trades:history.slice(0,50),cursor:"0",next:history[49].id});}
    else if(rejectMore){rejectMore=false;await f.fulfillService(request,503,{code:"unavailable",message:"Fixture history read interrupted."});}
-   else await f.fulfillService(request,200,{trades:[{...history[0],revision:"1",state:"refunded"},...history.slice(50)],cursor:"0"});return false;
+   else await f.fulfillService(request,200,{trades:[updatedFirst,...history.slice(50)],cursor:"0"});return false;
   }
-  if(request.operation==="trade"&&input.id.startsWith("41000000-")){details.push(input.id);await f.fulfillService(request,200,history.find(trade=>trade.id===input.id));return false;}
+  if(request.operation==="trade"&&input.id.startsWith("41000000-")){details.push(input.id);await f.fulfillService(request,200,input.id===updatedFirst.id?updatedFirst:history.find(trade=>trade.id===input.id));return false;}
  });
  try{
   await page.goto(f.url);await createWallet(page);await openMarket(page);
@@ -151,9 +152,14 @@ test("Activity loads history lazily, keeps navigation responsive and retries an 
   await expect(page.getByText("Fixture history read interrupted.",{exact:true})).toBeVisible();await expect(page.locator("[data-activity-trade]")).toHaveCount(50);
   await page.getByRole("button",{name:"Retry history",exact:true}).click();await expect(page.locator("[data-activity-trade]")).toHaveCount(75);
   expect(historyURLs[1]).toBe(historyURLs[2]);
-  const first=page.locator(`[data-activity-trade="${history[0].id}"]`);await expect(first.locator(".status-label")).toHaveText("Completed");
-  await first.click();await expect(page.getByRole("complementary",{name:"Trade room"}).getByRole("heading",{name:"Completed",exact:true})).toBeVisible();
-  expect(details).toEqual([history[0].id]);await first.click();expect(details).toHaveLength(1);
+  const first=page.locator(`[data-activity-trade="${history[0].id}"]`);await expect(first.locator(".status-label")).toHaveText("Cancelled");
+  await first.click();await expect(page.getByRole("complementary",{name:"Trade room"}).getByRole("heading",{name:"Cancelled",exact:true})).toBeVisible();
+  expect(details).toEqual([history[0].id]);
+  await nav.getByRole("button",{name:"Activity",exact:true}).click();
+  await first.click();
+  await expect(page.getByRole("complementary",{name:"Trade room"}).getByRole("heading",{name:"Cancelled",exact:true})).toBeVisible();
+  // The fixture returns a summary. Only a full record satisfies a later detail read.
+  expect(details).toEqual([history[0].id,history[0].id]);
   await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect(financial).toEqual([]);expect(external).toEqual([]);
   console.info(JSON.stringify({fixture:"lazy trade history",historyRequests:historyURLs.length,detailRequests:details.length,loadedRows:75,financialRequests:0,bitcoinRequests:0,liveNetwork:false}));

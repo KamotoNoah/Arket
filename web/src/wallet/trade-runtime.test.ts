@@ -33,6 +33,7 @@ import {signDisputeRefresh} from "./trade";
 import {escrowContract} from "./contracts";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {coordinatorRecoveryBytes} from "./coordinator-recovery";
+import {decodeRecovery,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
 import {commandAdmission} from "./command-admission";
 
@@ -844,6 +845,12 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     throw new TypeError("Simulated network disconnect during payout");
    }
    const p=JSON.parse(signed.command.payload);
+   assert.ok(signed.recovery);
+   const bundle=JSON.parse(signed.recovery.payload) as RecoveryBundle;
+   const archived=decodeRecovery(f.buyer.recovery,bundle.event,bundle.parts);
+   const payoutID=financialPSBT(p.payout.signedArkTx).id;
+   const phases=archived.payload.phases as RecoveryBundle[];
+   assert.ok(phases.some(phase=>decodeRecovery(f.buyer.recovery,phase.event,phase.parts).entity===`financial:${payoutID}:submit`));
    const readyAt=Math.floor(Date.now()/1000),deadline=readyAt+f.data.window!;
    const timing={method:f.data.paymentMethod,window:f.data.window!,readyAt,deadline};
    const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v2|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}|${timing.method}|0`))));

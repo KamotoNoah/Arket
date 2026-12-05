@@ -124,3 +124,15 @@ test("both installed Tor wallets can read bootstrap progress", () => {
   assert.equal(canRead("linux", "main"), true);
   assert.equal(canRead("linux", "connection"), false);
 });
+
+test("native wallets can reach the operator, explorer and renewal executor on each network", () => {
+  for (const name of ["tauri.conf.json", "tauri.linux.conf.json"]) {
+    const config = JSON.parse(readFileSync(new URL("../native/" + name, import.meta.url), "utf8"));
+    const sources = config.app.security.csp.split(";").map(rule => rule.trim().split(/\s+/))
+      .find(([directive]) => directive === "connect-src");
+    for (const host of ["arkade.computer", "mempool.arkade.sh", "executor.arkade.sh",
+      "mutinynet.arkade.sh", "mempool.mutinynet.arkade.sh", "executor.mutinynet.arkade.sh"]) {
+      assert.ok(sources.includes("https://" + host), name + " must permit " + host);
+    }
+  }
+});

@@ -1,5 +1,5 @@
 import type {Trade} from "../protocol";
-import {checkpointTrade,details,type TradeDetails} from "../trade/model";
+import {checkpointTrade,details,needsDisputeRenewal,type TradeDetails} from "../trade/model";
 import {hasPayoutPreparation} from "../trade/lifecycle";
 import {closedTrade} from "../trade/view";
 import type {BackupStatus} from "./backup-status";
@@ -15,7 +15,7 @@ export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progre
   return Object.fromEntries([...entries.filter(([,value])=>value.pending),...entries.filter(([,value])=>!value.pending).slice(-15),[feedback.id,feedback]]);
 }
 
-// Holds unfinished matched follow-up and deferred sync for one unlocked worker.
+// Follows matched trades and uncovered dispute escrow for one unlocked worker.
 // Execution uses the existing wallet queue; authority stays in tradeSession.
 export function tradeFollowUp(options:{
   busy:()=>boolean;
@@ -85,7 +85,7 @@ export function tradeFollowUp(options:{
       if(old.retryAt===Infinity||old.trade.state!==trade.state){old.retryAt=0;old.failures=0;}
       old.trade=trade;
     }else{
-      if(existingOnly||trade.state!=="matched")return;
+      if(existingOnly||trade.state!=="matched"&&!needsDisputeRenewal(trade))return;
       pending.set(trade.id,{trade,failures:0,retryAt:0});
     }
     wake();

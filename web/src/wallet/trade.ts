@@ -1,7 +1,6 @@
+import {ownedContractHandler,ownedContractKey,type OwnedContractType} from "./owned-contract";
 import {
   ArkAddress,
-  DefaultContractHandler,
-  DelegateContractHandler,
   SingleKey,
   collectContracts,
   contractSigner,
@@ -82,10 +81,12 @@ export async function restoreSigningDescriptor(wallet:Wallet,script:string,descr
   if(current.metadata?.signingDescriptor!==descriptor)
     await manager.updateContract(script,{metadata:{...current.metadata,signingDescriptor:descriptor}});
 }
-export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type?:"default"|"delegate"},force=false){
-  const signer=await contractSigner(wallet,contract.descriptor),script=(contract.type==="delegate"?DelegateContractHandler:DefaultContractHandler).createScript(contract.params);
+export async function installOwnedContract(wallet:Wallet,contract:Pick<TradeMember,"descriptor"|"params"|"address">&{type?:OwnedContractType},force=false){
+  const handler=ownedContractHandler(contract.type??"default",contract.params);
+  if(!handler)throw new Error("Financial saved output contract is unsupported.");
+  const signer=await contractSigner(wallet,contract.descriptor),script=handler.createScript(contract.params);
   const scriptHex=hex(script.pkScript),type=contract.type??"default",cacheKey=`${type}:${scriptHex}:${contract.address}:${contract.descriptor}`;
-  if(hex(await signer.xOnlyPublicKey())!==hex(script.options.pubKey)||hex(script.options.serverPubKey)!==hex(wallet.operatorPubkey)||
+  if(hex(await signer.xOnlyPublicKey())!==ownedContractKey(contract.type??"default",contract.params)||contract.params.serverPubKey?.slice(-64)!==hex(wallet.operatorPubkey)||
     scriptHex!==hex(ArkAddress.decode(contract.address).pkScript))throw new Error("Financial saved HD output is not owned by this wallet.");
   if(!force&&installedContracts.get(wallet)?.has(cacheKey)){
     const [existing]=await collectContracts(wallet.contractRepository,{script:scriptHex});

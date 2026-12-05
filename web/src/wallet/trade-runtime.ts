@@ -19,6 +19,7 @@ import {
   details,
   retiredTradeHeld,
   currentEscrowRenewal,
+  needsDisputeRenewal,
   sameEscrowLocks,
   fundingTargets,
   originalDisputeLocks,
@@ -136,8 +137,8 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
         guard();
         if(!member||member.actor!==command.actor)throw new Error("This trade's exact wallet terms must be saved before approval.");
         const value=payload as {operation?:string;payout?:{signedArkTx:string};preparation?:{response:{arkTxid:string}};locks?:{txid:string}[];standing?:{window?:unknown}};
-        const operation=value.operation??value.preparation?.response.arkTxid??value.locks?.[0]?.txid??
-          (value.payout?financialPSBT(value.payout.signedArkTx).id:undefined);
+        const operation=value.operation??value.preparation?.response.arkTxid??
+          (value.payout?financialPSBT(value.payout.signedArkTx).id:value.locks?.[0]?.txid);
         // Publish and lock announce already observed outputs. Each writer phase
         // has its own archive record. The earlier funding reservation still
         // carries the exact submission before the writer sees it.
@@ -689,8 +690,7 @@ export function tradeSession(s:Session){
     const d=details(trade),prior=d.renewal?.command;
     const ownsPrior=prior?.actor===member.actor&&currentEscrowRenewal(d)&&JSON.parse(prior.payload).refresh?.feeSats>0;
     const savedPrior=ownsPrior?await read<SavedCommand>("commands",tradeCommandSlot(prior)):undefined;guard();
-    if(prior&&currentEscrowRenewal(d)&&!savedPrior?.sponsorRefused&&
-      (ownsPrior||JSON.parse(prior.payload).refresh?.feeSats===0))return {trade:await checkSponsoredRenewalProgress(trade)};
+    if(ownsPrior&&!savedPrior?.sponsorRefused)return {trade:await checkSponsoredRenewalProgress(trade)};
     const plan=await planSponsoredRenewal(trade,member);guard();
     if(plan===null){
       if(reviewID)throw new Error("Financial The escrow changed. Review the payment again.");
@@ -698,9 +698,13 @@ export function tradeSession(s:Session){
     }
     if(!plan){
       if(savedPrior?.sponsorRefused||(!currentEscrowRenewal(d)&&(d.refreshProof||d.ruling))){
-        const id=recoveryDigest({trade:trade.id,revision:trade.revision,locks:d.locks,fee:0});
-        if(!reviewID)return {renewalFeeReview:{id,fee:0,change:0}};
-        if(id!==reviewID)throw new Error("Financial The escrow changed. Review renewal again.");
+        // Replacing an already accepted payout is a separate decision from
+        // keeping an open dispute funded while it awaits settlement.
+        if(trade.state==="adjudicating"){
+          const id=recoveryDigest({trade:trade.id,revision:trade.revision,locks:d.locks,fee:0});
+          if(!reviewID)return {renewalFeeReview:{id,fee:0,change:0}};
+          if(id!==reviewID)throw new Error("Financial The escrow changed. Review renewal again.");
+        }else if(reviewID)throw new Error("Financial The Ark fee changed. Review renewal again.");
         const refresh=await signDisputeRefresh(keys,member,trade);guard();
         trade=await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute!.command.command_id,locks:d.locks,refresh});guard();
       }
@@ -1217,8 +1221,8 @@ export function tradeSession(s:Session){
     return prepared(current,settlementPlan(current,{parsed:d}),id);
   }
 
-  async function followMatched(trade:Trade){
-    if(trade.state==="matched")return action(trade,"sync");
+  async function followTrade(trade:Trade){
+    if(trade.state==="matched"||needsDisputeRenewal(trade))return action(trade,"sync");
     // A verified update can reach the worker before an in-flight command's
     // reply. Recover receipts after the trade advances without sending a
     // matched-state command against a later state.
@@ -1551,7 +1555,7 @@ export function tradeSession(s:Session){
         await observedLocks(plan);
         const payout=await signPayout(wallet,keys,member,plan);
         const destination=await onchainAddress(wallet.identity);
-        const record=await journal.preparePayment(withholdCheckpoints(payout),{destination,owned:ownedPayouts(plan,"buyer",d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}});
+        const record=await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),{destination,owned:ownedPayouts(plan,"buyer",d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}});
         await journal.checkpoint(record);
         return post(trade,"replace_payout",{generation:d.generation,locks:d.locks,payout});
       }
@@ -1587,9 +1591,10 @@ export function tradeSession(s:Session){
       // The dispute receipt remains sufficient even if the optional progress read fails.
       try{return await checkSponsoredRenewalProgress(opened);}catch{guard();return opened;}
     }
-    if(action==="renew_escrow"){
+    if(action==="renew_escrow"||action==="sync"&&needsDisputeRenewal(trade)){
       trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);if(details(trade).dispute)verifyDispute(trade);
-      const retained=await resumeBatchApproval(trade,action);
+      if(action==="sync"&&!needsDisputeRenewal(trade))return trade;
+      const retained=await resumeBatchApproval(trade,"renew_escrow");
       if(retained){verifyTerms(retained);return retained;}
       const d=details(trade);
       const accepted=trade.state==="adjudicating"&&d.executor===roleOf(trade,member.actor)&&!!d.released&&
@@ -1600,7 +1605,14 @@ export function tradeSession(s:Session){
       if(currentEscrowRenewal(d))return trade;
       await observedLocks(trade,true);
       const refresh=await signDisputeRefresh(keys,member,trade);
-      return post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});
+      try{
+        return await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});
+      }catch(error){
+        if(action!=="sync"||(error as {code?:string}).code!=="revision_changed")throw error;
+        const latest=await call<Trade>("trade",{id:trade.id});verifyTerms(latest);
+        if(needsDisputeRenewal(latest))throw error;
+        return latest;
+      }
     }
     if(action==="accept_ruling"){
       const d=details(trade);verifyRuling(trade);
@@ -1839,7 +1851,7 @@ export function tradeSession(s:Session){
       catch(error){guard();await notify(error);}
     }
   }
-  return {review:async(trade?:Trade)=>{await reviewMember(trade);},start,action,sponsoredRenewal,followMatched,recoverRecipient,recoverTakes,wakeTakeRecovery,chat,sendChat,resumeChat,evidence,retryStanding,writer:writerFor,reconcile,reconcileStanding,
+  return {review:async(trade?:Trade)=>{await reviewMember(trade);},start,action,sponsoredRenewal,followTrade,recoverRecipient,recoverTakes,wakeTakeRecovery,chat,sendChat,resumeChat,evidence,retryStanding,writer:writerFor,reconcile,reconcileStanding,
     claim:claimStanding,
     close:()=>{closed=true;pendingTakeRecovery.clear();for(const delivery of chatDelivery.values())clearTimeout(delivery.timer);chatDelivery.clear();reviewing=undefined;for(const writer of writers.values())writer.close();writers.clear();}};
 }

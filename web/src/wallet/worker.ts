@@ -156,7 +156,7 @@ let observer: Uint8Array | undefined;
 let connection: Awaited<ReturnType<typeof connectArk>> | undefined;
 let opening:Promise<void>|undefined;
 let withdrawals:ReturnType<typeof withdrawalSession>|undefined;
-let matchedFollowUp:ReturnType<typeof tradeFollowUp>|undefined;
+let tradeQueue:ReturnType<typeof tradeFollowUp>|undefined;
 function recordTradeProgress(progress:NonNullable<WalletState["tradeProgress"]>){
   state={...state,tradeProgress:progress,tradeFeedback:retainTradeFeedback(state.tradeFeedback,progress)};
 }
@@ -170,7 +170,7 @@ function awaitPairing(owner:WalletKeys,error:PairingObservationPending){
   recordTradeProgress({id:error.trade.id,stage:error.message,pending:false,trade:error.trade});
 }
 function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
-  if(matchedFollowUp)return matchedFollowUp;
+  if(tradeQueue)return tradeQueue;
   const current=()=>keys===owner&&state.sessionActor===session&&state.status==="unlocked";
   const busy=()=>!current()||admission.foreground>0||state.marketRecoveryRequired===true||admission.busy();
   function publish(trade:Trade,error?:unknown,failures=0){
@@ -188,14 +188,14 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     }
     self.postMessage({state});
   }
-  matchedFollowUp=tradeFollowUp({
+  tradeQueue=tradeFollowUp({
     busy,
     syncBusy:()=>!current()||admission.busy(),
     enqueue:work=>{void admission.enqueue(work);},
     sync:async trade=>{
       if(!connection)await handle({method:"connect"});
       if(busy())throw new FinancialBusy("Waiting for the current wallet operation.");
-      const result=await trades().followMatched(trade);
+      const result=await trades().followTrade(trade);
       publish(result);
       return result;
     },
@@ -205,14 +205,14 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
       state={...state,tradeSync:{id,revision:(state.tradeSync?.revision??0)+1}};self.postMessage({state});
     },
   });
-  return matchedFollowUp;
+  return tradeQueue;
 }
 function deferTradeSync(trade:Trade):never{
   if(keys)return tradeFollowUpFor(keys,state.sessionActor).defer(trade);
   throw new FinancialBusy("Waiting for the current wallet operation before verifying this trade. Saved work is unchanged.");
 }
 function wakeTradeSync(){
-  matchedFollowUp?.wake();
+  tradeQueue?.wake();
   trading?.wakeTakeRecovery();
 }
 function startWalletMaintenance(){
@@ -586,7 +586,7 @@ function discardKeys(yieldWriter=false) {
   // its own, while the worker and its relay transport stay alive.
   const active=connection;connection=undefined;opening=undefined;
   const closing=active?.close().catch(()=>{});
-  matchedFollowUp?.close();matchedFollowUp=undefined;
+  tradeQueue?.close();tradeQueue=undefined;
  marketObservation?.stop?.();marketObservation=undefined;
   withdrawals?.close();withdrawals=undefined;
   observation?.close();observation=undefined;
@@ -866,7 +866,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     if(keys!==owner)throw new Error("Wallet session changed.");
     state={...state,delegationEnabled:command.enabled};
     startWalletMaintenance();
-    if(command.enabled)void connection?.delegate()?.catch(()=>{});
+    if(command.enabled){
+      await connection?.registerOfflineRenewal();
+      void observation?.refresh().catch(()=>{});
+      void connection?.delegate()?.catch(()=>{});
+    }
     return {state};
   }
   if(command.method==="receiveBitcoin"){
@@ -1045,7 +1049,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
       const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure,command.acceptedDescription);
       if(keys===owner){
-        matchedFollowUp?.update(trade);
+        tradeQueue?.update(trade);
         if(state.tradeFeedback?.[trade.id]?.error)
           recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,trade});
       }
@@ -1740,6 +1744,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         state=withdrawal?{...state,withdrawal}:{...state,renewal:{phase:"paused",reason:"outcome",
           stage:"Saved wallet maintenance is waiting for provider confirmation. Its inputs stay reserved; other available funds can still be used."}};
       }
+      void active.registerOfflineRenewal().then(()=>{if(current())void observation?.refresh().catch(()=>{});}).catch(()=>{});
       attachReplicas();
       outbox?.wake();
       publishFinancialRecovery();
@@ -1895,11 +1900,10 @@ self.onmessage = (
       }
       const trade=command.trade;
       const retained=observeTrade(trade);
-      if(trade.state==="matched"||matchedFollowUp){
+      if(trade.state==="matched"||trade.state==="disputed"||tradeQueue){
         const persona=tradeActor(owner,trade.id);
         if(persona===trade.maker||persona===trade.taker){
-          if(trade.state==="matched")tradeFollowUpFor(owner,session).observe(trade);
-          else matchedFollowUp?.update(trade);
+          tradeFollowUpFor(owner,session).observe(trade);
         }
       }
       if((retained||trade.state!=="matched")&&!disputeDeliveries?.watching(trade.id))refreshDeliveries();

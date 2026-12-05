@@ -188,7 +188,7 @@ test("one Ark-only observation separates usable, swept and expired funds without
     getBoardingUtxos:async()=>{throw new Error("Bitcoin reader must stay blocked");},
     async getContractManager(){return {async getContractsWithVtxos(filter:unknown,pageSize:unknown,options:unknown){
       assert.equal(reads,0,"one public snapshot precedes both SDK projections");
-      assert.deepEqual(filter,{type:["default","delegate"]});
+      assert.deepEqual(filter,{type:["default","delegate","executor"]});
       assert.equal(pageSize,undefined);assert.deepEqual(options,{unspentOnly:true,maxSyncAgeMs:30000,requireSynced:true});
       balanceReads++;return [];
     }};},
