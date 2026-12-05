@@ -72,7 +72,7 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
  }
 });
 
-for(const interruption of ["none","RFQ reserved","RFQ missing bindings","RFQ disjoint","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
+for(const interruption of ["none","trade preparation","trade fee changed","trade fee unavailable","RFQ reserved","RFQ missing bindings","RFQ disjoint","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
 test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${interruption}`,{timeout:45000},async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const raw=new RestArkProvider(endpoint),indexer=new RestIndexerProvider(endpoint),stored=new InMemoryIntentRepository();
@@ -90,7 +90,7 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
  let validating=false,validationQueries=0;
  const getContracts=wallet.contractRepository.getContractsPage.bind(wallet.contractRepository),settle=wallet.settle.bind(wallet);
  t.mock.method(wallet.contractRepository,"getContractsPage",async (...args:Parameters<typeof getContracts>)=>{
-  if(validating)validationQueries++;return getContracts(...args);
+  if(validating&&args[0]?.type?.includes("boarding"))validationQueries++;return getContracts(...args);
  });
  t.mock.method(wallet,"settle",(...args:Parameters<typeof settle>)=>{
   assert.equal(validationQueries,1,"one fetched contract map validates all inputs and outputs");
@@ -106,6 +106,30 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
   f.coins.find(c=>c.outpoint.txid===id)!.expiresAt=String(Math.floor(Date.now()/1000)+120);
   await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
   let reserved:string|undefined;
+  if(interruption==="trade preparation"||interruption==="trade fee changed"||interruption==="trade fee unavailable"){
+    const other=await f.fundVirtual(ArkAddress.decode(address).pkScript,6000);
+    f.coins.find(c=>c.outpoint.txid===other)!.expiresAt=String(Math.floor(Date.now()/1000)+120);
+    await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
+    const points=new Set([id+":0"]),scope="fixture-trade:take:4";
+    if(interruption!=="trade preparation"){
+      const getInfo=raw.getInfo.bind(raw);
+      t.mock.method(raw,"getInfo",async()=>{
+        if(validating&&interruption==="trade fee unavailable")throw new Error("Fixture fee service unavailable");
+        const info=await getInfo();
+        return validating?{...info,fees:{...info.fees,intentFee:{...info.fees.intentFee,offchainInput:"20.0"}}}:info;
+      });
+      await assert.rejects(maintenance.prepareTradeFunds(points,86400,scope),/fee|quote/);
+      assert.equal(f.calls.register,0);
+    }else{
+      await maintenance.prepareTradeFunds(points,86400,scope);
+      const [batch]=await collectIntents(stored);
+      assert.deepEqual(batch.proofInputs.map(input=>input.txid),[id]);
+      assert.equal(batch.state,"batch_succeeded");
+      await assert.rejects(maintenance.prepareTradeFunds(new Set([other+":0"]),86400,scope),/already used/);
+      assert.equal(f.calls.register,1);
+    }
+    return;
+  }
   if(interruption.startsWith("RFQ")){
     reserved=interruption==="RFQ disjoint"?await f.fundVirtual(ArkAddress.decode(address).pkScript,5000):id;
     await swaps.saveSwapRecord(fixtureSwap("lightning_send","saved-rfq","pending",{

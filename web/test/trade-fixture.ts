@@ -54,10 +54,10 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   // signs at the live matched transition; when the caller supplies an
   // external arbiter, that coordinator stamps its own trade instead.
   if(!arbiterKey){
-    data.matchProof={window,matchedAt,signature:hex(await arbiter.signMessage(sha256(matchProofBytes(id,window,matchedAt))))};
+    data.matchProof={window,matchedAt,signature:hex(await arbiter.signMessage(sha256(matchProofBytes(id,data))))};
     // The fixture's trade is already funded, so it carries the coordinator's
     // authenticated readiness clock exactly as the payout transition stamps it.
-    const timing={window,readyAt:paymentReadyAt,deadline:data.deadline!};
+    const timing={method:data.paymentMethod,window,readyAt:paymentReadyAt,deadline:data.deadline!};
     data.timingProof={...timing,signature:hex(await arbiter.signMessage(sha256(timingProofBytes(id,generation,timing))))};
   }
   const trade:Trade={id,revision:"5",state:"payment_sent",trade_window:window,maker_role:makerRole,maker:data.maker.actor,taker:data.taker!.actor,

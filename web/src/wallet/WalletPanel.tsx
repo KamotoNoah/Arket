@@ -26,7 +26,7 @@ import {
 import { wallet, reconciling, type DeviceVaultAccess } from "./client";
 import {formatLockMinutes,lockOptions,readLockMinutes,type LockMinutes} from "./reload-session";
 import type { WalletState } from "./types";
-import { sats, paymentAmount, type Trade } from "../protocol";
+import { NETWORK, sats, paymentAmount, type Trade } from "../protocol";
 import {
   Button,
   Dialog,
@@ -42,6 +42,7 @@ import { BitcoinWithdrawal } from "./BitcoinWithdrawal";
 import type {PaymentDestination} from "./destination";
 import { DefaultReceiveCode, ReceiveCode } from "./ReceiveCode";
 import {LightningReceipt,LightningReceiveDetails,LightningSendDetails} from "./LightningReceipt";
+import {LnurlPayment} from "./LnurlPayment";
 import {RecipientField} from "./RecipientField";
 import { freshPersonaAppearance, Persona } from "../ui/Persona";
 import { PhraseGrid } from "../ui/PhraseGrid";
@@ -210,7 +211,7 @@ export function WalletPanel({
     return ()=>{current=false;};
   },[bitcoinReceiptDraft]);
   const receiptInvoice=parsedReceipt?.draft===invoiceDraft?parsedReceipt.invoice:invoiceDraft;
-  const selectedLightningReceipt=state.lightningSend?.invoice?.toLowerCase()===receiptInvoice.toLowerCase()?state.lightningSend:undefined;
+  const selectedLightningReceipt=(state.lightningSend?.target===invoiceDraft||state.lightningSend?.invoice?.toLowerCase()===receiptInvoice.toLowerCase())?state.lightningSend:undefined;
   const savedLightningReceipt=!!selectedLightningReceipt?.id;
   // Keep saved approvals and the unsupported-invoice explanation reachable,
   // but don't offer a new Lightning route in a mixed payment request.
@@ -335,7 +336,8 @@ export function WalletPanel({
     BigInt(state.availableSats ?? "0") > 0n;
   const walletTotal=state.totalSats??state.availableSats;
   const balancePending=walletTotal===undefined&&state.preparation?.phase!=="paused";
-  const canOpenSend=canSend||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
+  const canPreviewLightning=NETWORK==="mainnet"&&newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
+  const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
   const showTotalBalance=state.discoveryRequired||state.marketRecoveryRequired||state.inputBindingsKnown===false||state.ordinaryCheckNeeded||state.availableSats===undefined;
   const headlineBalance=showTotalBalance?walletTotal:state.availableSats;
   const {belowMinimum}=state;
@@ -1398,7 +1400,7 @@ export function WalletPanel({
               : receiveRail === "bitcoin"
                 ? "Incoming Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
                 : newLightning
-                  ? "Lightning payments arrive as Ark funds you can spend. Keep this wallet open until the payment completes and before the refund deadline."
+                  ? "Choose an amount to create an Arkade Money invoice payable to this wallet."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
           {receiveRail === "default" && state.address && (receiveInvoiceID && !receiveInvoice ? <p role="status">Check the saved invoice in Activity.</p> : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} receipt={receiveInvoice || undefined}/>)}
@@ -1623,7 +1625,8 @@ export function WalletPanel({
           aria-label="Lightning payment"
         >
           {!newLightning&&!savedLightningReceipt&&<Notice tone="caution">New Lightning payments are unavailable with this wallet’s provider. Ask for an Ark or Bitcoin address.</Notice>}
-          {newLightning&&!selectedLightningReceipt && (
+          {newLightning&&destination?.lnurl&&(!selectedLightningReceipt||selectedLightningReceipt.phase==="paused"&&!selectedLightningReceipt.id)&&send&&<LnurlPayment key={JSON.stringify([destination.address,state.accountID,state.sessionActor])} target={destination.address} disabled={!!pending.send||!destinationCurrent||!!state.marketRecoveryRequired} onInvoice={invoice=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(invoice,destination.address))}/>}
+          {newLightning&&!destination?.lnurl&&!selectedLightningReceipt && (
             <form
               className="form-stack"
               onSubmit={(event) => {
@@ -1648,11 +1651,11 @@ export function WalletPanel({
             </form>
           )}
           {(newLightning||savedLightningReceipt)&&selectedLightningReceipt&&<LightningSendDetails account={state.accountID} value={selectedLightningReceipt} pending={!!pending.send}
-            canPay={!!canSend&&destinationCurrent&&destinations.find(choice=>choice.rail==="lightning")?.address===selectedLightningReceipt.invoice}
+            canPay={!!canSend&&destinationCurrent&&destinations.find(choice=>choice.rail==="lightning")?.address===(destination?.lnurl?selectedLightningReceipt.target:selectedLightningReceipt.invoice)}
             onSubmit={id=>void run("send","Continuing your saved Lightning payment…",()=>wallet.payLightning(id))}
             onRecovery={()=>{setSend(false);onSettings();}} onDone={()=>setSend(false)}/>}
-          {newLightning&&selectedLightningReceipt?.phase==="paused"&&!selectedLightningReceipt.id&&!selectedLightningReceipt.funding&&!selectedLightningReceipt.attemptStatus&&<div className="action-row">
-            <Button disabled={!!pending.send||!canSend||!destinationCurrent||!destinations.some(choice=>choice.rail==="lightning")} onClick={()=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(chosenDestination().address))}>Try again</Button>
+          {newLightning&&!destination?.lnurl&&selectedLightningReceipt?.phase==="paused"&&!selectedLightningReceipt.id&&!selectedLightningReceipt.funding&&!selectedLightningReceipt.attemptStatus&&<div className="action-row">
+            <Button disabled={!!pending.send||!canSend||!destinationCurrent||!destinations.some(choice=>choice.rail==="lightning")} onClick={()=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(selectedLightningReceipt.invoice!,selectedLightningReceipt.target))}>Try again</Button>
             <Button variant="quiet" disabled={!!pending.send} onClick={()=>sendEntry.current?.querySelector<HTMLInputElement>("input")?.focus()}>Edit payment</Button>
           </div>}
         </div>

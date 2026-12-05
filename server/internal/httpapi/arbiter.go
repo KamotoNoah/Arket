@@ -408,7 +408,13 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			return t, "", err
 		}
 	}
-	current, err := a.Store.FinishEscrowBatch(ctx, t.Id, d, attempt.Commitment, attempt.Leaf, locks, refreshed)
+	var expiry int64
+	for i, coin := range observed {
+		if i == 0 || coin.ExpiresAt.Unix() < expiry {
+			expiry = coin.ExpiresAt.Unix()
+		}
+	}
+	current, err := a.Store.FinishEscrowBatch(ctx, t.Id, d, attempt.Commitment, attempt.Leaf, locks, refreshed, expiry)
 	if err != nil {
 		return t, "", err
 	}

@@ -66,9 +66,14 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		receipt, err = a.Store.PrepareTake(ctx, c, *payload.Rate, payload.Standing, receipt, window, settlementErr == nil,
+		at := a.now()
+		available := market.PaymentReadinessAvailable(d, at, at+d.DirectFunding.FundingWindow)
+		receipt, err = a.Store.PrepareTake(ctx, c, *payload.Rate, payload.Standing, receipt, window, settlementErr == nil && available,
 			store.TakeWriterGrant{Actor: c.Actor, Funding: payload.Operation, Return: returnTx.UnsignedTx.TxID()})
 		if errors.Is(err, store.ErrTakeAdmission) {
+			if !available {
+				return nil, &applicationError{409, "take_admission", "This payment method is unavailable for the expected funding date."}
+			}
 			if settlementErr != nil {
 				return nil, &applicationError{409, "take_admission", settlementErr.Error()}
 			}

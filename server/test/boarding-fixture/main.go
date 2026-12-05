@@ -92,6 +92,9 @@ type response struct {
 }
 
 func main() {
+	if err := market.ConfigureSWIFT(`[{"currency":"EUR","route":"Fixture EUR corridor","hours":120}]`); err != nil {
+		panic(err)
+	}
 	var coordinator tree.CoordinatorSession
 	var serverSigner tree.SignerSession
 	var serverKey *btcec.PrivateKey

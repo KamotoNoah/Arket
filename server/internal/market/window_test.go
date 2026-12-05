@@ -2,7 +2,7 @@ package market
 
 import (
 	"context"
-	"fmt"
+	"strings"
 
 	"testing"
 	"time"
@@ -85,7 +85,7 @@ func TestMatchRejectsAnotherDeploymentWithSameAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
-	proof, err := authority.SignMatch(t.Context(), id, MinWindow, 1795346749)
+	proof, err := authority.SignMatch(t.Context(), id, TradeDetails{Window: MinWindow, MatchedAt: 1795346749})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestMatchRejectsAnotherDeploymentWithSameAuthority(t *testing.T) {
 		other = "mutinynet"
 	}
 	for _, scope := range [][2]string{{Coordinator, other}, {"another-market", Network}} {
-		foreign := fmt.Sprintf("arket.match.v3|%s|%s|%s|%d|%d", scope[0], scope[1], id, proof.Window, proof.MatchedAt)
+		foreign := strings.Replace(string(MatchProofBytes(id, details, proof)), Coordinator+"|"+Network, scope[0]+"|"+scope[1], 1)
 		proof.Signature, err = authority.signMessage(t.Context(), []byte(foreign))
 		if err != nil {
 			t.Fatal(err)
@@ -116,7 +116,7 @@ func TestDirectFundingDeadlineUsesAuthenticatedMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	match, err := authority.SignMatch(context.Background(), id, MinWindow, start)
+	match, err := authority.SignMatch(context.Background(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestDirectFundingDeadlineUsesAuthenticatedMatch(t *testing.T) {
 func TestDirectFundingPublicationCoverageIncludesBothWindows(t *testing.T) {
 	const start = 1795346749
 	d := TradeDetails{PublicDuration: 3600, Window: MinWindow, DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
-	expires := start + d.PublicDuration + d.Window + DefaultFundingWindow + 30
+	expires := start + d.PublicDuration + OfferCoverageWindow(d) + DefaultFundingWindow
 	if got := PublicationDeadline(d, start, expires); got != start+d.PublicDuration {
 		t.Fatalf("full signed coverage rejected: %d", got)
 	}
@@ -179,7 +179,7 @@ func TestUnpairedMakerTimeoutRequiresTheWinningTakerAndAuthenticatedCutoff(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof, err := authority.SignMatch(context.Background(), id, MinWindow, start)
+	proof, err := authority.SignMatch(context.Background(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}

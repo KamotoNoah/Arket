@@ -128,6 +128,14 @@ func main() {
 	// Per-class trade window overrides: ARKET_WINDOW_<CLASS> and
 	// ARKET_CEIL_<CLASS> in seconds (instant/fast/standard/slow).
 	market.ApplyWindowEnv(os.Getenv)
+	if err := market.ConfigureEscrowReserve(os.Getenv("ARKET_ESCROW_RESERVE_HOURS")); err != nil {
+		slog.Error("Invalid escrow reserve", "error", err)
+		os.Exit(1)
+	}
+	if err := market.ConfigureSWIFT(os.Getenv("ARKET_SWIFT_PROFILES")); err != nil {
+		slog.Error("Invalid SWIFT profiles", "error", err)
+		os.Exit(1)
+	}
 	if err := validateLocal(*addr, *origin, *web); err != nil {
 		slog.Error("local configuration is invalid", "error", err)
 		os.Exit(1)
@@ -238,7 +246,7 @@ func main() {
 		os.Exit(2)
 	}
 	api := &httpapi.API{AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
-		MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
+		MainnetLightning: os.Getenv("ARKET_MAINNET_LIGHTNING") == "1", MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
 	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	if *disputeAcceptance {
 		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}
@@ -321,6 +329,7 @@ func main() {
 	}
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
+	go db.MonitorEscrow(ctx)
 	served := make(chan error, 1)
 	go func() {
 		if *tlsCert != "" {

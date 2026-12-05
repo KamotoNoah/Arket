@@ -23,7 +23,7 @@ func (a *API) walletNetworkCall() WalletNetwork {
 	// marketplace executor or synchronous recovery replicas.
 	config := WalletNetwork{
 		Signer: deployment.Signer, ArkURL: deployment.ArkURL, BitcoinURL: deployment.BitcoinURL,
-		BoardingEnabled: !a.Fixture, LightningEnabled: !deployment.Mainnet, Fixture: a.Fixture,
+		BoardingEnabled: !a.Fixture, LightningEnabled: !deployment.Mainnet || a.MainnetLightning, Fixture: a.Fixture,
 	}
 	if !a.Fixture {
 		// Recovery uses the same deployment routes as the coordinator. Saved
@@ -80,6 +80,11 @@ func (a *API) walletNetworkCall() WalletNetwork {
 			}{int(policy.Ceil), wire.WalletNetworkPaymentWindowsClass(policy.Class), int(policy.Default)})
 		}
 		config.PaymentWindows = &windows
+		reserve := int(market.ConfiguredEscrowReserve())
+		config.EscrowReserve = &reserve
+		if profiles := market.SWIFTProfiles(); len(profiles) != 0 {
+			config.SwiftProfiles = &profiles
+		}
 	}
 	return config
 }

@@ -11,30 +11,31 @@ export function TradeWorking({label="Trade action in progress"}:{label?:string})
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
 }
 
-export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"window"|"publicUntil"|"draftExpiresAt">;now:number}) {
+export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"publicUntil"|"draftExpiresAt"|"timingProof">;now:number}) {
   if(["draft","listed","paused"].includes(state)){
     const end=state==="draft"?terms.draftExpiresAt:terms.publicUntil;
     if(!end)return null;
     const minutes=Math.max(0,Math.ceil((end*1000-now)/60000));
     return <span className="trade-deadline" role="timer">{state==="draft"?"Draft":"Public timer"}: {minutes?minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`:"ended"}</span>;
   }
-  const deadline=terms.deadline??0,window=terms.window??0;
+  const deadline=terms.deadline??0,window=deadline-(terms.timingProof?.readyAt??deadline);
   // The one shared clock: absent until the trade is funded, then the agreed
   // payment and confirmation time. Elapsed time is reported, never used to
   // forbid a valid payment report or release. The exact local deadline date/time
   // is visible — not hover-only — for any duration.
-  if(!deadline||!["funded","payment_sent"].includes(state))return null;
+  if(!deadline||!["funded","payment_sent","cancelling"].includes(state))return null;
   const remaining=deadline*1000-now;
   const at=new Date(deadline*1000);
-  const stamped=at.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
-  if(Math.floor(now/1000)>deadline)return <span className="trade-deadline is-expired" role="timer">
-    Agreed time has passed <small>(until {stamped})</small>
+  const stamped=at.toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
+  if(Math.floor(now/1000)>=deadline)return <span className="trade-deadline is-expired" role="timer">
+    Chat closed <small>({stamped})</small>
   </span>;
   const minutes=Math.max(1,Math.ceil(remaining/60000));
   const text=minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`;
   const urgency=minutes<=10?"is-urgent":window>0&&remaining<=window*500?"is-warn":"";
   return <span className={`trade-deadline ${urgency}`} role="timer">
-    {text} <small>(until {stamped})</small>
+    Chat closes {stamped} <small>({text})</small>
+    {state==="funded"&&!!terms.timingProof?.sendBy&&<small> · Send by {new Date(terms.timingProof.sendBy*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</small>}
   </span>;
 }
 

@@ -4,6 +4,7 @@ import {boardingFixture} from "./boarding-fixture";
 import {createWallet,unlockWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,restoreWallet,openDisclosure,openSavedTrade} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
+import {ESCROW_RESERVE} from "../src/trade/payment-timing";
 
 for(const maker of ["buyer","seller"] as const)test(`offer availability keeps the exact bond through reload, restore and paused withdrawal: ${maker}`,async({browser})=>{
  test.setTimeout(180000);
@@ -133,7 +134,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
   f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
-  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+86400+7200+60);
+  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+86400+7200+60);
   f.quietHints(false);f.hint();
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
@@ -143,7 +144,9 @@ test("short funded listing stays private through lost publish reply and reload, 
   const shorter=dialog.getByRole("button",{name:/^Use \d+ minutes$/});
   await expect(shorter).toBeVisible();
   const minutes=Number((await shorter.innerText()).match(/\d+/)![0]);
+  const chatWindow=await dialog.getByLabel("Chat timer",{exact:true}).inputValue();
   await shorter.click();await expect(dialog.getByLabel("Public timer",{exact:true})).toHaveValue(String(minutes*60));
+  await expect(dialog.getByLabel("Chat timer",{exact:true})).toHaveValue(chatWindow);
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();await confirmOffer(page);
   const room=page.locator("[data-trade-state]"),id=(await room.getAttribute("data-trade-id"))!;
   const stop=f.serviceHook(async(request,phase)=>{

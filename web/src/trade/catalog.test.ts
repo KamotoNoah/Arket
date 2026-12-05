@@ -7,7 +7,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
 import {rateBytes,verifyRate} from "./rates";
 import {hex,fiat} from "../protocol";
-import {selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,timingProofBytes,type TradeCommand} from "./model";
+import {selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
 import {NETWORK,COORDINATOR,POLICY} from "../protocol";
 import {signTrade} from "../wallet/keys";
 import {tradeCryptoFixture} from "../../test/trade-fixture";
@@ -117,7 +117,7 @@ test("signed trade consent cannot change currency, method or either retained rat
   f.trade.details=JSON.stringify(f.data);verifyTradeConsent(f.trade);
   const match=f.data.matchProof!;
   for(const [coordinator,network] of [[COORDINATOR,"mainnet"],["another-market",NETWORK]]){
-    const bytes=new TextEncoder().encode(`arket.match.v3|${coordinator}|${network}|${f.trade.id}|${match.window}|${match.matchedAt}`);
+    const bytes=new TextEncoder().encode(`arket.match.v4|${coordinator}|${network}|${POLICY}|${f.trade.id}|${f.data.generation}|${match.window}|${match.matchedAt}|ach|86400|367200||`);
     const signature=hex(await f.arbiter.signMessage(sha256(bytes)));
     assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,matchProof:{...match,signature}})}));
   }
@@ -137,7 +137,7 @@ test("signed trade consent cannot change currency, method or either retained rat
   // fields verify once the coordinator signs them, proving the signature—
   // not the arithmetic—decides.
   const restamped={...f.data,paymentReadyAt:f.data.paymentReadyAt!+3600,deadline:f.data.deadline!+3600};
-  const clock={window:restamped.window!,readyAt:restamped.paymentReadyAt!,deadline:restamped.deadline!};
+  const clock={method:f.data.paymentMethod,window:restamped.window!,readyAt:restamped.paymentReadyAt!,deadline:restamped.deadline!};
   restamped.timingProof={...clock,
     signature:hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,f.data.generation,clock))))};
   verifyTradeConsent({...f.trade,details:JSON.stringify(restamped)});
@@ -174,6 +174,10 @@ test("replacement payment artwork matches its recorded original source",async()=
 test("multiple offered rails and public duration survive exact consent and checkpoint restore",async()=>{
  const f=await tradeCryptoFixture();try{
   const d=f.data;d.paymentMethods=["ach","wise"];d.publicDuration=21600;d.paymentMethod="wise";
+  d.matchProof!.signature=hex(await f.arbiter.signMessage(sha256(matchProofBytes(f.trade.id,d))));
+  const timing={...d.timingProof!,method:d.paymentMethod};
+  timing.signature=hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,d.generation,timing))));
+  d.timingProof=timing;
   for(const [person,action,keys] of [[d.maker,"draft",f.buyer],[d.taker!,"match",f.seller]] as const){
    const command:TradeCommand={command_id:crypto.randomUUID(),action,actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,paymentMethod:action==="draft"?"ach":"wise",window:86400,principal:"100000",fiat:"10000",rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:d.generation,makerRole:"buyer"}:{})})};
    const proof={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};if(action==="draft")d.makerConsent=proof;else d.takerConsent=proof;
@@ -195,7 +199,7 @@ test("draft expiration never hides reserved funding, locks or a non-draft trade"
 
 test("public timer uses enough eligible sats and rounds down to supported minutes",()=>{
  const now=1800000000000, window=14400;
- const coin=(value:number,seconds:number)=>({value,expiresAt:new Date(now+(window+30+seconds)*1000)});
+ const coin=(value:number,seconds:number)=>({value,expiresAt:new Date(now+(window+seconds)*1000)});
  assert.equal(escrowCoverage([coin(3000,3600),{value:10000},coin(2000,659)],5000,window,now).longestListing,600);
  assert.equal(escrowCoverage([coin(5000,599)],5000,window,now).longestListing,0);
  assert.equal(escrowCoverage([coin(5000,600)],5000,window,now).longestListing,600);

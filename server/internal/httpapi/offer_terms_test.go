@@ -22,7 +22,7 @@ func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 				name := hex.EncodeToString(id)
 				name = name[:8] + "-" + name[8:12] + "-4" + name[13:16] + "-8" + name[17:20] + "-" + name[20:]
 				var receipt wire.Receipt
-				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "sepa"}, PublicDuration: 3600}), 200, &receipt)
+				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "wise"}, PublicDuration: 3600}), 200, &receipt)
 				terms, _ := market.ReadDetails(receipt.Trade)
 				if terms.DraftExpiresAt < time.Now().Unix()+1790 || len(terms.PaymentMethods) != 2 || terms.PublicDuration != 3600 {
 					t.Fatal("draft lost its canonical terms")
@@ -186,7 +186,7 @@ func TestPublicationCoverageBoundary(t *testing.T) {
 	const now int64 = 1800000000
 	d := market.TradeDetails{PublicDuration: 3600, Window: 14400}
 	deadline := now + d.PublicDuration
-	expires := deadline + d.Window + 30
+	expires := deadline + market.OfferCoverageWindow(d)
 	for _, tc := range []struct{ now, expiry, want int64 }{
 		{now, expires, deadline}, {now, expires - 1, 0}, {now + 1, expires, 0}, {now, 0, 0},
 	} {

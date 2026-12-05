@@ -20,7 +20,8 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await expect(currency).toBeFocused();
   await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
   await expect(dialog.getByRole("option",{name:"Bank transfer",exact:true})).toHaveCount(0);
-  await expect(dialog.locator(".method-option")).toHaveCount(63);
+  await expect(dialog.getByRole("option",{name:"SEPA transfer",exact:true})).toHaveCount(0);
+  await expect(dialog.getByRole("option",{name:"SWIFT international transfer",exact:true})).toHaveCount(0);
   await dialog.getByRole("option",{name:"Wise",exact:true}).click();
   await expect(dialog.getByRole("listbox",{name:"Payment methods",exact:true})).toHaveCount(0);
   await expect(dialog.getByRole("button",{name:"Payment methods",exact:true})).toBeFocused();
@@ -62,11 +63,11 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   const timing=dialog.getByRole("region",{name:"Timing",exact:true});
   await expect(dialog.getByRole("button",{name:/^Edit (payment and amount|timers)$/})).toHaveCount(2);
-  await expect(timing.locator("dd")).toHaveText(["6h","2h 35m","12h"]);
+  await expect(timing.locator("dd")).toHaveText(["6h","2h 35m","Wise: 12h · Zengin Furikomi: 12h"]);
   await timing.getByRole("button",{name:"Edit timers",exact:true}).click();
   await publicTimer.fill(String(7*3600));
   await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
-  await expect(timing.locator("dd")).toHaveText(["7h","2h 35m","12h"]);
+  await expect(timing.locator("dd")).toHaveText(["7h","2h 35m","Wise: 12h · Zengin Furikomi: 12h"]);
   await uiCapture(page,`offer-controls/${width}`,"review",true);
   const command=f.waitCommand("draft");await confirmOffer(page);const id=JSON.parse((await command).payload).command.trade_id,trade=await f.trade(id),d=JSON.parse(trade.details!);
   expect(d).toMatchObject({paymentMethods:["wise","zengin"],publicDuration:25200,window:43200,directFunding:{fundingWindow:9300}});expect(d.draftExpiresAt).toBeGreaterThan(Date.now()/1000+1750);expect(f.calls.submitArk).toBe(0);
@@ -102,12 +103,22 @@ test("rate failure stops progress, retries in place and a late currency response
   await uiCapture(page,"offers/errors","rate-failed",true);
   // No method is preselected: with one chosen, only the failed rate holds the step.
   await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
-  await dialog.getByRole("option",{name:"SEPA transfer",exact:true}).click();
+  await dialog.getByRole("option",{name:"ACH transfer",exact:true}).click();
   await expect(dialog.getByRole("button",{name:"Continue",exact:true})).toBeDisabled();
   fail=false;await dialog.getByRole("button",{name:"Try again",exact:true}).click();await expect(dialog.getByRole("button",{name:"Continue",exact:true})).toBeEnabled();
   await chooseOfferCurrency(dialog,"JPY");await chooseOfferCurrency(dialog,"EUR");release();
   await expect(dialog).toContainText("1 BTC = 100,000 EUR");
   await expect(dialog.getByLabel("Amount (EUR)")).toHaveValue("");
+  await replaceOfferMethod(dialog,"SWIFT international transfer");
+  await dialog.getByLabel("Amount (EUR)").fill("100");
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  await expect(dialog).toContainText("5 days · Fixture EUR corridor");
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  const draft=f.waitCommand("draft");
+  await confirmOffer(page);
+  const saved=await f.trade(JSON.parse((await draft).payload).command.trade_id);
+  expect(JSON.parse(JSON.parse(saved.details!).makerConsent.command.payload).swift)
+    .toEqual({currency:"EUR",route:"Fixture EUR corridor",hours:120});
   expect(f.calls.submitArk).toBe(0);
  }finally{stop();release();await context.close();await f.close();}
 });

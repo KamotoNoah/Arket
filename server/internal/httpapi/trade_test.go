@@ -501,7 +501,7 @@ func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState,
 	// authenticated stamp: the authority signs its own match time exactly as
 	// the matched transition would, so later executions verify real proofs.
 	if d.MatchProof == nil && d.Window >= market.MinWindow && d.MatchedAt > 0 {
-		proof, e := authority.SignMatch(context.Background(), f.Trade.Id, d.Window, d.MatchedAt)
+		proof, e := authority.SignMatch(context.Background(), f.Trade.Id, d)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -516,7 +516,7 @@ func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState,
 		if readyAt <= 0 {
 			readyAt = time.Now().Unix() - 60
 		}
-		timing, e := authority.SignTiming(context.Background(), f.Trade.Id, d.Generation, d.Window, readyAt)
+		timing, e := authority.SignTiming(context.Background(), f.Trade.Id, d.Generation, d.Window, readyAt, d.PaymentMethod)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -1537,11 +1537,11 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				d.Maker.Actor = f.buyer.actor
 				d.Taker.Actor = f.seller.actor
 				if d.MatchProof == nil {
-					mp, _ := f.authority.SignMatch(context.Background(), fixture.Trade.Id, d.Window, d.MatchedAt)
+					mp, _ := f.authority.SignMatch(context.Background(), fixture.Trade.Id, d)
 					d.MatchProof = &mp
 				}
 				if d.TimingProof == nil {
-					tp, _ := f.authority.SignTiming(context.Background(), fixture.Trade.Id, d.Generation, d.Window, d.PaymentReadyAt)
+					tp, _ := f.authority.SignTiming(context.Background(), fixture.Trade.Id, d.Generation, d.Window, d.PaymentReadyAt, d.PaymentMethod)
 					d.TimingProof = &tp
 				}
 				fixture.Trade.Maker = f.buyer.actor

@@ -11,6 +11,7 @@ const bitcoin=(await OnchainWallet.create(owner,"mutinynet",arkOnly)).address;
 test("one payment destination uses public parsers without effects",()=>{
   assert.deepEqual(paymentDestinations(own,own),[{rail:"ark",address:own,amount:undefined}]);
   assert.deepEqual(paymentDestinations(bitcoin,own),[{rail:"bitcoin",address:bitcoin,amount:undefined}]);
+  assert.deepEqual(paymentDestinations("hello@example.org",own),[{rail:"lightning",address:"hello@example.org",lnurl:true}]);
   const invoice=fixtureInvoice("33".repeat(32),1000);
   assert.deepEqual(paymentDestinations("lightning:"+invoice,own),[{rail:"lightning",address:invoice,amount:"1000"}]);
   assert.deepEqual(paymentDestinations(`bitcoin:${bitcoin}?amount=0.00020000`,own),[{rail:"bitcoin",address:bitcoin,amount:"20000"}]);

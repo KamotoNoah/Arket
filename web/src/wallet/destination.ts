@@ -1,9 +1,10 @@
 import {ArkAddress,BIP21,Transaction,getNetwork,isValidArkAddress,isLightningInvoice,isBtcAddress} from "@arkade-os/sdk";
+import {isValidLnUrl} from "@arkade-os/lnurl-client";
 import {hex} from "../protocol";
 import {CHAIN} from "../deployment";
 import {lightningInvoice} from "./invoice";
 
-export type PaymentDestination={rail:"ark"|"bitcoin"|"lightning";address:string;amount?:string};
+export type PaymentDestination={rail:"ark"|"bitcoin"|"lightning";address:string;amount?:string;lnurl?:boolean};
 // Parsing grants no spending authority. Each rail still verifies its exact
 // consent, network, expiry and current inputs in the existing worker adapter.
 export function paymentDestinations(raw:string,ownAddress:string):PaymentDestination[]{
@@ -31,6 +32,8 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
     }
     throw new Error("Enter an Ark address, Bitcoin address or Lightning invoice on your wallet’s network.");
   };
+  const target=value.replace(/^lightning:/i,"");
+  if(isValidLnUrl(target))return [{rail:"lightning",address:target,lnurl:true}];
   if(!/^bitcoin:/i.test(value))return [validate(value)];
   const {params}=BIP21.parse(value);
   if(params.address){

@@ -224,6 +224,14 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded)
 				next = current
 			} else if c.Action != "draft" {
+				if currentDetails.FollowUpFlaggedAt > 0 {
+					d, err := market.ReadDetails(next)
+					if err != nil {
+						return Result{}, err
+					}
+					d.FollowUpFlaggedAt = currentDetails.FollowUpFlaggedAt
+					market.PutDetails(&next, d)
+				}
 				next, e = scanTrade(tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$2,taker=$3,details=$4,principal_sats=$5,fiat_minor=$6,revision=revision+1 WHERE id=$1 RETURNING `+tradeColumns, c.TradeId, next.State, next.Taker, next.Details, next.PrincipalSats, next.FiatMinor))
 			} else {
 				next = current
@@ -886,7 +894,7 @@ func (s *Store) advanceDisputeRefresh(ctx context.Context, t wire.Trade, d marke
 	return err
 }
 
-func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source market.TradeDetails, commitment, leaf string, locks []market.Lock, proof *market.DisputeRefreshProof) (wire.Trade, error) {
+func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source market.TradeDetails, commitment, leaf string, locks []market.Lock, proof *market.DisputeRefreshProof, expiry int64) (wire.Trade, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return wire.Trade{}, err
@@ -964,6 +972,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		}
 		d.Locks = locks
 		d.RefreshProof = proof
+		market.SetEscrowFollowUp(&d, expiry)
 	}
 	market.PutDetails(&current, d)
 	updated, err := scanTrade(tx.QueryRow(ctx, `UPDATE arket_v1.trades SET details=$2,state=$3,revision=revision+1 WHERE id=$1 RETURNING `+tradeColumns, tradeID, current.Details, current.State))

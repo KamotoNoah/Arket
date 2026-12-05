@@ -26,6 +26,7 @@ import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
 import {webRelease} from "../release";
 import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
+import {ESCROW_RESERVE,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
 import {allocateContributions,contributionOwner,depositSats,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
 
 import {currencyInfo,paymentMethod,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
@@ -55,11 +56,11 @@ export type EscrowRenewalSponsor={coin:ExtendedVirtualCoin;script:string;feeSats
 export type DisputeRefreshProof={commitmentTxid:string;locks:LockedOutput[];refreshedAt:number;signature:string};
 // The coordinator's JSON field names are checked against this recorded shape.
 // Settlement plans may attach their own transient choices below.
-type RecordedTradeDetails={contractDescription?:string;minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
+type RecordedTradeDetails={reserve?:number;swift?:SWIFTProfile;instantWindow?:number;escrowExpiresAt?:number;followUpAt?:number;followUpFlaggedAt?:number;contractDescription?:string;minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
   // The one payment clock: stamped by the verified payout transition that
   // first funds the trade, never by matching, reload or configuration.
   paymentReadyAt?:number;deadline?:number;
-  timingProof?:{window:number;readyAt:number;deadline:number;signature:string};
+  timingProof?:{method?:string;sendBy?:number;window:number;readyAt:number;deadline:number;signature:string};
   matchedAt?:number;
   matchProof?:{window:number;matchedAt:number;signature:string};
   paymentMethods:string[];publicDuration:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
@@ -196,11 +197,15 @@ export function bondPairingTrade(trade:Trade,parsed?:TradeDetails):Trade {
 }
 // The exact bytes the coordinator signs once at the matched transition.
 // These forms are shared byte-for-byte with the Go proof bytes.
-export function matchProofBytes(tradeID:string,window:number,matchedAt:number):Uint8Array{
-  return new TextEncoder().encode(`arket.match.v3|${COORDINATOR}|${NETWORK}|${tradeID}|${window}|${matchedAt}`);
+export function matchProofBytes(tradeID:string,terms:TradeDetails):Uint8Array{
+  const {paymentMethod:method,window=0,swift,instantWindow,reserve=ESCROW_RESERVE}=terms;
+  const route=method==="swift"?swift:undefined;
+  const cap=paymentWindowCap(method,window,swift,instantWindow);
+  return new TextEncoder().encode(["arket.match.v4",COORDINATOR,NETWORK,POLICY,tradeID,terms.generation,
+    window,terms.matchedAt,method,cap,reserve,route?.currency??"",route?.route??""].join("|"));
 }
-export function timingProofBytes(tradeID:string,generation:string,proof:{window:number;readyAt:number;deadline:number}):Uint8Array{
-  return new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${tradeID}|${generation}|${proof.window}|${proof.readyAt}|${proof.deadline}`);
+export function timingProofBytes(tradeID:string,generation:string,proof:{window:number;readyAt:number;deadline:number;method?:string;sendBy?:number}):Uint8Array{
+  return new TextEncoder().encode(`arket.timing.v2|${COORDINATOR}|${NETWORK}|${POLICY}|${tradeID}|${generation}|${proof.window}|${proof.readyAt}|${proof.deadline}|${proof.method??""}|${proof.sendBy??0}`);
 }
 // Four hours, matching the coordinator's product floor for new offers.
 export function takeAccountBinding(account:string,tradeID:string,generation:string){
@@ -210,10 +215,10 @@ export function tradeCommandSlot(command:Pick<TradeCommand,"trade_id"|"action"|"
   const payloadDigest=hex(sha256(new TextEncoder().encode(command.payload)));
   return `${command.trade_id}:${command.action}:${command.expected_revision}:${payloadDigest}`;
 }
-export function verifyTakeObservation(signed:SignedTradeCommand,authority:string,fundingWindow:number,paymentWindow:number,at:number){
+export function verifyTakeObservation(signed:SignedTradeCommand,authority:string,fundingWindow:number,paymentWindow:number,at:number,reserve=ESCROW_RESERVE){
   const proof=signed.take_observation;
   if(!proof||!Number.isSafeInteger(proof.observedAt)||!Number.isSafeInteger(proof.usableUntil)||
-    proof.observedAt<=0||proof.observedAt>at||proof.usableUntil-at<fundingWindow+paymentWindow+30||
+    proof.observedAt<=0||proof.observedAt>at||proof.usableUntil-at<fundingWindow+paymentWindow+reserve||
     !/^[0-9a-f]{128}$/.test(proof.signature))throw new Error("The take observation lacks exact escrow coverage.");
   const body=["arket.take-observation.v1",hex(sha256(tradeCommandBytes(signed.command))),String(proof.observedAt),String(proof.usableUntil)];
   if(!schnorr.verify(unhex(proof.signature),sha256(new TextEncoder().encode(JSON.stringify(body))),unhex(authority)))
@@ -224,7 +229,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // Signed terms/key locators are essential consent. Encrypted exchange,
   // display state and previous PSBT responses are reconstructible elsewhere;
   // copying them here also wastes the bounded recovery budget.
-  return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
+  return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
     cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
@@ -263,6 +268,17 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   verifyRate(d.rate,d.arbiter);
   if(d.taker){if(!d.acceptedRate)throw new Error("The accepted exchange rate is missing.");verifyRate(d.acceptedRate,d.arbiter);}
   if(d.maker.actor!==trade.maker||d.taker?.actor!==trade.taker)throw new Error("Financial trade participant roles differ.");
+  if(d.paymentMethods.includes("sepa-instant") ? d.instantWindow!==MIN_WINDOW&&d.instantWindow!==86400 : !!d.instantWindow)
+    throw new Error("Invalid SEPA Instant window.");
+  const reserve=d.reserve??ESCROW_RESERVE;
+  if(reserve<ESCROW_RESERVE||reserve>30*86400||reserve%3600!==0)
+    throw new Error("The signed escrow reserve differs.");
+  if(d.swift && !d.paymentMethods.includes("swift"))throw new Error("Unexpected SWIFT profile.");
+  if(d.paymentMethods.some(method=>method==="sepa"||method==="sepa-instant") && trade.fiat_currency!=="EUR")
+    throw new Error("SEPA requires EUR.");
+  if(d.paymentMethods.includes("swift") && (!d.swift || d.swift.currency!==trade.fiat_currency ||
+    !d.swift.route || d.swift.route.length>100 || !Number.isInteger(d.swift.hours) || d.swift.hours<24 || d.swift.hours>168))
+    throw new Error("The SWIFT route is missing or invalid.");
   for(const [person,proof,action]of [[d.maker,d.makerConsent,"draft"],[d.taker,d.takerConsent,"match"]] as const){
     if(!person)continue;
     const c=proof?.command;
@@ -286,7 +302,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         if(p.generation!==d.generation||p.take?.rail!=="ark"||p.take.role!==roleOf(trade,c.actor)||
           p.take.returnAddress!==person.address||!/^[0-9a-f]{64}$/.test(p.take.accountBinding))
           throw new Error("Financial trade changed the take payer or return terms.");
-        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,d.window??0,d.matchedAt??0);
+        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,paymentWindowCap(d.paymentMethod,d.window??0,d.swift,d.instantWindow),d.matchedAt??0,d.reserve);
         const roles=trade.maker_role==="buyer"?["taker_bond","principal"] as const:["taker_bond"] as const;
         const locks=Array.isArray(p.locks)?p.locks as LockedOutput[]:[];
         const current=d.outcome==="early_refund"&&d.executor
@@ -305,6 +321,10 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(p.policy!==POLICY||p.currency!==trade.fiat_currency||JSON.stringify(p.paymentMethods)!==JSON.stringify(d.paymentMethods)||p.publicDuration!==d.publicDuration||(action==="match"?p.paymentMethod!==d.paymentMethod:p.paymentMethod!==d.paymentMethods[0])||(p.premiumBps??0)!==(d.premiumBps??0))throw new Error("Financial trade changed its signed settlement policy.");
     // Both participants sign the exact settlement window; the match consent
     // carries the same duration the taker reviewed.
+    if((p.reserve??0)!==(d.reserve??0))throw new Error("The signed escrow reserve differs.");
+    if((p.instantWindow??0)!==(d.instantWindow??0))throw new Error("The signed SEPA Instant window differs.");
+    if(p.swift?.currency!==d.swift?.currency||p.swift?.route!==d.swift?.route||p.swift?.hours!==d.swift?.hours)
+      throw new Error("The signed SWIFT route differs.");
     if(Number(p.window??0)!==Number(d.window??0))throw new Error("Financial trade changed its signed settlement policy.");
     if(JSON.stringify(p.person)!==JSON.stringify(person)||action==="draft"&&(p.generation!==d.generation||p.principal!==trade.maximum_sats||p.fiat!==trade.maximum_fiat_minor||p.makerRole!==trade.maker_role||p.minimum!==trade.minimum_sats||p.minimumFiat!==d.minimumFiat||JSON.stringify(p.rate)!==JSON.stringify(d.rate))||
       action==="match"&&(p.principal!==trade.principal_sats||p.fiat!==trade.fiat_minor||JSON.stringify(p.rate)!==JSON.stringify(d.acceptedRate)))
@@ -324,7 +344,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(Number(trade.trade_window)!==window)throw new Error("Financial trade changed its signed settlement policy.");
     if(!proof||proof.window!==window||proof.matchedAt!==matchedAt||
       !/^[0-9a-f]{128}$/.test(proof.signature)||
-      !schnorr.verify(unhex(proof.signature),sha256(matchProofBytes(trade.id,window,matchedAt)),unhex(d.arbiter)))
+      !schnorr.verify(unhex(proof.signature),sha256(matchProofBytes(trade.id,d)),unhex(d.arbiter)))
       throw new Error("The platform's match stamp could not be verified.");
   }
   // Before payment readiness a missing clock means "not started". Once the
@@ -364,9 +384,10 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   })();
   const funded=!preFundingCancel&&["funded","payment_sent","releasing","cancelling","refunding","disputed","adjudicating","completed","refunded","resolved"].includes(trade.state);
   if(readyAt||timing||funded){
-    const window=Number(d.window??0);
-    if(window<MIN_WINDOW||window%3600!==0||!Number.isFinite(readyAt)||readyAt<=0||deadline!==readyAt+window)throw new Error("Financial trade payment window differs from its signed terms.");
-    if(!timing||timing.window!==window||timing.readyAt!==readyAt||timing.deadline!==deadline||!/^[0-9a-f]{128}$/.test(timing.signature)||
+    const window=d.paymentMethod==="sepa"?Number(d.window??0):paymentWindowCap(d.paymentMethod,d.window??0,d.swift,d.instantWindow);
+    if(window<MIN_WINDOW||window%3600!==0||!Number.isFinite(readyAt)||readyAt<=0||!Number.isSafeInteger(deadline))throw new Error("Financial trade payment window differs from its signed terms.");
+    const expected=paymentTiming(d.paymentMethod,window,readyAt);
+    if(!timing||deadline!==expected.deadline||timing.method!==d.paymentMethod||(timing.sendBy??0)!==expected.sendBy||timing.window!==window||timing.readyAt!==readyAt||timing.deadline!==deadline||!/^[0-9a-f]{128}$/.test(timing.signature)||
       !schnorr.verify(unhex(timing.signature),sha256(timingProofBytes(trade.id,d.generation,timing)),unhex(d.arbiter)))
       throw new Error("The platform's payment window could not be verified.");
   }

@@ -74,7 +74,7 @@ func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		d.DirectFunding == nil || p.DirectFunding == nil || *d.DirectFunding != *p.DirectFunding ||
 		!ValidFundingWindow(d.DirectFunding.FundingWindow) ||
 		p.Window != d.Window || p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
-		!slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
+		p.Reserve != d.Reserve || p.InstantWindow != d.InstantWindow || !equalSWIFT(p.SWIFT, d.SWIFT) || !slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
 		return offer, d, p, errors.New("invalid signed take contribution")
 	}
 	// The taker signs the maker's draft signature when instructions are present.
@@ -199,11 +199,11 @@ func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade
 	if err != nil {
 		return Submission{}, err
 	}
-	candidate, _, p, err := a.ValidateTakeReturn(current, signed)
+	candidate, terms, p, err := a.ValidateTakeReturn(current, signed)
 	if err != nil {
 		return Submission{}, err
 	}
-	if observedExpiry.Before(now.Add(30*time.Second)) || !losingTake(current, candidate, actual, signed, p, TakeCoversMatch(actual, observedExpiry.Unix(), now.Unix()), now) {
+	if observedExpiry.Before(now.Add(30*time.Second)) || !losingTake(current, candidate, actual, signed, p, TakeCoversMatch(terms, observedExpiry.Unix(), now.Unix()), now) {
 		return Submission{}, errors.New("only a losing take may use this return authorization")
 	}
 	return a.signPayout(ctx, *p.Payout)

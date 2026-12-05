@@ -23,7 +23,9 @@ test("payment window: funding starts the one clock, it survives reload, and late
   const viewport = { width: 1440, height: 900 };
   const makerContext = await browser.newContext({ viewport }), takerContext = await browser.newContext({ viewport });
   const errors: string[] = [];
-  await makerContext.route("**/api/**",route=>route.abort());await takerContext.route("**/api/**",route=>route.abort());
+  // Trade commands use the relay. The maker's free renewal also reads the fixture Bitcoin tip.
+  await makerContext.route(url=>url.pathname.startsWith("/api/"),route=>route.abort());
+  await takerContext.route("**/api/**",route=>route.abort());
   try {
     const maker = await makerContext.newPage(), taker = await takerContext.newPage();
     for (const page of [maker, taker]) page.on("pageerror", error => errors.push(error.message));
@@ -34,17 +36,23 @@ test("payment window: funding starts the one clock, it survives reload, and late
       await page.getByRole("button", { name: "Receive", exact: true }).click();
       const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
       await page.keyboard.press("Escape");
-      await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
+      const funding=await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
+      if(page===maker){
+        // Too short for this listing and reserve, still spendable for an ordinary payment.
+        f.coins.find(coin=>coin.outpoint.txid===funding)!.expiresAt=String(Math.floor(Date.now()/1000)+5*86400);
+        f.hint();
+      }
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });
     }
     await navigate(maker, "Market");
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     const dialog = maker.getByRole("dialog", { name: "Create an offer", exact: true });
     await prepareOfferReview(maker,{role:"seller"});
-    await expect(dialog.getByRole("region",{name:"Timing",exact:true}).locator("dd").last()).toHaveText("24h");
+    await expect(dialog.getByRole("region",{name:"Timing",exact:true}).locator("dd").last()).toHaveText("ACH transfer: 24h");
     await dialog.getByRole("button",{name:"About chat timer",exact:true}).click();
     await expect(dialog.getByRole("tooltip")).toContainText("The clock starts when the Bitcoin and both deposits are secured");
     await dialog.getByRole("button",{name:"About chat timer",exact:true}).press("Escape");
+    expect(f.calls.register).toBe(0);
     await confirmOffer(maker);
     const room = delivery(maker);
     await expect(room).toHaveAttribute("data-trade-state", "draft");
@@ -52,6 +60,7 @@ test("payment window: funding starts the one clock, it survives reload, and late
     await maker.getByRole("button", { name: /^Lock 5,000 sats (and|&) publish offer$/ }).click();
     await maker.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/ }).click();
     await expect(room).toHaveAttribute("data-trade-state", "listed", { timeout: 30000 });
+    expect(f.calls.register).toBe(1);
     await navigate(taker, "Market");
     await taker.locator(`[data-offer-id="${id}"]`).click();
     await confirmTradeAction(taker, /^Lock [\d,]+ sats (and|&) (accept offer|take trade)$/);
@@ -97,14 +106,9 @@ test("payment window: funding starts the one clock, it survives reload, and late
   }
 });
 
-test("payment window: a genuinely elapsed signed deadline still allows reporting and release", async ({ browser }) => {
+test("payment window: an elapsed chat window keeps reporting and release available", async ({ browser }) => {
   test.setTimeout(300000);
-  // The isolated fixture coordinator shifts its business clock by five hours,
-  // so the readiness stamp it signs at funding is genuinely in the past and the
-  // four-hour window has already elapsed. The client sees a real signature.
-  // The instant rail's four-hour window is the floor; a five-hour clock shift
-  // therefore signs a deadline that has already passed.
-  const f = await boardingFixture({ clockOffset: -5 * 3600 });
+  const f = await boardingFixture({ fundingLifetime: 30 * 86400 });
   const viewport = { width: 1440, height: 900 };
   const makerContext = await browser.newContext({ viewport }), takerContext = await browser.newContext({ viewport });
   const errors: string[] = [];
@@ -124,7 +128,7 @@ test("payment window: a genuinely elapsed signed deadline still allows reporting
     }
     await navigate(maker, "Market");
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
-    await prepareOfferReview(maker, { role: "seller", method: "Wise" });
+    await prepareOfferReview(maker, { role: "seller", currency:"EUR", method: "SEPA transfer" });
     await confirmOffer(maker);
     const room = delivery(maker);
     await expect(room).toHaveAttribute("data-trade-state", "draft");
@@ -139,17 +143,22 @@ test("payment window: a genuinely elapsed signed deadline still allows reporting
     await expect(room).toHaveAttribute("data-locked-outputs", "2", { timeout: 30000 });
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
-    // The signed clock is genuinely in the past and still verifies.
     const funded = timing(await f.trade(id));
     expect(funded.timingProof).toBeDefined();
-    expect(funded.deadline!).toBeLessThan(Date.now() / 1000);
-    await expect(maker.locator(".trade-deadline")).toContainText("Agreed time has passed");
-    // The buyer still reports the payment, and the seller still releases the
-    // exact normal payout; the accepted receipt stays replayable.
     await taker.getByRole("button", { name: /^I've sent / }).click();
     await taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
     await expect(room).toHaveAttribute("data-trade-state", "payment_sent", { timeout: 30000 });
     await expect(maker.getByRole("button", { name: "Release Bitcoin", exact: true })).toBeEnabled({ timeout: 30000 });
+    const after = new Date((funded.deadline! + 1) * 1000);
+    await maker.clock.setFixedTime(after);
+    await expect(maker.locator(".trade-deadline")).toContainText("Chat closed", {timeout:35000});
+    await expect(maker.getByLabel("Message", {exact:true})).toHaveCount(0);
+    await expect(maker.getByRole("button", {name:"Release Bitcoin",exact:true})).toBeEnabled();
+    // Real session and writer URLs still use the coordinator's live clock.
+    // The PostgreSQL acceptance test exercises a genuinely elapsed deadline.
+    await maker.clock.setFixedTime(new Date());
+    await maker.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await takerContext.setOffline(true);
     await confirmTradeAction(maker, "Release Bitcoin");
     await expect(room).toHaveAttribute("data-trade-state", "completed", { timeout: 60000 });
     expect(errors).toEqual([]);

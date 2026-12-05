@@ -35,6 +35,7 @@ type API struct {
 	Origin                    string
 	Fixture                   bool
 	BitcoinDisputesAcceptance bool
+	MainnetLightning          bool
 	MainnetOffers             bool
 
 	// FixtureOnlyClockOffset shifts the coordinator's business clock in
@@ -213,9 +214,15 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 				return
 			}
 		}
-		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+		policy := "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https://arkade-os.github.io https://mutinynet.arkade.sh https://delegator.mutinynet.arkade.sh https://lnurl.mutinynet.arkade.sh https://mempool.mutinynet.arkade.sh https://mutinynetswap.lendasat.com wss: ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
 		if deployment.Mainnet {
 			policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' wss: https://arkade.computer https://mempool.arkade.sh; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+			if a.MainnetLightning {
+				policy = strings.Replace(policy, "connect-src 'self'", "connect-src 'self' https://arkade-os.github.io/solver-registry/ https://lnurl.arkade.sh https://arkade.money", 1)
+			}
+		}
+		if strings.HasPrefix(r.URL.Path, "/assets/lnurl-payer.worker-") && strings.HasSuffix(r.URL.Path, ".js") {
+			policy = "default-src 'none'; script-src 'self'; connect-src https:"
 		}
 		lab := r.URL.Path == "/__dev/trade-lab" || r.URL.Path == "/trade-lab.html"
 		if lab {

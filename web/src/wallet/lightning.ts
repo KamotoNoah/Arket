@@ -274,6 +274,7 @@ export class ReceivingSession {
   private quote?:Quote;
   private backupRequests=new Set<string>();
   private backupWork?:Promise<void>;
+  private receiverCheck?:AbortController;
   private closed=false;
   constructor(private readonly options:ReceivingOptions){}
   get pending(){return this.work;}
@@ -290,6 +291,7 @@ export class ReceivingSession {
     if(this.closed||connection!==this.options.connection())throw new Error("Wallet session changed.");
   }
   close(){
+    this.receiverCheck?.abort();
     this.closed=true;this.subscription?.();this.backupRequests.clear();this.quote=undefined;
     void this.client?.[Symbol.asyncDispose]();this.client=undefined;
   }
@@ -394,7 +396,7 @@ export class ReceivingSession {
       const previous=next.lightningSend,complete=["paid","refunded","expired"];
       const incomingComplete=complete.includes(view.lightningSend.phase);
       if(previous?.id===id || !previous?.id&&previous?.phase!=="quoting"&&(!previous||!incomingComplete) ||
-        complete.includes(previous?.phase??"")&&!incomingComplete)next.lightningSend=view.lightningSend;
+        complete.includes(previous?.phase??"")&&!incomingComplete)next.lightningSend=previous?.id===id?{...view.lightningSend,target:previous.target}:view.lightningSend;
     }
     const reservationChanged=next.lightningSend?.attemptStatus!==this.state.lightningSend?.attemptStatus;
     this.state=historyChanged?{...next,activityRevision:(next.activityRevision??0)+1}:next;
@@ -414,31 +416,51 @@ export class ReceivingSession {
     this.receivingHint();await this.work;this.current(connection);
   }
   async receive(command:Extract<WalletCommand,{method:"receiveLightning"}>){
+    if(command.id===undefined){
+      if(command.amount===undefined)return;
+      if(!this.options.connection())await this.options.connect();
+      const connection=this.options.connection();
+      this.current(connection);
+      if(this.state.marketRecoveryRequired)throw new FinancialPending("Retry account recovery before creating an invoice.");
+      if(!connection||!this.state.lightningEnabled)
+        throw new WalletRefusal("Connect your wallet and complete account recovery before creating an invoice.");
+      const amount=paymentAmount(command.amount);
+      if(this.state.lightning?.phase==="creating")throw new WalletRefusal("An invoice is already being created.");
+      this.receiverCheck?.abort();
+      const check=this.receiverCheck=new AbortController();
+      this.state={...this.state,lightning:{phase:"creating",stage:"Requesting your Arkade Money invoice"}};
+      try{
+        const {createReceiverInvoice}=await import("./lnurl-receiver");
+        const receipt=await createReceiverInvoice(connection.wallet,amount,check.signal);
+        this.current(connection);
+        this.state={...this.state,lightning:{id:receipt.id,invoice:receipt.invoice,payAmount:amount,expectedAmount:receipt.expectedAmount,
+          expiresAt:receipt.expiresAt,lnurl:true,phase:"waiting",stage:"Waiting for Lightning payment"}};
+        if(receipt.verify)void receipt.verify().then(result=>{
+          if(result.kind!=="bolt11"||!result.settled||check.signal.aborted)return;
+          this.current(connection);
+          const selected=this.state.lightning;
+          if(selected?.id!==receipt.id)return;
+          this.state={...this.state,lightning:{...selected,phase:"ready",stage:"Lightning invoice paid. Check your wallet balance for the Ark funds."}};
+          void this.options.refresh()?.catch(()=>{});
+        }).catch(()=>{
+          if(check.signal.aborted||connection!==this.options.connection())return;
+          const selected=this.state.lightning;
+          if(selected?.id===receipt.id&&selected.phase==="waiting"&&receipt.expiresAt*1000>Date.now())
+            this.state={...this.state,lightning:{...selected,warning:"Payment status is unavailable. Check incoming Ark funds in wallet activity."}};
+        });
+        return receipt.id;
+      }catch(error){
+        this.current(connection);
+        this.state={...this.state,lightning:{phase:"paused",stage:"Invoice unavailable",error:error instanceof WalletRefusal?error.message:"Arkade Money could not issue an invoice for this wallet. Try again."}};
+        return;
+      }
+    }
     const client=await this.ready(),connection=this.options.connection()!;this.current(connection);
     if(!this.state.lightningEnabled)throw new WalletRefusal("Lightning receiving is unavailable on this connection.");
-    if(command.id!==undefined){
-      if(command.amount!==undefined)throw new WalletRefusal("Continue the saved invoice without changing its amount.");
-      const record=await connection.swaps.getSwapRecord(command.id);this.current(connection);
-      if(record?.family!=="rfq"||record.kind!=="lightning_receive")throw new WalletRefusal("Saved invoice unavailable.");
-      await client.stop();this.current(connection);await client.start();return;
-    }
-    if(command.amount===undefined){await client.start();return;}
-    if(this.state.lightning?.phase==="creating")throw new WalletRefusal("An invoice is already being created.");
-    this.state={...this.state,lightning:{phase:"creating",stage:"Creating your Lightning invoice"}};
-    try{
-      const amount=paymentAmount(command.amount);
-      const quote=await client.quote({via:"lightning",amount:BigInt(amount),amountOn:"give"});this.current(connection);
-      if(quote.route.give.corridor!=="lightning"||quote.route.take.corridor!=="arkade"||quote.give.amount!==BigInt(amount)||quote.take.amount<=0n)
-        throw new WalletRefusal("The invoice amount differs from your request.");
-      // Bind this explicit selection before queued SDK replay callbacks finish.
-      // The invoice itself is published only from the committed SDK record.
-      this.state={...this.state,lightning:{...this.state.lightning!,id:quote.id}};
-      await client.accept(quote);this.current(connection);
-      return quote.id;
-    }catch{
-      this.current(connection);this.state={...this.state,lightning:{phase:"paused",stage:"Invoice unavailable",
-        error:"The Lightning service could not create or save this invoice. No invoice was offered for payment."}};
-    }
+    if(command.amount!==undefined)throw new WalletRefusal("Continue the saved invoice without changing its amount.");
+    const record=await connection.swaps.getSwapRecord(command.id);this.current(connection);
+    if(record?.family!=="rfq"||record.kind!=="lightning_receive")throw new WalletRefusal("Saved invoice unavailable.");
+    await client.stop();this.current(connection);await client.start();
   }
   async send(command:Extract<WalletCommand,{method:"quoteLightning"|"payLightning"}>){
     const client=await this.ready(),connection=this.options.connection()!;this.current(connection);
@@ -482,10 +504,10 @@ export class ReceivingSession {
     }
     let facts;
     try{facts=lightningInvoice(invoice);}catch{
-      this.state={...this.state,lightningSend:{invoice,phase:"paused",stage:"Payment was not submitted",error:"Check the invoice's network and whole-sat amount. Ask for a new invoice if needed."}};return;
+      this.state={...this.state,lightningSend:{target:command.target,invoice,phase:"paused",stage:"Payment was not submitted",error:"Check the invoice's network and whole-sat amount. Ask for a new invoice if needed."}};return;
     }
     if(facts.expiresAt*1000<=Date.now()){
-      this.state={...this.state,lightningSend:{invoice,phase:"paused",stage:"Payment was not submitted",error:"This invoice has expired. Ask for a new invoice."}};return;
+      this.state={...this.state,lightningSend:{target:command.target,invoice,phase:"paused",stage:"Payment was not submitted",error:"This invoice has expired. Ask for a new invoice."}};return;
     }
     // accept() persists the RFQ. Another receipt may be selected after reload.
     let after:string|undefined;
@@ -497,18 +519,18 @@ export class ReceivingSession {
       if(accepted)throw new FinancialPending("This invoice already has a saved payment. Check its outcome in Activity.");
       after=page.nextCursor;
     }while(after);
-    this.state={...this.state,lightningSend:{invoice,phase:"quoting",stage:"Checking the invoice and fee"}};
+    this.state={...this.state,lightningSend:{target:command.target,invoice,phase:"quoting",stage:"Checking the invoice and fee"}};
     try{
       const quote=await client.quote({to:invoice});this.current(connection);
       if(quote.route.take.corridor!=="lightning"||quote.route.take.instrument.kind!=="invoice"||quote.route.take.instrument.bolt11!==invoice||quote.route.give.corridor!=="arkade")
         throw new QuoteVerificationFailed("pair");
       this.quote=quote;
-      this.state={...this.state,lightningSend:{id:quote.id,invoice,amount:Number(quote.take.amount),fundAmount:Number(quote.give.amount),
+      this.state={...this.state,lightningSend:{target:command.target,id:quote.id,invoice,amount:Number(quote.take.amount),fundAmount:Number(quote.give.amount),
         validUntil:quote.expiresAt,refundAt:quote.refundLocktime,phase:"review",stage:"Review your Lightning payment"}};
     }catch(error){
       this.current(connection);this.quote=undefined;
       const failure=lightningQuoteError(error);
-      this.state={...this.state,lightningSend:{invoice,phase:"paused",stage:"Payment was not submitted",error:failure.error,diagnostic:failure.detail}};
+      this.state={...this.state,lightningSend:{target:command.target,invoice,phase:"paused",stage:"Payment was not submitted",error:failure.error,diagnostic:failure.detail}};
     }
   }
 }

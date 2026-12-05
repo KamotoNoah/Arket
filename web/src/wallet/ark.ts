@@ -1,4 +1,5 @@
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
+import {coverageWindow, checkFundingDates} from "../trade/payment-timing";
 import {escrowCoverage} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
@@ -71,7 +72,7 @@ import type {Trade} from "../protocol";
 import {details,retiredTradeHeld,validateTradePolicy,escrowAddress,payoutPeer,roleOf,checkpointTrade,ownedPayouts,settlementPlan,type TradeInput,type TradeMember,type Payout} from "../trade/model";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
-import {WalletPaymentPending,FinancialPending,ProviderConfirmationRequired,BatchConnectionUnavailable,TradeFundsUnavailable,WalletRefusal} from "./types";
+import {WalletPaymentPending,FinancialPending,RenewalPaused,ProviderConfirmationRequired,BatchConnectionUnavailable,TradeFundsUnavailable,WalletRefusal} from "./types";
 import {walletErrorMessage} from "./command-admission";
 
 // Invocation-local market hooks; unscoped recovery uses the same checks
@@ -640,29 +641,63 @@ export class PinnedArkProvider extends RestArkProvider {
     this.preparation={kind:"loading"};
     try{
       if(await this.ordinaryPending())throw new WalletPaymentPending("Open your wallet to check the earlier payment before locking more funds.");
-      const fresh=await measured(this.account,member.id,"SDK funding input eligibility",()=>wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0,withRecoverable:false})).catch(()=>{
+      const readFunding=()=>measured(this.account,member.id,"SDK funding input eligibility",()=>wallet.getSpendableVtxos({genericallySpendableOnly:true,requireSynced:true,maxSyncAgeMs:0,withRecoverable:false}).then(coins=>coins.filter(coin=>!coin.assets?.length))).catch(()=>{
         this.checkSession();
         throw new WalletRefusal("Arket couldn’t refresh available Bitcoin from the wallet provider. Check the wallet connection and try again.");
       });
+      let fresh=await readFunding();
       this.checkSession();
       const amount=targets.reduce((sum,t)=>sum+t.value,0);
       if(fresh.reduce((sum,coin)=>sum+coin.value,0)<amount)
         throw new TradeFundsUnavailable("There isn’t enough available Bitcoin to lock this trade amount. Check the balance in Wallet.");
-      const window=(snapshot.trade_window??0)+(action==="publish"||action==="take"?details(snapshot).directFunding?.fundingWindow??0:0);
-      if(!window || window<=0)throw new Error("The trade payment window could not be verified.");
-      const now=Date.now();
-      const publicSeconds=action==="publish"?details(snapshot).publicDuration:0;
-      const {coins:preferred,longestListing:maximum,coversWindow}=escrowCoverage(fresh,amount,window,now,publicSeconds);
+      const terms=details(snapshot);
+      const fixed=snapshot.trade_window??0;
+      if(fixed<=0)throw new Error("The trade payment window could not be verified.");
+      const methods=action==="publish"?terms.paymentMethods:[terms.paymentMethod];
+      const chatCoverage=coverageWindow(methods,fixed,terms.swift,terms.instantWindow,terms.reserve);
+      const publicSeconds=action==="publish"?terms.publicDuration:0;
+      function budget(at:number){
+        const now=Math.floor(at/1000);
+        const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
+        if(cutoff && now>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
+        const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??now)-now):terms.directFunding?.fundingWindow??0;
+        if(methods.includes("sepa"))checkFundingDates(now,now+funding);
+        return chatCoverage+funding;
+      }
+      let now=Date.now(),window=budget(now);
+      let coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
+      if(!coverage.coversWindow&&coverage.coins.length&&this.maintenance){
+        const threshold=window+publicSeconds;
+        const short=coverage.coins.filter(coin=>coin.expiresAt!.getTime()<now+threshold*1000);
+        const points=new Set(short.map(coin=>`${coin.txid}:${coin.vout}`));
+        const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
+        try{
+          await this.maintenance.prepareTradeFunds(points,threshold,scope);
+        }catch(error){
+          if(!(error instanceof RenewalPaused) || error.reason!=="fee")throw error;
+          if(action!=="publish" || !coverage.longestListing)
+            throw new TradeFundsUnavailable("Your wallet couldn’t confirm a free renewal for this trade. No fee was approved.");
+          // A shorter listing can still use the original inputs. Recheck its
+          // exact limit below before asking the maker to review new terms.
+        }
+        this.checkSession();
+        fresh=await readFunding();
+        this.checkSession();
+        now=Date.now();
+        window=budget(now);
+        coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
+      }
+      const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
       if(action==="publish"){
-        if(maximum<publicSeconds)throw new Error(maximum
-          ? `Your deposit can cover a public timer of up to ${maximum/60} minutes. Review a new offer with a shorter timer before locking funds.`
+        if(maximum<publicSeconds)throw new TradeFundsUnavailable(maximum
+          ? `Your deposit can cover a listing of up to ${maximum/60} minutes. Choose a shorter listing to keep the full chat window.`
           : "Available funds cannot cover the minimum 10-minute listing and payment window. Check your wallet before locking funds.");
       }
       if(!coversWindow)
-        throw new TradeFundsUnavailable("Your available Bitcoin expires too soon for this trade’s payment window. Check renewal in Wallet settings.");
+        throw new TradeFundsUnavailable("Your Bitcoin could not be prepared for the full trade window. Try again before sending any payment.");
       let coins=preferred;
       if(coins.length>50){
-        const minimumExpiry=now+(window+publicSeconds+30)*1000;
+        const minimumExpiry=now+(window+publicSeconds)*1000;
         coins=fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=minimumExpiry)
           .sort((a,b)=>b.value-a.value).slice(0,MAX_ARK_INPUTS);
         let total=0;

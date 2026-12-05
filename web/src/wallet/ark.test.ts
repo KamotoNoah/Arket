@@ -307,7 +307,7 @@ test("trade funding reports a local signing failure without exposing the SDK's i
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
-    getSpendableVtxos:async()=>[{value:200000,expiresAt:new Date(Date.now()+2*86400000)}],
+    getSpendableVtxos:async()=>[{value:200000,expiresAt:new Date(Date.now()+7*86400000)}],
     send:async()=>{throw new Error("Cannot sign input for delegate contract private-identifier: metadata.signingDescriptor is missing.");},
   } as unknown as Wallet;
   const {WalletRefusal}=await import("./types");

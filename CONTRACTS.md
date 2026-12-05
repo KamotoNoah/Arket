@@ -517,17 +517,20 @@ The current built-in payment windows are:
 | Standard | 24 hours | 48 hours |
 | Slow | 72 hours | 7 days |
 
-The maker deposit must cover both the public timer and the payment window, plus 30 seconds. If the funded deposit lacks that coverage at publication, the offer stays private and the maker can close it to return the deposit through the usual Ark withdrawal while it remains spendable.
+For regular SEPA the signed deadline follows the Brussels TARGET calendar.
+SWIFT uses the signed duration of the operator's configured route. The maker
+deposit must cover the public timer, funding window, largest offered chat
+window and a 102-hour dispute reserve. An offer with insufficient coverage
+stays private and the maker can withdraw the existing bond.
 
-Before fiat payment opens, the coordinator verifies that both deposits and the principal have known Ark lifetimes covering the payment window plus 30 seconds. Escrow funding selects the latest-expiring eligible wallet VTXOs first, while ordinary wallet sends keep earliest-expiring selection. When a participant opens a dispute, their wallet also signs a zero-fee batch refresh (`register` proof plus `SIGHASH_ALL | SIGHASH_ANYONECANPAY` partial forfeit PSBTs) back into the same three paired 2-of-3 escrow outputs. A ruling requires at least 48 hours of observed escrow lifetime. On Mutinynet, review estimates the minimum fee from the operator’s current policy before starting a new registration. Opening the dispute authorizes renewal of those inputs for zero sats. When the trader clicks **Approve dispute payment**, the wallet checks whether renewal is due. If Ark requires a fee, it shows the exact fee and wallet change for approval before registration. If renewal already blocks the platform from issuing a ruling, the trader can review that fee in the open case. A saved registration resumes under its original authorization. The case stays open for evidence. A later review checks the original attempt and verifies the three replacement outputs. During planned shutdown the coordinator lets active batches finish within their existing deadline. If it receives the registration ID and the database write fails, it checks the receipt and retries saving that same ID. Either trader can approve another renewal of the current escrow inputs while
+Before fiat payment opens, the coordinator verifies that both deposits and the principal have known Ark lifetimes covering the signed chat deadline plus the dispute reserve. Escrow funding selects the latest-expiring eligible wallet VTXOs first, while ordinary wallet sends keep earliest-expiring selection. When a participant opens a dispute, their wallet also signs a zero-fee batch refresh (`register` proof plus `SIGHASH_ALL | SIGHASH_ANYONECANPAY` partial forfeit PSBTs) back into the same three paired 2-of-3 escrow outputs. A ruling requires at least 48 hours of observed escrow lifetime. On Mutinynet, review estimates the minimum fee from the operator’s current policy before starting a new registration. Opening the dispute authorizes renewal of those inputs for zero sats. When the trader clicks **Approve dispute payment**, the wallet checks whether renewal is due. If Ark requires a fee, it shows the exact fee and wallet change for approval before registration. If renewal already blocks the platform from issuing a ruling, the trader can review that fee in the open case. A saved registration resumes under its original authorization. The case stays open for evidence. A later review checks the original attempt and verifies the three replacement outputs. During planned shutdown the coordinator lets active batches finish within their existing deadline. If it receives the registration ID and the database write fails, it checks the receipt and retries saving that same ID. Either trader can approve another renewal of the current escrow inputs while
 the case is disputed. If a ruling is awaiting a trader's approval, the platform
 reissues the same award and permitted signers against the replacement inputs.
 An accepted payout continues under its existing recovery rules. A lost provider
 registration reply can leave a batch pending indefinitely. [Review and renewal](server/internal/httpapi/arbiter.go) · [Durable receipt](server/internal/store/trade.go)
 
-The maker chooses whole hours within the advertised range and the four-hour
-floor. Operator configuration can change the advertised policy; accepted
-signed terms remain fixed. Expiry does not prove nonpayment. It does not
+The maker chooses fixed windows in whole hours within the advertised range. Operator configuration can change the advertised policy; accepted
+signed terms remain fixed. At the signed deadline the transcript becomes read-only. Expiry does not prove nonpayment. It does not
 automatically refund, penalize, invalidate a payment report or block an
 otherwise valid seller release.
 

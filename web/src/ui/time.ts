@@ -15,8 +15,18 @@ export function useNow(intervalMs = 30_000, nextChangeAt?: number): number {
         schedule();
       }, remaining > 0 ? Math.min(intervalMs, remaining) : intervalMs);
     };
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      clearTimeout(timer);
+      setNow(Date.now());
+      schedule();
+    };
     schedule();
-    return () => clearTimeout(timer);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [intervalMs, nextChangeAt]);
   return now;
 }

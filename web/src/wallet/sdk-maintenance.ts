@@ -1,4 +1,4 @@
-import {collectIntents,collectContracts} from "@arkade-os/sdk";
+import {collectIntents,collectContracts,iteratePages,Estimator,isVirtualCoin} from "@arkade-os/sdk";
 import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap";
 import {
   ArkAddress, classifyBoardingExpiry, Transaction, VtxoManager, contractSigner, identityDescriptor, Intent,
@@ -15,6 +15,7 @@ import {isEscrowBoarding} from "./boarding";
 export type ConversionReview={id:string;address:string;gross:string;fee:string;net:string;expiresAt?:number;
   inputs:{outpoint:string;value:string}[]};
 type ConversionPlan={params:SettleParams;binding:string;review:ConversionReview&{expiresAt:number}};
+type TradeIntent=ArkIntent&{tradePreparation?:string};
 type DurableIntents=IntentRepository&{closeUnsubmitted:(prepared:ArkIntent)=>Promise<void>};
 
 // Explicit commands join the existing maintenance owner; startup and SDK
@@ -101,7 +102,8 @@ export function durableSdkIntents(repository:IntentRepository,changed:(id:string
         const attempted=previous.state!=="waiting_to_submit";
         if(attempted&&intent.state!==previous.state&&(intent.state==="waiting_to_submit"||intent.state==="cancelled"||intent.state==="batch_failed"))return;
       }
-      await target.saveBatchRegistration(intent);
+      const scope=(previous as TradeIntent|undefined)?.tradePreparation;
+      await target.saveBatchRegistration(scope?{...intent,tradePreparation:scope} as TradeIntent:intent);
       changed(intent.proofTxId,intent.state);
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
@@ -128,6 +130,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     return inputs.filter((_,index)=>!reserved.has(scripts[index]));
   }
   let manager:VtxoManager|undefined,work:Promise<string>|undefined,attemptID:string|undefined,boarding=false,round:AbortController|undefined;
+  let tradePreparation:{scope:string;params:SettleParams}|undefined;
   let approvedWithdrawal:WithdrawalPlan|undefined;
   let approvedConversion:ConversionPlan|undefined,conversionReview:ConversionPlan|undefined,reviewVersion=0;
   let registrationEntered=false;
@@ -167,13 +170,14 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       const [saved]=await collectIntents(repository, {proofTxIds:[id]});guard();
       if(!saved||saved.state!=="waiting_to_submit"||saved.registerProof!==intent.proof||saved.registerProofMessage!==Intent.encodeMessage(intent.message))
         throw new Error("The SDK could not durably prepare this exact intent. No replacement was registered.");
+      if(tradePreparation)assertSettlementIntent(intent,tradePreparation,[]);
       if(approvedWithdrawal)assertSettlementIntent(intent,approvedWithdrawal);
       if(approvedConversion)assertSettlementIntent(intent,approvedConversion,[]);
       const blocked=new Set([...reservedInputs(options.operations(),undefined,options.retainedInputs?.()),...options.swaps?await getSwapLockedOutpoints(options.swaps):[]].map(p=>`${p.txid}:${p.vout}`));
       if(saved.proofInputs.some(p=>blocked.has(`${p.txid}:${p.vout}`)))throw new Error("These inputs are reserved by another saved operation.");
       // Persist the conservative attempted state before the first transmission.
       // A crash/lost reply stays excluded; no fresh signing session retries it.
-      const prepared={...saved,state:"waiting_for_batch" as const};
+      const prepared={...saved,state:"waiting_for_batch" as const,...(tradePreparation?{tradePreparation:tradePreparation.scope}:{})};
       attemptID=id;
       try{
         await repository.saveBatchRegistration(prepared);
@@ -281,7 +285,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   function showReview(plan:ConversionPlan,stage="Review this Bitcoin conversion before approving its fee"){
     conversionReview=plan;publishConversion({phase:"review",review:plan.review,stage});
   }
-  function maintain(params:Parameters<Wallet["settle"]>[0],callback?:Parameters<Wallet["settle"]>[1],withdrawal?:WithdrawalPlan,conversion?:ConversionPlan,hooks?:Parameters<Wallet["settle"]>[2]):Promise<string>{
+  function maintain(params:Parameters<Wallet["settle"]>[0],callback?:Parameters<Wallet["settle"]>[1],withdrawal?:WithdrawalPlan,conversion?:ConversionPlan,hooks?:Parameters<Wallet["settle"]>[2],scope?:string):Promise<string>{
     if(work)return Promise.reject(new Error("Wallet maintenance is already running."));
     reviewVersion++;
     let completedBoarding=false;
@@ -343,6 +347,19 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         if(boarding&&!conversionReview&&(!conversionView?.value.id||conversionView.value.phase==="completed"))publishConversion({phase:"needs_review",stage:"Review the conversion fee before these Bitcoin deposits become available in Ark"},boardingInputs.map(coin=>`${coin.txid}:${coin.vout}`));
         throw new RenewalPaused("fee","This maintenance would deduct a fee. Automatic maintenance permits zero fees; nothing was submitted.");
       }
+      if(scope){
+        const info=await provider.getInfo().catch(()=>{throw new RenewalPaused("fee","The provider could not quote this renewal.");});
+        const fees=info.fees?.intentFee;
+        if(!fees || !params.inputs.every(isVirtualCoin))
+          throw new RenewalPaused("fee","The provider could not quote this renewal.");
+        const estimator=new Estimator(fees);
+        const inputs=params.inputs.map(coin=>({amount:BigInt(coin.value),type:coin.isSwept?"recoverable" as const:"vtxo" as const,
+          weight:0,birth:coin.createdAt,expiry:coin.expiresAt}));
+        const outputs=params.outputs.map(output=>({amount:output.amount,script:hex(ArkAddress.decode(output.address).pkScript)}));
+        if(estimator.evaluate(inputs,[],outputs,[]).satoshis!==0)
+          throw new RenewalPaused("fee","This renewal requires a fee.");
+        tradePreparation={scope,params};
+      }
       await dispatchGuard();
       if(!withdrawal)options.changed({phase:"running",stage:boarding?"Converting received Bitcoin into Ark":"Renewing your wallet funds"});
       if(boarding)options.boardingChanged?.({pendingSats:String(boardingValue),stage:"Converting Bitcoin into Ark"});
@@ -373,7 +390,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if((withdrawal||conversion)&&attemptID)throw Object.assign(new FinancialPending("This transaction is saved. Its funds stay reserved until the provider confirms whether it completed or was cancelled.",{cause:error}),{operationID:attemptID});
       throw error;
     }).finally(()=>{if(work===running){
-      round?.abort();round=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;
+      round?.abort();round=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;tradePreparation=undefined;
       if(conversionReview===conversion)conversionReview=undefined;
       options.settled?.();
       // Balance/history are display observations. They neither hold financial
@@ -509,6 +526,33 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       void started.getRecoverableBalance().then(balance=>{
         guard();if(balance.recoverable>0n&&!work&&options.allowed())return started.recoverVtxos();
       }).catch(()=>{});
+    },
+    async prepareTradeFunds(points:ReadonlySet<string>, thresholdSeconds:number, scope:string){
+      guard();
+      if(work)throw new FinancialPending("A wallet operation is already running.");
+      // Scan the existing SDK journal only when the selected funds need preparation.
+      for await(const intent of iteratePages<TradeIntent,string>(page=>repository.getBatchRegistrationsPage(undefined,page))){
+        guard();
+        if(intent.tradePreparation===scope)
+          throw new FinancialPending("This contribution already used its renewal attempt. Check the available funds.");
+        if(["waiting_to_submit","waiting_for_batch","batch_in_progress"].includes(intent.state))
+          throw new FinancialPending("Arket is still checking a saved wallet batch.");
+      }
+      const scoped=new Proxy(view,{
+        get(target,key){
+          if(key==="settle")return (...[params,callback,hooks]:Parameters<Wallet["settle"]>)=>{
+            if(!params || params.inputs.length!==points.size || params.inputs.some(coin=>!points.has(`${coin.txid}:${coin.vout}`)))
+              throw new FinancialPending("The selected funds changed before renewal.");
+            return maintain(params,callback,undefined,undefined,hooks,scope);
+          };
+          if(key==="getSpendableVtxos")return async(...args:Parameters<Wallet["getSpendableVtxos"]>)=>
+            (await target.getSpendableVtxos(...args)).filter(coin=>points.has(`${coin.txid}:${coin.vout}`));
+          return Reflect.get(target,key);
+        }
+      });
+      const selected=new VtxoManager(scoped,false);
+      try{return await selected.renewVtxos(undefined,{thresholdSeconds});}
+      finally{await selected.dispose();}
     },
     async renew(){
       guard();if(work)return work;

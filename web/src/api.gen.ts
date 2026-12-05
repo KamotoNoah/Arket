@@ -146,6 +146,7 @@ export interface components {
             outcome?: string;
             current_policy: boolean;
             details_available: boolean;
+            needs_escrow_follow_up?: boolean;
             maker_bond_paired?: boolean;
             maker_bond_sats?: string;
             taker_bond_sats?: string;
@@ -208,6 +209,8 @@ export interface components {
             standingKeys?: {
                 [key: string]: unknown;
             }[];
+            escrowReserve?: number;
+            swiftProfiles?: components["schemas"]["SWIFTProfile"][];
             /** @description Per-speed-class payment-and-confirmation policy (default and ceiling in whole-hour seconds) advertised so clients never hardcode it. Every default and ceiling is at or above the four-hour product minimum and falls on a whole hour. */
             paymentWindows?: {
                 /** @enum {string} */
@@ -215,6 +218,11 @@ export interface components {
                 default: number;
                 ceil: number;
             }[];
+        };
+        SWIFTProfile: {
+            currency: string;
+            route: string;
+            hours: number;
         };
         WriterExecution: {
             authorization: components["schemas"]["SignedWriterCommand"];
@@ -327,7 +335,7 @@ export interface components {
             minimum_sats?: components["schemas"]["Decimal"];
             maximum_sats?: components["schemas"]["Decimal"];
             maximum_fiat_minor?: components["schemas"]["Decimal"];
-            /** @description Maker's chosen trade window in seconds for this offer. */
+            /** @description Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. */
             trade_window?: number;
             fiat_currency: string;
             fiat_minor: components["schemas"]["Decimal"];

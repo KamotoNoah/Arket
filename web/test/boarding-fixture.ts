@@ -31,7 +31,7 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
-export async function boardingFixture(options:{delegate?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
+export async function boardingFixture(options:{fundingLifetime?:number;delegate?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;
   verifyArkScripts?:boolean;
@@ -39,6 +39,7 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
   bitcoinHandler?:(request:import("node:http").IncomingMessage,response:import("node:http").ServerResponse)=>Promise<boolean>}={}){
   // An isolated fixture can shift its business clock so a test obtains a
   // genuinely signed, already-elapsed payment window (never in production).
+  const fundingLifetime=options.fundingLifetime??604672;
   const clockOffset=options.clockOffset??process.env.ARKET_FIXTURE_CLOCK_OFFSET??"";
   const serviceRelay=await relayFixture();
   const child=spawn(binary,[],{cwd:root,stdio:["pipe","pipe","pipe"],
@@ -94,7 +95,7 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
     if(signedRoot){tx=await operator.sign(tx,[0]);tx.finalize();}
     raw.set(tx.id,tx.hex);const now=Math.floor(Date.now()/1000);
     coins.push({outpoint:{txid:tx.id,vout:0},amount:String(value),script:hex(script),commitmentTxids:[tx.id],createdAt:String(now),
-      expiresAt:String(now+604672),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
+      expiresAt:String(now+fundingLifetime),isPreconfirmed:false,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
     hint();return tx.id;
   }
   const requests:BatchRequest[]=[];
@@ -336,7 +337,7 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
           coins.push({outpoint:{txid:tx.id,vout},amount:String(output.amount),script:hex(output.script!),commitmentTxids:[],createdAt:String(now),
             // arkTxid identifies the transaction SPENDING this output, not
             // its origin. An unspent output has no spend transaction yet.
-            expiresAt:String(now+604672),isPreconfirmed:true,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
+            expiresAt:String(now+fundingLifetime),isPreconfirmed:true,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
         }
         pending.delete(tx.id);hint();
         if(dropArkFinalize){dropArkFinalize=false;throw new Error("fixture lost Ark finalize reply");}
@@ -552,7 +553,7 @@ export async function boardingFixture(options:{delegate?:boolean;webRoot?:string
         if(options.fundOutputs===false)return;
         const now=Math.floor(Date.now()/1000);
         for(const lock of JSON.parse(trade.details!).locks)coins.push({outpoint:{txid:lock.txid,vout:lock.vout},amount:String(lock.value),script:lock.script,
-          commitmentTxids:[],createdAt:String(now),expiresAt:String(now+604672),isPreconfirmed:true,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
+          commitmentTxids:[],createdAt:String(now),expiresAt:String(now+fundingLifetime),isPreconfirmed:true,isSwept:false,isUnrolled:false,isSpent:false,spentBy:"",settledBy:"",arkTxid:""});
       },
       async recentTrades(ids:string[],account:string){return (await rpc({Kind:"recent-trades",Key:account,Values:Object.fromEntries(ids.map(id=>[id,"closed"]))})).result as unknown as import("../src/protocol").Snapshot;},
       loseFinalizeReply(value:boolean){dropFinalize=value;},

@@ -78,6 +78,10 @@ export function presentTradeUpdate(event:TradeUpdate){
       if(state==="refunding")title=other?"The other trader’s cancellation payment was confirmed":"Your cancellation payment was confirmed";
       attention=state!=="matched";
       break;
+    case "escrow_follow_up":
+      title="Payment still unresolved. Open the trade to get help.";
+      attention=true;
+      break;
     case "payout":
     case "ruling":
       attention=true;

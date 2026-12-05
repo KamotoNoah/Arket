@@ -148,6 +148,7 @@ components:
         outcome: { type: string }
         current_policy: { type: boolean }
         details_available: { type: boolean }
+        needs_escrow_follow_up: { type: boolean }
         maker_bond_paired: { type: boolean }
         maker_bond_sats: { type: string }
         taker_bond_sats: { type: string }
@@ -238,6 +239,10 @@ components:
           items:
             type: object
             additionalProperties: true
+        escrowReserve: { type: integer, minimum: 367200, multipleOf: 3600 }
+        swiftProfiles:
+          type: array
+          items: { $ref: "#/components/schemas/SWIFTProfile" }
         paymentWindows:
           type: array
           minItems: 4
@@ -255,6 +260,14 @@ components:
               class: { type: string, enum: [instant, fast, standard, slow] }
               default: { type: integer, minimum: 14400, multipleOf: 3600 }
               ceil: { type: integer, minimum: 14400, multipleOf: 3600 }
+    SWIFTProfile:
+      type: object
+      additionalProperties: false
+      required: [currency, route, hours]
+      properties:
+        currency: { type: string }
+        route: { type: string }
+        hours: { type: integer, minimum: 24, maximum: 168 }
     WriterExecution:
       type: object
       additionalProperties: false
@@ -413,7 +426,7 @@ components:
         minimum_sats: { $ref: "#/components/schemas/Decimal" }
         maximum_sats: { $ref: "#/components/schemas/Decimal" }
         maximum_fiat_minor: { $ref: "#/components/schemas/Decimal" }
-        trade_window: { type: integer, description: Maker's chosen trade window in seconds for this offer. }
+        trade_window: { type: integer, description: Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. }
         fiat_currency: { type: string, pattern: "^[A-Z]{3}$" }
         fiat_minor: { $ref: "#/components/schemas/Decimal" }
         policy_id: { type: string }

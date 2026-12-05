@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"net/http/httptest"
 	"os/exec"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -171,7 +173,7 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged, err := impostor.SignTiming(context.Background(), f.trade.Id, open.Generation, open.Window, open.PaymentReadyAt)
+	forged, err := impostor.SignTiming(context.Background(), f.trade.Id, open.Generation, open.Window, open.PaymentReadyAt, open.PaymentMethod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,9 +208,13 @@ func TestReleaseAndPaymentReportingSurviveTheAgreedTimePassing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	chat := tradeSigned(f.buyer, f.current(), "chat", market.TradePayload{
+		Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32),
+	})
+	f.buyer.call(t, "command", chat, 200, nil)
 	passed := open
 	passed.PaymentReadyAt = time.Now().Unix() - 86400
-	timing, err := f.authority.SignTiming(context.Background(), f.trade.Id, passed.Generation, passed.Window, passed.PaymentReadyAt)
+	timing, err := f.authority.SignTiming(context.Background(), f.trade.Id, passed.Generation, passed.Window, passed.PaymentReadyAt, passed.PaymentMethod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +223,16 @@ func TestReleaseAndPaymentReportingSurviveTheAgreedTimePassing(t *testing.T) {
 		t.Fatalf("elapsed fixture deadline %d is not in the past", passed.Deadline)
 	}
 	settleDetails(t, f.db, f.trade.Id, &passed)
+	f.buyer.call(t, "command", chat, 200, nil)
+	lateChat := tradeSigned(f.seller, f.current(), "chat", market.TradePayload{
+		Cipher: strings.Repeat("b", 100), Commitment: strings.Repeat("22", 32),
+	})
+	f.seller.call(t, "command", lateChat, 409, nil)
+	var transcript []wire.SignedTradeCommand
+	f.seller.call(t, "chat", map[string]any{"id": f.trade.Id}, 200, &transcript)
+	if len(transcript) != 1 || transcript[0].Command.CommandId != chat.Command.CommandId {
+		t.Fatalf("read-only transcript differs: %+v", transcript)
+	}
 	// The buyer can still report a payment already sent.
 	f.buyer.call(t, "command", tradeSigned(f.buyer, f.current(), "paid", struct{}{}), 200, nil)
 	if state := f.current().State; state != "payment_sent" {
@@ -327,5 +343,41 @@ func TestPaymentReadinessRequiresLifetimeOnEveryContribution(t *testing.T) {
 	f.buyer.call(t, "command", command, 200, &receipt)
 	if receipt.Trade.State != "funded" {
 		t.Fatal("verified lifetime did not enable payment")
+	}
+}
+
+func TestEscrowFollowUpSurvivesRetry(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	d, err := market.ReadDetails(f.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	d.FollowUpAt = now
+	settleDetails(t, f.db, f.trade.Id, &d)
+	original := f.current()
+	ctx := context.Background()
+	for _, at := range []int64{now - 1, now, now + 1} {
+		if err := f.db.FlagEscrowFollowUps(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := f.current()
+	d, err = market.ReadDetails(current)
+	if err != nil || d.FollowUpFlaggedAt != now || current.Revision != f.trade.Revision {
+		t.Fatalf("unexpected follow-up marker or revision: %d / %s (%v)", d.FollowUpFlaggedAt, current.Revision, err)
+	}
+	var before, after map[string]json.RawMessage
+	if json.Unmarshal([]byte(*original.Details), &before) != nil || json.Unmarshal([]byte(*current.Details), &after) != nil {
+		t.Fatal("invalid trade details")
+	}
+	delete(after, "followUpFlaggedAt")
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("follow-up changed the bytes of other trade fields")
+	}
+	var count int
+	if err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.events
+		WHERE trade_id=$1 AND action='escrow_follow_up' AND cardinality(audience)=2`, f.trade.Id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("follow-up event count %d (%v)", count, err)
 	}
 }

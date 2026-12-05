@@ -23,6 +23,7 @@ import {
 } from "./model";
 import { sats, fiat, POLICY, type Trade } from "../protocol";
 import { Persona, freshPersonaAppearance } from "../ui/Persona";
+import {paymentWindowLabel} from "./payment-timing";
 import { closedTrade,agreedTimePassed,fundingWaiting,estimatedTrade,tradePeople,tradeRoomStatus } from "./view";
 import {DeadlineChip,TradeWorking} from "./TradeNavigation";
 import {useNow} from "../ui/time";
@@ -125,10 +126,9 @@ function ReadyTradeRoom({
   const readOnly=retiredTradeHeld(trade);
   const deadline=trade.state==="matched"?d.fundingDeadline:d.deadline;
   const clock=useNow(at===undefined&&(deadline||d.publicUntil||d.draftExpiresAt)?30_000:0,
-    at===undefined?((deadline?(deadline+1)*1000:undefined)):undefined);
+    at===undefined?((deadline?deadline*1000:undefined)):undefined);
   const now=at??clock;
-  // The agreed time having passed never gates a valid payment report or the
-  // seller's exact release; it only changes the shared deadline wording.
+  // The chat deadline leaves an authenticated payment report and release available.
   const agreedTimeElapsed=["funded","payment_sent"].includes(trade.state)&&agreedTimePassed(trade,now,d);
   const chatScope = `${state.sessionActor}:${trade.id}:${d.generation}:${d.locks.map(l=>`${l.txid}:${l.vout}`).join(",")}`;
   const actor = ownActor ?? "";
@@ -789,6 +789,7 @@ function ReadyTradeRoom({
   );
 
   const conversation = canChat && chatReady && !closed;
+  const chatReadOnly = agreedTimePassed(trade, now, d);
   const showAmounts = !conversation && !d.dispute && !closed;
   const makerInstructions = d.contractDescription && (
     <section className="contract-description trade-room-instructions" aria-label="Maker’s instructions">
@@ -836,7 +837,7 @@ function ReadyTradeRoom({
       {showAmounts && makerInstructions}
     </section>
   );
-  const canOpenDispute = conversation && d.locks.length===3 && !d.outcome;
+  const canOpenDispute = !!role && !closed && ["matched","funded","payment_sent","cancelling"].includes(trade.state) && d.makerBondPaired && d.locks.length===3 && !d.outcome;
   const disputeAction = canOpenDispute && (
     <Button variant="quiet" disabled={busy || pendingFunding || !state.connected} onClick={() => ask("dispute")}>
       Open dispute
@@ -920,7 +921,7 @@ function ReadyTradeRoom({
             ))}
           </div>
           {chatError && <Notice tone="danger">{chatError}</Notice>}
-          <form
+          {chatReadOnly ? <p className="caption" role="status">Chat is read-only. You can still report or confirm payment, or get help.</p> : <form
               className="chat-compose"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -946,13 +947,14 @@ function ReadyTradeRoom({
               >
                 Send
               </Button>
-            </form>
+            </form>}
 
         </section>
       );
   if(readOnly)return <Notice tone="caution">This saved trade is read-only. Its signed records and input reservations are retained.</Notice>;
   return (
     <>
+      {!!role && !closed && !!d.followUpAt && now>=d.followUpAt*1000 && <Notice tone="caution">If payment is still unresolved, use the trade options to get help.</Notice>}
       <header className={`trade-introduction ${conversation ? "is-conversation" : ""}`}>
         {!conversation && !exceptional && (!closed || trade.state==="completed") && (
           <ol className="progress-rail" aria-label="Trade progress">
@@ -1026,6 +1028,7 @@ function ReadyTradeRoom({
         {taking && (
           <>
           <MethodChoices methods={d.paymentMethods} selected={selectedMethod} onSelect={setSelectedMethod} disabled={busy}/>
+          {!!selectedMethod&&<p className="caption">Chat window · {paymentWindowLabel(selectedMethod,formatWindow(d.window??0),d.swift,d.instantWindow)}</p>}
           {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`} help="The person who accepts this offer chooses one amount within this range." hint={`Choose ${fiat(d.minimumFiat,trade.fiat_currency)}–${fiat(trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}><input inputMode="decimal" value={selectedAmount} onChange={event=>setSelectedAmount(event.target.value)} disabled={busy} /></Field>}
           <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>1 BTC = {Number(adjustedRate(marketRate,d.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {trade.fiat_currency}</strong><small>{premiumLabel(d.premiumBps)} · rate set when you accept</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
           {selectionError&&!rateLoading&&<Notice tone="caution">{selectionError}</Notice>}
@@ -1409,7 +1412,7 @@ function ReadyTradeRoom({
                 <div><dt>{financialReview.trade.state==="draft"&&financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?"Platform fee at maximum · 0.5%":"Platform fee"}</dt><dd>{financialReview.estimatedFee?"≈ ":""}{sats(String(financialReview.fee))} sats</dd></div>
               </dl>
               {financialReview.action==="match"&&<>
-                <p>Chat timer: {formatWindow(Number(financialReview.terms.window))}. Starts when the Bitcoin and both deposits are secured.</p>
+                <p>Chat timer: {paymentWindowLabel(financialReview.choice.method,formatWindow(Number(financialReview.terms.window)),financialReview.terms.swift,financialReview.terms.instantWindow)}. Starts when the Bitcoin and both deposits are secured.</p>
                 {financialReview.terms.acceptedRate&&<p>Rate on acceptance: 1 BTC = {Number(adjustedRate(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {financialReview.trade.fiat_currency} · {premiumLabel(financialReview.terms.premiumBps)} · Yadio, {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
                 <p>Your wallet locks this contribution before matching. You can recover it in full if another take wins or the maker does not secure the trade in time.</p>
               </>}

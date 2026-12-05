@@ -310,7 +310,7 @@ for(const width of [320,390,768,1100])test(`trade review keeps peer portraits on
   }finally{await context.close();}
 });
 
-for(const viewer of ["buyer","seller"] as const)test(`elapsed agreed time retains the ${viewer} payment action, chat and resolution`,async({browser,baseURL})=>{
+for(const viewer of ["buyer","seller"] as const)test(`elapsed agreed time retains the ${viewer} payment action, read-only chat and resolution`,async({browser,baseURL})=>{
   const context=await browser.newContext({baseURL,viewport:{width:390,height:844},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
   try{
     await page.goto(`/__dev/trade-lab?frame=1&state=${viewer==="buyer"?"expired":"expired-payment-sent"}&viewer=${viewer}`);
@@ -324,7 +324,7 @@ for(const viewer of ["buyer","seller"] as const)test(`elapsed agreed time retain
       await page.getByRole("button",{name:"Back to trade",exact:true}).click();
     }
     await expect(action).toBeEnabled();
-    await expect(page.getByRole("timer")).toContainText("Agreed time has passed");
+    await expect(page.getByRole("timer")).toContainText("Chat closed");
     await expect(page.getByText("Ready for payment",{exact:true})).toHaveCount(0);
     await expect(page.getByText(/The agreed payment and confirmation time has passed/)).toBeVisible();
     const options=page.locator("details").filter({has:page.locator("summary",{hasText:"Resolve this trade"})});
@@ -335,9 +335,8 @@ for(const viewer of ["buyer","seller"] as const)test(`elapsed agreed time retain
     const resolve=await page.getByRole("group",{name:"Trade resolution options",exact:true}).boundingBox();
     const chat=await page.getByRole("region",{name:"Chat",exact:true}).boundingBox();
     expect(resolve!.y).toBeGreaterThan(chat!.y+chat!.height);
-    await page.getByLabel("Message",{exact:true}).fill("Let's agree how to resolve this.");
-    await page.getByRole("button",{name:"Send",exact:true}).click();
-    await expect(page.getByText("Let's agree how to resolve this.",{exact:true})).toBeVisible();
+    await expect(page.getByLabel("Message",{exact:true})).toHaveCount(0);
+    await expect(page.getByText(/Chat is read-only/)).toBeVisible();
     await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state",viewer==="buyer"?"funded":"payment_sent");
     expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
   }finally{await context.close();}

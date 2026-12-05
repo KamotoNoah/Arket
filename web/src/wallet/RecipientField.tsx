@@ -82,7 +82,7 @@ export function RecipientField({value,onChange,onBlur,readOnly,newLightning}:{va
     <input ref={input} id={id} value={value} readOnly={readOnly} onBlur={onBlur}
       onChange={event=>{setScanning(false);setError("");onChange(event.target.value);}}
       autoComplete="off" spellCheck={false} placeholder="Address or invoice" aria-describedby={`${id}-hint${error?` ${id}-error`:""}`}/>
-    <small id={`${id}-hint`}>{newLightning?"Ark address, Bitcoin address or Lightning invoice.":"Ark or Bitcoin address."}</small>
+    <small id={`${id}-hint`}>{newLightning?"Ark or Bitcoin address, Lightning invoice, Lightning address or LNURL.":"Ark or Bitcoin address."}</small>
     {error&&<p id={`${id}-error`} className="caption" role="alert">{error}</p>}
     {scanning&&<Camera onRead={accept} onError={()=>{setScanning(false);setError("Camera access or QR scanning is unavailable. Paste or type the recipient instead.");}} onClose={()=>setScanning(false)}/>}
   </div>;

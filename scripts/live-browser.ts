@@ -39,7 +39,7 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  if(options.currency)await chooseOfferCurrency(dialog,options.currency);
  const trigger=dialog.getByRole("button",{name:"Payment methods",exact:true});
  if(options.method)await replaceOfferMethod(dialog,options.method);
- else if((await trigger.textContent())?.includes("Select payment methods"))await replaceOfferMethod(dialog,"SEPA transfer");
+ else if((await trigger.textContent())?.includes("Select payment methods"))await replaceOfferMethod(dialog,options.currency==="EUR"?"SEPA transfer":"ACH transfer");
  await expect(dialog.getByRole("button",{name:"Continue",exact:true})).toBeEnabled();
  const currency=options.currency??"USD";
  if(options.maximum)await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
@@ -55,7 +55,7 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  if(options.contractDescription!==undefined)
   await dialog.getByLabel("Contract description (optional)",{exact:true}).fill(options.contractDescription);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- await expect(dialog.getByLabel("Chat timer",{exact:true})).toBeVisible();
+ await expect(dialog.getByLabel("Funding window",{exact:true})).toBeVisible();
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  await expect(dialog.getByRole("button",{name:"Confirm offer terms",exact:true})).toBeVisible();
 }

@@ -19,6 +19,9 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed follow_up.sql
+var followUpSchema string
+
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -59,13 +62,23 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return err
 	}
 	// The canonical schema is created in one transaction. Reopening an
-	// initialized store must not take DDL locks over active financial commands.
+	// initialized store checks the follow-up index before taking any DDL locks.
 	var initialized bool
 	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL`).Scan(&initialized); err != nil {
 		return err
 	}
 	if !initialized {
 		if _, err = tx.Exec(ctx, schema); err != nil {
+			return err
+		}
+	}
+	var followUpReady bool
+	if err = tx.QueryRow(ctx, `SELECT to_regprocedure('arket_v1.escrow_follow_up_due(text)') IS NOT NULL
+		AND to_regclass('arket_v1.trades_follow_up_due') IS NOT NULL`).Scan(&followUpReady); err != nil {
+		return err
+	}
+	if !followUpReady {
+		if _, err = tx.Exec(ctx, followUpSchema); err != nil {
 			return err
 		}
 	}
@@ -312,7 +325,7 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 // Only roles leave SQL. Audience is captured at commit, so a later taker grant
 // never grants access to the maker's earlier private events.
 const updateColumns = `e.action,e.state,e.occurred_at,
- CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.action='ruling' THEN 'platform' ELSE 'peer' END,
+ CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.action IN ('ruling','escrow_follow_up') THEN 'platform' ELSE 'peer' END,
  CASE WHEN t.maker=ANY(e.audience) AND t.maker=ANY(e.actors) THEN t.maker_role
  WHEN t.taker=ANY(e.audience) AND t.taker=ANY(e.actors) THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END END`
 

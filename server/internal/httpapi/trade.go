@@ -357,7 +357,11 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		}
 		takeObservedAt := a.now()
 		var takeObservedUntil time.Time
-		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+d.Window+30, 0)
+		if !market.PaymentReadinessAvailable(terms, takeObservedAt, takeObservedAt+terms.DirectFunding.FundingWindow) {
+			failure = &applicationError{409, "take_expired", "This rail is unavailable at the expected funding time. Check the saved return."}
+			return
+		}
+		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+market.PaymentWindowCap(terms.PaymentMethod, terms.PaymentWindow(terms.PaymentMethod))+terms.ReserveSeconds(), 0)
 		maker, err := fundingOutputs(t, d, d.Locks)
 		if err != nil {
 			reject("exact maker bond differs.")
@@ -421,7 +425,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		commit = func(next *market.TradeDetails) error {
 			next.MatchedAt = a.now()
 			next.FundingDeadline = next.MatchedAt + next.DirectFunding.FundingWindow
-			if takeObservedAt > next.MatchedAt || observedExpiry.Unix() < next.FundingDeadline+next.Window+30 {
+			if takeObservedAt > next.MatchedAt || !market.TakeCoversMatch(*next, observedExpiry.Unix(), next.MatchedAt) {
 				return errors.New("the direct take no longer covers both funding and payment windows")
 			}
 			observation, err := a.TradeAuthority.SignTakeObservation(ctx, c, takeObservedAt, takeObservedUntil.Unix())
@@ -431,7 +435,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			consent := *next.TakerConsent
 			consent.TakeObservation = &observation
 			next.TakerConsent = &consent
-			proof, err := a.TradeAuthority.SignMatch(ctx, c.TradeId, next.Window, next.MatchedAt)
+			proof, err := a.TradeAuthority.SignMatch(ctx, c.TradeId, *next)
 			next.MatchProof = &proof
 			return err
 		}
@@ -504,11 +508,20 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return
 		}
 		begin := time.Now()
-		_, lockErr := a.observedFunding(ctx, t, d, d.Locks)
+		coins, lockErr := a.observedFunding(ctx, t, d, d.Locks)
 		sdkTime += time.Since(begin)
 		if lockErr != nil {
 			reject("exact Ark funding is not currently available.")
 			return
+		}
+		var earliest int64
+		for i, coin := range coins {
+			if expiry := coin.ExpiresAt.Unix(); i == 0 || expiry < earliest {
+				earliest = expiry
+			}
+		}
+		if d.EscrowExpiresAt == 0 || earliest < d.EscrowExpiresAt {
+			market.SetEscrowFollowUp(&d, earliest)
 		}
 		d.Dispute = &signed
 		t.State = "disputed"
@@ -623,7 +636,12 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return
 		}
 		readyAt := a.now()
-		requiredUntil = time.Unix(readyAt+d.Window, 0).Add(30 * time.Second)
+		deadline, _, timingErr := market.ResolvePaymentTiming(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod), readyAt)
+		if timingErr != nil {
+			reject(timingErr.Error())
+			return
+		}
+		requiredUntil = time.Unix(deadline+d.ReserveSeconds(), 0)
 		if !observe(d.Locks) {
 			return
 		}
@@ -631,6 +649,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			reject(err.Error())
 			return
 		}
+		market.SetEscrowFollowUp(&d, observedExpiry.Unix())
 	case "release":
 		if t.State != "payment_sent" || market.Role(t, c.Actor) != "seller" || p.Payout == nil {
 			reject("only the seller may release after fiat notification.")

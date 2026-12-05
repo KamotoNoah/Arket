@@ -272,7 +272,7 @@ func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	buyer := f.Consent.Command.Actor
-	proof, err := authority.SignMatch(t.Context(), f.Trade.Id, d.Window, d.MatchedAt)
+	proof, err := authority.SignMatch(t.Context(), f.Trade.Id, d)
 	if err != nil {
 		t.Fatal(err)
 	}

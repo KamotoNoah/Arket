@@ -616,20 +616,31 @@ buyer's deposit plus the remainder of the seller-maker bond after paying the coo
 
 ### Payment and confirmation window
 
-`server/internal/market/window.go` owns the **four-hour minimum** (`MinWindow = 14,400`
-seconds) and per-class defaults/ceilings: instant `4h/24h`, fast `6h/12h`, standard
-`24h/48h`, slow `72h/7d` (configurable via whole-hour `ARKET_WINDOW_<CLASS>` and
-`ARKET_CEIL_<CLASS>` env vars at or above `4h`). Maker funding selects the latest-expiring
-eligible VTXOs first (`escrowCoverage`) to cover the public timer, funding window, payment
-window and 30-second margin; insufficient coverage at publication records the funded bond
-in a `paused` offer for withdrawal.
+Regular SEPA uses Brussels time and the EUR TARGET calendar. Its chat closes
+at 18:00 on the second banking date after readiness, within six elapsed days.
+The first banking date at 09:00 is the send-by hint. The calendar data covers
+2025 through 2029. SWIFT is available for operator-qualified profiles. Set
+`ARKET_SWIFT_PROFILES` to a JSON array of objects with `currency`, a public
+`route` label, and `hours` from 24 to 168. The release accepts one profile per
+currency. Both trade consents bind the profile. Fixed windows use the per-class
+defaults and ceilings in `server/internal/market/window.go`.
 
-The payment clock starts once when the verified `payout` transition first commits `funded`,
-persisting `paymentReadyAt`, `deadline = paymentReadyAt + window` and the coordinator's
-signed timing proof (`arket.timing.v1`). Pre-readiness cancellation/refund from `matched`
-derives prior state from the verified `cancel` command; stripping a clock from a trade
-that reached `funded` fails validation. Expiry records that the agreed time passed; it
-never proves nonpayment, revokes signatures or blocks a valid `paid` report or `release`.
+Publication and take checks budget for the funding time, the applicable
+maximum chat window and 102 hours of escrow reserve by default. An operator
+can raise the reserve for new offers with `ARKET_ESCROW_RESERVE_HOURS`. The maker also budgets
+for the public listing. At payment readiness the coordinator independently
+observes all three outputs and records their earliest expiry. If ordinary
+wallet funds are short on lifetime, automatic maintenance can refresh eligible
+inputs at zero cost during the approved funding action. Readiness requires
+enough observed lifetime to reach the resolved deadline plus the reserve.
+
+The verified buyer payout starts the clock. Its `arket.timing.v2` proof
+binds the selected method, readiness, deadline and optional send-by hint. The
+row lock rejects new chat writes when the deadline arrives. Payment reporting,
+release and dispute review can continue. The coordinator flags unresolved
+trades and shares the alert privately. Renewal during a dispute keeps using
+the existing scoped authorization. During the normal bank wait the original
+payout stays usable with the buyer offline.
 
 ### Standing passes
 

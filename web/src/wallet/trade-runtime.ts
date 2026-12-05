@@ -865,7 +865,7 @@ export function tradeSession(s:Session){
       if(!exact){
         // A new take reaches this saved snapshot only after explicit acceptance in action().
         const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
-          paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
+          paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
           policy:POLICY,window:d.window,directFunding:d.directFunding,
           acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined,standing:funding.standing,generation:d.generation,locks,operation:id,
           take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address},
@@ -1464,7 +1464,7 @@ export function tradeSession(s:Session){
   }
   async function start(terms:OfferTerms){
     if(!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
-    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
+    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,instantWindow,reserve,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
     if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
     verifyRate(rate,walletNetwork.arbiter,true);
     if(!validFundingWindow(fundingWindow))throw new Error("Choose a funding window between one and eight hours, in five-minute steps.");
@@ -1475,7 +1475,7 @@ export function tradeSession(s:Session){
     emitProgress(id,"Preparing your offer",true);
     const draft={id,revision:"0"} as Trade;
     try{
-      const result=await post(draft,"draft",{makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,rate,premiumBps,policy:POLICY,generation,window,
+      const result=await post(draft,"draft",{makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,rate,premiumBps,policy:POLICY,generation,swift,instantWindow,reserve,window,
         directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},contractDescription:contractDescription||undefined,person:await person(member,appearance)});
       if(reviewing===review)reviewing=undefined;return result;
     }finally{emitProgress(id,"Preparing your offer",false);}

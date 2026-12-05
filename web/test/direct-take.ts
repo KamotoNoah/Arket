@@ -15,6 +15,7 @@ import {boardingFixture} from "./boarding-fixture";
 import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt} from "../src/protocol";
 import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
 import {DEFAULT_FUNDING_WINDOW} from "../src/trade/terms";
+import {ESCROW_RESERVE} from "../src/trade/payment-timing";
 import {
   checkpointTrade,
   details,
@@ -107,7 +108,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     await maker.grant(member);
     const rate=await maker.channel.call<ExchangeRate>("rates",{currency:"USD"});
     const directFunding={fundingWindow:DEFAULT_FUNDING_WINDOW};
-    const offerTerms={policy:POLICY,currency:"USD",paymentMethod:"ach",paymentMethods:["ach"],publicDuration:86400,rate,window:86400,directFunding};
+    const offerTerms={policy:POLICY,currency:"USD",paymentMethod:"ach",paymentMethods:["ach"],publicDuration:86400,rate,window:86400,reserve:ESCROW_RESERVE,directFunding};
     async function makerCommand(action:TradeCommand["action"],revision:string,payload:unknown){
       const signed=await archiveConsent(maker.keys,member,consent(maker.keys,member,revision,action,payload));
       return (await maker.channel.call<Receipt>("command",signed)).trade;
@@ -214,7 +215,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const shortCoverage=f.coins.find(coin=>coin.outpoint.txid===firstLock.txid&&coin.outpoint.vout===firstLock.vout)!;
     const originalExpiry=shortCoverage.expiresAt;
     try{
-      shortCoverage.expiresAt=String(Math.floor(Date.now()/1000)+directFunding.fundingWindow+offerTerms.window+29);
+      shortCoverage.expiresAt=String(Math.floor(Date.now()/1000)+directFunding.fundingWindow+offerTerms.window+offerTerms.reserve-1);
       await assert.rejects(attempts[0].p.channel.call("command",attempts[0].signed),{code:"take_expired"});
       assert.equal((await f.trade(id)).state,"listed");
     }finally{shortCoverage.expiresAt=originalExpiry;}

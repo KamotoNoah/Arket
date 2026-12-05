@@ -18,8 +18,8 @@ If time runs out, reopen the room. The return or cancellation review shows who g
 
 ## Chat timer, or payment and confirmation
 
-The clock starts once the traders have secured both deposits and the Bitcoin for sale, and the buyer has authorized the payout. The buyer and seller use this window to arrange payment, report it and confirm receipt. The agreed duration is at least four hours.
+The clock starts once the traders have secured both deposits and the Bitcoin for sale, and the buyer has authorized the payout. The buyer and seller use this window to arrange payment, report it and confirm receipt. Check the closing time in your trade room. For regular SEPA, the room also shows when to send so the transfer has time to arrive.
 
 ![The conversation after funding](../../../../public/assets/help/screens/buyer-funded-chat.webp)
 
-If the timer ends, check whether the payment arrived. The buyer can still report payment and the seller can still confirm receipt. Funds stay locked until a valid payout or return. If you disagree, open **Resolve this trade** and read the [cancellation and dispute options](cancel-dispute.md).
+When the timer ends, the conversation becomes read-only. Check whether the payment arrived. The buyer can still report payment and the seller can still confirm receipt. Funds stay locked until a valid payout or return. If you disagree, open **Resolve this trade** and read the [cancellation and dispute options](cancel-dispute.md).

@@ -845,8 +845,8 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
    }
    const p=JSON.parse(signed.command.payload);
    const readyAt=Math.floor(Date.now()/1000),deadline=readyAt+f.data.window!;
-   const timing={window:f.data.window!,readyAt,deadline};
-   const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}`))));
+   const timing={method:f.data.paymentMethod,window:f.data.window!,readyAt,deadline};
+   const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v2|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}|${timing.method}|0`))));
    const d={...details(currentTrade),payout:p.payout,paymentReadyAt:readyAt,deadline,timingProof:{...timing,signature:timingSig}};
    currentTrade={...currentTrade,state:"funded",revision:"7",details:JSON.stringify(d)};
    return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
@@ -1139,8 +1139,8 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  const pairedOut=pairTemplate.arkTx.getOutput(0);
  f.data.locks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:pairTemplate.arkTx.id,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
  const readyAt=Math.floor(Date.now()/1000),deadline=readyAt+f.data.window!;
- const timing={window:f.data.window!,readyAt,deadline};
- const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v1|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}`))));
+ const timing={method:f.data.paymentMethod,window:f.data.window!,readyAt,deadline};
+ const timingSig=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(`arket.timing.v2|${COORDINATOR}|${NETWORK}|${POLICY}|${f.trade.id}|${f.data.generation}|${timing.window}|${timing.readyAt}|${timing.deadline}|${timing.method}|0`))));
  f.data.paymentReadyAt=readyAt;f.data.deadline=deadline;f.data.timingProof={...timing,signature:timingSig};
  f.trade.state="payment_sent";f.trade.details=JSON.stringify(f.data);
  f.early=await (await import("./trade")).signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);

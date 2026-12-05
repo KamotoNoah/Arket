@@ -123,6 +123,12 @@ func WindowPolicies() []WindowPolicy {
 // agree. There is no unset or default execution path for current-format offers.
 func AdvertisedWindow(method string, requested int64) (int64, bool) {
 	policy := speedWindows[MethodSpeedClass(method)]
+	switch method {
+	case "sepa":
+		policy.Ceil = SEPAWindowCap
+	case "swift":
+		policy.Ceil = SWIFTWindowCap
+	}
 	// Whole hours only: a maker choice that is not an hour boundary makes the
 	// shared deadline ambiguous across the UI and the recovery view.
 	if requested < MinWindow || requested > policy.Ceil || requested%3600 != 0 {

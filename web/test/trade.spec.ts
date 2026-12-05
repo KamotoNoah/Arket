@@ -33,7 +33,7 @@ test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with re
   a.rejectWrites=a.disconnectOnRead=b.rejectWrites=b.disconnectOnRead=!backups;
   const transport=await relayFixture();transport.loseAcks=true;
   const receiptProbe=outcome==="dispute"&&makerRole==="buyer";
-  const f=await boardingFixture({recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
+  const f=await boardingFixture({fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
   const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900};
   const options={viewport,isMobile:!!process.env.ARKET_UI_PHONE,hasTouch:!!process.env.ARKET_UI_PHONE};
   const makerContext=await browser.newContext(options),takerContext=await browser.newContext(options);
@@ -135,7 +135,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     });
     const initial={bitcoinOffset:f.bitcoinRequests.length,reads:a.reads.length+b.reads.length,coordinatorRequests};
     await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-    await prepareOfferReview(maker,{role:makerRole});
+    await prepareOfferReview(maker,{role:makerRole,...(outcome==="release"&&makerRole==="buyer"?{currency:"EUR"}:{})});
     await expect(maker.getByRole("dialog",{name:"Create an offer"})).toBeVisible();
     await snapshots("offer-review");
     await confirmOffer(maker);
@@ -494,7 +494,13 @@ IDBObjectStore.prototype.put=function(value,...args){
           await expect(restored.locator("[data-wallet-balance]")).toContainText("354,996",{timeout:30000});
         }
       }finally{await context.close();}
-    }else await confirmTradeAction(seller,"Release Bitcoin");
+    }else {
+      await buyer.context().setOffline(true);
+      try{
+        await confirmTradeAction(seller,"Release Bitcoin");
+        await expect(seller.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","completed",{timeout:30000});
+      }finally{await buyer.context().setOffline(false);}
+    }
     await expect(room).toHaveAttribute("data-trade-state",outcome==="release"?"completed":outcome==="refund"?"refunded":"resolved",{timeout:30000});
     const releaseObservedMs=performance.now()-releaseStarted;
     if(!restoredContext)await snapshots(`${outcome}-observed`);

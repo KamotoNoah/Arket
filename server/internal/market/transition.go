@@ -233,7 +233,7 @@ func (a *Authority) ApproveObservedPayout(ctx context.Context, t *wire.Trade, d 
 	if d.PaymentReadyAt > 0 || d.TimingProof != nil {
 		return errors.New("this trade already has its payment window.")
 	}
-	timing, err := a.SignTiming(ctx, t.Id, d.Generation, d.Window, readyAt)
+	timing, err := a.SignTiming(ctx, t.Id, d.Generation, d.PaymentWindow(d.PaymentMethod), readyAt, d.PaymentMethod)
 	if err != nil {
 		return errors.New("the payment window could not be authenticated. Retry this saved operation.")
 	}
@@ -309,6 +309,9 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "bitcoin_authorized", Message: "Continue the exact saved Bitcoin outcome. Existing signatures cannot be revoked."}
 	} else if chat && current.State != "funded" && current.State != "payment_sent" && current.State != "cancelling" {
 		return wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}
+	} else if chat && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
+		(lockedAt >= currentDetails.Deadline || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
+		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
 	} else if (c.Action == "paid" || c.Action == "release") && (current.TradeWindow == nil ||
 		currentDetails.Window < MinWindow || int64(*current.TradeWindow) != currentDetails.Window ||
 		VerifyMatch(current.Id, currentDetails, currentDetails.Arbiter) != nil ||
@@ -337,12 +340,12 @@ func CanCommitDirectTake(currentDetails, nextDetails TradeDetails, observedExpir
 	return !returning && nextDetails.DirectFunding != nil && currentDetails.DirectFunding != nil &&
 		*nextDetails.DirectFunding == *currentDetails.DirectFunding &&
 		nextDetails.TakerConsent != nil && nextDetails.AcceptedRate != nil &&
-		TakeCoversMatch(currentDetails, observedExpiry.Unix(), now) &&
+		TakeCoversMatch(nextDetails, observedExpiry.Unix(), now) &&
 		VerifyRate(*nextDetails.AcceptedRate, currentDetails.Arbiter, true) == nil
 }
 
 func TakeCoversMatch(d TradeDetails, expiry, at int64) bool {
-	return d.DirectFunding != nil && expiry >= at+d.DirectFunding.FundingWindow+d.Window+30
+	return d.DirectFunding != nil && PaymentReadinessAvailable(d, at, at+d.DirectFunding.FundingWindow) && expiry >= at+d.DirectFunding.FundingWindow+PaymentWindowCap(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod))+d.ReserveSeconds()
 }
 
 // CommitLockedTrade applies the locked-row state and details mutations after
@@ -371,6 +374,15 @@ func CommitLockedTrade(
 		}
 		d.Funding[c.Actor] = reservation
 		PutDetails(next, d)
+	}
+	if c.Action == "payout" {
+		d, err := ReadDetails(*next)
+		if err != nil {
+			return wire.Failure{}, err
+		}
+		if (!next.Fixture && d.Deadline <= lockedAt) || observedExpiry.Unix() < d.Deadline+d.ReserveSeconds() {
+			return wire.Failure{Code: "trade_window", Message: "The locked funds do not cover the full payment window."}, nil
+		}
 	}
 	if c.Action == "publish" {
 		d, err := ReadDetails(*next)
@@ -492,16 +504,27 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	t.MinimumSats = &p.Minimum
 	t.MaximumSats = &p.Principal
 	t.MaximumFiatMinor = &p.Fiat
-	advertised, ok := AdvertisedWindow(p.PaymentMethod, p.Window)
+	ok := p.Window >= MinWindow && p.Window%3600 == 0
+	fixedMethods := false
+	if slices.Contains(p.PaymentMethods, "sepa-instant") {
+		ok = ok && (p.InstantWindow == MinWindow || p.InstantWindow == 24*3600)
+	} else {
+		ok = ok && p.InstantWindow == 0
+	}
 	for _, method := range p.PaymentMethods {
-		if _, valid := AdvertisedWindow(method, p.Window); !valid {
-			ok = false
+		if (method == "sepa" || method == "sepa-instant") && p.Currency != "EUR" || method == "swift" && (p.SWIFT == nil || p.SWIFT.Currency != p.Currency || !slices.Contains(swiftProfiles, *p.SWIFT)) {
+			return t, d, wire.Failure{Code: "trade_window", Message: "This payment method is unavailable for the selected currency."}
+		}
+		if method != "sepa" && method != "swift" && method != "sepa-instant" {
+			fixedMethods = true
+			_, valid := AdvertisedWindow(method, p.Window)
+			ok = ok && valid
 		}
 	}
-	if !ok {
+	if !ok || !fixedMethods && p.Window > SWIFTWindowCap {
 		return t, d, wire.Failure{Code: "trade_window", Message: "Choose a whole-hour payment and confirmation window of at least four hours within this rail's advertised ceiling."}
 	}
-	window := int(advertised)
+	window := int(p.Window)
 	t.TradeWindow = &window
 	mf, tf, _ := Fees(sats)
 	t.MakerFeeSats = strconv.FormatInt(mf, 10)
@@ -509,6 +532,15 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	t.MakerBondSats = strconv.FormatInt(Deposit(sats), 10)
 	t.TakerBondSats = t.MakerBondSats
 	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: deployment.ExitDelay, Locks: []Lock{}}
+	if p.SWIFT != nil && !slices.Contains(p.PaymentMethods, "swift") {
+		return t, d, wire.Failure{Code: "trade_window", Message: "A SWIFT profile requires the SWIFT method."}
+	}
+	if p.Reserve != ConfiguredEscrowReserve() && !(p.Reserve == 0 && ConfiguredEscrowReserve() == EscrowReserve) {
+		return t, d, wire.Failure{Code: "trade_window", Message: "Refresh the offer and review its updated coverage."}
+	}
+	d.Reserve = p.Reserve
+	d.InstantWindow = p.InstantWindow
+	d.SWIFT = p.SWIFT
 	d.PaymentMethods = p.PaymentMethods
 	d.PublicDuration = p.PublicDuration
 	if p.DirectFunding == nil || !ValidFundingWindow(p.DirectFunding.FundingWindow) {

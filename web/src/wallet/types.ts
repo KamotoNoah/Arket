@@ -103,10 +103,10 @@ export type WalletState = {
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
     review?:import("./sdk-maintenance").ConversionReview;error?:string;unsubmitted?:true;
     pending?:{id:string;gross:string}[]};
-  lightning?: {id?:string;invoice?:string;payAmount?:number;expectedAmount?:number;expiresAt?:number;refundAt?:number;
+  lightning?: {lnurl?:boolean;id?:string;invoice?:string;payAmount?:number;expectedAmount?:number;expiresAt?:number;refundAt?:number;
     phase:"creating"|"backup"|"waiting"|"collecting"|"claiming"|"ready"|"expired"|"paused";
     stage:string;error?:string;warning?:string;recoveryIssue?:LightningRecoveryIssue};
-  lightningSend?:{id?:string;invoice?:string;amount?:number;fundAmount?:number;validUntil?:number;refundAt?:number;funding?:string;saved?:boolean;attemptStatus?:"prepared"|"submitted";
+  lightningSend?:{target?:string;id?:string;invoice?:string;amount?:number;fundAmount?:number;validUntil?:number;refundAt?:number;funding?:string;saved?:boolean;attemptStatus?:"prepared"|"submitted";
     phase:"quoting"|"backup"|"review"|"funding"|"waiting"|"refunding"|"paid"|"refunded"|"paused"|"expired";
     stage:string;error?:string;diagnostic?:string;recoveryIssue?:LightningRecoveryIssue};
   relays?: string[];
@@ -182,7 +182,7 @@ export type WalletCommand =
   | { method:"retryDelegation" }
   | {method:"conversion";action:"review"|"send"|"cancel"|"inspect";id?:string}
   | { method:"receiveLightning";amount?:string;id?:string }
-  | { method:"quoteLightning";invoice:string }
+  | { method:"quoteLightning";invoice:string;target?:string }
   | { method:"payLightning";id:string }
   | { method:"lightningDetails";id:string }
   | { method: "discover"; force?: boolean }

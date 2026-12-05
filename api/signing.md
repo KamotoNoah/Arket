@@ -49,7 +49,7 @@ The signed message is the SHA-256 digest of the following UTF-8 JSON array.
 ```
 
 The timestamps in the signed array are decimal strings in UTC seconds. The
-observation must cover both signed windows plus the 30-second spending margin.
+observation must cover the funding window, the selected method’s maximum chat duration and the signed escrow reserve.
 An accepted receipt retains the observation alongside the original take consent.
 
 Operator reads use the `admin` service operation with the same command encoding and BIP340
@@ -175,9 +175,11 @@ proofs use BIP340 Schnorr signatures over SHA-256 of:
 
 ```text
 ["arket.rate.v1",network,coordinator,currency,rate,as_of,source]
-arket.match.v3|coordinator|network|tradeID|window|matchedAt
-arket.timing.v1|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline
+arket.match.v4|coordinator|network|policy|tradeID|generation|window|matchedAt|method|chatCap|reserve|routeCurrency|routeLabel
+arket.timing.v2|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline|method|sendBy
 ```
+
+The signed market policy identifies the 2025–2029 Brussels TARGET calendar and its six-day cap. A change to those rules requires a new policy version. Timing uses the selected payment method and its reviewed duration. For regular SEPA the calendar resolves the deadline and send-by time. Fixed windows encode zero for send-by. Maker and taker commands both bind the SWIFT profile if offered.
 
 Each chat message commits to its plaintext with SHA-256 of
 `["arket.chat-opening.v1",network,coordinator,trade_id,generation,actor,text,salt]`.

@@ -21,15 +21,15 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
       return `${new Date(epoch * 1000).toLocaleTimeString()}${left ? ` (${left})` : ""}`;
     };
     return <>
-    <p role="status">{value.phase==="waiting" && payWindowClosed ? "Invoice expired. Any payment already in progress can still be checked in Activity." : value.stage}</p>
+    <p role="status">{value.lnurl&&value.phase==="waiting"&&payWindowClosed?"Invoice expired. Check your wallet activity for incoming funds.":value.phase==="waiting" && payWindowClosed ? "Invoice expired. Any payment already in progress can still be checked in Activity." : value.stage}</p>
     {value.invoice && <>
       <dl className="value-list">
         <div><dt>Sender pays</dt><dd>{sats(String(value.payAmount))} sats</dd></div>
-        <div><dt>{value.phase === "ready" ? "You received in Ark" : "You receive in Ark"}</dt><dd>{sats(String(value.expectedAmount))} sats</dd></div>
-        <div><dt className="help-label">Receiving fee<HelpTip label="Lightning receiving fee">The difference between the Lightning invoice amount and the Ark funds you receive. It is included in the sender's payment.</HelpTip></dt><dd>{sats(String(value.payAmount! - value.expectedAmount!))} sats</dd></div>
+        {value.expectedAmount!==undefined&&<><div><dt>{value.phase === "ready"&&!value.lnurl ? "You received in Ark" : "You receive in Ark"}</dt><dd>{sats(String(value.expectedAmount))} sats</dd></div>
+        <div><dt className="help-label">Receiving fee<HelpTip label="Lightning receiving fee">The difference between the Lightning invoice amount and the Ark funds you receive. It is included in the sender's payment.</HelpTip></dt><dd>{sats(String(value.payAmount! - value.expectedAmount!))} sats</dd></div></>}
       </dl>
       {value.phase === "waiting" && !payWindowClosed && <ReceiveCode value={value.invoice} label="invoice"/>}
-      {value.phase !== "ready" && <p className="caption">Invoice expires {deadline(value.expiresAt!)}. Refund deadline {deadline(value.refundAt!)}</p>}
+      {value.phase !== "ready" && <p className="caption">Invoice expires {deadline(value.expiresAt!)}{value.refundAt!==undefined&&`. Refund deadline ${deadline(value.refundAt)}`}</p>}
     </>}
     {value.warning && <Notice tone="caution">{value.warning}</Notice>}
     {value.error && <Notice tone="caution">{value.error}</Notice>}
@@ -53,6 +53,7 @@ export function LightningSendDetails({ value, pending, canPay, account, onSubmit
     <p role="status">{value.stage}</p>
     {value.id && value.amount !== undefined && value.fundAmount !== undefined && <>
       <dl className="value-list">
+        {value.target&&<div><dt>Recipient</dt><dd>{value.target}</dd></div>}
         <div><dt>Invoice</dt><dd>{sats(String(value.amount))} sats</dd></div>
         <div><dt>Total cost</dt><dd>{sats(String(value.fundAmount))} sats</dd></div>
         <div><dt className="help-label">Quoted fee<HelpTip label="Lightning quoted fee">The total cost minus the invoice amount. Review the total before paying. If the quote changes, you must approve it again.</HelpTip></dt><dd>{sats(String(value.fundAmount - value.amount))} sats</dd></div>

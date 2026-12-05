@@ -63,7 +63,7 @@ export function escrowCoverage<T extends DatedCoin>(
 ){
   const dated=coins.filter(coin=>coin.expiresAt && Number.isFinite(coin.expiresAt.getTime()))
     .sort((a,b)=>b.expiresAt!.getTime()-a.expiresAt!.getTime() || b.value-a.value);
-  const requiredUntil=now+(paymentSeconds+30)*1000;
+  const requiredUntil=now+paymentSeconds*1000;
   let covered=0;
   for(const [index,coin] of dated.entries()){
     covered+=coin.value;

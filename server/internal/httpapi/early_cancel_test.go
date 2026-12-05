@@ -139,7 +139,7 @@ func TestOnTimePrincipalReservationReconcilesAfterDeadline(t *testing.T) {
 	d.DirectFunding = &wire.DirectFundingTerms{FundingWindow: market.MinFundingWindow}
 	d.MatchedAt = time.Now().Unix() - market.MinFundingWindow - 30
 	d.FundingDeadline = d.MatchedAt + market.MinFundingWindow
-	match, err := f.authority.SignMatch(ctx, f.trade.Id, d.Window, d.MatchedAt)
+	match, err := f.authority.SignMatch(ctx, f.trade.Id, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestOnTimePrincipalReservationReconcilesAfterDeadline(t *testing.T) {
 	ready := receipt.Trade
 	ready.State = "funded"
 	observed.Payout = &f.release
-	timing, err := f.authority.SignTiming(ctx, ready.Id, d.Generation, d.Window, time.Now().Unix())
+	timing, err := f.authority.SignTiming(ctx, ready.Id, d.Generation, d.Window, time.Now().Unix(), d.PaymentMethod)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestOnTimePrincipalReservationReconcilesAfterDeadline(t *testing.T) {
 		closeResult <- err
 	}()
 	close(start)
-	committed, err := f.db.ApplyTrade(ctx, approval.Command, ready, nil, time.Time{}, nil)
+	committed, err := f.db.ApplyTrade(ctx, approval.Command, ready, nil, time.Unix(timing.Deadline+observed.ReserveSeconds(), 0), nil)
 	closeErr := <-closeResult
 	if err != nil || closeErr != nil || committed.Status != 200 || f.current().State != "funded" {
 		t.Fatalf("funding and stale closure produced the wrong outcome: %v %v %d", err, closeErr, committed.Status)

@@ -247,26 +247,27 @@ type AdminSnapshot struct {
 
 // AdminTrade defines model for AdminTrade.
 type AdminTrade struct {
-	CurrentPolicy    bool               `json:"current_policy"`
-	DetailsAvailable bool               `json:"details_available"`
-	Escrows          []AdminEscrow      `json:"escrows"`
-	FiatCurrency     string             `json:"fiat_currency"`
-	FiatMinor        string             `json:"fiat_minor"`
-	Generation       *string            `json:"generation,omitempty"`
-	Id               string             `json:"id"`
-	MakerBondPaired  *bool              `json:"maker_bond_paired,omitempty"`
-	MakerBondSats    *string            `json:"maker_bond_sats,omitempty"`
-	MakerFeeSats     *string            `json:"maker_fee_sats,omitempty"`
-	Outcome          *string            `json:"outcome,omitempty"`
-	Participants     []AdminParticipant `json:"participants"`
-	PolicyId         string             `json:"policy_id"`
-	PrincipalSats    string             `json:"principal_sats"`
-	Revision         string             `json:"revision"`
-	Signatures       []AdminSignature   `json:"signatures"`
-	State            string             `json:"state"`
-	TakerBondSats    *string            `json:"taker_bond_sats,omitempty"`
-	TakerFeeSats     *string            `json:"taker_fee_sats,omitempty"`
-	Transactions     []AdminTransaction `json:"transactions"`
+	CurrentPolicy       bool               `json:"current_policy"`
+	DetailsAvailable    bool               `json:"details_available"`
+	Escrows             []AdminEscrow      `json:"escrows"`
+	FiatCurrency        string             `json:"fiat_currency"`
+	FiatMinor           string             `json:"fiat_minor"`
+	Generation          *string            `json:"generation,omitempty"`
+	Id                  string             `json:"id"`
+	MakerBondPaired     *bool              `json:"maker_bond_paired,omitempty"`
+	MakerBondSats       *string            `json:"maker_bond_sats,omitempty"`
+	MakerFeeSats        *string            `json:"maker_fee_sats,omitempty"`
+	NeedsEscrowFollowUp *bool              `json:"needs_escrow_follow_up,omitempty"`
+	Outcome             *string            `json:"outcome,omitempty"`
+	Participants        []AdminParticipant `json:"participants"`
+	PolicyId            string             `json:"policy_id"`
+	PrincipalSats       string             `json:"principal_sats"`
+	Revision            string             `json:"revision"`
+	Signatures          []AdminSignature   `json:"signatures"`
+	State               string             `json:"state"`
+	TakerBondSats       *string            `json:"taker_bond_sats,omitempty"`
+	TakerFeeSats        *string            `json:"taker_fee_sats,omitempty"`
+	Transactions        []AdminTransaction `json:"transactions"`
 }
 
 // AdminTransaction defines model for AdminTransaction.
@@ -391,6 +392,13 @@ type Receipt struct {
 type RecipientRecovery struct {
 	Generation string              `json:"generation"`
 	Recipients map[string][]string `json:"recipients"`
+}
+
+// SWIFTProfile defines model for SWIFTProfile.
+type SWIFTProfile struct {
+	Currency string `json:"currency"`
+	Hours    int    `json:"hours"`
+	Route    string `json:"route"`
 }
 
 // ServiceConnection defines model for ServiceConnection.
@@ -567,7 +575,7 @@ type Trade struct {
 	TakerBondSats     Decimal            `json:"taker_bond_sats"`
 	TakerFeeSats      Decimal            `json:"taker_fee_sats"`
 
-	// TradeWindow Maker's chosen trade window in seconds for this offer.
+	// TradeWindow Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules.
 	TradeWindow *int `json:"trade_window,omitempty"`
 }
 
@@ -631,6 +639,7 @@ type WalletNetwork struct {
 	BoardingEnabled           bool               `json:"boardingEnabled"`
 	Coordinator               *string            `json:"coordinator,omitempty"`
 	DelegateURL               *string            `json:"delegateURL,omitempty"`
+	EscrowReserve             *int               `json:"escrowReserve,omitempty"`
 	FeeAddress                *string            `json:"feeAddress,omitempty"`
 	Fixture                   bool               `json:"fixture"`
 	LightningEnabled          bool               `json:"lightningEnabled"`
@@ -647,7 +656,8 @@ type WalletNetwork struct {
 	Signer         string    `json:"signer"`
 
 	// StandingKeys RSA public keys (JWK); index count-1 proves that count.
-	StandingKeys *[]map[string]interface{} `json:"standingKeys,omitempty"`
+	StandingKeys  *[]map[string]interface{} `json:"standingKeys,omitempty"`
+	SwiftProfiles *[]SWIFTProfile           `json:"swiftProfiles,omitempty"`
 }
 
 // WalletNetworkPaymentWindowsClass defines model for WalletNetwork.PaymentWindows.Class.

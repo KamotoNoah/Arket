@@ -22,11 +22,11 @@ func TestLockedMatchRequiresFundingProofs(t *testing.T) {
 	}
 	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "listed"}
 	command := wire.TradeCommand{Action: "match", TradeId: current.Id}
-	match, err := authority.SignMatch(ctx, current.Id, MinWindow, matchedAt)
+	match, err := authority.SignMatch(ctx, current.Id, TradeDetails{Window: MinWindow, MatchedAt: matchedAt})
 	if err != nil {
 		t.Fatal(err)
 	}
-	observation, err := authority.SignTakeObservation(ctx, command, matchedAt, matchedAt+MinWindow+DefaultFundingWindow+30)
+	observation, err := authority.SignTakeObservation(ctx, command, matchedAt, matchedAt+MinWindow+DefaultFundingWindow+EscrowReserve)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestTradeLifecycleVectors(t *testing.T) {
 	const id = "9f801546-fa54-460f-bfbe-b2db4c85cbe7"
 	const start = 1795346749
 	const window = 3600
-	proof, err := a.SignMatch(t.Context(), id, MinWindow, start)
+	proof, err := a.SignMatch(t.Context(), id, TradeDetails{Window: MinWindow, MatchedAt: start})
 	if err != nil {
 		t.Fatal(err)
 	}

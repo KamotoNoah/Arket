@@ -222,6 +222,9 @@ type Funding struct {
 type TradeDetails struct {
 	DirectFunding           *wire.DirectFundingTerms           `json:"directFunding,omitempty"`
 	FundingDeadline         int64                              `json:"fundingDeadline,omitempty"`
+	Reserve                 int64                              `json:"reserve,omitempty"`
+	InstantWindow           int64                              `json:"instantWindow,omitempty"`
+	SWIFT                   *SWIFTProfile                      `json:"swift,omitempty"`
 	PaymentMethods          []string                           `json:"paymentMethods"`
 	PublicDuration          int64                              `json:"publicDuration"`
 	PublicUntil             int64                              `json:"publicUntil,omitempty"`
@@ -276,12 +279,15 @@ type TradeDetails struct {
 	TakerStanding           string                             `json:"takerStanding,omitempty"`
 	// Payment readiness: the one clock started by the verified payout
 	// transition that first commits the fully funded trade.
-	PaymentReadyAt int64        `json:"paymentReadyAt,omitempty"`
-	Deadline       int64        `json:"deadline,omitempty"`
-	TimingProof    *TimingProof `json:"timingProof,omitempty"`
-	MatchedAt      int64        `json:"matchedAt,omitempty"`
-	MatchProof     *MatchProof  `json:"matchProof,omitempty"`
-	Window         int64        `json:"window,omitempty"`
+	EscrowExpiresAt   int64        `json:"escrowExpiresAt,omitempty"`
+	FollowUpAt        int64        `json:"followUpAt,omitempty"`
+	FollowUpFlaggedAt int64        `json:"followUpFlaggedAt,omitempty"`
+	PaymentReadyAt    int64        `json:"paymentReadyAt,omitempty"`
+	Deadline          int64        `json:"deadline,omitempty"`
+	TimingProof       *TimingProof `json:"timingProof,omitempty"`
+	MatchedAt         int64        `json:"matchedAt,omitempty"`
+	MatchProof        *MatchProof  `json:"matchProof,omitempty"`
+	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
 	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
@@ -289,6 +295,9 @@ type TradePayload struct {
 	SellerDefault    bool                     `json:"sellerDefault,omitempty"`
 	DirectFunding    *wire.DirectFundingTerms `json:"directFunding,omitempty"`
 	Take             *wire.TakeTerms          `json:"take,omitempty"`
+	Reserve          int64                    `json:"reserve,omitempty"`
+	InstantWindow    int64                    `json:"instantWindow,omitempty"`
+	SWIFT            *SWIFTProfile            `json:"swift,omitempty"`
 	PaymentMethods   []string                 `json:"paymentMethods,omitempty"`
 	PublicDuration   int64                    `json:"publicDuration,omitempty"`
 	PremiumBps       int64                    `json:"premiumBps,omitempty"`

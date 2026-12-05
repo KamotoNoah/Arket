@@ -8,7 +8,7 @@ import {fixtureSwap} from "../../test/swap-record";
 type Options=ConstructorParameters<typeof ReceivingSession>[0];
 function fixture(record=fixtureSwap("lightning_receive","selected","settled")){
  let state:WalletState={status:"unlocked",connected:true};let publications=0,reads=0,opens=0;
- const connection={swaps:{getSwapRecord:async()=>{reads++;return record;}}} as unknown as ReturnType<Options["connection"]>;
+ const connection={swaps:{getSwapRecordsPage:async()=>({items:[record]}),getSwapRecord:async()=>{reads++;return record;}}} as unknown as ReturnType<Options["connection"]>;
  const options:Options={keys:{} as Options["keys"],connection:()=>connection,connect:async()=>{opens++;},view:()=>state,publish:next=>{state=next;publications++;},busy:()=>false,
   refresh:async()=>assert.fail("inspection must not read balances"),activityChanged:()=>assert.fail("inspection must not invalidate history"),wakeOutbox:()=>assert.fail("inspection must not back up or start financial work")};
  const session=new ReceivingSession(options);
@@ -105,8 +105,15 @@ test("the initial SDK acceptance row cannot return active funding to review; a r
  }finally{f.session.close();}
 });
 
-// Existing session + SDK client seam: quotation is pre-effect; acceptance remains
-// in the SDK repository. These tests never replace SDK execution/recovery.
+test("creating a second receive invoice while registration is pending preserves the first request",async()=>{
+ const f=fixture();
+ f.options.publish({...f.state,lightningEnabled:true,lightning:{phase:"creating",stage:"Requesting invoice"}});
+ try{
+  await assert.rejects(f.session.receive({method:"receiveLightning",amount:"2000"}),/already being created/);
+  assert.equal(f.state.lightning?.stage,"Requesting invoice");
+ }finally{f.session.close();}
+});
+
 test("failed quotation retains its invoice and a retry reviews fresh terms without acceptance",async()=>{
  const {fixtureInvoice}=await import("../../test/lightning-fixture");
  const {SwapRefusal}=await import("@arkade-os/swap");

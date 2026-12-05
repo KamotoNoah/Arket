@@ -10,7 +10,7 @@ import {walletNetwork,PinnedArkProvider} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal, finalizationObserved, journaledOffchainProvider, validateFunding} from "./financial";
 import {verifySubmissionResponse} from "./psbt";
-import {ProviderConfirmationRequired,WalletRefusal} from "./types";
+import {ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
 
 for(const action of ["publish","take","lock"] as const)
 for(const type of ["default","delegate"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
@@ -20,6 +20,7 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
   const terms=details(sample);
   const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...terms,generation:crypto.randomUUID(),
     operator:hex(sdk.operatorKey),directFunding:{fundingWindow:5400},
+    publicUntil:Math.floor(Date.now()/1000)+86400,draftExpiresAt:Math.floor(Date.now()/1000)+1800,
     ...(action==="take"?{locks:terms.locks.filter(lock=>lock.role==="maker_bond")}:{})})};
   const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
   const changeIndex=targets.length;
@@ -107,3 +108,44 @@ test("observes and retries an 80-input publication with the larger SDK-signed re
   assert.equal(sdk.calls.submit.length,1);
   assert.equal(sdk.calls.finalize.length,1);
 });
+
+for (const scenario of ["covered", "free renewal", "fee required", "funding expired"] as const) {
+  test(`trade funding prepares only needed funds before dispatch · ${scenario}`, async t=>{
+    const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+    const actor=fixture.actor;
+    const trade={...fixture.trade,id:crypto.randomUUID(),details:JSON.stringify({...details(fixture.trade),generation:crypto.randomUUID()})};
+    const now=Date.now(), stop=new WalletRefusal("Fixture stopped before provider dispatch.");
+    if(scenario==="funding expired"){
+      trade.details=JSON.stringify({...details(trade),fundingDeadline:Math.floor(now/1000)+60});
+      t.mock.method(Date,"now",()=>now);
+    }
+    const fee=new RenewalPaused("fee","Renewal requires a fee.");
+    const short={txid:"short",vout:0,value:150_000,expiresAt:new Date(now+3600_000)};
+    const unrelated={...short,txid:"unrelated",value:1_000};
+    const long={...short,txid:"fresh",expiresAt:new Date(now+30*86400_000)};
+    let renewed=0,sends=0;
+    const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
+      current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
+    } as never);
+    provider.wallet={
+      isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+      getSpendableVtxos:async()=>[scenario==="covered"||renewed?long:short,unrelated],
+      send:async({selectedVtxos}:{selectedVtxos:{txid:string}[]})=>{
+        sends++;
+        assert.deepEqual(selectedVtxos.map(coin=>coin.txid),["fresh"]);
+        throw stop;
+      }
+    } as unknown as Wallet;
+    provider.maintenance={prepareTradeFunds:async(points:ReadonlySet<string>)=>{
+      renewed++;
+      assert.deepEqual([...points],["short:0"]);
+      if(scenario==="fee required")throw fee;
+      if(scenario==="funding expired")t.mock.method(Date,"now",()=>now+60_000);
+    }} as unknown as NonNullable<typeof provider.maintenance>;
+    const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"lock"),
+      error=>scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
+    assert.equal(renewed,scenario==="covered"?0:1);
+    assert.equal(sends,scenario==="fee required"||scenario==="funding expired"?0:1);
+  });
+}

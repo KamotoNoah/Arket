@@ -38,12 +38,12 @@ export async function fetchRate(currency:string,signal:AbortSignal):Promise<Exch
 
 // Per-speed-class trade window policy published by the coordinator. The
 // wizard uses the authenticated advertised policy; no local fallback.
-export type WindowPolicy={class:string;default:number;ceil:number};
-let windows:WindowPolicy[]|undefined;
-export async function fetchWindowPolicies():Promise<WindowPolicy[]>{
- if(windows)return windows;
+type WalletNetwork=import("../api.gen").components["schemas"]["WalletNetwork"];
+export type OfferTimingPolicy=Pick<WalletNetwork,"escrowReserve"|"swiftProfiles"> & {
+ paymentWindows: NonNullable<WalletNetwork["paymentWindows"]>;
+};
+export async function fetchWindowPolicies():Promise<OfferTimingPolicy>{
  const config=await request<import("../api.gen").components["schemas"]["WalletNetwork"]>("configuration");
  if(!Array.isArray(config.paymentWindows))throw new Error("Trade window policy is unavailable.");
- windows=config.paymentWindows as WindowPolicy[];
- return windows;
+ return {paymentWindows:config.paymentWindows,escrowReserve:config.escrowReserve,swiftProfiles:config.swiftProfiles};
 }

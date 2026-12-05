@@ -19,6 +19,10 @@ func InspectTrade(t wire.Trade) wire.AdminTrade {
 		return out
 	}
 	out.DetailsAvailable = true
+	if d.FollowUpFlaggedAt > 0 && slices.Contains([]string{"funded", "payment_sent", "cancelling", "disputed", "adjudicating"}, string(t.State)) {
+		needed := true
+		out.NeedsEscrowFollowUp = &needed
+	}
 	if d.Generation != "" {
 		out.Generation = &d.Generation
 	}

@@ -34,7 +34,7 @@ export function closedTrade(trade:Pick<Trade,"state">&Partial<Pick<Trade,"maker"
 // or forbids a settlement action by itself.
 export function agreedTimePassed(trade:Pick<Trade,"details">,now=Date.now(),parsed?:Pick<TradeDetails,"deadline">) {
   const deadline=parsed?parsed.deadline:JSON.parse(trade.details??"{}").deadline;
-  return Number.isSafeInteger(deadline)&&deadline!>0&&Math.floor(now/1000)>deadline!;
+  return Number.isSafeInteger(deadline)&&deadline!>0&&Math.floor(now/1000)>=deadline!;
 }
 const labels:Record<Trade["state"],string>={
  draft:"Offer draft",listed:"Open offer",paused:"Paused",matched:"Deposits pending",funded:"Ready for payment",payment_sent:"Payment sent",

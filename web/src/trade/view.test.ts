@@ -10,7 +10,7 @@ const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:s
 test("the agreed time passing is an elapsed-time projection, not an execution gate",()=>{
  const t={details:JSON.stringify({deadline:1000})};
  assert.equal(agreedTimePassed(t,999_999),false);
- assert.equal(agreedTimePassed(t,1_000_999),false);
+ assert.equal(agreedTimePassed(t,1_000_000),true);
  // Past the agreed second the projection reports elapsed time; it never
  // forbids reporting a payment or the seller's release.
  assert.equal(agreedTimePassed(t,1_001_000),true);
