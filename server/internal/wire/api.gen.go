@@ -120,6 +120,7 @@ const (
 	TradeCommandActionRefund          TradeCommandAction = "refund"
 	TradeCommandActionRelease         TradeCommandAction = "release"
 	TradeCommandActionRenewEscrow     TradeCommandAction = "renew_escrow"
+	TradeCommandActionReplacePayout   TradeCommandAction = "replace_payout"
 	TradeCommandActionResume          TradeCommandAction = "resume"
 	TradeCommandActionRetract         TradeCommandAction = "retract"
 	TradeCommandActionReturnCancelled TradeCommandAction = "return_cancelled"

@@ -24,7 +24,7 @@ export const stateLabel = (state: string) => ({
 }[state] ?? state.replaceAll("_", " "));
 const actions: Record<string, string> = {
   draft: "Offer drafted", publish: "Offer publication", match: "Offer taken", pair_bond: "Publication bond paired",
-  funding: "Funding prepared", lock: "Funds locked", payout: "Payout approved", paid: "Payment reported",
+  funding: "Funding prepared", lock: "Funds locked", payout: "Payout approved", replace_payout: "Renewed payout approved", paid: "Payment reported",
   release: "Release authorized", withdraw: "Offer withdrawn", cancel: "Cancellation requested", cancel_early:"Early cancellation approved", return_cancelled:"Independent return approved",
   decline: "Cancellation declined", retract: "Cancellation retracted", refund: "Refund approved",
   prepared: "Payout preparation saved", complete: "Outcome observed", chat: "Message sent",

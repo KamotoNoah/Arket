@@ -33,7 +33,27 @@ func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
 	return err
 }
 
-func (s *Store) MonitorEscrow(ctx context.Context) {
+func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades
+		WHERE state IN ('funded','payment_sent','cancelling','disputed','adjudicating') AND id > $1
+		AND (details::jsonb->>'escrowExpiresAt')::bigint <= $2
+		ORDER BY id LIMIT 12`, after, until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) MonitorEscrow(ctx context.Context, renew func(context.Context)) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -42,6 +62,9 @@ func (s *Store) MonitorEscrow(ctx context.Context) {
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("Could not flag escrow follow-ups", "error", err)
+		}
+		if ctx.Err() == nil {
+			renew(ctx)
 		}
 		select {
 		case <-ctx.Done():

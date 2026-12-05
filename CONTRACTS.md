@@ -529,6 +529,10 @@ reissues the same award and permitted signers against the replacement inputs.
 An accepted payout continues under its existing recovery rules. A lost provider
 registration reply can leave a batch pending indefinitely. [Review and renewal](server/internal/httpapi/arbiter.go) · [Durable receipt](server/internal/store/trade.go)
 
+Payment readiness requires a buyer-signed, zero-fee renewal permission bound to the three current contributions. Renewal replaces their outpoints and invalidates the original buyer payout. A replacement buyer payout must spend the observed renewed outputs under the original terms and keeps the original payment report and deadline. Each subsequent quiet-trade renewal retains the participant’s signed authorization and the coordinator’s proof for its replacement outputs, so a restored wallet can trace them back to the original contributions. A returning seller can request arbitration on the renewed locks. A stale registration with an unknown outcome retains its reservation. The signed registration does not authorize deleting an Ark intent.
+
+The coordinator monitor advances eligible disputed and payment-ready escrows inside the 48-hour renewal window, including when neither wallet is online.
+
 The maker chooses fixed windows in whole hours within the advertised range. Operator configuration can change the advertised policy; accepted
 signed terms remain fixed. At the signed deadline the transcript becomes read-only. Expiry does not prove nonpayment. It does not
 automatically refund, penalize, invalidate a payment report or block an

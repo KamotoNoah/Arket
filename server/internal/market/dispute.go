@@ -29,6 +29,11 @@ type DisputeRefresh struct {
 	FeeSats  int64    `json:"feeSats,omitempty"`
 }
 
+type EscrowRenewalRecord struct {
+	Consent wire.SignedTradeCommand `json:"consent"`
+	Proof   DisputeRefreshProof     `json:"proof"`
+}
+
 type DisputeRefreshProof struct {
 	CommitmentTxid string `json:"commitmentTxid"`
 	Locks          []Lock `json:"locks"`
@@ -492,11 +497,19 @@ func AcceptedRulingRenewal(t wire.Trade, d TradeDetails, actor string) bool {
 }
 
 // CurrentEscrowRenewal returns approval only for the exact locks still recorded.
+func QuietEscrow(t wire.Trade, d TradeDetails) bool {
+	return d.PaymentReadyAt > 0 && d.Dispute == nil && d.ReadinessRenewal != nil && d.Outcome == "" &&
+		(t.State == "funded" || t.State == "payment_sent" || t.State == "cancelling" && (d.CancellationState == "funded" || d.CancellationState == "payment_sent"))
+}
+
 func CurrentEscrowRenewal(d TradeDetails) (TradePayload, bool) {
 	var p TradePayload
 	signed := d.Renewal
 	if signed == nil && d.RefreshProof == nil && d.Ruling == nil {
 		signed = d.Dispute
+		if signed == nil && d.ReadinessProof == nil {
+			signed = d.ReadinessRenewal
+		}
 	}
 	if signed == nil || json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.Refresh == nil || !slices.Equal(d.Locks, p.Locks) {
 		return p, false
@@ -505,9 +518,19 @@ func CurrentEscrowRenewal(d TradeDetails) (TradePayload, bool) {
 }
 
 func DisputeRefreshProofBytes(t wire.Trade, d TradeDetails, p DisputeRefreshProof) []byte {
+	authority, domain := d.Dispute, "arket.dispute-refresh.v1"
+	if authority == nil {
+		authority, domain = d.ReadinessRenewal, "arket.readiness-refresh.v1"
+		if d.Renewal != nil {
+			authority = d.Renewal
+		}
+	}
+	if authority == nil {
+		return nil
+	}
 	b, _ := json.Marshal([]any{
-		"arket.dispute-refresh.v1", Coordinator, Network, PolicyID, t.Id, d.Generation,
-		d.Dispute.Command.CommandId, RulingDigest(*d.Dispute), p.CommitmentTxid, p.RefreshedAt, p.Locks,
+		domain, Coordinator, Network, PolicyID, t.Id, d.Generation,
+		authority.Command.CommandId, RulingDigest(*authority), p.CommitmentTxid, p.RefreshedAt, p.Locks,
 	})
 	return b
 }

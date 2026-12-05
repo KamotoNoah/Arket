@@ -7,7 +7,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProp
 import type { WalletState } from "../wallet/types";
 import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
-  details,retiredTradeHeld,
+  details,retiredTradeHeld,currentEscrowRenewal,
   contributionTotal,
   fundingContributions,
   canCancelEarly,
@@ -403,6 +403,7 @@ function ReadyTradeRoom({
       | "withdraw"
       | "cancel_early"
       | "return_cancelled"
+      | "renew_escrow"
       | "cancel"
       | "decline"
       | "retract"
@@ -420,7 +421,7 @@ function ReadyTradeRoom({
       paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
       cancel_early:"Cancelling the trade...",return_cancelled:"Returning your funds...",
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
-      refund:"Returning the locked funds...",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
+      renew_escrow:"Approving escrow renewal…",refund:"Returning the locked funds...",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
     }[action]);
     setCheckError(undefined);
     setActionError(undefined);
@@ -1104,7 +1105,10 @@ function ReadyTradeRoom({
             I've sent {sentAmount} {trade.fiat_currency}
           </Button>
         )}
-        {trade.state === "payment_sent" && role === "seller" && (
+        {d.readinessProof && role && !currentEscrowRenewal(d) && !d.dispute && ["funded","payment_sent","cancelling"].includes(trade.state) && d.escrowExpiresAt && d.escrowExpiresAt*1000<=Date.now()+48*3600000 && <Button disabled={busy||!state.connected} onClick={()=>void run("renew_escrow")}>Approve one free escrow renewal</Button>}
+        {role==="buyer"&&d.readinessProof&&!d.payout&&["funded","payment_sent"].includes(trade.state)&&<Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>Approve payout from renewed escrow</Button>}
+        {trade.state==="payment_sent"&&role==="seller"&&d.readinessProof&&!d.payout&&<p>The buyer can approve the payout from the renewed escrow. If they are unavailable, open a dispute to request settlement.</p>}
+        {trade.state === "payment_sent" && role === "seller" && (!d.readinessProof||d.payout) && (
           <Button
             variant="primary"
             disabled={busy || !state.connected}
@@ -1439,6 +1443,7 @@ function ReadyTradeRoom({
               </section>
             )}
 
+            {roleOf(financialReview.trade,financialReview.actor)==="buyer"&&<p>When payment opens, your wallet authorizes one free renewal to keep the Bitcoin and both deposits in escrow while you’re offline.</p>}
             <Disclosure title="Trade terms">
               {financialReview.trade.state==="draft"&&<p>{fiat(financialReview.terms.minimumFiat,financialReview.trade.fiat_currency)}{financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`–${fiat(financialReview.trade.maximum_fiat_minor!,financialReview.trade.fiat_currency)}`:""} {financialReview.trade.fiat_currency} · {paymentMethod(financialReview.terms.paymentMethod)?.name}</p>}
               {financialReview.action==="match"&&<PaymentTerms method={financialReview.choice.method} premiumBps={financialReview.terms.premiumBps}/>}

@@ -104,7 +104,7 @@ function availabilityRefused(error:unknown){
  const failure=error as {status?:number;code?:string};
  return !!failure.status&&failure.status>=400&&failure.status<500&&["revision_changed","trade_state","trade_terms"].includes(failure.code??"");
 }
-const recoveryActions=new Set<TradeCommand["action"]>(["draft","match","pair_bond","publish","funding","lock","payout","release","withdraw","cancel_early","return_cancelled","cancel","refund","prepared","accept_ruling","standing","bitcoin"]);
+const recoveryActions=new Set<TradeCommand["action"]>(["draft","match","pair_bond","publish","funding","lock","payout","replace_payout","release","withdraw","cancel_early","return_cancelled","cancel","refund","prepared","accept_ruling","standing","bitcoin"]);
 const approvalReceiptActions=new Set<TradeCommand["action"]>(["paid","release","withdraw","cancel","decline","retract","refund","dispute","renew_escrow","accept_ruling"]);
 // Exact signed command/receipt transport for the current trade session.
 export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void=()=>{},access:()=>Promise<ServiceAccess>=coordinator,onReceipt?:(trade:Trade,approval?:TradeCommand["action"])=>void,standingCheckpoint?:()=>Promise<StandingWindowState>,retainSponsor?:(refresh:DisputeRefresh,refused?:true)=>void|Promise<void>){
@@ -1456,7 +1456,8 @@ export function tradeSession(s:Session){
       const record=await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
         previousPayment??{destination,owned:ownedPayouts(activePlan,role!,d),trade:{member,snapshot:checkpointTrade(activePlan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}});
       await journal.checkpoint(record); // Before disclosing the buyer's exact Bitcoin authorization.
-      const funded=await post(trade,"payout",{payout});
+      const refresh=await signDisputeRefresh(keys,member,activePlan);
+      const funded=await post(trade,"payout",{payout,locks:d.locks,generation:d.generation,refresh});
       emitProgress(trade.id,"Securing trade funds…",false,false,funded);
       return funded;
       });
@@ -1543,6 +1544,18 @@ export function tradeSession(s:Session){
     const expected=member.actor===trade.maker?details(trade).maker:details(trade).taker,
       own=await person(member,expected?.appearance);
     if(!expected||JSON.stringify(own)!==JSON.stringify(expected))throw new Error("Financial trade changed this wallet's exact keys or payout destination.");
+    if(action==="sync"&&["funded","payment_sent"].includes(trade.state)){
+      const plan=settlementPlan(trade),d=plan.details;
+      if(d.readinessProof&&!d.payout&&roleOf(plan,member.actor)==="buyer"){
+        verifyTerms(trade);
+        await observedLocks(plan);
+        const payout=await signPayout(wallet,keys,member,plan);
+        const destination=await onchainAddress(wallet.identity);
+        const record=await journal.preparePayment(withholdCheckpoints(payout),{destination,owned:ownedPayouts(plan,"buyer",d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}});
+        await journal.checkpoint(record);
+        return post(trade,"replace_payout",{generation:d.generation,locks:d.locks,payout});
+      }
+    }
     if(action==="lock"){
       const d=details(trade);
       if(postMatchPairing(d)&&trade.state==="matched"&&!d.makerBondPaired&&!d.outcome&&member.actor===trade.maker&&trade.maker_role==="seller"){
@@ -1575,18 +1588,19 @@ export function tradeSession(s:Session){
       try{return await checkSponsoredRenewalProgress(opened);}catch{guard();return opened;}
     }
     if(action==="renew_escrow"){
-      trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);verifyDispute(trade);
+      trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);if(details(trade).dispute)verifyDispute(trade);
       const retained=await resumeBatchApproval(trade,action);
       if(retained){verifyTerms(retained);return retained;}
       const d=details(trade);
       const accepted=trade.state==="adjudicating"&&d.executor===roleOf(trade,member.actor)&&!!d.released&&
         !d.bitcoin&&!d.preparation&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d);
-      if(!(trade.state==="disputed"&&!d.executor||accepted)||(!d.refreshProof&&!d.ruling))
+      const quiet=!d.dispute&&!!d.readinessProof&&["funded","payment_sent","cancelling"].includes(trade.state);
+      if(!quiet&&(!(trade.state==="disputed"&&!d.executor||accepted)||(!d.refreshProof&&!d.ruling)))
         throw new Error("Financial trade cannot authorize another escrow renewal right now.");
       if(currentEscrowRenewal(d))return trade;
       await observedLocks(trade,true);
       const refresh=await signDisputeRefresh(keys,member,trade);
-      return post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute!.command.command_id,locks:d.locks,refresh});
+      return post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});
     }
     if(action==="accept_ruling"){
       const d=details(trade);verifyRuling(trade);

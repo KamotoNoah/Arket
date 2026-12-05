@@ -248,6 +248,10 @@ type TradeDetails struct {
 	PriorRuling             *wire.SignedTradeCommand           `json:"priorRuling,omitempty"`
 	PriorRulingConsent      *wire.SignedTradeCommand           `json:"priorRulingConsent,omitempty"`
 	PriorRulingSelection    *RulingSelection                   `json:"priorRulingSelection,omitempty"`
+	RetiredCancellation     *wire.SignedTradeCommand           `json:"retiredCancellation,omitempty"`
+	RenewalHistory          []EscrowRenewalRecord              `json:"renewalHistory,omitempty"`
+	ReadinessProof          *DisputeRefreshProof               `json:"readinessProof,omitempty"`
+	ReadinessRenewal        *wire.SignedTradeCommand           `json:"readinessRenewal,omitempty"`
 	Renewal                 *wire.SignedTradeCommand           `json:"renewal,omitempty"`
 	RefreshProof            *DisputeRefreshProof               `json:"refreshProof,omitempty"`
 	DisputeTranscript       []string                           `json:"disputeTranscript,omitempty"`

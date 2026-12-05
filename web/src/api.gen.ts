@@ -365,7 +365,7 @@ export interface components {
             trade_id: string;
             expected_revision: components["schemas"]["Decimal"];
             /** @enum {string} */
-            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "lock" | "payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "review" | "ruling" | "standing" | "admin";
+            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "lock" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "review" | "ruling" | "standing" | "admin";
             payload: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;

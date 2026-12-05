@@ -15,7 +15,7 @@ import (
 // or establishes that an Ark effect completed.
 const MaxCoordinatorRecoveryBytes = 256 << 10
 
-var RecoveryActions = []string{"draft", "match", "pair_bond", "publish", "funding", "lock", "payout", "release", "withdraw", "cancel_early", "return_cancelled", "cancel", "refund", "prepared", "accept_ruling", "standing", "bitcoin"}
+var RecoveryActions = []string{"draft", "match", "pair_bond", "publish", "funding", "lock", "payout", "replace_payout", "release", "withdraw", "cancel_early", "return_cancelled", "cancel", "refund", "prepared", "accept_ruling", "standing", "bitcoin"}
 
 func RecoveryBytes(r wire.CoordinatorRecovery) []byte {
 	b, _ := json.Marshal([]string{"arket.market-recovery.v1", string(r.Network), r.Coordinator,

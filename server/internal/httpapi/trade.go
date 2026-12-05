@@ -523,9 +523,20 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		if d.EscrowExpiresAt == 0 || earliest < d.EscrowExpiresAt {
 			market.SetEscrowFollowUp(&d, earliest)
 		}
+		d.Renewal = nil
 		d.Dispute = &signed
 		t.State = "disputed"
 	case "renew_escrow":
+		if market.QuietEscrow(t, d) && d.ReadinessProof != nil && p.Dispute == "" && p.Generation == d.Generation && slices.Equal(p.Locks, d.Locks) && p.Refresh != nil && p.Refresh.FeeSats == 0 {
+			_, needed, err := a.checkDisputeLocks(ctx, t, d)
+			_, already := market.CurrentEscrowRenewal(d)
+			if already || err != nil || !needed || market.ValidateDisputeRefresh(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
+				reject("The current escrow cannot accept this renewal approval.")
+				return
+			}
+			d.Renewal = &signed
+			break
+		}
 		sponsored := p.Refresh != nil && p.Refresh.FeeSats > 0
 		validate := market.ValidateDisputeRefresh
 		if sponsored {
@@ -630,11 +641,28 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 				return err
 			}
 		}
+	case "replace_payout":
+		if !market.QuietEscrow(t, d) || d.ReadinessProof == nil || d.Payout != nil || market.Role(t, c.Actor) != "buyer" ||
+			p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.Payout == nil ||
+			market.ValidatePayout(t, d, *p.Payout, a.TradeAuthority.CheckpointScript, market.Person(t, d, "buyer").Key) != nil {
+			reject("The replacement payout must spend the current renewed escrow under the original trade terms.")
+			return
+		}
+		if !observe(d.Locks) {
+			return
+		}
+		d.Payout = p.Payout
 	case "payout":
 		if !market.CanApprovePayout(t, d, c.Actor, p.Payout) {
 			reject("the required participant authorization is not available.")
 			return
 		}
+		if p.Refresh == nil || p.Refresh.FeeSats != 0 || p.Generation != d.Generation ||
+			!slices.Equal(p.Locks, d.Locks) || market.ValidateDisputeRefresh(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
+			reject("Payment readiness requires a zero-fee renewal for the three current escrow outputs.")
+			return
+		}
+		d.ReadinessRenewal = &signed
 		readyAt := a.now()
 		deadline, _, timingErr := market.ResolvePaymentTiming(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod), readyAt)
 		if timingErr != nil {

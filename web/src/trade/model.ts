@@ -71,9 +71,9 @@ type RecordedTradeDetails={reserve?:number;swift?:SWIFTProfile;instantWindow?:nu
     observed?:{txid:string;blockHash:string;height:number}[]};
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
   earlyCancellation?:{consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
-  dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
+  renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
-  cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
+  retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
   cancellationState?:"matched"|"funded"|"payment_sent";
   funding?:Record<string,{operation:string;locks:LockedOutput[]|null;admittedAt?:number}>;
   makerConsent:SignedTradeCommand;takerConsent?:SignedTradeCommand;
@@ -231,7 +231,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // copying them here also wastes the bounded recovery budget.
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
-    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,dispute:d.dispute,refreshProof:d.refreshProof,
+    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
     ruling:d.ruling,approvers:d.approvers,rulingSelection:d.rulingSelection,executor:d.executor,allocation:d.allocation,rulingConsents:d.rulingConsents,bitcoin:d.bitcoin})};
@@ -894,11 +894,34 @@ export function verifyDisputeRefreshProof(value:TradeInput,parsed:TradeDetails|u
 
 export function originalDisputeLocks(value:TradeInput,parsed?:TradeDetails):LockedOutput[]{
   const trade=tradeOf(value),d=parsed??details(value);
+  let locks=d.locks;
   if(d.refreshProof&&d.dispute){
     verifyDispute(trade,d);
-    return JSON.parse(d.dispute.command.payload).locks as LockedOutput[];
+    locks=JSON.parse(d.dispute.command.payload).locks as LockedOutput[];
   }
-  return d.locks;
+  if(!d.readinessProof)return locks;
+  for(const record of [...(d.renewalHistory??[])].reverse()){
+    locks=verifyQuietRenewal(trade,d,locks,record.consent,record.proof,"renew_escrow");
+  }
+  return verifyQuietRenewal(trade,d,locks,d.readinessRenewal,d.readinessProof,"payout");
+}
+
+function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],consent:SignedTradeCommand|undefined,proof:DisputeRefreshProof,action:"payout"|"renew_escrow"){
+  const c=consent?.command;
+  if(!consent||!c||c.action!==action||c.trade_id!==trade.id||c.coordinator!==COORDINATOR||c.network!==NETWORK||
+    (!roleOf(trade,c.actor)||action==="payout"&&roleOf(trade,c.actor)!=="buyer")||!ed25519.verify(consentBytes(consent.signature),tradeCommandBytes(c),consentBytes(c.actor)))
+    throw new Error("The renewed escrow is missing its signed participant authorization.");
+  const p=JSON.parse(c.payload);
+  if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==3||!p.refresh||p.refresh.feeSats||
+    JSON.stringify(proof.locks)!==JSON.stringify(locks)||locks.length!==3||
+    locks.some((l,i)=>l.role!==p.locks[i].role||l.value!==p.locks[i].value||l.script!==p.locks[i].script||
+      l.vout!==i||l.txid!==locks[0].txid||p.locks.some((old:LockedOutput)=>old.txid===l.txid)))
+    throw new Error("Renewal changed the secured contributions.");
+  const message=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,POLICY,trade.id,d.generation,c.command_id,rulingDigest(consent),proof.commitmentTxid,proof.refreshedAt,proof.locks]);
+  if(!schnorr.verify(consentBytes(proof.signature),sha256(new TextEncoder().encode(message)),consentBytes(d.arbiter)))
+    throw new Error("The renewed escrow has an invalid coordinator signature.");
+  validateDisputeRefresh(trade,{...d,outcome:undefined},p.locks,c.actor,p.refresh);
+  return p.locks;
 }
 
 export function verifyDispute(value:TradeInput,parsed?:TradeDetails){

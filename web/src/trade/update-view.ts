@@ -27,6 +27,7 @@ const titles = {
   complete:"Trade payment confirmed",
   chat:"Message sent",
   dispute:"Dispute opened",
+  replace_payout: "Renewed payout approved",
   renew_escrow: "Escrow renewal approved",
   evidence:"Dispute statement saved",
   accept_ruling:"Ruling approved. Settlement started",

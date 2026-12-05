@@ -157,7 +157,7 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "writer_uncertain", Message: "Check the exact payout before renewing escrow."}), nil
 				}
 			}
-			if c.Action == "ruling" || c.Action == "renew_escrow" || c.Action == "accept_ruling" {
+			if market.QuietEscrow(current, currentDetails) || c.Action == "ruling" || c.Action == "renew_escrow" || c.Action == "accept_ruling" {
 				var pending bool
 				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=202)`, currentDetails.Arbiter, escrowRenewalID(current, currentDetails)).Scan(&pending); err != nil {
 					return Result{}, err
@@ -669,10 +669,16 @@ func escrowRenewalConsent(d market.TradeDetails) *wire.SignedTradeCommand {
 	if d.Renewal != nil {
 		return d.Renewal
 	}
+	if d.Dispute == nil {
+		return d.ReadinessRenewal
+	}
 	return d.Dispute
 }
 
 func escrowRenewalID(t wire.Trade, d market.TradeDetails) string {
+	if market.QuietEscrow(t, d) {
+		return "readiness-refresh:" + t.Id + ":" + escrowRenewalConsent(d).Command.CommandId
+	}
 	if d.Outcome == "take_return" {
 		return "take-refresh:" + d.Locks[0].Txid
 	}
@@ -913,7 +919,8 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		return current, nil
 	}
 	accepted := !withdrawal && d.Renewal != nil && market.AcceptedRulingRenewal(current, d, d.Renewal.Command.Actor)
-	validState := !withdrawal && (current.State == "disputed" && d.Executor == "" || accepted) && proof != nil ||
+	quiet := market.QuietEscrow(current, d) && market.QuietEscrow(current, source)
+	validState := quiet && proof != nil || !withdrawal && (current.State == "disputed" && d.Executor == "" || accepted) && proof != nil ||
 		withdrawal && current.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
 	consent := escrowRenewalConsent(d)
 	early := source.Outcome == "early_refund"
@@ -954,6 +961,19 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		if complete {
 			current.State = "refunded"
 		}
+	} else if quiet {
+		if current.State == "cancelling" {
+			d.RetiredCancellation, d.Cancellation = d.Cancellation, nil
+			current.State = wire.TradeState(d.CancellationState)
+			d.CancellationState = ""
+		}
+		if d.ReadinessProof == nil {
+			d.ReadinessProof = proof
+		} else {
+			d.RenewalHistory = append(d.RenewalHistory, market.EscrowRenewalRecord{Consent: *consent, Proof: *proof})
+		}
+		d.Locks, d.Payout = locks, nil
+		market.SetEscrowFollowUp(&d, expiry)
 	} else if withdrawal {
 		current.State = "withdrawn"
 	} else {

@@ -12,6 +12,7 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil/psbt"
+	"log/slog"
 	"slices"
 	"time"
 )
@@ -221,7 +222,11 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			if !ok {
 				return t, "A new renewal authorization is needed before this ruling can proceed.", nil
 			}
-			actor = d.Dispute.Command.Actor
+			if d.Dispute != nil {
+				actor = d.Dispute.Command.Actor
+			} else if d.ReadinessRenewal != nil {
+				actor = d.ReadinessRenewal.Command.Actor
+			}
 			if d.Renewal != nil {
 				actor = d.Renewal.Command.Actor
 			}
@@ -427,4 +432,47 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		}
 	}
 	return current, "", nil
+}
+
+// MonitorEscrow advances saved escrow authorizations even when no wallet or
+// arbiter screen is polling. The cursor rotates past unavailable batches.
+func (a *API) MonitorEscrow(ctx context.Context) {
+	var after string
+	a.Store.MonitorEscrow(ctx, func(ctx context.Context) {
+		if a.TradeAuthority == nil || a.Ark == nil || a.Offchain == nil {
+			return
+		}
+		ids, err := a.Store.DueEscrows(ctx, after, a.now()+int64(ark.DisputeRefreshWindow/time.Second))
+		if err != nil {
+			slog.Warn("Could not list escrow renewals", "error", err)
+			return
+		}
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			after = id
+			run, cancel := context.WithTimeout(ctx, 5*time.Second)
+			t, err := a.Store.PublicTrade(run, id)
+			if err == nil {
+				var d market.TradeDetails
+				d, err = market.ReadDetails(t)
+				if err == nil && d.Arbiter == a.TradeAuthority.PublicKey && !market.RetiredTradeHeld(t) &&
+					(market.QuietEscrow(t, d) || d.Dispute != nil && (t.State == "disputed" && (d.Ruling == nil || d.Renewal != nil) || t.State == "adjudicating" && d.Renewal != nil && market.AcceptedRulingRenewal(t, d, d.Renewal.Command.Actor))) {
+					var status string
+					_, status, err = a.reviewEscrowFunding(run, t, d)
+					if err == nil && status != "" {
+						slog.Info("Escrow renewal needs follow-up", "trade", id, "expires_at", d.EscrowExpiresAt, "status", status)
+					}
+				}
+			}
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("Could not advance escrow renewal", "trade", id, "error", err)
+			}
+		}
+		if len(ids) == 0 {
+			after = ""
+		}
+	})
 }

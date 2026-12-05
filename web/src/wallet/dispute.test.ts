@@ -1,6 +1,6 @@
 import {readTradeChat} from "./trade-runtime";
 import {
-  rulingConsent,
+  rulingConsent, rulingDigest,
   rulingSigner,
   rulingUsesBitcoin,
   disputeRefreshProofBytes,
@@ -286,5 +286,44 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
   assert.throws(()=>verifyDispute({...f.trade,details:JSON.stringify({...f.data,refreshProof:{...proof,signature:"00".repeat(64)}})}),/signature/);
   const wrongLocks=refreshedLocks.map((l,i)=>i===0?{...l,value:l.value-1}:l);
   assert.throws(()=>verifyDispute({...f.trade,details:JSON.stringify({...f.data,locks:wrongLocks,refreshProof:{...proof,locks:wrongLocks}})}),/contribution/);
+ }finally{f.close();}
+});
+
+test("restored seller can approve an arbitration payout after two quiet renewals",async()=>{
+ const f=await disputeCryptoFixture("buyer","seller");
+ try{
+  const original=structuredClone(f.data.locks);
+  const opening=f.data.dispute!.command;
+  const refresh=await signDisputeRefresh(f.buyer,f.buyerMember,f.trade);
+  const command:TradeCommand={...opening,action:"payout",actor:f.buyerMember.actor,payload:JSON.stringify({locks:original,generation:f.data.generation,refresh,payout:f.early})};
+  const consent={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
+  f.data.readinessRenewal=consent;
+  const leaf=hex(crypto.getRandomValues(new Uint8Array(32)));
+  f.data.locks=original.map((lock,vout)=>({...lock,txid:leaf,vout}));
+  const proof={locks:f.data.locks,commitmentTxid:hex(crypto.getRandomValues(new Uint8Array(32))),refreshedAt:Math.floor(Date.now()/1000),signature:""};
+  const message=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,f.trade.policy_id,f.trade.id,f.data.generation,command.command_id,rulingDigest(consent),proof.commitmentTxid,proof.refreshedAt,proof.locks]);
+  proof.signature=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(message))));
+  f.data.readinessProof=proof;
+  f.trade.details=JSON.stringify(f.data);
+  const secondCommand:TradeCommand={...opening,command_id:crypto.randomUUID(),actor:f.sellerMember.actor,action:"renew_escrow",payload:JSON.stringify({locks:f.data.locks,generation:f.data.generation,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade)})};
+  const secondConsent={command:secondCommand,signature:signTrade(tradeCommandBytes(secondCommand),f.seller,f.trade.id)};
+  const secondLeaf=hex(crypto.getRandomValues(new Uint8Array(32)));
+  f.data.locks=f.data.locks.map(lock=>({...lock,txid:secondLeaf}));
+  const secondProof={...proof,commitmentTxid:hex(crypto.getRandomValues(new Uint8Array(32))),locks:f.data.locks};
+  const secondMessage=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,f.trade.policy_id,f.trade.id,f.data.generation,secondCommand.command_id,rulingDigest(secondConsent),secondProof.commitmentTxid,secondProof.refreshedAt,secondProof.locks]);
+  secondProof.signature=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(secondMessage))));
+  f.data.renewalHistory=[{consent,proof:secondProof}];
+  f.trade.details=JSON.stringify(f.data);
+  assert.throws(()=>originalDisputeLocks(f.trade),/authorization/);
+  f.data.renewalHistory=[{consent:secondConsent,proof:secondProof}];
+  f.trade.details=JSON.stringify(f.data);
+  const renewedOpening={...opening,actor:f.sellerMember.actor,payload:JSON.stringify({previousState:"payment_sent",generation:f.data.generation,locks:f.data.locks,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade)})};
+  f.data.dispute={command:renewedOpening,signature:signTrade(tradeCommandBytes(renewedOpening),f.seller,f.trade.id)};
+  f.trade.details=JSON.stringify(f.data);
+  assert.deepEqual(originalDisputeLocks(checkpointTrade(f.trade)),original);
+  const {approved}=await ruleFixture(f,returnContributions("buyer"),"either","seller");
+  const restored=checkpointTrade(f.trade);
+  const signed=await signPayout(f.wallet,f.seller,f.sellerMember,restored,approved);
+  verifyRuling(restored,signed);
  }finally{f.close();}
 });

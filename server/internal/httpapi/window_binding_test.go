@@ -305,9 +305,9 @@ func TestReadinessAfterGenuineCancellationUndoAlwaysGetsANewProof(t *testing.T) 
 				if receipt.Trade.State != "matched" || before.Cancellation != nil || before.TimingProof != nil {
 					t.Fatal("cancellation did not return to pre-readiness state")
 				}
-				f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "payout", market.TradePayload{Payout: &f.release}), 200, &receipt)
+				f.buyer.call(t, "command", tradeSigned(f.buyer, receipt.Trade, "payout", market.TradePayload{Payout: &f.release, Refresh: f.refresh, Generation: before.Generation, Locks: before.Locks}), 200, &receipt)
 				ready, _ := market.ReadDetails(receipt.Trade)
-				if receipt.Trade.State != "funded" || ready.TimingProof == nil || ready.PaymentReadyAt == 0 || ready.Deadline != ready.PaymentReadyAt+ready.Window {
+				if receipt.Trade.State != "funded" || ready.ReadinessRenewal == nil || ready.TimingProof == nil || ready.PaymentReadyAt == 0 || ready.Deadline != ready.PaymentReadyAt+ready.Window {
 					t.Fatal("funding after cancellation lost its timing proof")
 				}
 				if market.VerifyTiming(receipt.Trade.Id, ready, f.authority.PublicKey) != nil {
@@ -324,7 +324,8 @@ func TestPaymentReadinessRequiresLifetimeOnEveryContribution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release})
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release}), 409, nil)
+	command := tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Payout: &f.release, Refresh: f.refresh, Generation: d.Generation, Locks: d.Locks})
 	for i := range f.reader.coins {
 		for _, expiry := range []time.Time{{}, time.Now().Add(time.Duration(d.Window) * time.Second)} {
 			f.reader.mu.Lock()
@@ -379,5 +380,76 @@ func TestEscrowFollowUpSurvivesRetry(t *testing.T) {
 	if err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM arket_v1.events
 		WHERE trade_id=$1 AND action='escrow_follow_up' AND cardinality(audience)=2`, f.trade.Id).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("follow-up event count %d (%v)", count, err)
+	}
+}
+
+func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "matched")
+	d, _ := market.ReadDetails(f.trade)
+	var ready wire.Receipt
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh}), 200, &ready)
+	var sent wire.Receipt
+	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", market.TradePayload{}), 200, &sent)
+	before, _ := market.ReadDetails(sent.Trade)
+	for i := range f.reader.coins {
+		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
+	}
+	batch := &mockDisputeRefresher{reader: f.reader, locks: d.Locks, commitmentTxid: strings.Repeat("c1", 32), leafTxid: strings.Repeat("e2", 32)}
+	f.reader.filterPoints = true
+	api := f.buyer.api
+	api.Offchain = batch
+	// Simulate restarting after the first follow-up notification and inside the renewal window.
+	if _, err := f.db.Pool.Exec(t.Context(), `UPDATE arket_v1.trades SET details=jsonb_set(jsonb_set(details::jsonb,'{escrowExpiresAt}',to_jsonb($2::bigint)),'{followUpFlaggedAt}',to_jsonb($2::bigint))::text WHERE id=$1`, sent.Trade.Id, time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); api.MonitorEscrow(ctx) }()
+	deadline := time.Now().Add(75 * time.Second)
+	for time.Now().Before(deadline) {
+		current, _ := market.ReadDetails(f.current())
+		if current.ReadinessProof != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	api.WaitDisputeRenewals()
+	got := f.current()
+	after, _ := market.ReadDetails(got)
+	if batch.calls != 1 || after.ReadinessProof == nil || after.Payout != nil || got.State != "payment_sent" || after.Deadline != before.Deadline || after.Locks[0].Txid != batch.leafTxid {
+		t.Fatalf("quiet renewal did not preserve payment state: calls %d, state %s, renewed %v", batch.calls, got.State, after.ReadinessProof != nil)
+	}
+}
+
+func TestQuietRenewalMissingReceiptFencesReleaseAcrossRestart(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "matched")
+	d, _ := market.ReadDetails(f.trade)
+	var ready, sent wire.Receipt
+	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh}), 200, &ready)
+	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", market.TradePayload{}), 200, &sent)
+	d, _ = market.ReadDetails(sent.Trade)
+	for i := range f.reader.coins {
+		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
+	}
+	batch := &mockDisputeRefresher{reader: f.reader, locks: d.Locks, registrationLost: true}
+	f.reader.filterPoints = true
+	api := f.buyer.api
+	api.Offchain = batch
+	for i := 0; i < 2; i++ {
+		restarted := &API{Store: f.db, Ark: api.Ark, TradeAuthority: f.authority, Offchain: batch}
+		_, status, err := restarted.reviewEscrowFunding(t.Context(), sent.Trade, d)
+		restarted.WaitDisputeRenewals()
+		if err != nil || status == "" {
+			t.Fatalf("missing registration outcome: %q %v", status, err)
+		}
+	}
+	if batch.calls != 1 {
+		t.Fatalf("submitted %d registrations", batch.calls)
+	}
+	f.seller.call(t, "command", tradeSigned(f.seller, sent.Trade, "release", market.TradePayload{Payout: &f.release}), 409, nil)
+	if got := f.current(); got.State != "payment_sent" || got.Revision != sent.Trade.Revision {
+		t.Fatal("release advanced an escrow with unknown registration")
 	}
 }

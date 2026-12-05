@@ -119,7 +119,7 @@ func OfferCoverageWindow(d TradeDetails) int64 {
 func SetEscrowFollowUp(d *TradeDetails, expires int64) {
 	d.EscrowExpiresAt = expires
 	d.FollowUpAt = expires - d.ReserveSeconds()
-	if d.Deadline > 0 && d.RefreshProof == nil {
+	if d.Deadline > 0 && d.RefreshProof == nil && d.ReadinessProof == nil {
 		d.FollowUpAt = min(d.Deadline, d.FollowUpAt)
 	}
 	d.FollowUpFlaggedAt = 0

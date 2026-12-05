@@ -329,7 +329,7 @@ func main() {
 	}
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
-	go db.MonitorEscrow(ctx)
+	go api.MonitorEscrow(ctx)
 	served := make(chan error, 1)
 	go func() {
 		if *tlsCert != "" {
