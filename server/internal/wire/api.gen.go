@@ -20,6 +20,13 @@ const (
 	Mutinynet DeploymentNetwork = "mutinynet"
 )
 
+// Defines values for PaymentMethodPolicyClass.
+const (
+	Instant PaymentMethodPolicyClass = "instant"
+	Regular PaymentMethodPolicyClass = "regular"
+	Slow    PaymentMethodPolicyClass = "slow"
+)
+
 // Defines values for ServiceRequestOperation.
 const (
 	ServiceRequestOperationAdmin         ServiceRequestOperation = "admin"
@@ -141,14 +148,6 @@ const (
 const (
 	Buyer  TradeUpdateViewerRole = "buyer"
 	Seller TradeUpdateViewerRole = "seller"
-)
-
-// Defines values for WalletNetworkPaymentWindowsClass.
-const (
-	Fast     WalletNetworkPaymentWindowsClass = "fast"
-	Instant  WalletNetworkPaymentWindowsClass = "instant"
-	Slow     WalletNetworkPaymentWindowsClass = "slow"
-	Standard WalletNetworkPaymentWindowsClass = "standard"
 )
 
 // Defines values for WriterCommandAction.
@@ -356,7 +355,9 @@ type DeploymentNetwork string
 
 // DirectFundingTerms Signed terms required on every new draft and funded take.
 type DirectFundingTerms struct {
-	AutoPairBuyer bool  `json:"autoPairBuyer,omitempty"`
+	AutoPairBuyer bool `json:"autoPairBuyer,omitempty"`
+
+	// FundingWindow Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only.
 	FundingWindow int64 `json:"fundingWindow"`
 }
 
@@ -376,6 +377,18 @@ type Failure struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+// PaymentMethodPolicy defines model for PaymentMethodPolicy.
+type PaymentMethodPolicy struct {
+	Ceil    int                      `json:"ceil"`
+	Class   PaymentMethodPolicyClass `json:"class"`
+	Default int                      `json:"default"`
+	Method  string                   `json:"method"`
+	Min     int                      `json:"min"`
+}
+
+// PaymentMethodPolicyClass defines model for PaymentMethodPolicy.Class.
+type PaymentMethodPolicyClass string
 
 // Receipt defines model for Receipt.
 type Receipt struct {
@@ -647,22 +660,15 @@ type WalletNetwork struct {
 	MarketEnabled             *bool              `json:"marketEnabled,omitempty"`
 	Network                   *DeploymentNetwork `json:"network,omitempty"`
 
-	// PaymentWindows Per-speed-class payment-and-confirmation policy (default and ceiling in whole-hour seconds) advertised so clients never hardcode it. Every default and ceiling is at or above the four-hour product minimum and falls on a whole hour.
-	PaymentWindows *[]struct {
-		Ceil    int                              `json:"ceil"`
-		Class   WalletNetworkPaymentWindowsClass `json:"class"`
-		Default int                              `json:"default"`
-	} `json:"paymentWindows,omitempty"`
-	RecoveryRelays *[]string `json:"recoveryRelays,omitempty"`
-	Signer         string    `json:"signer"`
+	// PaymentWindows Effective whole-hour payment policy per catalog method, with durations expressed in seconds.
+	PaymentWindows *[]PaymentMethodPolicy `json:"paymentWindows,omitempty"`
+	RecoveryRelays *[]string              `json:"recoveryRelays,omitempty"`
+	Signer         string                 `json:"signer"`
 
 	// StandingKeys RSA public keys (JWK); index count-1 proves that count.
 	StandingKeys  *[]map[string]interface{} `json:"standingKeys,omitempty"`
 	SwiftProfiles *[]SWIFTProfile           `json:"swiftProfiles,omitempty"`
 }
-
-// WalletNetworkPaymentWindowsClass defines model for WalletNetwork.PaymentWindows.Class.
-type WalletNetworkPaymentWindowsClass string
 
 // WriterCommand defines model for WriterCommand.
 type WriterCommand struct {

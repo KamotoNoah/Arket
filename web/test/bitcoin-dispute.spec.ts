@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import {test,expect} from "@playwright/test";
 import {readFile} from "node:fs/promises";
 import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
@@ -34,7 +35,7 @@ for(const width of [1440,390])test(`current Bitcoin award inspection, encrypted 
  try{
   f.trade.state="adjudicating";await network.installTrade(f.trade);
   await page.goto(network.url+"/#admin");
-  await page.getByLabel("Platform key file").setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.from(network.arbiterKey)});
+  await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByLabel("Trade ID",{exact:true}).fill(f.trade.id);await page.getByRole("button",{name:"Review submissions",exact:true}).click();
   await openDisclosure(page,"Bitcoin dispute package");
   const upload=page.getByLabel("Signed Bitcoin dispute package",{exact:true});

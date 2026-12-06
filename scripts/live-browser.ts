@@ -55,8 +55,6 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  if(options.contractDescription!==undefined)
   await dialog.getByLabel("Contract description (optional)",{exact:true}).fill(options.contractDescription);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- await expect(dialog.getByLabel("Funding window",{exact:true})).toBeVisible();
- await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  await expect(dialog.getByRole("button",{name:"Confirm offer terms",exact:true})).toBeVisible();
 }
 
@@ -177,9 +175,7 @@ export async function confirmTradeAction(page:Page,name:string|RegExp){
     if(typeof name==="string"&&["Ask to cancel","Open dispute"].includes(name))
       await openDisclosure(page,/Resolve this trade|More trade options/);
     const action=page.getByRole("button",{name,exact:typeof name==="string"});
-    await (typeof name==="string"&&/^Lock [\d,]+ sats$/.test(name)
-      ?action.or(page.getByRole("button",{name:"Secure trade",exact:true}))
-      :action).click();
+    await action.click();
     const dialog=page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     const confirm=dialog.getByRole("button",{name:/^(Lock [\d,]+ sats to escrow|Ask to cancel|Confirm payment and release|Close offer|Agree and return funds|Open dispute|Confirm and secure trade)$/});
@@ -207,5 +203,5 @@ export async function reviewRuling(page:Page,shares:{buyer:number;seller:number;
  for(const role of ["principal","maker_bond","taker_bond"])for(const [recipient,value]of Object.entries(shares))
   await page.locator(`fieldset[data-contribution="${role}"]`).getByLabel(`${recipient==="buyer"?"Buyer":recipient==="seller"?"Seller":"Platform"} (%)`,{exact:true}).fill(String(value));
  await page.getByLabel("Who may approve",{exact:true}).selectOption(approvers);
- await page.getByRole("checkbox").check();await page.getByRole("button",{name:"Review ruling",exact:true}).click();
+ await page.getByRole("checkbox").press("Space");await page.getByRole("button",{name:"Review ruling",exact:true}).click();
 }

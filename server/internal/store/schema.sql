@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS arket_v1.trades (
  CHECK (taker IS NULL OR taker <> maker)
 );
 CREATE INDEX IF NOT EXISTS trades_listed ON arket_v1.trades(id) WHERE state = 'listed';
+CREATE INDEX IF NOT EXISTS trades_refunding ON arket_v1.trades(id) WHERE state = 'refunding';
 CREATE INDEX IF NOT EXISTS trades_taker ON arket_v1.trades(taker, id);
 CREATE INDEX IF NOT EXISTS trades_maker ON arket_v1.trades(maker, id);
 CREATE TABLE IF NOT EXISTS arket_v1.commands (

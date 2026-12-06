@@ -80,11 +80,12 @@ Source: [escrowScript and makerBondScript](web/src/wallet/contracts.ts),
 ## 3. Why the maker's first deposit has a different contract
 
 At publication, the taker does not exist yet. The maker's deposit therefore
-starts with two branches:
+has three spending paths.
 
 | Path | Required signatures |
 | --- | --- |
-| Online spend | Maker + A + P |
+| Normal online spend | Maker + A + P |
+| Online spend after the signed latest match time plus funding window | A + P |
 | Direct Bitcoin spend after its CSV delay | Maker + A |
 
 Once the taker has locked their deposit, the maker's wallet and arbitrator
@@ -96,7 +97,7 @@ cannot change the original script by editing the trade in its database.
 
 Pairing matters for disputes. After it completes, either designated trader can
 settle with the arbitrator and provider, including when the other trader is
-absent. Before pairing, the maker's original signature requirement still exists.
+absent. Before pairing, the delayed branch lets the arbitrator and provider settle an admitted maker no-show claim while the maker is offline. The script enforces the time and signers. The coordinator checks the accepted match and missed funding deadline, returns the taker’s contribution separately, and splits the matched maker deposit between taker and platform. Excess maker collateral returns to the maker. An unmatched listing never qualifies for a claim.
 Arket does not admit the trade to fiat payment until pairing and the other
 required funding are observed.
 
@@ -232,18 +233,17 @@ contribution; only the independently observed escrow output secures it.
 
 The buyer-maker can authorize the same-value move at publication. Their device
 signs after unlock and verification of the winning take. The seller-maker chooses
-**Secure trade** and reviews the deposit move and exact principal together. The
+**Lock sale Bitcoin** and reviews the deposit move and exact principal together. The
 wallet observes the move before funding principal. The arbitrator co-signs the
 deposit move, and the maker's wallet continues through the Ark provider.
-The original contract requires the maker, arbitrator and Ark provider.
+Pairing requires the maker, arbitrator and Ark provider.
 Either trader can record the completed move through **Check progress** once Ark
 shows the exact paired output. Its current spendability is checked separately
 when a later action needs to spend it.
 
 If the funding window ends before the maker authorizes pairing, the taker can
 recover their full contribution using the taker and arbitrator signers with the
-Ark provider. The return spends only the taker inputs. The maker can return
-their original offer deposit separately.
+Ark provider. The return spends only the taker inputs. The coordinator records the separate maker penalty at claim admission and settles it when the publication bond matures.
 
 Arket verifies the actual output references, scripts, values and eligibility.
 The coordinator's "funded" label cannot substitute for those observations.
@@ -512,12 +512,11 @@ The current built-in payment windows are:
 
 | Method class | Default | Maximum |
 | --- | --- | --- |
-| Instant | 4 hours | 24 hours |
-| Fast | 6 hours | 12 hours |
-| Standard | 24 hours | 48 hours |
+| Instant | 6 hours | 24 hours |
+| Regular | 24 hours | 48 hours |
 | Slow | 72 hours | 7 days |
 
-For regular SEPA the signed deadline follows the Brussels TARGET calendar.
+The minimum is 4 hours for instant, 24 for regular, and 48 for slow. Regular SEPA always requires at least 48 elapsed hours.
 SWIFT uses the signed duration of the operator's configured route. The maker
 deposit must cover the public timer, funding window, largest offered chat
 window and a 102-hour dispute reserve. An offer with insufficient coverage

@@ -59,6 +59,8 @@ For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREV
 
 ## Build and run the app bundle
 
+For the administration dashboard, configure `-admin-pubkey` with the operator’s Amber public key and keep Node.js 22 or newer on the coordinator’s PATH. The package includes the private case helper beside the web directory. Amber authenticates the session. The coordinator verifies the selected case and signs confirmed rulings with its arbiter key.
+
 Run `npm run package` to create a checksummed Linux archive under `.local/`.
 The archive includes the coordinator, web app, verifier, and notices.
 Provision PostgreSQL and the relay separately using the commands above, or set
@@ -80,3 +82,26 @@ Use Mutinynet test sats and simulate fiat payments.
 ### Installed app packages
 
 The **Installed apps** workflow builds a Windows installer, a macOS disk image, and an unsigned iPhone IPA. Select one platform or all three in GitHub Actions. Supply the public web deployment’s `service.json` and a native descriptor with the same Mutinynet coordinator key, externally reachable WSS Direct relays, and Tor routes. All selected packages embed the same validated assets. Windows and macOS bundle the Arti executable. The iPhone build embeds the Rust Arti library from RoboSats Exp. and requires iOS 17 or newer. Sign the IPA before installing it on a device.
+
+### Payment windows and maker deposits
+
+The coordinator can set `ARKET_PAYMENT_POLICY_FILE` to a JSON file. Class ranges use whole hours. A method assignment changes the policy for new offers. Each published offer keeps the class and duration its maker signed for each method.
+
+```json
+{
+  "classes": {
+    "instant": {"min": 4, "default": 6, "max": 24},
+    "regular": {"min": 24, "default": 24, "max": 48},
+    "slow": {"min": 48, "default": 72, "max": 168}
+  },
+  "methods": {"sepa-instant": "instant", "sepa": "regular", "swift": "slow"}
+}
+```
+
+Regular SEPA requires at least 48 elapsed hours. SWIFT uses the configured route for the chosen currency. The taker chooses one method, and its clock starts once escrow is ready. Chat opens at match. The seller can send messages once the sale amount is locked.
+
+If the maker fails to secure a match, the taker can claim after the funding deadline. The taker’s original contribution returns independently. For an unpaired publication deposit, the coordinator saves a separate, exact penalty transaction. Its earliest spend time is the maker’s signed latest match time plus the funding window. Half the deposit for the matched amount goes to the platform (rounded down), the rest to the taker, and any unused deposit to the maker. Unmatched listings incur no penalty.
+
+The VTXO enforces the earliest spend time and requires both the arbitrator and Ark operator to sign the penalty path. The coordinator enforces claim eligibility and the allocation. Those two signers acting together after maturity can choose different outputs. An unavailable operator can delay collection.
+
+Mainnet and Mutinynet use the same bond contract with their pinned operators. Mainnet retains its existing offer-enable flag. The local regtest qualification (including recovery of a lost submit reply) runs with `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run TestMakerPenaltyRegtest -count=1` from `server/` against the funded local renewal regtest stack.

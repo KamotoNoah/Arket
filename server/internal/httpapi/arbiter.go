@@ -77,7 +77,11 @@ func (a *API) arbiterCall(ctx context.Context, signed wire.SignedTradeCommand) (
 		failure = &applicationError{403, "arbiter_review", "A fresh authenticated review request is required."}
 		return
 	}
-	t, e := a.Store.PublicTrade(ctx, signed.Command.TradeId)
+	return a.reviewCase(ctx, signed.Command.TradeId)
+}
+
+func (a *API) reviewCase(ctx context.Context, id string) (result applicationResult, failure *applicationError) {
+	t, e := a.Store.PublicTrade(ctx, id)
 	if e != nil {
 		failure = &applicationError{404, "trade_missing", "Disputed trade not found."}
 		return
@@ -437,10 +441,26 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 // MonitorEscrow advances saved escrow authorizations even when no wallet or
 // arbiter screen is polling. The cursor rotates past unavailable batches.
 func (a *API) MonitorEscrow(ctx context.Context) {
-	var after string
+	var after, penaltyAfter string
 	a.Store.MonitorEscrow(ctx, func(ctx context.Context) {
 		if a.TradeAuthority == nil || a.Ark == nil || a.Offchain == nil {
 			return
+		}
+		penalties, err := a.Store.DueMakerPenalties(ctx, penaltyAfter, a.now())
+		if err != nil {
+			slog.Warn("Could not list maker penalties", "error", err)
+		}
+		for _, id := range penalties {
+			penaltyAfter = id
+			run, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := a.advanceMakerPenalty(run, id)
+			cancel()
+			if err != nil {
+				slog.Warn("Maker penalty pending", "trade", id, "error", err)
+			}
+		}
+		if len(penalties) == 0 {
+			penaltyAfter = ""
 		}
 		ids, err := a.Store.DueEscrows(ctx, after, a.now()+int64(ark.DisputeRefreshWindow/time.Second))
 		if err != nil {

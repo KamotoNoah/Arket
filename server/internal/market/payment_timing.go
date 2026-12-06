@@ -2,37 +2,17 @@ package market
 
 import (
 	"arket/server/internal/wire"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
-	"time"
-	_ "time/tzdata"
 )
 
 const (
-	SEPAWindowCap  = 6 * 24 * 3600
+	SEPAWindowCap  = 48 * 3600
 	SWIFTWindowCap = 7 * 24 * 3600
 	EscrowReserve  = 102 * 3600
 )
-
-//go:embed payment_calendar.json
-var paymentCalendarJSON []byte
-
-var targetMovableHolidays []string
-var brussels *time.Location
-
-func init() {
-	var err error
-	brussels, err = time.LoadLocation("Europe/Brussels")
-	if err != nil {
-		panic(err)
-	}
-	if err := json.Unmarshal(paymentCalendarJSON, &targetMovableHolidays); err != nil {
-		panic(err)
-	}
-}
 
 var configuredEscrowReserve int64 = EscrowReserve
 
@@ -92,8 +72,10 @@ func equalSWIFT(a, b *SWIFTProfile) bool {
 func SWIFTProfiles() []SWIFTProfile { return slices.Clone(swiftProfiles) }
 
 func (d TradeDetails) PaymentWindow(method string) int64 {
-	if method == "sepa-instant" && d.InstantWindow != 0 {
-		return d.InstantWindow
+	for _, opt := range d.PaymentOptions {
+		if opt.Method == method {
+			return opt.Seconds
+		}
 	}
 	if method == "swift" && d.SWIFT != nil {
 		return int64(d.SWIFT.Hours) * 3600
@@ -103,7 +85,7 @@ func (d TradeDetails) PaymentWindow(method string) int64 {
 
 func PaymentWindowCap(method string, window int64) int64 {
 	if method == "sepa" {
-		return SEPAWindowCap
+		return max(SEPAWindowCap, window)
 	}
 	return window
 }
@@ -125,51 +107,6 @@ func SetEscrowFollowUp(d *TradeDetails, expires int64) {
 	d.FollowUpFlaggedAt = 0
 }
 
-// Check each local date the funding window can reach. For a given date, its
-// first admissible instant is the strictest case for the elapsed-hour cap.
-func PaymentReadinessAvailable(d TradeDetails, from, until int64) bool {
-	if d.PaymentMethod != "sepa" {
-		return true
-	}
-	for at := from; at <= until; {
-		if _, _, err := ResolvePaymentTiming(d.PaymentMethod, d.Window, at); err != nil {
-			return false
-		}
-		date := time.Unix(at, 0).In(brussels)
-		at = time.Date(date.Year(), date.Month(), date.Day()+1, 0, 0, 0, 0, brussels).Unix()
-	}
-	return true
-}
-
 func ResolvePaymentTiming(method string, window, readyAt int64) (deadline, sendBy int64, err error) {
-	if method != "sepa" {
-		return readyAt + PaymentWindowCap(method, window), 0, nil
-	}
-	ready := time.Unix(readyAt, 0).In(brussels)
-	if ready.Year() < 2025 || ready.Year() > 2029 {
-		return 0, 0, errors.New("regular SEPA is unavailable for this funding date")
-	}
-	date := time.Date(ready.Year(), ready.Month(), ready.Day(), 12, 0, 0, 0, brussels)
-	days := 0
-	for date = date.AddDate(0, 0, 1); date.Unix()-readyAt <= SEPAWindowCap; date = date.AddDate(0, 0, 1) {
-		if date.Year() < 2025 || date.Year() > 2029 {
-			break
-		}
-		if date.Weekday() == time.Saturday || date.Weekday() == time.Sunday ||
-			slices.Contains([]string{"01-01", "05-01", "12-25", "12-26"}, date.Format("01-02")) ||
-			slices.Contains(targetMovableHolidays, date.Format("2006-01-02")) {
-			continue
-		}
-		days++
-		if days == 1 {
-			sendBy = date.Add(-3 * time.Hour).Unix()
-			continue
-		}
-		deadline = date.Add(6 * time.Hour).Unix()
-		if deadline-readyAt <= SEPAWindowCap {
-			return deadline, sendBy, nil
-		}
-		break
-	}
-	return 0, 0, errors.New("regular SEPA is unavailable for this funding date")
+	return readyAt + PaymentWindowCap(method, window), 0, nil
 }

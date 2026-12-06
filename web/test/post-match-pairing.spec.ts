@@ -9,7 +9,7 @@ for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout"] a
 test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns after cutoff":mode==="lost-pairing-reply"?"pairs after a lost reply and reload":"pairs on return"}`,async({browser})=>{
   test.setTimeout(120000);
   const timeout=mode==="timeout";
-  const f=await boardingFixture({verifyArkScripts:true,...(timeout?{clockOffset:-5500}:{})});
+  const f=await boardingFixture({verifyArkScripts:true,...(timeout?{clockOffset:-11000}:{})});
   const makerContext=await browser.newContext({viewport:{width:390,height:844}});
   const takerContext=await browser.newContext({viewport:{width:390,height:844},reducedMotion:makerRole==="buyer"?"reduce":"no-preference"});
   let resumeMatch:()=>void=()=>{};
@@ -64,8 +64,8 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
     expect(terms.locks.map(lock=>lock.role)).toEqual(makerRole==="buyer"?["maker_bond","taker_bond","principal"]:["maker_bond","taker_bond"]);
     expect(terms.pairingConsent).toBeUndefined();
     expect(terms.paymentReadyAt).toBeUndefined();
-    await expect(taker.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
-    await expect(taker.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
+    if(makerRole==="seller")await expect(taker.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+    await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
     if(timeout){
       const submits=f.calls.submitArk,finalizations=f.calls.finalizeArk;
       if(makerRole==="seller")f.loseArkFinalizeReply();
@@ -76,6 +76,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[matched.taker!]?.observed,{timeout:45000}).toBeTruthy();
       const closed=details(await f.trade(id));
       expect(closed.earlyCancellation?.makerTimeout).toBe(true);
+      expect(closed.earlyCancellation?.penalty?.at).toBe(listed.latestMatchAt!+listed.directFunding!.fundingWindow);
       expect(f.calls.submitArk).toBe(submits+1);
       const bond=listed.locks[0];
       expect(f.coins.find(coin=>coin.outpoint.txid===bond.txid&&coin.outpoint.vout===bond.vout)?.isSpent).toBe(false);
@@ -100,8 +101,8 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       }
       return;
     }
-    await expect(taker.locator("#trade-next-action")).toContainText("Offer accepted");
-    await expect(taker.locator("#trade-next-action")).toContainText("Waiting for maker approval");
+    if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("Do not send any payment yet");
+    else await expect(taker.getByText("Do not send any payment yet",{exact:false})).toHaveCount(0);
     await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;
@@ -112,7 +113,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       await openSavedTrade(maker,id);
       expect(details(await f.trade(id)).pairingConsent).toBeUndefined();
       expect(f.calls.submitArk).toBe(submits);
-      await maker.getByRole("button",{name:"Secure trade",exact:true}).click();
+      await maker.getByRole("button",{name:"Lock 100,000 sats",exact:true}).click();
       const secure=maker.getByRole("dialog",{name:"Secure trade?",exact:true});
       await expect(secure).toContainText("existing 5,000-sat deposit");
       await expect(secure).toContainText("100,000 sats for the sale");

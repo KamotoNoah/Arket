@@ -48,7 +48,7 @@ func listedOffer(t *testing.T, role string, direct ...*wire.DirectFundingTerms) 
 	maker, taker := newBrowser(t, server), newBrowser(t, server)
 	d.Maker.Actor = maker.actor
 	var receipt wire.Receipt
-	payload := market.TradePayload{Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: role, Generation: d.Generation, Person: &d.Maker}
+	payload := market.TradePayload{Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: role, Generation: d.Generation, LatestMatchAt: d.LatestMatchAt, Person: &d.Maker}
 	if len(direct) != 0 {
 		payload.DirectFunding = direct[0]
 	}

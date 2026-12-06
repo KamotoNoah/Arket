@@ -817,6 +817,9 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	if webRoot == "" {
 		webRoot = "web/dist"
 	}
+	api.Origin = origin
+	api.AdminKey = authority.PublicKey
+	api.AdminWebDir = webRoot
 	mux.Handle("/", api.Handler(http.FileServer(http.Dir(webRoot))))
 	go http.Serve(listener, mux)
 	return origin, ""

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// A login grants read-only dashboard access. Arbiter commands retain their own signatures.
+// The admin session admits scoped case operations. Arbiter commands retain their own signatures.
 func (a *API) mountAmber(mux *http.ServeMux) {
 	const base = "/api/admin/"
 	var mu sync.Mutex
@@ -95,11 +95,41 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		w.Header().Set("Content-Disposition", `attachment; filename="arket-treasury.json"`)
 		writeJSON(w, 200, map[string]any{"version": 1, "descriptor": a.Store.Treasury.Descriptor, "lastIndex": index, "network": deployment.Network, "operator": deployment.Signer, "exitDelay": deployment.ExitDelay})
 	})
+	mux.HandleFunc("GET "+base+"session", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		c, e := r.Cookie("amber_session")
+		if e != nil || !valid(r, "amber_session", sessions, false) {
+			w.WriteHeader(403)
+			return
+		}
+		mu.Lock()
+		until := sessions[c.Value]
+		mu.Unlock()
+		writeJSON(w, 200, map[string]int64{"expiresAt": until.UnixMilli()})
+	})
 	mux.HandleFunc("POST "+base+"logout", func(w http.ResponseWriter, r *http.Request) {
 		valid(r, "amber_session", sessions, true)
 		cookie(w, "amber_session", "", -1)
 		w.WriteHeader(204)
 	})
+	slots := make(chan struct{}, 2)
+	for _, operation := range []string{"review", "ruling", "delivery"} {
+		mux.HandleFunc("POST "+base+operation, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {
+				http.Error(w, "Sign in with Amber.", 403)
+				return
+			}
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			default:
+				http.Error(w, "A case operation is in progress. Try again.", 429)
+				return
+			}
+			a.adminCase(w, r, operation)
+		})
+	}
 	mux.HandleFunc("POST "+base+"query", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {
 			http.Error(w, "Sign in with Amber.", 403)

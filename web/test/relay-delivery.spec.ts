@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import { test, expect, type Page } from "@playwright/test";
 import { readFile,writeFile,rm } from "node:fs/promises";
 import { bitcoinDisputeFixture } from "./bitcoin-dispute-fixture";
@@ -74,7 +75,7 @@ const retainedContext = (page: Page, tradeID: string) => expect.poll(async () =>
 
 async function operatorReview(page: Page, network: { url: string; arbiterKey: Uint8Array }, f: Awaited<ReturnType<typeof bitcoinDisputeFixture>>) {
   await page.goto(network.url + "/#arbiter");
-  await page.getByLabel("Platform key file").setInputFiles({ name: "fixture.key", mimeType: "application/octet-stream", buffer: Buffer.from(network.arbiterKey) });
+  await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByLabel("Trade ID", { exact: true }).fill(f.trade.id);
   await page.getByRole("button", { name: "Review submissions", exact: true }).click();
   await openDisclosure(page, "Bitcoin dispute package");

@@ -132,7 +132,7 @@ test("only active signed pre-readiness cancellation survives checkpoint restore"
     try {
       for (const [person, action, keys] of [[f.data.maker, "draft", role === "buyer" ? f.buyer : f.seller], [f.data.taker!, "match", role === "buyer" ? f.seller : f.buyer]] as const) {
         const command = { command_id: crypto.randomUUID(), actor: person.actor, trade_id: f.trade.id, expected_revision: "0", network: NETWORK as "mutinynet", coordinator: COORDINATOR, action,
-          payload: JSON.stringify({ person, policy: POLICY, currency: "USD", paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach", window: 86400, principal: "100000", fiat: "10000", rate: f.data.rate,
+          payload: JSON.stringify({ person, policy: POLICY, currency: "USD", paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach", window: 86400, principal: "100000", fiat: "10000", rate: f.data.rate,
             ...(action === "draft" ? { minimum: "100000", minimumFiat: "10000", generation: f.data.generation, makerRole: role } : {}) }) };
         const signed = { command, signature: signTrade(tradeCommandBytes(command), keys, f.trade.id) };
         if (action === "draft") f.data.makerConsent = signed; else f.data.takerConsent = signed;

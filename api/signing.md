@@ -179,7 +179,7 @@ arket.match.v4|coordinator|network|policy|tradeID|generation|window|matchedAt|me
 arket.timing.v2|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline|method|sendBy
 ```
 
-The signed market policy identifies the 2025–2029 Brussels TARGET calendar and its six-day cap. A change to those rules requires a new policy version. Timing uses the selected payment method and its reviewed duration. For regular SEPA the calendar resolves the deadline and send-by time. Fixed windows encode zero for send-by. Maker and taker commands both bind the SWIFT profile if offered.
+The maker signs the method, class and elapsed duration for each payment option. Timing uses the option selected at match and the signed payment-ready timestamp. Regular SEPA requires at least 48 hours. Elapsed windows encode zero for send-by. Maker and taker commands both bind the SWIFT profile if offered.
 
 Each chat message commits to its plaintext with SHA-256 of
 `["arket.chat-opening.v1",network,coordinator,trade_id,generation,actor,text,salt]`.

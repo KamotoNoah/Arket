@@ -39,12 +39,13 @@ function BackupPreview(){
 }
 const samplePresetDraft:Omit<OfferPreset,"id"|"name">={
   role:"seller",currency:"USD",methods:["ach"],publicDuration:86400,
-  range:true,minimum:"100",maximum:"200",premiumBps:250,window:14400,
+  range:true,minimum:"100",maximum:"200",premiumBps:250,window:86400,
 };
 
 function TradePreview() {
   const fixture=useMemo(()=>labFixture(initial),[]),dataset=useMemo(()=>marketDataset(initial),[]);
   const [trades,setTrades]=useState(dataset.trades),[trade,setTrade]=useState<Trade|undefined>(initial.surface==="room"?fixture.trade:undefined);
+  const [clock,setClock]=useState(LAB_TIME);
   const [surface,setSurface]=useState(initial.surface),[note,setNote]=useState(""),[closeReview,setCloseReview]=useState<string>();
   const [limits,setLimits]=useState<Record<string,number>>({}),[receipt,setReceipt]=useState<string>();
   const [failedOnce,setFailedOnce]=useState(false);
@@ -59,6 +60,7 @@ function TradePreview() {
   const rulingTrade=useMemo(()=>labFixture({...initial,scene:"disputed"}).trade,[]);
   const [allocation,setAllocation]=useState(()=>allocationDraft(returnContributions(initial.maker))),[permission,setPermission]=useState<RulingApprovers>("either"),[rulingReview,setRulingReview]=useState(false);
   let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
+  const [preferredMethod,setPreferredMethod]=useState<string>();
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const actorFor=(current:Trade)=>dataset.actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
@@ -89,7 +91,7 @@ function TradePreview() {
       await pause();const d=details(current);
       return {trade:{...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,evidence:{...d.evidence,[actorFor(current)]:labCommand("evidence",actorFor(current),{statement,chatDisclosure})}})}};
     },
-    tradeAction:async(current,action,appearance,fiat,rate,paymentMethod)=>{
+    tradeAction:async(current,action,appearance,fiat,rate,paymentMethod,fundingClosure)=>{
       if(action==="sync"){
         if(initial.scene==="service-outage")throw new Error("The trade service could not be reached. Your saved operation is retained.");
         if(initial.scene==="outcome-unknown")throw new FinancialPending("Waiting for provider confirmation. The exact saved operation and its inputs are retained.");
@@ -106,14 +108,16 @@ function TradePreview() {
         return {trade:current,availabilityFailure:"Sample refusal. The offer is unchanged."};
       }
       if(action==="discard"){const d=details(current);const discarded={...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,discardedAt:LAB_TIME/1000})};onTrade(discarded);return {trade:discarded};}
-      const next:Partial<Record<typeof action,SceneID>>={pause:"paused",resume:"listed",publish:"listed",match:"matched",lock:"funded",paid:"payment_sent",release:"completed",withdraw:"withdrawn",cancel_early:"early-cancelled",return_cancelled:"early-returned",cancel:"cancel-requested",decline:"funded",retract:"funded",refund:"refunded",dispute:"disputed",accept_ruling:"resolved"};
+      const next:Partial<Record<typeof action,SceneID>>={pause:"paused",resume:"listed",publish:"listed",match:"matched",lock:"seller-funded",paid:"payment_sent",release:"completed",withdraw:"withdrawn",cancel_early:"early-cancelled",return_cancelled:"early-returned",cancel:"cancel-requested",decline:"funded",retract:"funded",refund:"refunded",dispute:"disputed",accept_ruling:"resolved"};
       const scene=next[action];if(!scene)return {};
-      let projected=labMove(current,scene),d=details(projected);
+      const base=action==="match"?selectTradeAmount(current,fiat!,rate):current;
+      let projected=labMove(base,action==="cancel_early"&&fundingClosure?"bond-pending":scene,clock),d=details(projected);
       if(action==="match"){
-        const selected=selectTradeAmount(current,fiat!,rate);projected={...projected,principal_sats:selected.principal_sats,fiat_minor:selected.fiat_minor,taker:actorFor(current)};
+        projected.taker=actorFor(current);
+        d.takerConsent=labCommand("match",projected.taker);
         d.paymentMethod=paymentMethod!;d.acceptedRate=rate;d.taker={...d.taker!,actor:actorFor(current),appearance};
       }
-      if(action==="cancel_early"){
+      if(action==="cancel_early"&&!fundingClosure){
         const original=details(current),actor=actorFor(current),consent=labCommand("cancel_early",actor,{previousState:"matched"});
         d={...original,outcome:"early_refund",paymentReadyAt:undefined,deadline:undefined,timingProof:undefined,earlyCancellation:{consent,returns:{[actor]:{consent,payout:{signedArkTx:"lab-only",checkpointTxs:[],pendingProof:"lab-only"},observed:"lab-observed-penalty"}}}};
       }
@@ -121,7 +125,6 @@ function TradePreview() {
       if(action==="cancel")d.cancellation=labCommand("cancel",actorFor(current));
       if(action==="dispute")d.dispute=labCommand("dispute",actorFor(current));
       projected.details=JSON.stringify(d);onTrade(projected);
-      if(action==="match"){await pause();projected=labMove(projected,"funded");onTrade(projected);}
       return {trade:projected};
     },
   };
@@ -131,10 +134,14 @@ function TradePreview() {
   const all=labTrades(trades,surface,dataset.actors),limit=limits[surface]??25;
   const loading=initial.scenario==="loading",page={loaded:!loading,loading,next:all.length>limit?String(limit):undefined,error:""};
   const more=()=>setLimits(old=>({...old,[surface]:limit+25}));
-  const open=(current:Trade)=>{setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
+  const open=(current:Trade,method?:string)=>{setPreferredMethod(method);setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
   const create=()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade);
   const nav=(next:typeof surface)=>{setTrade(undefined);setSurface(next);setReceipt(undefined);};
   if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
+  const roomTerms=trade&&details(trade);
+  const fundingRemaining=(roomTerms?.fundingDeadline??0)>clock/1000;
+  const saleSecured=!!roomTerms?.makerBondPaired&&roomTerms.locks.some(lock=>lock.role==="principal");
+  const waitingForBuyer=trade?.maker_role==="buyer"||!!roomTerms?.makerBondPaired;
   return <main className="lab-frame-page" data-lab-preview>
     {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
     {initial.surface!=="room"&&<header className="page-title"><h1>{LAB_SURFACES[surface]}</h1>
@@ -147,9 +154,18 @@ function TradePreview() {
         onOpen={async()=>{open(labMove(fixture.trade,"payment_sent"));setUpdateUnread(false);}}/>
     </div></header>}
     {trade?<aside className="trade-detail" aria-label="Trade room" data-trade-panel>
+      {trade.state==="matched"&&(fundingRemaining||saleSecured)&&<div className="lab-step-controls" aria-label="Simulated funding events">
+        {(trade.maker!==actorFor(trade)||waitingForBuyer)&&<Button onClick={()=>onTrade(labMove(trade,"funded",clock))}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
+        {fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
+      </div>}
+      {trade.state!=="matched"&&["funded","payment_sent","cancelling"].includes(trade.state)&&fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
+      {roomTerms?.earlyCancellation?.makerTimeout&&trade.state==="refunding"&&<Button onClick={()=>{
+        const at=roomTerms.earlyCancellation!.penalty!.at*1000;
+        setClock(at);onTrade(labMove(trade,"bond-settled",at));
+      }}>Advance to bond settlement</Button>}
       <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel="Back to your trades" onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
-      <TradeRoom trade={trade} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
-        available={initial.scenario!=="stale"} closeReview={closeReview} at={LAB_TIME} chatRevision={0} receivedAt={0}
+      <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
+        available={initial.scenario!=="stale"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
         onTrade={onTrade} onActor={()=>{}} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};

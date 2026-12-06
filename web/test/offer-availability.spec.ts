@@ -131,14 +131,15 @@ test("short funded listing stays private through lost publish reply and reload, 
   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
   f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
-  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+7*86400+5400+1320*60);
+  f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+7*86400+10800+1320*60);
   f.quietHints(false);f.hint();
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person",contractDescription:"Bring the reference number."});
   const wizard=page.getByRole("dialog");
   await wizard.getByRole("button",{name:"Back",exact:true}).click();
-  await wizard.getByLabel("Chat timer",{exact:true}).press("End");
+  await wizard.locator("summary").filter({hasText:/Cash in person.*Change/}).click();
+  await wizard.getByRole("slider",{name:"Cash in person payment window"}).press("End");
   await wizard.getByRole("button",{name:"Continue",exact:true}).click();
   await confirmOffer(page);
   const room=page.locator("[data-trade-state]"),original=(await room.getAttribute("data-trade-id"))!;
@@ -150,7 +151,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await page.getByRole("button",{name:"Edit timing",exact:true}).click();
   const editor=page.getByRole("dialog");
   await expect(editor.getByLabel("Public timer",{exact:true})).toHaveValue("86400");
-  await expect(editor.getByLabel("Chat timer",{exact:true})).toHaveValue(String(7*86400));
+  await expect(editor).toContainText("168h");
   await page.keyboard.press("Escape");
   expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();
   await page.getByRole("button",{name:"Review 21-hour listing"}).click();
@@ -222,7 +223,8 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person"});
   const dialog=page.getByRole("dialog");
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
-  await dialog.getByLabel("Chat timer",{exact:true}).press("End");
+  await dialog.locator("summary").filter({hasText:/Cash in person.*Change/}).click();
+  await dialog.getByRole("slider",{name:"Cash in person payment window"}).press("End");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("168h");
   await expect(dialog).not.toContainText("requires a free renewal");

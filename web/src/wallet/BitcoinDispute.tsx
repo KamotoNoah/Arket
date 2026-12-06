@@ -6,14 +6,21 @@ import {Button,Dialog,Disclosure,Field,Notice} from "../ui/controls";
 import type {WalletState} from "./types";
 import {bitcoinExitProvider} from "./exit";
 import {MAX_RECOVERY_BYTES} from "./recovery";
-import {observeBitcoinDispute,sealBitcoinDispute,verifyBitcoinDispute,type BitcoinDisputePackage,
+import {observeBitcoinDispute,type BitcoinDisputeDelivery,verifyBitcoinDispute,type BitcoinDisputePackage,
  type BitcoinDisputeSummary,type BitcoinDisputeObservation} from "./bitcoin-dispute";
-import {advertisedRoute,closeOperatorDelivery,deliveryProgress,enqueueDisputeDelivery,onDeliveryChanged,resumeOperatorDelivery} from "./operator-delivery";
+import {advertisedRoute,closeOperatorDelivery,deliveryProgress,enqueueWrappedDelivery,onDeliveryChanged,resumeOperatorDelivery} from "./operator-delivery";
+
+import {post} from "../trade/admin-api";
+import type {Event} from "nostr-tools/pure";
+
+async function prepareDelivery(trade:Trade,value:BitcoinDisputePackage,role:"buyer"|"seller",wrap:boolean):Promise<{delivery:BitcoinDisputeDelivery;wraps:Event[]}>{
+ return (await post("delivery",{trade:trade.id,revision:trade.revision,role,package:value,wrap})).json();
+}
 
 // Relay delivery for the operator runs in this tab over the coordinator's
 // advertised route. Exact encrypted wraps persist before the first publish;
 // the existing outbox retries those bytes while this review stays open.
-function RelayDelivery({trade,value,secret}:{trade:Trade;value:BitcoinDisputePackage;secret:()=>Uint8Array|undefined}){
+function RelayDelivery({trade,value}:{trade:Trade;value:BitcoinDisputePackage}){
  const [status,setStatus]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const describe=async()=>{
    const progress=await deliveryProgress(trade.id).catch(()=>({events:0,pending:0,replicas:0}));
@@ -25,17 +32,17 @@ function RelayDelivery({trade,value,secret}:{trade:Trade;value:BitcoinDisputePac
  useEffect(()=>{const stop=onDeliveryChanged(()=>{void describe().then(setStatus);});return ()=>{stop();};},[]);
  useEffect(()=>{void describe().then(setStatus);},[]); // A resumed case shows its current progress immediately.
  async function send(role:"buyer"|"seller"){
-   if(busy)return;const key=secret()?.slice();if(!key){setError("Load the platform key first.");return;}
+   if(busy)return;
    setBusy(true);setError("");
    try{
      const route=await advertisedRoute();
-     const delivery=await sealBitcoinDispute(trade,value,key,role);
-     const attempt=await enqueueDisputeDelivery(delivery,key,participant(trade,role).chat,trade.id,route);
+     const {delivery,wraps}=await prepareDelivery(trade,value,role,true);
+     const attempt=await enqueueWrappedDelivery(delivery,()=>wraps,trade.id,route);
      setStatus(attempt.reused?`This package's ${attempt.events} encrypted parts are already stored; retrying their publication…`
        :`Publishing ${attempt.events} encrypted parts over ${route.length} delivery relays…`);
    }catch(reason){setError(reason instanceof Error&&/too large|delivery relays/.test(reason.message)
      ?reason.message:"The relay delivery could not be started. The encrypted file download still works.");}
-   finally{key.fill(0);setBusy(false);}
+   finally{setBusy(false);}
  }
  return <div className="form-stack">
    <div className="action-row">
@@ -59,7 +66,7 @@ function download(value:unknown,role:"buyer"|"seller"){
 }
 // Only the operator's already authenticated case reaches this surface. Inspect
 // public signed material and deliver it; no new payout/fee signature or broadcast.
-export function BitcoinDisputeInspection({trade,secret}:{trade:Trade;secret:()=>Uint8Array|undefined}){
+export function BitcoinDisputeInspection({trade}:{trade:Trade}){
  const selection=useRef(0),[value,setValue]=useState<BitcoinDisputePackage>(),[summary,setSummary]=useState<BitcoinDisputeSummary>();
  // Relay connections and their retry loop live only while this review is
  // open. A reopened case immediately resumes its persisted pending delivery
@@ -88,13 +95,13 @@ export function BitcoinDisputeInspection({trade,secret}:{trade:Trade;secret:()=>
   finally{if(version===selection.current)setBusy(false);}
  }
  async function deliver(role:"buyer"|"seller"){
-  if(!value||busy)return;const key=secret()?.slice();if(!key)return;
+  if(!value||busy)return;
   const version=selection.current;setBusy(true);setError("");
   try{
-   const delivery=await sealBitcoinDispute(trade,value,key,role);
+   const {delivery}=await prepareDelivery(trade,value,role,false);
    if(version===selection.current)download(delivery,role);
   }catch{if(version===selection.current)setError("The recipient's encrypted package could not be prepared. Your signed payout has not changed.");}
-  finally{key.fill(0);if(version===selection.current)setBusy(false);}
+  finally{if(version===selection.current)setBusy(false);}
  }
  return <Disclosure title="Bitcoin dispute package">
   <div className="form-stack">
@@ -103,7 +110,7 @@ export function BitcoinDisputeInspection({trade,secret}:{trade:Trade;secret:()=>
    {busy&&<p className="loading-status" role="status">Checking the recovery file…</p>}
    {summary&&<><p role="status">{observation?.state==="confirmed"?"Bitcoin confirms this payout and its network fee.":observation?.state==="conflict"?"An input was spent by another transaction. Keep all recovery records; this package cannot establish settlement.":"The signatures and amounts match the ruling. Bitcoin payment is not confirmed."}</p><Fee value={summary}/>
     <div className="action-row"><Button disabled={busy} onClick={()=>void check()}>Check Bitcoin</Button><Button disabled={busy} onClick={()=>void deliver("buyer")}>Download buyer package</Button><Button disabled={busy} onClick={()=>void deliver("seller")}>Download seller package</Button></div>
-    <RelayDelivery trade={trade} value={value!} secret={secret}/>
+    <RelayDelivery trade={trade} value={value!}/>
    </>}
    {error&&<Notice tone="danger">{error}</Notice>}
   </div>

@@ -53,15 +53,15 @@ test("both parties bind the premium and checkpoint recovery keeps it without rep
    d.premiumBps=premiumBps;d.minimumFiat=fiat;f.trade.fiat_minor=fiat;f.trade.maximum_fiat_minor=fiat;
    for(const [person,action,keys] of [[d.maker,"draft",role==="buyer"?f.buyer:f.seller],[d.taker!,"match",role==="buyer"?f.seller:f.buyer]] as const){
     const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
-     payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach",premiumBps,window:86400,principal:"100000",fiat,rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:fiat,generation:d.generation,makerRole:role}:{})})};
+     payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",premiumBps,window:86400,principal:"100000",fiat,rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:fiat,generation:d.generation,makerRole:role}:{})})};
     const proof={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
     if(action==="draft")d.makerConsent=proof;else d.takerConsent=proof;
    }
    f.trade.details=JSON.stringify(d);
    const restored=checkpointTrade(f.trade);verifyTradeConsent(restored);
    assert.equal(details(restored).premiumBps,premiumBps);
-   const selected=selectTradeAmount(restored,fiat,rate("USD","80000"));
-   assert.equal(selected.principal_sats,"125000");assert.equal(selected.maker_bond_sats,"5000");assert.equal(selected.taker_bond_sats,"6250");
+   const selected=selectTradeAmount(restored,fiat,rate("USD","125000"));
+   assert.equal(selected.principal_sats,"80000");assert.equal(selected.maker_bond_sats,"5000");assert.equal(selected.taker_bond_sats,"4000");
    assert.throws(()=>verifyTradeConsent({...restored,details:JSON.stringify({...details(restored),premiumBps:0})}));
    // A valid signature accepting another premium cannot be substituted, even
    // if the stored amounts and the quoted base rate still agree.
@@ -85,10 +85,10 @@ test("a coordinator-signed rate binds currency, source and age, without expiring
 });
 test("acceptance fixes currency-priced sats at the reviewed rate while retaining the original maker bond",async()=>{
  const f=await tradeCryptoFixture();try{
-  const fresh=rate("USD","80000"),selected=selectTradeAmount(f.trade,"10000",fresh);
-  assert.equal(selected.principal_sats,"125000");assert.equal(selected.fiat_minor,"10000");
-  assert.equal(selected.maker_bond_sats,"5000");assert.equal(selected.taker_bond_sats,"6250");
-  assert.equal(details(checkpointTrade(selected)).acceptedRate?.rate,"80000");
+  const fresh=rate("USD","125000"),selected=selectTradeAmount(f.trade,"10000",fresh);
+  assert.equal(selected.principal_sats,"80000");assert.equal(selected.fiat_minor,"10000");
+  assert.equal(selected.maker_bond_sats,"5000");assert.equal(selected.taker_bond_sats,"4000");
+  assert.equal(details(checkpointTrade(selected)).acceptedRate?.rate,"125000");
   assert.equal(f.trade.principal_sats,"100000");
   assert.throws(()=>selectTradeAmount(f.trade,"10000",rate("EUR","80000")));
   assert.throws(()=>selectTradeAmount(f.trade,"9999",fresh));
@@ -101,8 +101,8 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
   const trade={...f.trade,maker_role:"seller" as const,fiat_minor:"2200",maximum_fiat_minor:"2200",
    principal_sats:"22000",minimum_sats:"22000",maximum_sats:"22000",maker_bond_sats:"1100",
    taker_bond_sats:"1100",maker_fee_sats:"110",taker_fee_sats:"220",details:JSON.stringify(d)};
-  assert.throws(()=>selectTradeAmount(trade,"2200",rate("USD","13750")),/below 330 sats/);
-  assert.equal(selectTradeAmount({...trade,maker_role:"buyer"},"2200",rate("USD","13750")).principal_sats,"160000");
+  assert.throws(()=>selectTradeAmount(trade,"2200",rate("USD","13750")),/maker’s deposit/);
+  assert.throws(()=>selectTradeAmount({...trade,maker_role:"buyer"},"2200",rate("USD","13750")),/maker’s deposit/);
  }finally{f.close();}
 });
 
@@ -110,7 +110,7 @@ test("signed trade consent cannot change currency, method or either retained rat
  const f=await tradeCryptoFixture();try{
   for(const [person,action,keys] of [[f.data.maker,"draft",f.buyer],[f.data.taker!,"match",f.seller]] as const){
    const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
-    payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach",window:86400,principal:"100000",fiat:"10000",rate:f.data.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
+    payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",window:86400,principal:"100000",fiat:"10000",rate:f.data.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
    const signed={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
    if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
   }
@@ -173,13 +173,13 @@ test("replacement payment artwork matches its recorded original source",async()=
 
 test("multiple offered rails and public duration survive exact consent and checkpoint restore",async()=>{
  const f=await tradeCryptoFixture();try{
-  const d=f.data;d.paymentMethods=["ach","wise"];d.publicDuration=21600;d.paymentMethod="wise";
+  const d=f.data;d.paymentMethods=["ach","wise"];d.paymentOptions=[{method:"ach",class:"regular",seconds:86400},{method:"wise",class:"regular",seconds:86400}];d.publicDuration=21600;d.paymentMethod="wise";
   d.matchProof!.signature=hex(await f.arbiter.signMessage(sha256(matchProofBytes(f.trade.id,d))));
   const timing={...d.timingProof!,method:d.paymentMethod};
   timing.signature=hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,d.generation,timing))));
   d.timingProof=timing;
   for(const [person,action,keys] of [[d.maker,"draft",f.buyer],[d.taker!,"match",f.seller]] as const){
-   const command:TradeCommand={command_id:crypto.randomUUID(),action,actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,paymentMethod:action==="draft"?"ach":"wise",window:86400,principal:"100000",fiat:"10000",rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:d.generation,makerRole:"buyer"}:{})})};
+   const command:TradeCommand={command_id:crypto.randomUUID(),action,actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,paymentMethod:action==="draft"?"ach":"wise",window:86400,principal:"100000",fiat:"10000",rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:d.generation,makerRole:"buyer"}:{})})};
    const proof={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};if(action==="draft")d.makerConsent=proof;else d.takerConsent=proof;
   }
   const restored=checkpointTrade({...f.trade,details:JSON.stringify(d)});verifyTradeConsent(restored);

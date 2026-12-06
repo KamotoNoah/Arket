@@ -211,13 +211,16 @@ export interface components {
             }[];
             escrowReserve?: number;
             swiftProfiles?: components["schemas"]["SWIFTProfile"][];
-            /** @description Per-speed-class payment-and-confirmation policy (default and ceiling in whole-hour seconds) advertised so clients never hardcode it. Every default and ceiling is at or above the four-hour product minimum and falls on a whole hour. */
-            paymentWindows?: {
-                /** @enum {string} */
-                class: "instant" | "fast" | "standard" | "slow";
-                default: number;
-                ceil: number;
-            }[];
+            /** @description Effective whole-hour payment policy per catalog method, with durations expressed in seconds. */
+            paymentWindows?: components["schemas"]["PaymentMethodPolicy"][];
+        };
+        PaymentMethodPolicy: {
+            method: string;
+            /** @enum {string} */
+            class: "instant" | "regular" | "slow";
+            min: number;
+            default: number;
+            ceil: number;
         };
         SWIFTProfile: {
             currency: string;
@@ -378,7 +381,10 @@ export interface components {
         };
         /** @description Signed terms required on every new draft and funded take. */
         DirectFundingTerms: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only.
+             */
             fundingWindow: number;
             autoPairBuyer?: boolean;
         };

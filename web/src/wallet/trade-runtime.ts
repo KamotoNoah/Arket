@@ -1,7 +1,6 @@
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {validContractDescription,type OfferTerms,type ExchangeRate} from "../trade/catalog";
 import {verifyRate} from "../trade/rates";
-import {fullySecuredMatch} from "../trade/lifecycle";
 import {DEFAULT_FUNDING_WINDOW,validFundingWindow} from "../trade/terms";
 import {canRecoverOnchain,canSpendOffchain,collectContracts,contractSigner,Estimator,identityDescriptor,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
 import {ed25519} from "@noble/curves/ed25519.js";
@@ -51,6 +50,7 @@ import {
   type TradeCommand,
   type TradeInput,
   type TradeMember,
+  disputeWindowOpen,
 } from "../trade/model";
 import {psbtString, withholdCheckpoints, financialPSBT, selectedInputs} from "./psbt";
 import {read,writeCommand,writeMember,pendingCommands,commandReceipts,exclusive,retainRestoredCommand} from "../trade/storage";
@@ -740,13 +740,14 @@ export function tradeSession(s:Session){
     }
     return updated;
   }
-  async function admit(trade:Trade,purpose:"chat"|"release"="chat"){
+  async function admit(trade:Trade,purpose:"chat"|"paid"|"release"="chat"){
     const d=details(trade),dispute=!!d.dispute,partial=trade.state==="cancelling"&&d.cancellationState==="matched";
-    const sellerSecured=fullySecuredMatch(trade,d)&&roleOf(trade,tradeActor(keys,trade.id))==="seller";
-    if(!d.payout&&!partial&&!dispute&&!sellerSecured)throw new Error("Financial trade needs exact buyer authorization before chat.");
+    if(purpose==="paid"&&(trade.state!=="funded"||roleOf(trade,tradeActor(keys,trade.id))!=="buyer"||!d.timingProof||!d.payout&&!d.readinessProof))throw new Error("Payment reporting requires verified payment readiness.");
+    const matchedChat=purpose==="chat"&&trade.state==="matched"&&!!d.taker&&!!roleOf(trade,tradeActor(keys,trade.id));
+    if(!d.payout&&!d.readinessProof&&!partial&&!dispute&&!matchedChat)throw new Error("Financial trade needs exact buyer authorization before chat.");
     // A txid does not commit PSBT signature/prevout metadata. Cache only this
     // exact authorization AND funding binding, not an altered hint with its id.
-    const id=recoveryDigest({payout:d.payout,locks:d.locks});
+    const id=recoveryDigest({trade:trade.id,generation:d.generation,payout:d.payout,readiness:d.readinessProof,locks:d.locks});
     if(admitted.has(id)){
       if(purpose==="release")await observedLocks(trade);
       return;
@@ -757,6 +758,7 @@ export function tradeSession(s:Session){
       await Promise.all([observedLocks(trade,purpose==="chat"&&Boolean(d.dispute||d.payout)),(async()=>{
         if(dispute){verifyDispute(trade,d);return;}
         if(d.payout){const plan=settlementPlan(trade,{parsed:d});validatePayoutBundle(plan,d.payout,payoutTemplate(wallet,plan),[participant(plan,"buyer",d).key]);}
+        else if(d.readinessProof)originalDisputeLocks(trade,d);
         else if(partial){
           const plan=settlementPlan(trade,{outcome:"refund",parsed:d});
           validatePayoutBundle(plan,JSON.parse(d.cancellation!.command.payload).payout,payoutTemplate(wallet,plan),[]);
@@ -869,7 +871,7 @@ export function tradeSession(s:Session){
       if(!exact){
         // A new take reaches this saved snapshot only after explicit acceptance in action().
         const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
-          paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
+          paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,latestMatchAt:d.latestMatchAt,swift:d.swift,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
           policy:POLICY,window:d.window,directFunding:d.directFunding,
           acceptedDescription:d.contractDescription?d.makerConsent.signature:undefined,standing:funding.standing,generation:d.generation,locks,operation:id,
           take:{accountBinding:takeAccountBinding(keys.coordinationPublicKey,candidate.id,d.generation),role,rail:"ark",returnAddress:member.address},
@@ -1468,11 +1470,11 @@ export function tradeSession(s:Session){
     }return canonical;
   }
   async function start(terms:OfferTerms){
-    if(!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
-    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,instantWindow,reserve,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
+    if(!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
+    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,reserve,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
     if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
     verifyRate(rate,walletNetwork.arbiter,true);
-    if(!validFundingWindow(fundingWindow))throw new Error("Choose a funding window between one and eight hours, in five-minute steps.");
+    if(!validFundingWindow(fundingWindow))throw new Error("Choose a supported maker funding window.");
     if(!walletNetwork.arbiter)throw new Error("The marketplace platform is unavailable.");
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before starting a trade.");
     if(!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
@@ -1480,7 +1482,7 @@ export function tradeSession(s:Session){
     emitProgress(id,"Preparing your offer",true);
     const draft={id,revision:"0"} as Trade;
     try{
-      const result=await post(draft,"draft",{makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,rate,premiumBps,policy:POLICY,generation,swift,instantWindow,reserve,window,
+      const result=await post(draft,"draft",{makerRole:role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,paymentOptions:terms.paymentOptions,latestMatchAt:Math.floor(Date.now()/1000)+1800+publicDuration,publicDuration,rate,premiumBps,policy:POLICY,generation,swift,reserve,window,
         directFunding:{fundingWindow,...(role==="buyer"?{autoPairBuyer:true}:{})},contractDescription:contractDescription||undefined,person:await person(member,appearance)});
       if(reviewing===review)reviewing=undefined;return result;
     }finally{emitProgress(id,"Preparing your offer",false);}
@@ -1516,7 +1518,7 @@ export function tradeSession(s:Session){
       const actor=tradeActor(keys,trade.id);
       const pendingTake=await findPendingTake(trade,actor);
       if(pendingTake)return finishTake(pendingTake,trade);
-      if(!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
+      if(!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
       if(!appearance||!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
       if(!rate)throw new Error("Review the current exchange rate before accepting.");
       verifyRate(rate,d.arbiter,true);
@@ -1567,7 +1569,7 @@ export function tradeSession(s:Session){
         return sync(trade,member,true);
       }
     }
-    if(action==="publish"&&!walletNetwork.marketEnabled)throw new Error("New mainnet offers and takes are paused.");
+    if(action==="publish"&&!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
     if(action==="publish"||action==="lock")return funding(trade,member,action);
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=details(trade);
@@ -1581,6 +1583,7 @@ export function tradeSession(s:Session){
     }
     if(action==="dispute"){
       trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);
+      if(!disputeWindowOpen(details(trade),Date.now()))throw new Error("A dispute can open after the maker funding window ends.");
       trade=await settleFunding(trade,member);requireIdle(trade);
       const d=details(trade);
       if(d.locks.length!==3||Object.keys(d.funding??{}).length)throw new Error("Financial dispute must reconcile the exact pending deposit first.");
@@ -1619,7 +1622,7 @@ export function tradeSession(s:Session){
       return post(trade,"accept_ruling",{generation:d.generation,ruling:d.ruling!.command.command_id,rulingDigest:rulingDigest(d.ruling!),executor:roleOf(trade,member.actor)});
     }
     if(action==="paid"){
-      await admit(trade);
+      await admit(trade,"paid");
       return post(trade,"paid",{});
     }
     if(action==="decline"||action==="retract")return post(trade,action,{});
@@ -1740,6 +1743,7 @@ export function tradeSession(s:Session){
   }
   async function sendChat(trade:Trade,text:string){
     const member=await memberFor(trade);
+    if(trade.state==="matched"&&roleOf(trade,member.actor)==="seller"&&!details(trade).locks.some(lock=>lock.role==="principal"))throw new Error("Fund escrow before sending a message.");
     await admit(trade);
     if(!text.trim()||text.length>2000)throw new Error("Financial trade chat accepts up to 2,000 characters.");
     const value=text.trim(),salt=hex(crypto.getRandomValues(new Uint8Array(32)));

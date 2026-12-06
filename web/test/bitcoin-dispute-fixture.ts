@@ -32,7 +32,7 @@ export async function bitcoinDisputeFixture(maker:"buyer"|"seller"="buyer",execu
   f.trade.details=JSON.stringify(f.data);
   for(const lock of f.data.locks)lock.script=hex(escrowContract(binding(f.trade,lock.role)).pkScript);
  }
- const terms={policy:POLICY,currency:f.trade.fiat_currency,paymentMethods:f.data.paymentMethods,paymentMethod:f.data.paymentMethod,publicDuration:f.data.publicDuration,window:f.data.window};
+ const terms={policy:POLICY,currency:f.trade.fiat_currency,paymentMethods:f.data.paymentMethods,paymentOptions:f.data.paymentOptions,paymentMethod:f.data.paymentMethod,publicDuration:f.data.publicDuration,window:f.data.window};
  for(const [person,action,role]of [[f.data.maker,"draft",maker],[f.data.taker!,"match",maker==="buyer"?"seller":"buyer"]] as const){
   const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",action,network:NETWORK,coordinator:COORDINATOR,
    payload:JSON.stringify(action==="draft"?{...terms,person,makerRole:maker,principal:f.trade.maximum_sats,minimum:f.trade.minimum_sats,fiat:f.trade.maximum_fiat_minor,minimumFiat:f.data.minimumFiat,rate:f.data.rate,generation:f.data.generation}:

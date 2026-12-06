@@ -39,7 +39,7 @@ function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
 
 // Cryptographic fixture only: public SDK construction/signing and random keys,
 // with synthetic outpoints. No provider mutation, Bitcoin, relay or funds.
-export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string,owners={buyer:deriveKeys(newPhrase()),seller:deriveKeys(newPhrase())},arbiter=SingleKey.fromRandomBytes(),paired=true,operator=SingleKey.fromRandomBytes()){
+export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string,owners={buyer:deriveKeys(newPhrase()),seller:deriveKeys(newPhrase())},arbiter=SingleKey.fromRandomBytes(),paired=true,operator=SingleKey.fromRandomBytes(),publication=false){
   const {buyer,seller}=owners;
   const op=await operator.xOnlyPublicKey(),id=crypto.randomUUID(),generation=crypto.randomUUID();
   async function person(keys:typeof buyer){const raw=escrowKey(keys,id,generation);try{return {actor:tradeIdentity(keys,id).actor,key:hex(await SingleKey.fromPrivateKey(raw).xOnlyPublicKey()),
@@ -48,7 +48,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   const rate={currency:"USD",rate:"100000",as_of:"2026-11-03T00:00:00Z",source:"Yadio",signature:""};
   rate.signature=hex(await arbiter.signMessage(sha256(rateBytes(rate))));
   const matchedAt=Math.floor(Date.now()/1000),window=86400,paymentReadyAt=matchedAt+1;
-  const data:TradeDetails={minimumFiat:"10000",window,matchedAt,paymentReadyAt,deadline:paymentReadyAt+window,paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach",rate,acceptedRate:rate,generation,maker:makerRole==="buyer"?bp:sp,taker:makerRole==="buyer"?sp:bp,
+  const data:TradeDetails={...(publication?{latestMatchAt:matchedAt+86400+1800,directFunding:{fundingWindow:10800}}:{}),minimumFiat:"10000",window,matchedAt,paymentReadyAt,deadline:paymentReadyAt+window,paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:window}],publicDuration:86400,paymentMethod:"ach",rate,acceptedRate:rate,generation,maker:makerRole==="buyer"?bp:sp,taker:makerRole==="buyer"?sp:bp,
     arbiter:a,operator:hex(op),feeAddress:fixtureAddress(unhex(a),op),delay:CHAIN.exitDelay,...(paired?{makerBondPaired:true as const}:{}),locks:[],makerConsent:{} as TradeDetails["makerConsent"]};
   // The fixture carries the same authenticated match stamp the coordinator
   // signs at the live matched transition; when the caller supplies an
@@ -80,7 +80,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
 }
 
 export async function withdrawalCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbiterKey?:string){
-  const f=await tradeCryptoFixture(makerRole,arbiterKey,undefined,undefined,false),maker=makerRole==="buyer"?f.buyer:f.seller;
+  const f=await tradeCryptoFixture(makerRole,arbiterKey,undefined,undefined,false,undefined,!!arbiterKey),maker=makerRole==="buyer"?f.buyer:f.seller;
   f.data.outcome="withdrawal";f.data.taker=undefined;f.data.takerConsent=undefined;
   f.data.locks=f.data.locks.filter(lock=>lock.role==="maker_bond");delete f.data.payout;delete f.data.releaseConsent;
   delete f.trade.taker;f.trade.state="listed";f.trade.details=JSON.stringify(f.data);

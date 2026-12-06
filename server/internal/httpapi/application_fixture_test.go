@@ -104,7 +104,7 @@ func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeI
 		t.Fatalf("build take return: %v: %s", err, raw)
 	}
 	p := market.TradePayload{Policy: trade.PolicyId, Currency: trade.FiatCurrency, Fiat: fiat, Rate: rate,
-		PaymentMethod: d.PaymentMethod, PaymentMethods: d.PaymentMethods, PublicDuration: d.PublicDuration,
+		PaymentMethod: d.PaymentMethod, PaymentMethods: d.PaymentMethods, PaymentOptions: d.PaymentOptions, LatestMatchAt: d.LatestMatchAt, PublicDuration: d.PublicDuration,
 		Window: d.Window, PremiumBps: d.PremiumBps, DirectFunding: d.DirectFunding, Generation: d.Generation,
 		Operation: operation, Standing: b.standingPresentation(trade.Id, "open", &market.StandingPresentation{New: true})}
 	if err := json.Unmarshal(raw, &p); err != nil {

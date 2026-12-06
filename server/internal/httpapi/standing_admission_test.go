@@ -23,7 +23,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
@@ -47,7 +47,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	d.Taker.Actor = taker.actor
 	var receipt wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
-		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker, Window: 14400,
+		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker, LatestMatchAt: d.LatestMatchAt, Window: 86400,
 	}), 200, &receipt)
 	listed0 := receipt.Trade
 	locked := d.Locks[0]

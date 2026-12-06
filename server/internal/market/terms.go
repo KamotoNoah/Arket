@@ -22,6 +22,16 @@ type AllocationRow struct {
 type Allocation []AllocationRow
 
 func Deposit(sats int64) int64 { return (sats + 19) / 20 }
+
+// The posted bond covers the maximum offer. Only the matched deposit is at risk.
+func makerPenaltyAmounts(posted, matched int64) (taker, platform, change int64, err error) {
+	change = posted - matched
+	if matched < 660 || change < 0 || change > 0 && change < 330 {
+		return 0, 0, 0, errors.New("choose an amount that the maker deposit can cover with spendable change")
+	}
+	return matched - matched/2, matched / 2, change, nil
+}
+
 func SelectAmount(t wire.Trade, value string) (wire.Trade, error) {
 	d, err := ReadDetails(t)
 	if err != nil || t.MinimumSats == nil || t.MaximumSats == nil || t.MaximumFiatMinor == nil {
@@ -41,6 +51,9 @@ func SelectAmount(t wire.Trade, value string) (wire.Trade, error) {
 	principal, pe := Decimal(sats)
 	if se != nil || pe != nil || principal < MinPrincipal || principal > 5000000 {
 		return t, errors.New("current rate puts this amount outside the 22,000–5,000,000-sat beta range")
+	}
+	if _, _, _, err := makerPenaltyAmounts(Bond(t, "maker_bond"), Deposit(principal)); err != nil {
+		return t, err
 	}
 	t.PrincipalSats = sats
 	t.FiatMinor = value

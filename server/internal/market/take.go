@@ -74,7 +74,7 @@ func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade
 		d.DirectFunding == nil || p.DirectFunding == nil || *d.DirectFunding != *p.DirectFunding ||
 		!ValidFundingWindow(d.DirectFunding.FundingWindow) ||
 		p.Window != d.Window || p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
-		p.Reserve != d.Reserve || p.InstantWindow != d.InstantWindow || !equalSWIFT(p.SWIFT, d.SWIFT) || !slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
+		p.LatestMatchAt != d.LatestMatchAt || p.Reserve != d.Reserve || !slices.Equal(p.PaymentOptions, d.PaymentOptions) || !equalSWIFT(p.SWIFT, d.SWIFT) || !slices.Equal(p.PaymentMethods, d.PaymentMethods) || !slices.Contains(d.PaymentMethods, p.PaymentMethod) {
 		return offer, d, p, errors.New("invalid signed take contribution")
 	}
 	// The taker signs the maker's draft signature when instructions are present.

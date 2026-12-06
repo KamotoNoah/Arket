@@ -46,7 +46,7 @@ export class TradeFundsUnavailable extends WalletRefusal {}
 export type PublishIssue =
   | {kind:"balance";shortfall:number}
   | {kind:"wallet"}
-  | {kind:"timing";suggestion?:{publicDuration:number;window?:number;instantWindow?:number}};
+  | {kind:"timing";suggestion?:{publicDuration:number;paymentOptions?:import("../trade/payment-timing").PaymentOption[]}};
 
 export class PublishRefusal extends TradeFundsUnavailable {
   constructor(readonly issue:PublishIssue,message:string){super(message);}

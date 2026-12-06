@@ -17,7 +17,7 @@ for(const action of ["publish","take","lock"] as const)
 for(const type of ["default","delegate"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
   const sdk=await offchainFixture(undefined,false,true),input=sdk.script as DelegateVtxo.Script;
   const {trade:sample,actor}=labFixture(action==="publish"?{scene:"draft",maker:"buyer",viewer:"buyer"}:
-    {scene:"buyer-funded",maker:"seller",viewer:action==="take"?"buyer":"seller"});
+    {scene:"buyer-funded",maker:"seller",viewer:action==="take"?"buyer":"seller"},Date.now());
   const terms=details(sample);
   const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...terms,generation:crypto.randomUUID(),
     operator:hex(sdk.operatorKey),directFunding:{fundingWindow:5400},
@@ -112,7 +112,7 @@ test("observes and retries an 80-input publication with the larger SDK-signed re
 
 for (const scenario of ["covered", "free renewal", "renewed too short", "missing expiry", "fee required", "funding expired"] as const) {
   test(`trade funding prepares only needed funds before dispatch · ${scenario}`, async t=>{
-    const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+    const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
     const actor=fixture.actor;
     const trade={...fixture.trade,id:crypto.randomUUID(),details:JSON.stringify({...details(fixture.trade),generation:crypto.randomUUID()})};
     const now=Date.now(), stop=new WalletRefusal("Fixture stopped before provider dispatch.");
@@ -163,9 +163,14 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending
     const pending=new FinancialPending("Waiting for wallet confirmation.");
     t.mock.method(Date,"now",()=>now);
     const swift=scenario==="SWIFT";
+    if(scenario==="chat"){
+      const original=walletNetwork.paymentWindows;
+      walletNetwork.paymentWindows=[{method:"cash",class:"slow",min:48*3600,default:72*3600,ceil:168*3600}];
+      t.after(()=>{walletNetwork.paymentWindows=original;});
+    }
     const trade={...sample,state:"draft" as const,trade_window:7*day,
       details:JSON.stringify({...details(sample),draftExpiresAt:Math.floor(now/1000)+1800,
-        paymentMethods:[swift?"swift":"cash"],swift:swift?{hours:168}:undefined,
+        paymentMethods:[swift?"swift":"cash"],paymentOptions:[{method:swift?"swift":"cash",class:"slow",seconds:7*day}],swift:swift?{hours:168}:undefined,
         reserve:ESCROW_RESERVE,publicDuration:day,directFunding:{fundingWindow},locks:[]})};
     const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
       current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
@@ -192,7 +197,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
         scenario==="wallet"?{kind:"wallet"}:scenario==="listing"?{kind:"timing",suggestion:{publicDuration:21*3600}}:
-        swift?{kind:"timing"}:{kind:"timing",suggestion:{publicDuration:day,window:143*3600}});
+        scenario==="chat"?{kind:"timing",suggestion:{publicDuration:day,paymentOptions:[{method:"cash",class:"slow",seconds:143*3600}]}}:{kind:"timing"});
       return true;
     });
     assert.equal(renewals,scenario==="balance"||scenario==="wallet"?0:1);

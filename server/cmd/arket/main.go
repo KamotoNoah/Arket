@@ -125,9 +125,10 @@ func main() {
 	if *serviceRelays == "" {
 		*serviceRelays = os.Getenv("ARKET_SERVICE_RELAYS")
 	}
-	// Per-class trade window overrides: ARKET_WINDOW_<CLASS> and
-	// ARKET_CEIL_<CLASS> in seconds (instant/fast/standard/slow).
-	market.ApplyWindowEnv(os.Getenv)
+	if err := market.ConfigurePaymentPolicy(os.Getenv("ARKET_PAYMENT_POLICY_FILE")); err != nil {
+		slog.Error("Invalid payment policy", "error", err)
+		os.Exit(1)
+	}
 	if err := market.ConfigureEscrowReserve(os.Getenv("ARKET_ESCROW_RESERVE_HOURS")); err != nil {
 		slog.Error("Invalid escrow reserve", "error", err)
 		os.Exit(1)
@@ -245,7 +246,7 @@ func main() {
 		slog.Error("the fixture clock offset requires -fixture")
 		os.Exit(2)
 	}
-	api := &httpapi.API{AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
+	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
 		MainnetLightning: os.Getenv("ARKET_MAINNET_LIGHTNING") == "1", MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
 	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	if *disputeAcceptance {

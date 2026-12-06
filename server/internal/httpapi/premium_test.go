@@ -24,7 +24,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
+				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 				cmd.Dir = "../../.."
 				raw, err := cmd.Output()
 				if err != nil {
@@ -51,7 +51,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 					t.Fatal(failure)
 				}
 				fiat := fmt.Sprint(10000 + premium)
-				payload := map[string]any{"person": d.Maker, "makerRole": role, "principal": "100000", "minimum": "100000", "fiat": fiat, "minimumFiat": fiat, "currency": "USD", "paymentMethods": []string{"ach"}, "publicDuration": int64(86400), "paymentMethod": "ach", "rate": quote, "premiumBps": premium, "policy": market.PolicyID, "generation": d.Generation, "window": 86400}
+				payload := map[string]any{"person": d.Maker, "makerRole": role, "principal": "100000", "minimum": "100000", "fiat": fiat, "minimumFiat": fiat, "currency": "USD", "paymentMethods": []string{"ach"}, "publicDuration": int64(86400), "paymentMethod": "ach", "rate": quote, "premiumBps": premium, "policy": market.PolicyID, "generation": d.Generation, "window": 86400, "latestMatchAt": d.LatestMatchAt, "paymentOptions": d.PaymentOptions}
 				initial := wire.Trade{Id: fixture.Trade.Id, Revision: "0"}
 				for _, invalid := range []any{-10000, 99901, 0.5} {
 					payload["premiumBps"] = invalid
@@ -68,7 +68,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				maker.call(t, "command", tradeSigned(maker, receipt.Trade, "resume", market.TradePayload{Generation: d.Generation}), 200, &receipt)
 				listed := receipt.Trade
 				fresh := quote
-				fresh.Rate = "80000"
+				fresh.Rate = "125000"
 				fresh, err = authority.SignRate(context.Background(), fresh)
 				if err != nil {
 					t.Fatal(err)
@@ -81,11 +81,11 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				taker.call(t, "command", command, 200, &receipt)
 				accepted := receipt.Trade
 				taker.call(t, "command", command, 200, &receipt)
-				if receipt.Trade.Revision != accepted.Revision || accepted.PrincipalSats != "125000" || accepted.MakerBondSats != "5000" || accepted.TakerBondSats != "6250" {
+				if receipt.Trade.Revision != accepted.Revision || accepted.PrincipalSats != "80000" || accepted.MakerBondSats != "5000" || accepted.TakerBondSats != "4000" {
 					t.Fatal("replay or accepted amounts changed", receipt.Trade)
 				}
 				saved, err := market.ReadDetails(receipt.Trade)
-				if err != nil || saved.PremiumBps != premium || saved.AcceptedRate == nil || saved.AcceptedRate.Rate != "80000" || saved.Rate.Rate != "100000" {
+				if err != nil || saved.PremiumBps != premium || saved.AcceptedRate == nil || saved.AcceptedRate.Rate != "125000" || saved.Rate.Rate != "100000" {
 					t.Fatal("pricing terms lost", saved, err)
 				}
 			})

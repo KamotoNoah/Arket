@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
@@ -101,7 +102,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   await uiCapture(taker,`async-trades/${makerRole}-${outcome}`,"maker-offline",true);
   await close(takerContext);
   maker=await reopen(makerContext,id);
-  if(makerRole==="seller")await confirmTradeAction(maker,"Secure trade");
+  if(makerRole==="seller")await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired).toBe(true);
   if(parkedChange){
    const paired=details(await f.trade(id)).locks.find(lock=>lock.role==="maker_bond")!;
@@ -258,7 +259,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
   await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");const id=(await maker.locator("[data-trade-id]").getAttribute("data-trade-id"))!;
   await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
-  await confirmTradeAction(maker,"Secure trade");
+  await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   try{await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});}
   catch(error){await test.info().attach("ruling-readiness",{body:JSON.stringify({state:(await f.trade(id)).state,calls:f.calls,trace:await trace(taker)}),contentType:"application/json"});throw error;}
   await confirmTradeAction(taker,"Open dispute");
@@ -266,7 +267,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await taker.getByLabel("Statement for the platform").fill("Please review the agreed payment and return each exact award.");
   await taker.getByRole("button",{name:"Send my statement",exact:true}).click();
   await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();await (executor==="seller"?taker:maker).close();
-  await arbiter.goto(f.url+"/#arbiter");await arbiter.getByLabel("Platform key file").setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.from(f.arbiterKey)});
+  await arbiter.goto(f.url+"/#arbiter");await loginFixtureAdmin(arbiter,f.arbiterKey);
   await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
   await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
   const executing=executor==="seller"?maker:taker;

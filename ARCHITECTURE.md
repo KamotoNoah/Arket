@@ -604,26 +604,15 @@ authorization.
 
 #### Funding deadline and returns
 
-The maker selects a `fundingWindow` of 3,600–28,800 seconds in 300-second steps (default
-5,400), freezing `fundingDeadline = matchedAt + fundingWindow` at match. After the
-deadline, if the maker never paired the publication bond, the winning taker can authorize
-a full return of their contribution (`cancel_early` with `makerTimeout`) with the
-arbitrator and Ark provider, racing maker pairing under the offer lock while the maker
-returns their original bond separately. If the buyer secured their deposit in time and the
-seller definitively never attempted principal funding (`sellerDefault`), return the
-buyer's deposit plus the remainder of the seller-maker bond after paying the coordinator
-`floor(bond / 2)` (odd sat to the buyer).
+An offer containing an instant rail allows a 2, 2.5 or 3 hour funding window (default 2.5). Other offers allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both peers can read chat immediately. The seller can write once the coordinator observes the principal. The separate payment clock starts at verified escrow readiness.
+
+An unpaired maker deposit has a third spending path requiring the arbitrator and Ark operator after `latestMatchAt + fundingWindow`. The maker signs the latest allowed match time before funding. Publication and resume respect that bound. A taker’s signed timeout claim races pairing under the trade lock. A successful claim reserves the original publication outpoint and commits the exact penalty transaction alongside the independent taker return. The background worker can recover an operator reply by the exact transaction ID and saves the verified final checkpoint before dispatch. Both legs must be observed before the trade becomes refunded.
+
+The applicable penalty is the deposit on the accepted principal. The platform receives half rounded down, the taker receives the remainder, and the maker receives unused collateral. Admission rejects an amount that exceeds the posted collateral or produces unspendable change. A paired seller default applies the same allocation using the existing paired script.
 
 ### Payment and confirmation window
 
-Regular SEPA uses Brussels time and the EUR TARGET calendar. Its chat closes
-at 18:00 on the second banking date after readiness, within six elapsed days.
-The first banking date at 09:00 is the send-by hint. The calendar data covers
-2025 through 2029. SWIFT is available for operator-qualified profiles. Set
-`ARKET_SWIFT_PROFILES` to a JSON array of objects with `currency`, a public
-`route` label, and `hours` from 24 to 168. The release accepts one profile per
-currency. Both trade consents bind the profile. Fixed windows use the per-class
-defaults and ceilings in `server/internal/market/window.go`.
+Both traders sign the full list of payment options and their durations. The taker selects one option. The coordinator configures defaults and ranges through `ARKET_PAYMENT_POLICY_FILE`. Regular SEPA has a 48-hour minimum measured in elapsed time. SWIFT uses a configured route for the selected currency. Set `ARKET_SWIFT_PROFILES` to a JSON array with `currency`, a public `route` label, and `hours` from 24 to 168, with one profile per currency.
 
 Publication and take checks budget for the funding time, the applicable
 maximum chat window and 102 hours of escrow reserve by default. An operator

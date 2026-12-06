@@ -45,32 +45,22 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await expect(dialog.getByRole("slider")).toHaveCount(0);
   await expect(dialog.getByLabel("Premium (%)")).toBeVisible();
   await uiCapture(page,`offer-controls/${width}`,"payment-and-amount",true);
+  await dialog.locator("summary").filter({hasText:/Wise.*Change/}).click();
+  const chat=dialog.getByRole("slider",{name:"Wise payment window",exact:true});
+  await chat.fill(String(12*3600));
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
-  const chat=dialog.getByRole("slider",{name:"Chat timer",exact:true}),publicTimer=dialog.getByRole("slider",{name:"Public timer",exact:true}),funding=dialog.getByRole("slider",{name:"Funding window",exact:true});
-  await chat.fill(String(12*3600));await publicTimer.fill(String(6*3600));
-  await funding.fill("9300");
-  for(const slider of [chat,publicTimer,funding])await expect(slider).toBeInViewport({ratio:1});
-  await uiCapture(page,`offer-controls/${width}`,"timers",true);
-  if(width===390){
-    await page.setViewportSize({width:320,height:720});
-    for(const slider of [chat,publicTimer,funding])await expect(slider).toBeInViewport({ratio:1});
-    expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
-    await uiCapture(page,"offer-controls/320","timers",true);
-    await page.setViewportSize({width,height:900});
-  }
-  await dialog.getByRole("button",{name:"Back",exact:true}).click();await expect(dialog.getByLabel("Amount (USD)")).toHaveValue("100.00");
-  await dialog.getByRole("button",{name:"Continue",exact:true}).click();await expect(chat).toHaveValue(String(12*3600));await expect(publicTimer).toHaveValue(String(6*3600));await expect(funding).toHaveValue("9300");
-  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
-  const timing=dialog.getByRole("region",{name:"Timing",exact:true});
-  await expect(dialog.getByRole("button",{name:/^Edit (payment and amount|timers)$/})).toHaveCount(2);
-  await expect(timing.locator("dd")).toHaveText(["6h","2h 35m","Wise: 12h · Zengin Furikomi: 12h"]);
-  await timing.getByRole("button",{name:"Edit timers",exact:true}).click();
+  const timing=dialog.getByRole("region",{name:"Timing settings",exact:true});
+  await timing.locator("summary").click();
+  const publicTimer=timing.getByRole("slider",{name:"Public timer",exact:true});
+  const funding=timing.getByLabel("Maker funding window");
   await publicTimer.fill(String(7*3600));
-  await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
-  await expect(timing.locator("dd")).toHaveText(["7h","2h 35m","Wise: 12h · Zengin Furikomi: 12h"]);
+  await expect(funding).toHaveValue("9000");
+  await funding.selectOption("10800");
+  await expect(timing).toContainText("Wise · instant · 12h");
+  expect(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   await uiCapture(page,`offer-controls/${width}`,"review",true);
   const command=f.waitCommand("draft");await confirmOffer(page);const id=JSON.parse((await command).payload).command.trade_id,trade=await f.trade(id),d=JSON.parse(trade.details!);
-  expect(d).toMatchObject({paymentMethods:["wise","zengin"],publicDuration:25200,window:43200,directFunding:{fundingWindow:9300}});expect(d.draftExpiresAt).toBeGreaterThan(Date.now()/1000+1750);expect(f.calls.submitArk).toBe(0);
+  expect(d).toMatchObject({paymentMethods:["wise","zengin"],publicDuration:25200,window:43200,directFunding:{fundingWindow:10800}});expect(d.draftExpiresAt).toBeGreaterThan(Date.now()/1000+1750);expect(f.calls.submitArk).toBe(0);
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();
   const row=page.locator(`[data-owned-offer="${id}"]`);await row.getByRole("button",{name:"Delete draft",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Delete draft?"})).toBeVisible();await page.getByRole("dialog").getByRole("button",{name:"Delete draft",exact:true}).click();
@@ -112,8 +102,7 @@ test("rate failure stops progress, retries in place and a late currency response
   await replaceOfferMethod(dialog,"SWIFT international transfer");
   await dialog.getByLabel("Amount (EUR)").fill("100");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
-  await expect(dialog).toContainText("5 days · Fixture EUR corridor");
-  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  await expect(dialog).toContainText("Fixture EUR corridor");
   const draft=f.waitCommand("draft");
   await confirmOffer(page);
   const saved=await f.trade(JSON.parse((await draft).payload).command.trade_id);
@@ -152,7 +141,7 @@ test("review edits return to the summary and only the corrected terms reach the 
   await confirmOffer(page);
   const trade=await f.trade(JSON.parse((await draft).payload).command.trade_id),payload=JSON.parse(JSON.parse(trade.details!).makerConsent.command.payload);
   expect(trade.maker_role).toBe("buyer");
-  expect(payload).toMatchObject({fiat:"11000",minimumFiat:"11000",paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise",window:4*3600});
+  expect(payload).toMatchObject({fiat:"11000",minimumFiat:"11000",paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise",window:6*3600});
   expect(f.calls.submitArk).toBe(0);
  }finally{await context.close();await f.close();}
 });
@@ -174,7 +163,7 @@ test("named offer templates reopen as editable drafts without carrying consent o
   await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
   await expect(manage).toHaveCount(0);
   await expect(templates).toBeVisible();
-  const timing=await dialog.getByRole("region",{name:"Timing",exact:true}).boundingBox();
+  const timing=await dialog.getByRole("region",{name:"Timing settings",exact:true}).boundingBox();
   expect((await templates.boundingBox())!.y).toBeGreaterThanOrEqual(timing!.y+timing!.height);
   await uiCapture(page,"templates/390","first-save-review",true);
   await saveFirst.click();

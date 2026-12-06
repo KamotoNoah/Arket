@@ -48,7 +48,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   const contributionMs=Date.now()-acceptedAt,accept=await report(taker),makerAccept=await report(maker);
   if(!process.env.ARKET_RESPONSIVE_BASELINE)expect(accept.timings.reduce((n:number,t:any)=>n+(t.tradeMemberAllocations??0),0)).toBe(1);
   let chatFrom=acceptedAt;
-  if(role==='seller'){phase='secure trade';chatFrom=await approve(maker,'Secure trade');}
+  if(role==='seller'){phase='secure trade';chatFrom=await approve(maker,/^Lock [\d,]+ sats$/);}
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
   const chatReadyMs=Date.now()-chatFrom;
   console.info(JSON.stringify({fixture:'publish responsiveness',role,baseline:!!process.env.ARKET_RESPONSIVE_BASELINE,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
@@ -255,7 +255,7 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
   }
   if(role==='seller'){
    expect(details(await f.trade(id)).locks.some(l=>l.role==='principal')).toBe(false);
-   await confirmTradeAction(maker,'Secure trade');
+   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   }
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});expect(matchIDs.size).toBe(1);
   const before={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};expect(before.submit).toBe(role==='buyer'?3:4);expect(before.finalize).toBe(before.submit);

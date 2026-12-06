@@ -56,7 +56,7 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
    outputs:rows.map(({role,amount})=>{
     const publicationDeposit=role==="maker_bond"&&!d.makerBondPaired;
     return {label:publicationDeposit?"Locked deposit":role==="principal"?"Your sale Bitcoin":"Your deposit",amount:String(amount),
-     spendApproval:publicationDeposit?{parties:[own,platform],help:"You and Arket must approve spending this deposit. The Ark provider also co-signs online spends."}:pairedApproval};
+     spendApproval:publicationDeposit?{parties:[own,platform],help:"You and Arket approve the normal spend. After the bond timelock, Arket and the Ark provider can settle a maker no-show claim without your wallet. The taker and platform split the matched deposit. Any excess returns to you."}:pairedApproval};
    }),
    signers:[{...own,signs:"Fund your contribution",when:"now"}],effect:`Lock ${total.toLocaleString()} sats`};
  }

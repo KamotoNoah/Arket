@@ -66,19 +66,7 @@ func (a *API) walletNetworkCall() WalletNetwork {
 		config.StandingKeys = &keys
 	}
 	{
-		// Bridge the market policy into the generated wire shape.
-		var windows []struct {
-			Ceil    int                                   `json:"ceil"`
-			Class   wire.WalletNetworkPaymentWindowsClass `json:"class"`
-			Default int                                   `json:"default"`
-		}
-		for _, policy := range market.WindowPolicies() {
-			windows = append(windows, struct {
-				Ceil    int                                   `json:"ceil"`
-				Class   wire.WalletNetworkPaymentWindowsClass `json:"class"`
-				Default int                                   `json:"default"`
-			}{int(policy.Ceil), wire.WalletNetworkPaymentWindowsClass(policy.Class), int(policy.Default)})
-		}
+		windows := market.WindowPolicies()
 		config.PaymentWindows = &windows
 		reserve := int(market.ConfiguredEscrowReserve())
 		config.EscrowReserve = &reserve

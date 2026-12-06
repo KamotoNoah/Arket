@@ -37,7 +37,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
@@ -63,12 +63,12 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	const description = "Use the agreed account.\nLeave the reference blank."
 	draft := tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
 		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation,
-		Person: &d.Maker, Window: 14400, ContractDescription: description,
+		Person: &d.Maker, LatestMatchAt: d.LatestMatchAt, Window: 86400, ContractDescription: description,
 	})
 	maker.call(t, "command", draft, 200, &receipt)
 	listed0 := receipt.Trade
-	if listed0.TradeWindow == nil || *listed0.TradeWindow != 14400 {
-		t.Fatalf("listed offer row window = %#v, want the signed 14400", listed0.TradeWindow)
+	if listed0.TradeWindow == nil || *listed0.TradeWindow != 86400 {
+		t.Fatalf("listed offer row window = %#v, want the signed 86400", listed0.TradeWindow)
 	}
 
 	// A draft without a concrete window (the pre-binding client shape) has no
@@ -98,7 +98,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	// The row window and signed terms must agree.
 	setTradeWindow(t, db, listed.Id, 0)
 	taker.call(t, "command", exact, 409, nil)
-	setTradeWindow(t, db, listed.Id, 14400)
+	setTradeWindow(t, db, listed.Id, 86400)
 
 	before := time.Now().Unix()
 	taker.call(t, "command", exact, 200, &receipt)
@@ -110,7 +110,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	if m.ContractDescription != description {
 		t.Fatalf("matched instructions changed: %q", m.ContractDescription)
 	}
-	if m.MatchedAt < before || m.Window != 14400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
+	if m.MatchedAt < before || m.Window != 86400 || m.PaymentReadyAt != 0 || m.Deadline != 0 || m.TimingProof != nil {
 		t.Fatalf("matched terms %#v, want match history only and no payment clock", m)
 	}
 	// The stamp arrives authenticated: without the coordinator's proof the

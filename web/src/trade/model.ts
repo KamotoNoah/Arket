@@ -56,7 +56,7 @@ export type EscrowRenewalSponsor={coin:ExtendedVirtualCoin;script:string;feeSats
 export type DisputeRefreshProof={commitmentTxid:string;locks:LockedOutput[];refreshedAt:number;signature:string};
 // The coordinator's JSON field names are checked against this recorded shape.
 // Settlement plans may attach their own transient choices below.
-type RecordedTradeDetails={reserve?:number;swift?:SWIFTProfile;instantWindow?:number;escrowExpiresAt?:number;followUpAt?:number;followUpFlaggedAt?:number;contractDescription?:string;minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
+type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payment-timing").PaymentOption[];reserve?:number;swift?:SWIFTProfile;escrowExpiresAt?:number;followUpAt?:number;followUpFlaggedAt?:number;contractDescription?:string;minimumFiat:string;premiumBps?:number;window?:number;directFunding?:DirectFundingTerms;fundingDeadline?:number;
   // The one payment clock: stamped by the verified payout transition that
   // first funds the trade, never by matching, reload or configuration.
   paymentReadyAt?:number;deadline?:number;
@@ -70,7 +70,7 @@ type RecordedTradeDetails={reserve?:number;swift?:SWIFTProfile;instantWindow?:nu
     ancestors?:{feeSats:number;children:string[];budget:{id:string;limit:number}};
     observed?:{txid:string;blockHash:string;height:number}[]};
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
-  earlyCancellation?:{consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
+  earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
   retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
@@ -146,6 +146,7 @@ export function settlementPlan(value:TradeInput,options?:SettlementPlanOptions):
   if(outcome==="early_refund"&&options?.actor!==undefined){
     const role=roleOf(baseTrade,options.actor);
     if(!role)throw new Error("Financial early return belongs to another trader.");
+    if(baseDetails.earlyCancellation?.makerTimeout&&options.actor===baseTrade.maker)throw new Error("The maker deposit is reserved for the timeout claim.");
     const leg=baseDetails.earlyCancellation?.returns[options.actor];
     state=options?.state??"refunding";
     nextDetails={
@@ -203,9 +204,9 @@ export function bondPairingTrade(trade:Trade,parsed?:TradeDetails):Trade {
 // The exact bytes the coordinator signs once at the matched transition.
 // These forms are shared byte-for-byte with the Go proof bytes.
 export function matchProofBytes(tradeID:string,terms:TradeDetails):Uint8Array{
-  const {paymentMethod:method,window=0,swift,instantWindow,reserve=ESCROW_RESERVE}=terms;
+  const {paymentMethod:method,window=0,swift,reserve=ESCROW_RESERVE}=terms;
   const route=method==="swift"?swift:undefined;
-  const cap=paymentWindowCap(method,window,swift,instantWindow);
+  const cap=terms.paymentOptions?.find(o=>o.method===method)?.seconds??paymentWindowCap(method,window,swift);
   return new TextEncoder().encode(["arket.match.v4",COORDINATOR,NETWORK,POLICY,tradeID,terms.generation,
     window,terms.matchedAt,method,cap,reserve,route?.currency??"",route?.route??""].join("|"));
 }
@@ -234,7 +235,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // Signed terms/key locators are essential consent. Encrypted exchange,
   // display state and previous PSBT responses are reconstructible elsewhere;
   // copying them here also wastes the bounded recovery budget.
-  return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,paymentMethods:d.paymentMethods,swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
+  return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,latestMatchAt:d.latestMatchAt,paymentOptions:d.paymentOptions,paymentMethods:d.paymentMethods,swift:d.swift,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
     cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
@@ -273,15 +274,14 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   verifyRate(d.rate,d.arbiter);
   if(d.taker){if(!d.acceptedRate)throw new Error("The accepted exchange rate is missing.");verifyRate(d.acceptedRate,d.arbiter);}
   if(d.maker.actor!==trade.maker||d.taker?.actor!==trade.taker)throw new Error("Financial trade participant roles differ.");
-  if(d.paymentMethods.includes("sepa-instant") ? d.instantWindow!==MIN_WINDOW&&d.instantWindow!==86400 : !!d.instantWindow)
-    throw new Error("Invalid SEPA Instant window.");
+  if(!d.paymentOptions||d.paymentOptions.length!==d.paymentMethods.length||d.paymentOptions.some((o,i)=>o.method!==d.paymentMethods[i]||!["instant","regular","slow"].includes(o.class)||!Number.isInteger(o.seconds/3600)||o.seconds<MIN_WINDOW||o.seconds>604800||(o.method==="sepa"&&o.seconds<172800))) throw new Error("Invalid signed payment options.");
   const reserve=d.reserve??ESCROW_RESERVE;
   if(reserve<ESCROW_RESERVE||reserve>30*86400||reserve%3600!==0)
     throw new Error("The signed escrow reserve differs.");
   if(d.swift && !d.paymentMethods.includes("swift"))throw new Error("Unexpected SWIFT profile.");
   if(d.paymentMethods.some(method=>method==="sepa"||method==="sepa-instant") && trade.fiat_currency!=="EUR")
     throw new Error("SEPA requires EUR.");
-  if(d.paymentMethods.includes("swift") && (!d.swift || d.swift.currency!==trade.fiat_currency ||
+  if(d.paymentMethods.includes("swift") && (!d.swift || d.paymentOptions.find(o=>o.method==="swift")?.seconds!==d.swift.hours*3600 || d.swift.currency!==trade.fiat_currency ||
     !d.swift.route || d.swift.route.length>100 || !Number.isInteger(d.swift.hours) || d.swift.hours<24 || d.swift.hours>168))
     throw new Error("The SWIFT route is missing or invalid.");
   for(const [person,proof,action]of [[d.maker,d.makerConsent,"draft"],[d.taker,d.takerConsent,"match"]] as const){
@@ -307,7 +307,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         if(p.generation!==d.generation||p.take?.rail!=="ark"||p.take.role!==roleOf(trade,c.actor)||
           p.take.returnAddress!==person.address||!/^[0-9a-f]{64}$/.test(p.take.accountBinding))
           throw new Error("Financial trade changed the take payer or return terms.");
-        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,paymentWindowCap(d.paymentMethod,d.window??0,d.swift,d.instantWindow),d.matchedAt??0,d.reserve);
+        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,d.paymentOptions.find(o=>o.method===d.paymentMethod)!.seconds,d.matchedAt??0,d.reserve);
         const roles=trade.maker_role==="buyer"?["taker_bond","principal"] as const:["taker_bond"] as const;
         const locks=Array.isArray(p.locks)?p.locks as LockedOutput[]:[];
         const current=d.outcome==="early_refund"&&d.executor
@@ -323,11 +323,11 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     }else if(p.directFunding!==undefined||p.take!==undefined||proof.take_observation!==undefined){
       throw new Error("Financial trade lost its signed funding terms.");
     }
-    if(p.policy!==POLICY||p.currency!==trade.fiat_currency||JSON.stringify(p.paymentMethods)!==JSON.stringify(d.paymentMethods)||p.publicDuration!==d.publicDuration||(action==="match"?p.paymentMethod!==d.paymentMethod:p.paymentMethod!==d.paymentMethods[0])||(p.premiumBps??0)!==(d.premiumBps??0))throw new Error("Financial trade changed its signed settlement policy.");
+    if(p.policy!==POLICY||p.currency!==trade.fiat_currency||JSON.stringify(p.paymentMethods)!==JSON.stringify(d.paymentMethods)||p.latestMatchAt!==d.latestMatchAt||(d.latestMatchAt!==undefined&&(!Number.isSafeInteger(d.latestMatchAt)||(d.publicUntil??0)>d.latestMatchAt||(d.matchedAt??0)>d.latestMatchAt))||p.publicDuration!==d.publicDuration||(action==="match"?p.paymentMethod!==d.paymentMethod:p.paymentMethod!==d.paymentMethods[0])||(p.premiumBps??0)!==(d.premiumBps??0))throw new Error("Financial trade changed its signed settlement policy.");
     // Both participants sign the exact settlement window; the match consent
     // carries the same duration the taker reviewed.
     if((p.reserve??0)!==(d.reserve??0))throw new Error("The signed escrow reserve differs.");
-    if((p.instantWindow??0)!==(d.instantWindow??0))throw new Error("The signed SEPA Instant window differs.");
+    if(!Array.isArray(p.paymentOptions)||p.paymentOptions.length!==d.paymentOptions.length||d.paymentOptions.some((o,i)=>p.paymentOptions[i]?.method!==o.method||p.paymentOptions[i]?.class!==o.class||p.paymentOptions[i]?.seconds!==o.seconds))throw new Error("Signed payment options differ.");
     if(p.swift?.currency!==d.swift?.currency||p.swift?.route!==d.swift?.route||p.swift?.hours!==d.swift?.hours)
       throw new Error("The signed SWIFT route differs.");
     if(Number(p.window??0)!==Number(d.window??0))throw new Error("Financial trade changed its signed settlement policy.");
@@ -389,7 +389,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   })();
   const funded=!preFundingCancel&&["funded","payment_sent","releasing","cancelling","refunding","disputed","adjudicating","completed","refunded","resolved"].includes(trade.state);
   if(readyAt||timing||funded){
-    const window=d.paymentMethod==="sepa"?Number(d.window??0):paymentWindowCap(d.paymentMethod,d.window??0,d.swift,d.instantWindow);
+    const window=d.paymentOptions.find(o=>o.method===d.paymentMethod)!.seconds;
     if(window<MIN_WINDOW||window%3600!==0||!Number.isFinite(readyAt)||readyAt<=0||!Number.isSafeInteger(deadline))throw new Error("Financial trade payment window differs from its signed terms.");
     const expected=paymentTiming(d.paymentMethod,window,readyAt);
     if(!timing||deadline!==expected.deadline||timing.method!==d.paymentMethod||(timing.sendBy??0)!==expected.sendBy||timing.window!==window||timing.readyAt!==readyAt||timing.deadline!==deadline||!/^[0-9a-f]{128}$/.test(timing.signature)||
@@ -482,6 +482,8 @@ export function selectTradeAmount(trade:Trade,value:string,rate?:ExchangeRate,pa
   if(activeRate.currency!==trade.fiat_currency)throw new Error("The exchange-rate currency changed.");
   const amount=BigInt(satsForFiat(value,activeRate,d.premiumBps));
   if(amount<MIN_PRINCIPAL||amount>5000000n)throw new Error("The current rate puts this amount outside the 22,000–5,000,000-sat beta range.");
+  const change=BigInt(trade.maker_bond_sats)-depositSats(amount);
+  if(change<0n||(change>0n&&change<330n))throw new Error("Choose an amount that the maker’s deposit can cover with spendable change.");
   const nextDetails:TradeDetails={...d,acceptedRate:activeRate};
   const selected={...trade,principal_sats:amount.toString(),fiat_minor:value,details:JSON.stringify(nextDetails),
     taker_bond_sats:depositSats(amount).toString(),maker_fee_sats:((amount*50n+9999n)/10000n).toString(),taker_fee_sats:((amount*100n+9999n)/10000n).toString()};
@@ -497,7 +499,7 @@ export const participant=(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDe
 export function binding(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails):EscrowBinding {
   const trade=tradeOf(value),d=parsed??details(value),owner=contributionOwner(role,trade.maker_role);
   const unpaired=role==="maker_bond"&&!d.makerBondPaired;
-  return {tradeID:trade.id,generation:d.generation,role,maker:trade.maker_role,owner,...(role==="maker_bond"&&d.makerBondPaired?{paired:true as const}:{}),
+  return {tradeID:trade.id,generation:d.generation,role,...(unpaired&&d.latestMatchAt&&d.directFunding?{penaltyAt:d.latestMatchAt+d.directFunding.fundingWindow}:{}),maker:trade.maker_role,owner,...(role==="maker_bond"&&d.makerBondPaired?{paired:true as const}:{}),
     keys:{buyer:unpaired?(trade.maker_role==="buyer"?d.maker.key:""):participant(trade,"buyer",d).key,
       seller:unpaired?(trade.maker_role==="seller"?d.maker.key:""):participant(trade,"seller",d).key,
       arbiter:d.arbiter,operator:d.operator},delaySeconds:d.delay};
@@ -537,12 +539,21 @@ function payoutValues(trade:Trade,d:TradeDetails):{amount:bigint;owner:"buyer"|"
     for(const lock of d.locks)amounts[contributionOwner(lock.role,trade.maker_role)]+=BigInt(lock.value);
     if(d.outcome==="early_refund"){
       if(d.sellerDefault||d.earlyCancellation?.sellerDefault){
-        const fee=amounts.seller/2n;
-        return [{amount:amounts.buyer+amounts.seller-fee,owner:"buyer"},{amount:fee,owner:"coordinator"}];
+        const penalty=depositSats(BigInt(trade.principal_sats));
+        amounts.coordinator=penalty/2n;
+        amounts.seller-=penalty;
+        if(amounts.seller<0n||(amounts.seller>0n&&amounts.seller<330n))throw new Error("Maker bond cannot cover the agreed penalty and change.");
+        amounts.buyer+=penalty-amounts.coordinator;
+      }else if(!d.makerTimeout&&!d.earlyCancellation?.makerTimeout){
+        const role=d.executor!;
+        const canceller=d.earlyCancellation?.consent.command.actor??participant(trade,role,d).actor;
+        if(roleOf(trade,canceller)===role){
+          const bond=d.locks.filter(lock=>lock.role!=="principal").reduce((sum,lock)=>sum+BigInt(lock.value),0n);
+          amounts[role]-=bond;
+          amounts.coordinator=bond/2n;
+          amounts[role==="buyer"?"seller":"buyer"]=bond-amounts.coordinator;
+        }
       }
-      const role=d.executor!;const canceller=d.earlyCancellation?.consent.command.actor??participant(trade,role,d).actor;
-      if(!d.makerTimeout&&!d.earlyCancellation?.makerTimeout&&roleOf(trade,canceller)===role){const bond=d.locks.filter(lock=>lock.role!=="principal").reduce((sum,lock)=>sum+BigInt(lock.value),0n);
-        amounts[role]-=bond;amounts.coordinator=bond/2n;amounts[role==="buyer"?"seller":"buyer"]=bond-bond/2n;}
     }
     return (["buyer","seller","coordinator"] as const).filter(owner=>amounts[owner]>0n).map(owner=>({amount:amounts[owner],owner}));
   }
@@ -643,6 +654,9 @@ export function canCancelEarly(value:TradeInput,actor:string,parsed?:TradeDetail
   !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&
   d.locks.some(lock=>lock.role!=="principal"&&contributionOwner(lock.role,trade.maker_role)===role);
 }
+export function disputeWindowOpen(d:Pick<TradeDetails,"fundingDeadline">,now:number){
+ return !!d.fundingDeadline && d.fundingDeadline>0 && now>=d.fundingDeadline*1000;
+}
 export function postMatchPairing(d:TradeDetails){
  return !!d.directFunding;
 }
@@ -677,20 +691,32 @@ export function earlyReturnAmounts(plan:SettlementPlan){
  return amounts;
 }
 
+export function makerTimeoutSplit(trade:Trade){
+ const matchedDeposit=BigInt(trade.taker_bond_sats),platformFee=matchedDeposit/2n;
+ return {compensation:matchedDeposit-platformFee,platformFee};
+}
+
 export function earlyReturnSummary(trade:Trade,actor:string,d=details(trade)){
  const early=d.earlyCancellation,role=roleOf(trade,actor);
  if(!early||!role)return;
  const opener=early.consent.command.actor,openerRole=roleOf(trade,opener);
  if(!openerRole)return;
  const opening=earlyReturnAmounts(settlementPlan(trade,{outcome:"early_refund",actor:opener,parsed:d}));
+ if(early.makerTimeout){
+   const {compensation,platformFee}=makerTimeoutSplit(trade);
+   const retained=BigInt(trade.maker_bond_sats)-compensation-platformFee;
+   const openingObserved=!!early.returns[opener]?.observed;
+   const observedAmount=(actor===opener&&openingObserved?opening[role]:0n)+(early.penalty?.observed?(actor===opener?compensation:retained):0n);
+   return {ownReturn:actor===opener?opening[role]:0n,observedAmount,openingObserved,compensation,platformFee};
+ }
  const otherRole=openerRole==="buyer"?"seller":"buyer";
  const independent=d.locks.some(lock=>contributionOwner(lock.role,trade.maker_role)===role);
  const ownReturn=actor===opener?opening[role]:early.sellerDefault||!independent?0n:
   earlyReturnAmounts(settlementPlan(trade,{outcome:"early_refund",actor,parsed:d}))[role];
  const openingObserved=!!early.returns[opener]?.observed;
- const compensation=early.sellerDefault?0n:opening[otherRole];
+ const compensation=early.sellerDefault?depositSats(BigInt(trade.principal_sats))-opening.coordinator:opening[otherRole];
  const observedAmount=(early.returns[actor]?.observed?ownReturn:0n)+
-  (actor!==opener&&openingObserved?compensation:0n);
+  (actor!==opener&&openingObserved?opening[otherRole]:0n);
  return {ownReturn,observedAmount,openingObserved,compensation,platformFee:opening.coordinator};
 }
 
@@ -717,6 +743,20 @@ export function verifyEarlyCancellation(value:TradeInput,parsed?:TradeDetails){
  const sellerDefault=early.sellerDefault===true,makerTimeout=early.makerTimeout===true;
  if(!!p.makerTimeout!==makerTimeout||makerTimeout&&(sellerDefault||!postMatchPairing(d)||d.makerBondPaired||opening.command.actor!==trade.taker))
   throw new Error("Financial maker timeout differs from the matched taker's consent.");
+ if(makerTimeout&&d.latestMatchAt){
+   const claim=early.penalty,bond=original.find(lock=>lock.role==="maker_bond");
+   if(!claim||!bond||!d.directFunding||claim.at!==d.latestMatchAt+d.directFunding.fundingWindow||!d.taker)
+     throw new Error("The maker penalty differs from the signed funding deadline.");
+   const tx=financialPSBT(claim.arkTx),cp=financialPSBT(claim.checkpoint);
+   const inputs=selectedInputs({signedArkTx:claim.arkTx,checkpointTxs:[claim.checkpoint]});
+   const amount=depositSats(BigInt(trade.principal_sats));
+   const outputs=([[d.taker.address,amount-amount/2n],[d.feeAddress,amount/2n],[d.maker.address,BigInt(bond.value)-amount]] as const).filter(([,value])=>value!==0n);
+   if(tx.id!==claim.operation||tx.lockTime!==claim.at||cp.lockTime!==claim.at||inputs.length!==1||
+     inputs[0].txid!==bond.txid||inputs[0].vout!==bond.vout||inputs[0].script!==bond.script||inputs[0].value!==BigInt(bond.value)||
+     tx.outputsLength!==outputs.length+1||outputs.some(([address,value],i)=>value<330n||tx.getOutput(i).amount!==value||hex(tx.getOutput(i).script!)!==hex(ArkAddress.decode(address).pkScript))||
+     tx.getOutput(outputs.length).amount!==0n||hex(tx.getOutput(outputs.length).script!)!==hex(P2A.script))
+     throw new Error("The maker penalty changes its authorized input or allocation.");
+ }
  const expected=d.executor&&!sellerDefault?original.filter(lock=>binding(trade,lock.role,d).owner===d.executor):original;
  if(!!p.sellerDefault!==sellerDefault||sellerDefault&&
   (trade.maker_role!=="seller"||!d.makerBondPaired||roleOf(trade,opening.command.actor)!=="buyer"||

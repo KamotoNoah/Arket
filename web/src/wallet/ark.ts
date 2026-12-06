@@ -1,7 +1,7 @@
 import {ownedContractHandler,ownedContractKey,ownedContractTypes,type OwnedContractType} from "./owned-contract";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
-import {coverageWindow, checkFundingDates, ESCROW_RESERVE} from "../trade/payment-timing";
-import {escrowCoverage, MIN_WINDOW} from "../trade/terms";
+import {coverageWindow,ESCROW_RESERVE} from "../trade/payment-timing";
+import {escrowCoverage} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {collectContracts,collectIntents} from "@arkade-os/sdk";
@@ -99,6 +99,7 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
 };
 
 export const walletNetwork = {
+  paymentWindows:[] as NonNullable<import("../api.gen").components["schemas"]["WalletNetwork"]["paymentWindows"]>,
   standingKeys: undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["standingKeys"],
   url: CHAIN.arkURL as string,
   signer: CHAIN.signer as string,
@@ -130,7 +131,7 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
   // The bundled origin serves assets, not the coordinator's /relay proxy.
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
-  Object.assign(walletNetwork,{url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
+  Object.assign(walletNetwork,{paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
     bitcoinDisputesAcceptance:NETWORK==="mutinynet"&&["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
     marketEnabled:config.marketEnabled??NETWORK==="mutinynet",
     delegateURL:fixture?fixtureDelegate:CHAIN.delegateURL,
@@ -663,14 +664,15 @@ export class PinnedArkProvider extends RestArkProvider {
       const fixed=snapshot.trade_window??0;
       if(fixed<=0)throw new Error("The trade payment window could not be verified.");
       const methods=action==="publish"?terms.paymentMethods:[terms.paymentMethod];
-      const chatCoverage=coverageWindow(methods,fixed,terms.swift,terms.instantWindow,terms.reserve);
+      const options=terms.paymentOptions?.filter(o=>methods.includes(o.method));
+      if(!options||options.length!==methods.length)throw new Error("The signed payment options are missing.");
+      const chatCoverage=coverageWindow(options,terms.reserve);
       const publicSeconds=action==="publish"?terms.publicDuration:0;
       function budget(at:number){
         const now=Math.floor(at/1000);
         const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
         if(cutoff && now>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
         const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??now)-now):terms.directFunding?.fundingWindow??0;
-        if(methods.includes("sepa"))checkFundingDates(now,now+funding);
         return chatCoverage+funding;
       }
       let now=Date.now(),window=budget(now);
@@ -713,20 +715,16 @@ export class PinnedArkProvider extends RestArkProvider {
             const publicDuration=maximum>=3600?Math.floor(maximum/3600)*3600:maximum;
             throw new PublishRefusal({kind:"timing",suggestion:{publicDuration}},"Your deposit can cover a shorter listing.");
           }
-          const funding=window-chatCoverage;
-          const reserve=terms.reserve??ESCROW_RESERVE;
           for(const publicDuration of new Set([publicSeconds,600])){
-            const available=Math.floor((coverage.expiresAt-now)/1000)-funding-publicDuration-reserve;
-            const shorter=Math.min(fixed,Math.floor(available/3600)*3600);
-            if(shorter<MIN_WINDOW)continue;
-            const instant=methods.includes("sepa-instant")&&terms.instantWindow&&terms.instantWindow>available
-              ?MIN_WINDOW:terms.instantWindow;
-            const adjustedCoverage=coverageWindow(methods,shorter,terms.swift,instant,reserve);
-            if(adjustedCoverage>=chatCoverage||adjustedCoverage>available+reserve)continue;
-            throw new PublishRefusal({kind:"timing",suggestion:{publicDuration,
-              ...(shorter<fixed&&methods.some(method=>!["sepa","swift","sepa-instant"].includes(method))?{window:shorter}:{}),
-              ...(instant!==terms.instantWindow?{instantWindow:instant}:{})}},
-              "Your deposit can cover a shorter chat.");
+            const seconds=Math.floor(((coverage.expiresAt-now)/1000-(window-chatCoverage)-publicDuration-(terms.reserve??ESCROW_RESERVE))/3600)*3600;
+            const adjusted=options.map(o=>({...o,seconds:Math.min(o.seconds,seconds)}));
+            if(adjusted.some((o,i)=>{
+              if(o.seconds===options[i].seconds)return false;
+              const policy=walletNetwork.paymentWindows.find(p=>p.method===o.method);
+              return !policy||o.method==="swift"||o.seconds<policy.min||o.seconds>policy.ceil||policy.class!==o.class;
+            }))continue;
+            if(adjusted.some((o,i)=>o.seconds<options[i].seconds))
+              throw new PublishRefusal({kind:"timing",suggestion:{publicDuration,paymentOptions:adjusted}},"Your deposit can cover shorter payment windows.");
           }
           throw new PublishRefusal({kind:"timing"},"Your deposit can’t cover these timers, even with a 10-minute listing. Adjust the timing or use different wallet funds.");
         }

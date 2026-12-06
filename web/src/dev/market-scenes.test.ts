@@ -49,3 +49,18 @@ test("wallet lab uses the shared trade projection for locks and observed net rec
  assert.ok(settled.length);assert.ok(settled.every(row=>row.breakdown&&row.net===row.breakdown.payout-row.breakdown.principal-row.breakdown.deposit));
  assert.ok(data.trades.every(trade=>trade.id.startsWith("lab-")),"rendered samples remain non-payable");
 });
+
+test("mixed lab offer preserves the selected rail and starts its full clock at readiness",()=>{
+ const offer=labFixture({scene:"mixed-offer",maker:"seller",viewer:"buyer"}).trade;
+ const matched=labMove(offer,"matched"),terms=details(matched);
+ assert.deepEqual(terms.paymentOptions?.map(({method,seconds})=>[method,seconds]),[["sepa-instant",21600],["sepa",172800],["swift",259200]]);
+ assert.equal(terms.fundingDeadline,terms.matchedAt!+9000);
+ assert.equal(terms.deadline,undefined);
+ for(const option of terms.paymentOptions!){
+   const chosen={...matched,details:JSON.stringify({...terms,paymentMethod:option.method})};
+   const readyAt=LAB_TIME+8999*1000;
+   const ready=details(labMove(chosen,"funded",readyAt));
+   assert.equal(ready.paymentReadyAt,readyAt/1000);
+   assert.equal(ready.deadline,readyAt/1000+option.seconds);
+ }
+});

@@ -25,6 +25,7 @@ import (
 )
 
 type API struct {
+	AdminWebDir               string
 	AdminKey                  string
 	Service                   *ServiceChannel
 	ExpectedServicePubKey     string
@@ -141,10 +142,12 @@ func (a *API) allowsOrigin(origin, host string) bool {
 	return originHost(u.Host, u.Scheme) == originHost(host, u.Scheme)
 }
 
-func (a *API) marketAdmissionPaused() bool { return deployment.Mainnet && !a.MainnetOffers }
+func (a *API) marketAdmissionPaused() bool {
+	return deployment.Mainnet && !a.MainnetOffers
+}
 
 func marketPausedError() *applicationError {
-	return &applicationError{409, "market_paused", "New mainnet offers and takes are paused."}
+	return &applicationError{409, "market_paused", "New offers and takes are paused on this deployment."}
 }
 
 func (a *API) Handler(frontend http.Handler) http.Handler {

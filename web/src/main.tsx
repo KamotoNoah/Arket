@@ -130,6 +130,7 @@ function App() {
     setSettingsSection(section);
     setPage("Settings");
   }
+  const [preferredMethod,setPreferredMethod]=useState<string>();
   const [closeReview,setCloseReview]=useState<string>();
   const availability=useOfferAvailability(wallet,market.upsert,identity.sessionActor,market.pendingAvailability);
   const [activityView, setActivityView] = useState<"history" | "wallet">("history");
@@ -137,14 +138,14 @@ function App() {
   const [offerOpened,setOfferOpened]=useState(false);
   const [offerRevision,setOfferRevision]=useState<{trade:Trade;terms:OfferTerms;review:boolean;discarded?:boolean}>();
   const creatingOffer=useRef(false);
-  function reviseOffer(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"window"|"instantWindow">>){
+  function reviseOffer(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>){
     const d=readTradeDetails(trade);
     setOfferRevision({trade,review:!!changes,terms:{
       role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
       fiat:trade.maximum_fiat_minor!,minimumFiat:d.minimumFiat,currency:trade.fiat_currency,
-      paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,publicDuration:d.publicDuration,
+      paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
       appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,window:d.window,
-      swift:d.swift,instantWindow:d.instantWindow,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,
+      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,
       contractDescription:d.contractDescription,...changes,
     }});
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
@@ -217,7 +218,8 @@ function App() {
       panel.scrollIntoView({ block: "start", behavior: "instant" });
     });
   }
-  function openTrade(value: Trade) {
+  function openTrade(value: Trade, method?:string) {
+    setPreferredMethod(method);
     market.select(value);
     setPage("Trades",value.id);
     setCloseReview(undefined);
@@ -551,6 +553,7 @@ function App() {
                   wallet={wallet}
                   availability={availability}
                   available={!!market.ownActor(trade)&&trade.maker===market.ownActor(trade)||market.listingAvailable(trade.id)}
+                  preferredMethod={preferredMethod}
                   closeReview={closeReview}
                   renderBitcoinDispute={props=><Suspense fallback={null}><BitcoinDisputeImport key={readTradeDetails(trade).ruling?.command.command_id} {...props}/></Suspense>}
                   readRate={fetchRate}

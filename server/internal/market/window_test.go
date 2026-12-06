@@ -2,10 +2,11 @@ package market
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"testing"
-	"time"
 
 	"arket/server/internal/wire"
 )
@@ -13,7 +14,7 @@ import (
 func TestMethodSpeedClasses(t *testing.T) {
 	for method, want := range map[string]SpeedClass{
 		"strike": SpeedInstant, "wise": SpeedInstant, "pix": SpeedInstant,
-		"faster": SpeedFast, "interac": SpeedFast,
+		"faster": SpeedStandard, "interac": SpeedStandard,
 		"ach": SpeedStandard, "sepa": SpeedStandard,
 		"cash": SpeedSlow, "halcash": SpeedSlow,
 	} {
@@ -61,18 +62,18 @@ func TestAdvertisedWindow(t *testing.T) {
 			t.Errorf("%s at %ds must be rejected below the four-hour floor", method, seconds)
 		}
 	}
-	if w, ok := AdvertisedWindow("ach", MinWindow+3600); !ok || w != MinWindow+3600 {
+	if w, ok := AdvertisedWindow("ach", 86400); !ok || w != 86400 {
 		t.Errorf("bank above the floor = %d,%v want %d,true", w, ok, MinWindow+3600)
 	}
 }
 
 func TestDirectFundingWindow(t *testing.T) {
-	for _, seconds := range []int64{3600, 3900, DefaultFundingWindow, 28800} {
+	for _, seconds := range []int64{7200, 9000, DefaultFundingWindow, 28800} {
 		if !ValidFundingWindow(seconds) {
 			t.Errorf("funding window %d should be valid", seconds)
 		}
 	}
-	for _, seconds := range []int64{0, 3599, 3601, 28799, 28801, 29100} {
+	for _, seconds := range []int64{0, 3600, 3900, 7199, 28799, 28801, 29100} {
 		if ValidFundingWindow(seconds) {
 			t.Errorf("funding window %d should be refused", seconds)
 		}
@@ -152,24 +153,11 @@ func TestClassPoliciesRespectTheFloor(t *testing.T) {
 	// Class policies are advertised to makers; every one of them must sit at
 	// or above the product floor with the default inside its own ceiling.
 	for _, policy := range WindowPolicies() {
-		if policy.Default < MinWindow || policy.Ceil < policy.Default {
+		if int64(policy.Default) < MinWindow || policy.Ceil < policy.Default {
 			t.Errorf("class %s advertises default %d ceiling %d below the four-hour product floor", policy.Class, policy.Default, policy.Ceil)
 		}
 	}
-	// Operator configuration can lengthen a class default but never lower it.
-	t.Setenv("ARKET_WINDOW_INSTANT", "600")
-	restore := speedWindows[SpeedInstant]
-	ApplyWindowEnv(func(name string) string {
-		if name == "ARKET_WINDOW_INSTANT" {
-			return "600"
-		}
-		return ""
-	})
-	if speedWindows[SpeedInstant].Default < MinWindow {
-		t.Errorf("operator setting lowered the instant default to %d", speedWindows[SpeedInstant].Default)
-	}
-	speedWindows[SpeedInstant] = restore
-	_ = time.Now
+
 }
 
 func TestUnpairedMakerTimeoutRequiresTheWinningTakerAndAuthenticatedCutoff(t *testing.T) {
@@ -217,5 +205,35 @@ func TestUnpairedMakerTimeoutRequiresTheWinningTakerAndAuthenticatedCutoff(t *te
 				}
 			})
 		}
+	}
+}
+
+func TestPaymentPolicyFileAndFrozenOffer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timers.json")
+	configure := func(raw string) error {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return ConfigurePaymentPolicy(path)
+	}
+	t.Cleanup(func() { _ = ConfigurePaymentPolicy("") })
+	if err := configure(`{"methods":{"wise":"slow"},"classes":{"slow":{"min":48,"default":60,"max":120}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if policy := MethodWindowPolicy("wise"); policy.Class != "slow" || policy.Default != 60*3600 {
+		t.Fatal("method override was not advertised", policy)
+	}
+	terms := TradeDetails{PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedSlow, Seconds: 60 * 3600}}}
+	for _, bad := range []string{"null", `{"methods":{"unknown":"regular"}}`, `{"classes":{"instant":{"min":6,"default":4,"max":24}}}`, `{"unused":true}`} {
+		if configure(bad) == nil {
+			t.Fatalf("accepted invalid policy %s", bad)
+		}
+	}
+	if err := ConfigurePaymentPolicy(""); err != nil {
+		t.Fatal(err)
+	}
+	if terms.PaymentWindow("wise") != 60*3600 || MethodWindowPolicy("wise").Default != 6*3600 {
+		t.Fatal("stored offer repriced after policy change")
 	}
 }

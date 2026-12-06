@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import {reviewFundedTake,confirmFundedTake} from "./helpers";
 import {reviewRuling} from "../../scripts/live-browser";
 import {confirmOffer,prepareOfferReview} from "./helpers";
@@ -113,7 +114,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       const admin = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
       try {
         const review = await admin.newPage(); await review.goto(f.url + "/#admin");
-        await review.getByLabel("Platform key file").setInputFiles({ name: "fixture.key", mimeType: "application/octet-stream", buffer: Buffer.from(f.arbiterKey) });
+        await loginFixtureAdmin(review,f.arbiterKey);
         await review.locator(".admin-trade-row").filter({ hasText: id }).getByRole("button", { name: "Review case", exact: true }).click();
         await reviewRuling(review,{buyer:makerRole==="buyer"?0:90,seller:makerRole==="seller"?0:90,arbiter:10},makerRole==="buyer"?"seller":"buyer");
         await expect(review.getByRole("dialog").getByRole("definition").filter({hasText:"125,670 sats"})).toHaveCount(1);

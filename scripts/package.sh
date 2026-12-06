@@ -16,6 +16,7 @@ trap 'rm -rf "$staging"' EXIT
 name="arket-$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')-$(go env GOOS)-$(go env GOARCH)"
 mkdir -p "$staging/$name/bin"
 (cd server && go build -trimpath -ldflags=-w -o "../$staging/$name/bin/arket" ./cmd/arket)
+cp web/admin-case.cjs "$staging/$name/admin-case.cjs"
 cp -R web/dist "$staging/$name/web"
 cp LICENSE "$staging/$name/LICENSE"
 cp web/src/ui/animals/LICENSE "$staging/$name/ARK-ANIMALS-LICENSE"

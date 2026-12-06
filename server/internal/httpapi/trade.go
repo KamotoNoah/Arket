@@ -357,10 +357,6 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		}
 		takeObservedAt := a.now()
 		var takeObservedUntil time.Time
-		if !market.PaymentReadinessAvailable(terms, takeObservedAt, takeObservedAt+terms.DirectFunding.FundingWindow) {
-			failure = &applicationError{409, "take_expired", "This rail is unavailable at the expected funding time. Check the saved return."}
-			return
-		}
 		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+market.PaymentWindowCap(terms.PaymentMethod, terms.PaymentWindow(terms.PaymentMethod))+terms.ReserveSeconds(), 0)
 		maker, err := fundingOutputs(t, d, d.Locks)
 		if err != nil {
@@ -425,7 +421,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		commit = func(next *market.TradeDetails) error {
 			next.MatchedAt = a.now()
 			next.FundingDeadline = next.MatchedAt + next.DirectFunding.FundingWindow
-			if takeObservedAt > next.MatchedAt || !market.TakeCoversMatch(*next, observedExpiry.Unix(), next.MatchedAt) {
+			if next.MatchedAt > next.LatestMatchAt || takeObservedAt > next.MatchedAt || !market.TakeCoversMatch(*next, observedExpiry.Unix(), next.MatchedAt) {
 				return errors.New("the direct take no longer covers both funding and payment windows")
 			}
 			observation, err := a.TradeAuthority.SignTakeObservation(ctx, c, takeObservedAt, takeObservedUntil.Unix())
@@ -495,6 +491,10 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 
 		t, d = next, proposed
 	case "dispute":
+		if !market.DisputeWindowOpen(d, time.Now().Unix()) {
+			failure = &applicationError{409, "dispute_too_early", "A dispute can open after the maker funding window ends."}
+			return
+		}
 		if !d.MakerBondPaired {
 			reject("secure the matched deposit before starting fiat payment or a funded dispute.")
 			return
@@ -793,6 +793,10 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			leg := next.EarlyCancellation.Returns[c.Actor]
 			leg.Payout = value
 			next.EarlyCancellation.Returns[c.Actor] = leg
+			if p.MakerTimeout {
+				next.EarlyCancellation.Penalty, err = a.TradeAuthority.PrepareMakerPenalty(ctx, t, *next)
+				return err
+			}
 			return nil
 		}
 	case "cancel":
@@ -904,7 +908,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 					complete = false
 				}
 			}
-			if complete || d.EarlyCancellation.SellerDefault {
+			if complete || d.EarlyCancellation.SellerDefault || d.EarlyCancellation.Penalty != nil && d.EarlyCancellation.Penalty.Observed {
 				t.State = "refunded"
 			}
 			break
@@ -972,7 +976,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		}
 		t.State = next
 	case "chat":
-		if t.State != "funded" && t.State != "payment_sent" && t.State != "cancelling" && !market.FullySecuredMatch(t, d) || len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
+		if t.State != "funded" && t.State != "payment_sent" && t.State != "cancelling" && !market.CanChatBeforePayment(t, d, c.Actor) || len(p.Cipher) < 80 || len(p.Cipher) > 12000 || !market.ValidKey(p.Commitment) {
 			reject("chat is closed or the encrypted message is invalid.")
 			return
 		}
@@ -1066,7 +1070,7 @@ func (a *API) tradeChatCall(ctx context.Context, session authSession, id string,
 	if err != nil {
 		return nil, &applicationError{404, "trade_missing", "Trade not found."}
 	}
-	if !slices.Contains([]string{"funded", "payment_sent", "cancelling", "disputed", "adjudicating"}, string(t.State)) {
+	if !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling", "disputed", "adjudicating"}, string(t.State)) {
 		return nil, &applicationError{409, "chat_closed", "Trade chat is closed."}
 	}
 	var out []wire.SignedTradeCommand

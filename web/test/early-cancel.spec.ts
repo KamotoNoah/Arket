@@ -190,7 +190,7 @@ test("paired seller default returns the exact deposits with the seller offline",
   const stop=f.serviceHook(async(request,phase)=>{
     if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="complete")return false;
   });
-  await confirmTradeAction(maker,"Secure trade");
+  await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
   const pairing=details(await f.trade(id));
   expect(pairing.outcome).toBe("pairing");

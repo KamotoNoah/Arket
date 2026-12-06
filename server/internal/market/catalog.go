@@ -71,6 +71,12 @@ func OfferExpired(d TradeDetails, now int64) bool { return d.PublicUntil > 0 && 
 
 func PublicationDeadline(d TradeDetails, now, bondExpiry int64) int64 {
 	deadline := now + d.PublicDuration
+	if d.LatestMatchAt > 0 {
+		deadline = min(deadline, d.LatestMatchAt)
+		if deadline <= now {
+			return 0
+		}
+	}
 	coverage := OfferCoverageWindow(d)
 	if d.DirectFunding != nil {
 		coverage += d.DirectFunding.FundingWindow

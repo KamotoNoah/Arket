@@ -37,7 +37,7 @@ async function signedTrade(){
  const f=await tradeCryptoFixture();
  for(const [person,action,keys] of [[f.data.maker,"draft",f.buyer],[f.data.taker!,"match",f.seller]] as const){
   const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
-   payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],publicDuration:86400,paymentMethod:"ach",principal:"100000",fiat:"10000",rate:f.data.rate,window:f.data.window,
+   payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",principal:"100000",fiat:"10000",rate:f.data.rate,window:f.data.window,
    ...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
   if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;

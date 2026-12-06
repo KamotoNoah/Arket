@@ -20,10 +20,8 @@ test("security guidance describes its focused field without becoming its name",a
     await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
     await expect(passwordField).toHaveAccessibleDescription(/At least 12 characters.*recovery phrase restores your wallet/);
     await page.goto(f.url+"/#arbiter");await page.reload();
-    const key=page.getByLabel("Platform key file",{exact:true});
-    await expect(key).toHaveAccessibleDescription("The existing 32-byte private key stays in this tab's memory.");
-    await key.setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.alloc(32,1)});
-    await expect(key).toHaveAccessibleDescription("Key loaded in this tab.");
+    await expect(page.getByRole("button",{name:"Show Nostr Connect QR code"})).toBeVisible();
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
   }finally{await context.close();await f.close();}
 });
 

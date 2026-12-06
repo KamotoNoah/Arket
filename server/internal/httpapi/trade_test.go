@@ -170,7 +170,7 @@ func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
 	d.Maker.Actor = maker.actor
 	var receipt wire.Receipt
 	base := wire.Trade{Id: fixture.Trade.Id, Revision: "0"}
-	maker.call(t, "command", tradeSigned(maker, base, "draft", market.TradePayload{Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker}), 200, &receipt)
+	maker.call(t, "command", tradeSigned(maker, base, "draft", market.TradePayload{Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, LatestMatchAt: d.LatestMatchAt, Person: &d.Maker}), 200, &receipt)
 	locked := d.Locks[0]
 	reader.coins = []types.Vtxo{{Outpoint: types.Outpoint{Txid: locked.Txid, VOut: locked.Vout}, Script: locked.Script, Amount: uint64(locked.Value), ExpiresAt: time.Now().Add(30 * 24 * time.Hour)}}
 	receipt = publishFixtureOffer(t, maker, receipt.Trade, locked)
@@ -270,6 +270,9 @@ func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, paylo
 			if response.Status != 200 || json.Unmarshal([]byte(response.Payload), &quote) != nil {
 				panic("fixture rate unavailable")
 			}
+			if p.LatestMatchAt == 0 {
+				p.LatestMatchAt = time.Now().Unix() + p.PublicDuration + 1800
+			}
 			p.Rate = &quote
 			if p.DirectFunding == nil {
 				p.DirectFunding = &wire.DirectFundingTerms{FundingWindow: market.DefaultFundingWindow}
@@ -278,6 +281,9 @@ func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, paylo
 			p.MinimumFiat = strconv.FormatInt(amount/10, 10)
 			if p.Window == 0 {
 				p.Window = 86400 // the advertised standard-rail default
+			}
+			for _, method := range p.PaymentMethods {
+				p.PaymentOptions = append(p.PaymentOptions, market.PaymentOption{Method: method, Class: market.MethodSpeedClass(method), Seconds: p.Window})
 			}
 		}
 		if p.Standing == nil {
@@ -443,7 +449,7 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		loser = b
 	}
 	loser.call(t, "command", tradeSigned(loser, current, "paid", struct{}{}), 403, nil)
-	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 409, nil)
+	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 200, nil)
 }
 
 type cancellationFixture struct {
@@ -489,6 +495,9 @@ func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState,
 		t.Fatal("fixture decode")
 	}
 	d, _ := market.ReadDetails(f.Trade)
+	d.MatchedAt -= market.DefaultFundingWindow
+	d.FundingDeadline = d.MatchedAt + market.DefaultFundingWindow
+	market.PutDetails(&f.Trade, d)
 	if state == "matched" {
 		d.PaymentReadyAt = 0
 		d.Deadline = 0
@@ -990,6 +999,16 @@ func TestDisputeFreezesWholeChatAndAcceptsOneStatementPerParticipant(t *testing.
 	opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{
 		Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks,
 	})
+	// Even a fully funded trade with payment already reported waits until
+	// the original funding deadline. An early request does not open a case.
+	beforeDeadline := d
+	beforeDeadline.FundingDeadline = time.Now().Unix() + 60
+	settleDetails(t, f.db, f.trade.Id, &beforeDeadline)
+	early := f.buyer.invoke("command", opening)
+	if early.Status != 409 || !strings.Contains(string(early.Payload), "dispute_too_early") || f.current().State != "payment_sent" {
+		t.Fatalf("unexpected early dispute result: %d %s", early.Status, early.Payload)
+	}
+	settleDetails(t, f.db, f.trade.Id, &d)
 	var opened wire.Receipt
 	f.buyer.call(t, "command", opening, 200, &opened)
 	d, _ = market.ReadDetails(opened.Trade)
@@ -2116,7 +2135,7 @@ func TestSweptMakerBondReturnsOnlyToOriginalWallet(t *testing.T) {
 	d.Maker.Actor = maker.actor
 	var receipt wire.Receipt
 	maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: fixture.Trade.Id, Revision: "0"}, "draft", market.TradePayload{
-		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, Person: &d.Maker,
+		Minimum: "100000", Principal: "100000", Fiat: "10000", MakerRole: "buyer", Generation: d.Generation, LatestMatchAt: d.LatestMatchAt, Person: &d.Maker,
 	}), 200, &receipt)
 	listed := publishFixtureOffer(t, maker, receipt.Trade, lock).Trade
 	p := market.TradePayload{Generation: d.Generation, Locks: []market.Lock{lock}, Refresh: &fixture.Refresh}

@@ -24,30 +24,29 @@ type Output=(value:Record<string,unknown>)=>void;
 function fail(reason:string):never{throw new Error(`Live validation: ${reason}`);}
 export function tradeOptions(args:string[]){
   const flags=new Set(["--mutinynet-owner-authorized","--resume","--pair-only","--stop-after-ruling","--stop-before-review"]);
-  if(args.some(arg=>!flags.has(arg)&&!/^--(?:url|profiles|maker|outcome|arbiter-key)=.+$/.test(arg)))fail("Unknown trade runner option. Use --help.");
+  if(args.some(arg=>!flags.has(arg)&&!/^--(?:url|profiles|maker|outcome)=.+$/.test(arg)))fail("Unknown trade runner option. Use --help.");
   if(!args.includes("--mutinynet-owner-authorized"))fail("Explicit Mutinynet test-fund authorization required.");
   const value=(key:string)=>args.find(arg=>arg.startsWith(`--${key}=`))?.slice(key.length+3);
   const url=value("url")??"http://127.0.0.1:8195",origin=new URL(url);
   if(origin.protocol!=="http:"||!["127.0.0.1","localhost","[::1]"].includes(origin.hostname)||origin.origin!==url)fail("Use an exact loopback origin.");
-  const makerRole=value("maker")??"buyer",outcome=value("outcome")??"release",arbiterFile=value("arbiter-key");
+  const makerRole=value("maker")??"buyer",outcome=value("outcome")??"release";
   if(makerRole!=="buyer"&&makerRole!=="seller")fail("Choose buyer or seller as the offer creator.");
   if(!["release","cancel","dispute-buyer","dispute-seller"].includes(outcome))fail("Unknown current-policy trade outcome.");
   const stopAfterRuling=args.includes("--stop-after-ruling");
   const stopBeforeReview=args.includes("--stop-before-review");
   const pairOnly=args.includes("--pair-only");
   if(pairOnly&&(outcome!=="release"||stopAfterRuling||stopBeforeReview))fail("Pairing-only validation ends at the observed pairing receipt.");
-  if(outcome.startsWith("dispute-")&&!stopBeforeReview&&!arbiterFile)fail("Supply the retained coordinator arbiter key file for ruling review.");
   if(stopBeforeReview&&(!outcome.startsWith("dispute-")||stopAfterRuling||!value("profiles")))
     fail("Stopping before review requires a dispute outcome and dedicated --profiles.");
   if(stopAfterRuling&&(!outcome.startsWith("dispute-")||!value("profiles")||!value("url")||origin.port==="8195"))
     fail("Dispute preparation requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195).");
-  return {url,makerRole:makerRole as "buyer"|"seller",outcome:outcome as Outcome,arbiterFile,stopAfterRuling,stopBeforeReview,pairOnly,resume:args.includes("--resume"),root:resolve(value("profiles")??".local/trade-live-browsers")};
+  return {url,makerRole:makerRole as "buyer"|"seller",outcome:outcome as Outcome,stopAfterRuling,stopBeforeReview,pairOnly,resume:args.includes("--resume"),root:resolve(value("profiles")??".local/trade-live-browsers")};
 }
 
 // The same normal UI journey runs against disposable SDK/operator fixtures and
 // the pinned Mutinynet application. No financial command bypasses its controls.
-export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string;arkURL:string;makerRole:"buyer"|"seller";outcome:Outcome;resume?:boolean;arbiterFile?:string;stopAfterRuling?:boolean;stopBeforeReview?:boolean;pairOnly?:boolean;allocation?:Allocation},output:Output){
-  const {url,makerRole,outcome,resume=false,arbiterFile,stopAfterRuling=false,stopBeforeReview=false}=options,pages=[buyer,seller];
+export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string;arkURL:string;makerRole:"buyer"|"seller";outcome:Outcome;resume?:boolean;adminLogin?:(page:Page)=>Promise<void>;stopAfterRuling?:boolean;stopBeforeReview?:boolean;pairOnly?:boolean;allocation?:Allocation},output:Output){
+  const {url,makerRole,outcome,resume=false,stopAfterRuling=false,stopBeforeReview=false}=options,pages=[buyer,seller];
   if((stopBeforeReview||stopAfterRuling)&&!outcome.startsWith("dispute-"))fail("Dispute preparation requires a dispute outcome.");
   const terminal=outcome==="cancel"?"refunded":outcome==="release"?"completed":"resolved";
   const samples:unknown[]=[];let execution:"fresh"|"recovery"="fresh";
@@ -218,9 +217,10 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
           renewalNeeded:locks.some(lock=>lock.swept)||earliest-Date.now()<48*60*60*1000,samples});
         return;
       }
-      arbiterBrowser=await chromium.launch({headless:true,...(process.env.ARKET_CHROMIUM?{executablePath:process.env.ARKET_CHROMIUM}:{})});
+      arbiterBrowser=await chromium.launch({headless:!!options.adminLogin,...(process.env.ARKET_CHROMIUM?{executablePath:process.env.ARKET_CHROMIUM}:{})});
       const review=await arbiterBrowser.newPage();await review.goto(url+'/#arbiter');
-      await review.getByLabel('Platform key file').setInputFiles(resolve(arbiterFile!));
+      if(options.adminLogin)await options.adminLogin(review);
+      else{output({step:'Sign in with Amber in the administration window'});await review.getByRole('button',{name:'Sign out of dashboard'}).waitFor({timeout:300000});}
       await review.getByLabel('Trade ID',{exact:true}).fill(id);await review.getByRole('button',{name:'Review submissions',exact:true}).click();
       const allocation=options.allocation??contributionRoles.map(role=>({role,buyerBps:recipient==='buyer'?10000:0,sellerBps:recipient==='seller'?10000:0,arbiterBps:0}));
       for(const row of allocation){const group=review.locator(`fieldset[data-contribution="${row.role}"]`);
@@ -353,7 +353,7 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
 
 async function main(){
   if(process.argv.includes("--help")){
-    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --arbiter-key=PATH (ruling review), --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt without another contribution or payout.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195). Bitcoin execution remains disabled.\nHidden stdin lines: buyer phrase, buyer device password, seller phrase, seller device password. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
+    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt without another contribution or payout.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195). Bitcoin execution remains disabled.\nHidden stdin lines: buyer phrase, buyer device password, seller phrase, seller device password. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
   }
   const opt=tradeOptions(process.argv.slice(2)),output:Output=value=>process.stdout.write(JSON.stringify({live:true,samples:1,...value})+"\n");
   for(const method of ["log","info","warn","error","debug"] as const)console[method]=()=>{};

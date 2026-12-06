@@ -93,8 +93,9 @@ export function tradeStage(trade:Trade,chatReady=true):number{
 export function tradeRoomStatus(trade:Trade,d:TradeDetails,actor:string,visible:boolean,chatReady:boolean,evidenceSubmitted:boolean){
  const role=participantRole(trade,actor);
  const sellerSecured=role==="seller"&&fullySecuredMatch(trade,d);
- const active=chatReadable(trade)||sellerSecured;
- return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||sellerSecured,
+ const matched=trade.state==="matched"&&!!d.taker&&!!role;
+ const active=chatReadable(trade)||matched;
+ return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||matched&&(role==="buyer"||d.locks.some(lock=>lock.role==="principal")),
   chatView:visible&&active&&role&&!evidenceSubmitted&&!d.ruling?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined,
   stage:sellerSecured&&chatReady?3:tradeStage(trade,chatReady),
   securing:!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady)};

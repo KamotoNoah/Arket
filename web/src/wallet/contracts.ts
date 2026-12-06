@@ -1,4 +1,5 @@
 import {
+  CLTVMultisigTapscript,
   CSVMultisigTapscript,
   MultisigTapscript,
   VtxoScript,
@@ -39,12 +40,15 @@ export function makerBondScript(
   arbiter: Uint8Array,
   operator: Uint8Array,
   delay: RelativeTimelock,
+  penaltyAt?: number,
 ): VtxoScript {
   unique([maker, arbiter, operator]);
+  if(penaltyAt!==undefined&&(!Number.isSafeInteger(penaltyAt)||penaltyAt<500000000||penaltyAt>0xffffffff))throw new Error("Invalid publication bond timelock.");
   return new VtxoScript([
     MultisigTapscript.encode({ pubkeys: [maker, arbiter, operator] }).script,
     CSVMultisigTapscript.encode({ pubkeys: [maker, arbiter], timelock: delay })
       .script,
+    ...(penaltyAt===undefined?[]:[CLTVMultisigTapscript.encode({pubkeys:[arbiter,operator],absoluteTimelock:BigInt(penaltyAt)}).script]),
   ]);
 }
 function unique(keys: Uint8Array[]) {
@@ -57,6 +61,7 @@ function unique(keys: Uint8Array[]) {
 
 export type EscrowBinding = {
   paired?: true;
+  penaltyAt?: number;
   tradeID: string;
   generation: string;
   role: "maker_bond" | "taker_bond" | "principal";
@@ -81,7 +86,7 @@ export function escrowContract(binding: EscrowBinding) {
     throw new Error("Recovery exit contract binding is incomplete.");
   const keys = binding.keys, delay = { type: "seconds" as const, value: BigInt(binding.delaySeconds) };
   return binding.role === "maker_bond" && !binding.paired
-    ? makerBondScript(bytes(keys[binding.maker]),bytes(keys.arbiter),bytes(keys.operator),delay)
+    ? makerBondScript(bytes(keys[binding.maker]),bytes(keys.arbiter),bytes(keys.operator),delay,binding.penaltyAt)
     : escrowScript(bytes(keys.buyer),bytes(keys.seller),bytes(keys.arbiter),bytes(keys.operator),delay);
 }
 

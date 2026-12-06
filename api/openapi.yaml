@@ -245,21 +245,19 @@ components:
           items: { $ref: "#/components/schemas/SWIFTProfile" }
         paymentWindows:
           type: array
-          minItems: 4
-          maxItems: 4
-          description: >
-            Per-speed-class payment-and-confirmation policy (default and
-            ceiling in whole-hour seconds) advertised so clients never hardcode
-            it. Every default and ceiling is at or above the four-hour product
-            minimum and falls on a whole hour.
+          description: Effective whole-hour payment policy per catalog method, with durations expressed in seconds.
           items:
-            type: object
-            additionalProperties: false
-            required: [class, default, ceil]
-            properties:
-              class: { type: string, enum: [instant, fast, standard, slow] }
-              default: { type: integer, minimum: 14400, multipleOf: 3600 }
-              ceil: { type: integer, minimum: 14400, multipleOf: 3600 }
+            $ref: '#/components/schemas/PaymentMethodPolicy'
+    PaymentMethodPolicy:
+      type: object
+      additionalProperties: false
+      required: [method, class, min, default, ceil]
+      properties:
+        method: { type: string }
+        class: { type: string, enum: [instant, regular, slow] }
+        min: { type: integer }
+        default: { type: integer }
+        ceil: { type: integer }
     SWIFTProfile:
       type: object
       additionalProperties: false
@@ -480,7 +478,7 @@ components:
       additionalProperties: false
       required: [fundingWindow]
       properties:
-        fundingWindow: { type: integer, format: int64, minimum: 3600, maximum: 28800, multipleOf: 300 }
+        fundingWindow: { type: integer, format: int64, minimum: 7200, maximum: 28800, multipleOf: 1800, description: "Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only." }
         autoPairBuyer: { type: boolean, x-go-type-skip-optional-pointer: true }
     TakeTerms:
       type: object

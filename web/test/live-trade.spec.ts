@@ -1,8 +1,6 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
-import {mkdtemp,writeFile,rm} from "node:fs/promises";
-import {join} from "node:path";
-import {tmpdir} from "node:os";
+import {loginFixtureAdmin} from "./amber-fixture";
 import {runTradeJourney,tradeOptions} from "../../scripts/live-trade";
 import {observeWallet,serviceRead,walletState} from "../../scripts/live-lightning";
 import {confirmTradeAction} from "../../scripts/live-browser";
@@ -13,7 +11,7 @@ import {relayFixture} from "./relay-fixture";
 import {createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
 
 test("dispute preparation requires dedicated runtime and profiles",()=>{
- const base=["--mutinynet-owner-authorized","--outcome=dispute-buyer","--arbiter-key=/isolated/arbiter.key","--stop-after-ruling"];
+ const base=["--mutinynet-owner-authorized","--outcome=dispute-buyer","--stop-after-ruling"];
  expect(()=>tradeOptions(base)).toThrow(/dedicated/);
  expect(()=>tradeOptions([...base,"--profiles=/isolated/profiles","--url=http://127.0.0.1:8195"])).toThrow(/development default/);
  expect(()=>tradeOptions([...base,"--outcome=release","--profiles=/isolated/profiles","--url=http://127.0.0.1:8295"].filter(arg=>arg!=="--outcome=dispute-buyer"))).toThrow(/dispute outcome/);
@@ -26,7 +24,7 @@ for(const interruption of makerRole==="seller"&&outcome==="release"?["funding","
 test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prepare then resume":""}${interruption==="pairing"?" with prepared contribution behind pairing":interruption==="observed"?" with observed contribution awaiting notification":""} without global setup`,async({browser})=>{
  test.setTimeout(90000);
  const a=await relayFixture(),b=await relayFixture();a.rejectWrites=b.rejectWrites=true;a.disconnectOnRead=b.disconnectOnRead=true;
- const f=await boardingFixture({recoveryRelays:[a.url,b.url]}),directory=await mkdtemp(join(tmpdir(),"arket-live-runner-"));
+ const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
  const contexts=await Promise.all([browser.newContext(),browser.newContext()]),pages=await Promise.all(contexts.map(async context=>{await observeWallet(context);await context.route("https://**",route=>route.abort());return context.newPage();}));
  const administrative:string[]=[],results:Record<string,unknown>[]=[];
  const reopenWithoutDisplayHistory=async()=>{
@@ -58,8 +56,8 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");await navigate(page,"Market");
   }
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");});
-  const config=await f.configuration(),arbiterFile=join(directory,"arbiter.key");await writeFile(arbiterFile,f.arbiterKey,{mode:0o600});
-  const options={url:f.url,arkURL:config.arkURL,makerRole,outcome,arbiterFile,stopAfterRuling};
+  const config=await f.configuration();
+  const options={url:f.url,arkURL:config.arkURL,makerRole,outcome,adminLogin:(page:typeof pages[number])=>loginFixtureAdmin(page,f.arbiterKey),stopAfterRuling};
   // Reopen an actually published offer: the runner must continue that trade,
   // rather than replaying its deposit or requiring the retired account lease.
   if(makerRole==="buyer"&&outcome==="release"){
@@ -154,7 +152,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(stopAfterRuling){
-   await runTradeJourney(pages[0],pages[1],{...options,stopAfterRuling:false,stopBeforeReview:true,arbiterFile:undefined},value=>results.push(value));
+   await runTradeJourney(pages[0],pages[1],{...options,stopAfterRuling:false,stopBeforeReview:true},value=>results.push(value));
    const waiting=results.at(-1)!;
    expect(waiting).toMatchObject({status:"funded dispute awaiting review",renewalNeeded:false});
    expect(waiting.locks).toHaveLength(3);
@@ -182,5 +180,5 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
   // Publication, paired-bond transfer, taker contribution, optional maker
   // principal, then settlement. The same-value transfer charges no fee.
    expect(f.calls.submitArk).toBe(makerRole==="buyer"?4:5);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);expect(administrative).toEqual([]);
- }finally{await Promise.all(contexts.map(context=>context.close()));await f.close();await a.close();await b.close();await rm(directory,{recursive:true,force:true});}
+ }finally{await Promise.all(contexts.map(context=>context.close()));await f.close();await a.close();await b.close();}
 });

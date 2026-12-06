@@ -648,7 +648,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   }
   await waiting;await page.keyboard.press("Escape");await navigate(page,"Market");
   await confirmTradeAction(maker,"Lock 100,000 sats");await expect(room).toHaveAttribute("data-locked-outputs","3");
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
   await expect.poll(()=>page.evaluate(()=>(window as typeof window&{syncDeferrals:number}).syncDeferrals)).toBeGreaterThan(0);
   const checks=await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks);
   await uiCapture(page,`trade/${competing}-interference`,"verification-deferred",true);
@@ -657,7 +657,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   const replaced=scope!==competing;
   const heldMs=replaced?1000:competing==="withdrawal"?11000:competing==="Bitcoin exit"?1000:20000;
   await new Promise(resolve=>setTimeout(resolve,heldMs));
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
   expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)-checks).toBeLessThanOrEqual(1);
   if(scope==="claim with another trade selected"){
    await page.getByRole("button",{name:"Back to offers",exact:true}).click();
@@ -682,7 +682,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   }
   const started=performance.now();release();
   if(competing==="withdrawal")await expect.poll(()=>page.evaluate(()=>(window as typeof window&{withdrawalFinishedAt:number}).withdrawalFinishedAt),{timeout:30000}).toBeGreaterThan(0);
-  await expect(page.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:3000});
+  await expect(page.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:3000});
   await expect(maker.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
   expect(f.calls.submitArk).toBe(competing==="claim"?5:4);expect(f.calls.finalizeArk).toBe(competing==="claim"?5:4);
   expect(f.calls.register).toBe(competing==="withdrawal"?1:0);expect(f.calls.finalize).toBe(competing==="withdrawal"?1:0);

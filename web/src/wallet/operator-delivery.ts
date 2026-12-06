@@ -61,6 +61,10 @@ export function closeOperatorDelivery() {
 export function enqueueDisputeDelivery(
   delivery: BitcoinDisputeDelivery, arbiterSecret: Uint8Array, recipientChat: string, tradeID: string, route: readonly string[],
 ): Promise<{ events: number; reused?: true }> {
+  return enqueueWrappedDelivery(delivery,()=>wrapDisputeDelivery(delivery,arbiterSecret,recipientChat),tradeID,route);
+}
+
+export function enqueueWrappedDelivery(delivery:BitcoinDisputeDelivery,wrap:()=>ReturnType<typeof wrapDisputeDelivery>,tradeID:string,route:readonly string[]){
   const group = deliveryGroupID(delivery);
   const key = `${tradeID}:${group}`;
   const running = enqueueing.get(key);
@@ -74,7 +78,7 @@ export function enqueueDisputeDelivery(
       await publish(stored ?? route, alive);
       return { events: prior.length, reused: true as const };
     }
-    const wraps = wrapDisputeDelivery(delivery, arbiterSecret, recipientChat);
+    const wraps = wrap();
     const records: SavedRecord[] = wraps.map(wrap => ({
       entity: `${prefix}${wrap.id}`, event: wrap, digest: group, pending: 1 as const, background: 1 as const,
       route: [...route],

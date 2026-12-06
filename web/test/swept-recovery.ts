@@ -116,7 +116,7 @@ test(`actual ${role}+arbiter escrow settlement preserves exact inputs after ${fa
    params:{binding:JSON.stringify(binding(escrow.trade,escrow.data.locks[i].role)),leaf:hex(input.tapLeafScript[1].slice(0,-1))}});
   if(failure==="storage")stored.saveBatchRegistration=async()=>{throw new Error("Disk unavailable");};
   await assert.rejects(wallet.settle({inputs,outputs:[{address:participant(escrow.trade,role).address,amount:110000n}]}),
-   failure==="storage"?/Exact intent was not saved/:/Accepted registration reply lost/);
+   failure==="storage"?/Disk unavailable/:/Accepted registration reply lost/);
   assert.equal(disclosures,failure==="storage"?0:1);assert.equal(confirmations,0);
   if(failure==="storage")return;
   const [row]=await collectIntents(repository);assert.equal(row.registrationId,undefined);assert.equal(row.batchId,undefined);assert.equal(row.state,"waiting_for_batch");

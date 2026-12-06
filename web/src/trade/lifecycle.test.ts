@@ -36,7 +36,7 @@ test("the room can show the seller chat before fiat readiness, without advancing
   assert.equal(project(seller).stage,3);
   assert.equal(project(seller,true,false).securing,true);
   assert.equal(project(seller,false).chatView,undefined);
-  assert.equal(project(buyer).canChat,false);
+  assert.equal(project(buyer).canChat,true);
   assert.equal(project(buyer).stage,2);
   trade.state="funded";
   assert.equal(project(buyer).chatView,"live");

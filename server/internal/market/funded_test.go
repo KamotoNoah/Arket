@@ -236,10 +236,10 @@ func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
 		try {
 		  const {trade,data,buyer,buyerMember}=f;
 		  data.locks=data.locks.filter(lock=>lock.role!=="principal");
-		  data.locks.find(lock=>lock.role==="maker_bond").value=5001;
-		  trade.maker_bond_sats="5001";
-		  trade.maximum_sats="100020";
-		  trade.maximum_fiat_minor="10002";
+		  data.locks.find(lock=>lock.role==="maker_bond").value=5500;
+		  trade.maker_bond_sats="5500";
+		  trade.maximum_sats="110000";
+		  trade.maximum_fiat_minor="11000";
 		  for(const field of ["paymentReadyAt","deadline","timingProof","payout","releaseConsent"])delete data[field];
 		  data.directFunding={bitcoinTakes:false,fundingWindow:3600};
 		  data.fundingDeadline=data.matchedAt+3600;
@@ -312,7 +312,7 @@ func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := PayoutOutputs(f.Trade, plan)
-	if err != nil || len(out) != 2 || out[0].Value != 7501 || out[1].Value != 2500 {
+	if err != nil || len(out) != 3 || out[0].Value != 7500 || out[1].Value != 500 || out[2].Value != 2500 {
 		t.Fatalf("incorrect buyer return or odd-sat allocation: %v %v", out, err)
 	}
 }

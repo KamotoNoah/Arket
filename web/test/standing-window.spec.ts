@@ -84,7 +84,7 @@ test("two matched trades reconcile one maker reputation without another admissio
    makerActors.add((await f.trade(id)).maker);
    await taker.locator(`[data-offer-id="${id}"]`).click();await takeOffer(taker);
    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");
-   await confirmTradeAction(maker,"Secure trade");
+   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
    await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
   }
   expect(new Set(ids).size).toBe(2);

@@ -108,15 +108,15 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     await maker.grant(member);
     const rate=await maker.channel.call<ExchangeRate>("rates",{currency:"USD"});
     const directFunding={fundingWindow:DEFAULT_FUNDING_WINDOW};
-    const offerTerms={policy:POLICY,currency:"USD",paymentMethod:"ach",paymentMethods:["ach"],publicDuration:86400,rate,window:86400,reserve:ESCROW_RESERVE,directFunding};
+    const offerTerms={latestMatchAt:Math.floor(Date.now()/1000)+86400+1800,policy:POLICY,currency:"USD",paymentMethod:"ach",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,rate,window:86400,reserve:ESCROW_RESERVE,directFunding};
     async function makerCommand(action:TradeCommand["action"],revision:string,payload:unknown){
       const signed=await archiveConsent(maker.keys,member,consent(maker.keys,member,revision,action,payload));
       return (await maker.channel.call<Receipt>("command",signed)).trade;
     }
     const draftTerms={...offerTerms,makerRole,generation,minimum:"100000",minimumFiat:"10000",
       principal:"200000",fiat:"20000",person:await maker.person(member)};
-    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,fundingWindow:DEFAULT_FUNDING_WINDOW+1}}),/five-minute increments/);
-    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:undefined}),/five-minute increments/);
+    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,fundingWindow:DEFAULT_FUNDING_WINDOW+1}}),/funding window supported/);
+    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:undefined}),/funding window supported/);
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_rail_retired"});
     const draft=await makerCommand("draft","0",draftTerms);
     assert.deepEqual(details(draft).directFunding,directFunding);

@@ -80,7 +80,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
     await navigate(taker,"Market");await taker.locator(`[data-offer-id="${id}"]`).click();
     const count=f.serviceCalls.length,started=performance.now();await takeOffer(taker);
     await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(ordinary?3:2);
-    if(!ordinary)await confirmTradeAction(page,"Secure trade");
+    if(!ordinary)await confirmTradeAction(page,/^Lock [\d,]+ sats$/);
     await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
     console.info(JSON.stringify({fixture:"restored first acceptance",ordinary:!ordinary,maker:ordinary?"buyer":"seller",elapsedMs:Math.round(performance.now()-started),feedbackDOMMs:Number(await taker.locator("[data-trade-state]").getAttribute("data-feedback-ms")),calls:f.serviceCalls.slice(count).map(c=>c.operation+(c.action?":"+c.action:"")),live:false}));
     await uiCapture(taker,"restore-publish",`accepted-${ordinary?"buyer":"seller"}-maker`);

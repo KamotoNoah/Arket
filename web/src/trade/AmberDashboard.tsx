@@ -1,27 +1,44 @@
-import {useState} from "react";
-import {generateSecretKey, type EventTemplate} from "nostr-tools/pure";
-import {AdminBoard,type AdminQuery,type AdminSnapshot} from "./AdminBoard";
+import {useEffect,useRef,useState,type ReactNode} from "react";
+import {generateSecretKey,getPublicKey, type EventTemplate} from "nostr-tools/pure";
+import {QRCodeSVG} from "qrcode.react";
+import {post} from "./admin-api";
 import {Button,Field,Notice} from "../ui/controls";
 
-async function post(path:string,data?:unknown){
-  const response=await fetch("/api/admin/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data??{})});
-  if(!response.ok)throw new Error(response.status===404?"Amber access is not configured.":(await response.text()).slice(0,200));
-  return response;
+async function challenge(){
+  const {challenge,pubkey,origin}=await (await post("challenge")).json();
+  const event:EventTemplate={kind:27235,created_at:Math.floor(Date.now()/1000),content:"",tags:[["u",origin+"/api/admin/login"],["method","POST"],["challenge",challenge]]};
+  return {event,pubkey};
 }
-async function query(value:AdminQuery):Promise<AdminSnapshot>{
-  return (await post("query",{...value,at:Math.floor(Date.now()/1000)})).json();
-}
-export function AmberDashboard(){
+export function AmberDashboard({children}:{children:ReactNode}){
   const [active,setActive]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [bunker,setBunker]=useState(""),[waiting,setWaiting]=useState(false),[signed,setSigned]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    let timer:number|undefined;
+    const lock=()=>{setActive(false);setError("")};
+    async function restore(){
+      try{
+        const response=await fetch("/api/admin/session",{cache:"no-store",signal:controller.signal});
+        if(controller.signal.aborted)return;
+        if(!response.ok){if(active&&response.status===403)lock();return}
+        const {expiresAt}=await response.json();
+        if(controller.signal.aborted||!Number.isFinite(expiresAt))return;
+        const remaining=expiresAt-Date.now();
+        if(remaining<=0){lock();return}
+        setActive(true);timer=window.setTimeout(lock,remaining);
+      }catch{/* The next protected request also checks the session. */}
+    }
+    void restore();
+    window.addEventListener("arket-admin-expired",lock);
+    return ()=>{controller.abort();clearTimeout(timer);window.removeEventListener("arket-admin-expired",lock)};
+  },[active]);
   async function run(action:()=>Promise<void>){
     setBusy(true);setError("");
     try{await action()}catch(e){setError(e instanceof Error?e.message:"Sign-in failed.")}finally{setBusy(false)}
   }
   async function login(){
-    const {challenge,pubkey,origin}=await (await post("challenge")).json();
-    const event:EventTemplate={kind:27235,created_at:Math.floor(Date.now()/1000),content:"",tags:[["u",origin+"/api/admin/login"],["method","POST"],["challenge",challenge]]};
     if(!bunker){
+      const {event,pubkey}=await challenge();
       setWaiting(true);
       location.href="nostrsigner:"+encodeURIComponent(JSON.stringify({...event,pubkey}))+ "?"+new URLSearchParams({type:"sign_event",current_user:pubkey,returnType:"event",compressionType:"none"});
       return;
@@ -32,14 +49,51 @@ export function AmberDashboard(){
     if(!pointer)throw new Error("Invalid Amber connection.");
     const signer=BunkerSigner.fromBunker(generateSecretKey(),pointer,{skipSwitchRelays:true});
     setBunker("");
-    try{await signer.connect();await post("login",await signer.signEvent(event));setActive(true)}finally{await signer.close()}
+    try{await signer.connect();await post("login",await signer.signEvent((await challenge()).event));setActive(true)}finally{await signer.close()}
+  }
+  const [uri,setURI]=useState("");
+  const pendingQR=useRef<AbortController|null>(null);
+  useEffect(()=>()=>pendingQR.current?.abort(),[]);
+  async function scan(){
+    const controller=new AbortController();
+    pendingQR.current=controller;
+    const timeout=window.setTimeout(()=>controller.abort("expired"),120000);
+    try{
+      const [{BunkerSigner,createNostrConnectURI},{SimplePool}]=await Promise.all([import("nostr-tools/nip46"),import("nostr-tools/pool")]);
+      if(controller.signal.aborted)return;
+      const key=generateSecretKey();
+      const link=createNostrConnectURI({clientPubkey:getPublicKey(key),secret:crypto.randomUUID(),relays:["wss://relay.nsec.app"],name:"Arket Administration",perms:["sign_event:27235"]});
+      const pool=new SimplePool();
+      const close=()=>pool.destroy();
+      controller.signal.addEventListener("abort",close,{once:true});
+      try{
+        const connection=BunkerSigner.fromURI(key,link,{pool,skipSwitchRelays:true},controller.signal);
+        setURI(link);
+        const signer=await connection;
+        try{
+          controller.signal.throwIfAborted();
+          const {event}=await challenge();
+          controller.signal.throwIfAborted();
+          const signedEvent=await Promise.race([signer.signEvent(event),new Promise<never>((_,reject)=>controller.signal.addEventListener("abort",()=>reject(controller.signal.reason),{once:true}))]);
+          controller.signal.throwIfAborted();
+          await post("login",signedEvent);
+          if(!controller.signal.aborted)setActive(true);
+        }finally{await signer.close()}
+      }finally{controller.signal.removeEventListener("abort",close);close();key.fill(0)}
+    }catch(e){if(!controller.signal.aborted)throw e}
+    finally{
+      window.clearTimeout(timeout);
+      if(pendingQR.current===controller){pendingQR.current=null;setURI("");if(controller.signal.reason==="expired")setError("This code expired. Generate a new code to try again.")}
+    }
   }
   if(active)return <section><Button onClick={()=>void run(async()=>{await post("logout");setActive(false)})}>Sign out of dashboard</Button>
     <a href="/api/admin/treasury-backup" download>Export treasury recovery record</a>
-    <AdminBoard query={query} revision={0} disabled={busy}/>{error&&<Notice tone="danger">{error}</Notice>}</section>;
-  return <section className="form-stack"><details><summary>Use Amber for the read-only dashboard</summary>
+    {children}{error&&<Notice tone="danger">{error}</Notice>}</section>;
+  return <section className="form-stack"><h2>Sign in with Amber</h2>
+    <Button disabled={busy} onClick={()=>void run(scan)}>Show Nostr Connect QR code</Button>
+    {uri&&<div><a href={uri} aria-label="Open Nostr Connect in Amber"><QRCodeSVG value={uri} size={224} marginSize={4} title="Nostr Connect sign-in code"/></a><p>Scan with Amber and approve the sign-in request.</p><Button onClick={()=>pendingQR.current?.abort()}>Cancel pairing</Button></div>}
     <Field label="Desktop bunker URI (leave empty on Android)"><input type="password" value={bunker} onChange={e=>setBunker(e.target.value)}/></Field>
     <Button disabled={busy} onClick={()=>void run(login)}>Sign in with Amber</Button>
     {waiting&&<><Field label="Signed event copied by Amber"><textarea value={signed} onChange={e=>setSigned(e.target.value)}/></Field><Button disabled={busy} onClick={()=>void run(async()=>{await post("login",JSON.parse(signed));setSigned("");setWaiting(false);setActive(true)})}>Complete sign-in</Button></>}
-    {error&&<Notice tone="danger">{error}</Notice>}</details></section>
+    {error&&<Notice tone="danger">{error}</Notice>}</section>
 }

@@ -14,6 +14,6 @@ export function PaymentTerms({method,methods,premiumBps=0}:{method:string;method
  </div>;
 }
 
-export function MethodChoices({methods,selected,onSelect,disabled}:{methods:string[];selected:string;onSelect:(id:string)=>void;disabled?:boolean}){
- return <fieldset className="method-choices"><legend>Pay with</legend>{methods.map(id=><label key={id}><input type="radio" name="accepted-method" value={id} checked={id===selected} disabled={disabled} onChange={()=>onSelect(id)}/><MethodAsset id={id}/>{paymentMethod(id)?.name}</label>)}</fieldset>;
+export function MethodChoices({methods,selected,onSelect,disabled,timing}:{timing?:(id:string)=>string;methods:string[];selected:string;onSelect:(id:string)=>void;disabled?:boolean}){
+ return <fieldset className="method-choices"><legend>Pay with</legend>{methods.map(id=><label key={id}><input type="radio" name="accepted-method" value={id} checked={id===selected} disabled={disabled} onChange={()=>onSelect(id)}/><MethodAsset id={id}/>{paymentMethod(id)?.name}{timing && <small>{timing(id)}</small>}</label>)}</fieldset>;
 }

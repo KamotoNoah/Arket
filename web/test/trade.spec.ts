@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewRuling} from "../../scripts/live-browser";
 import {reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
@@ -351,7 +352,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       const context=await browser.newContext();
       try{
         const arbiter=await context.newPage();await arbiter.goto(f.url+"/#arbiter");
-        await arbiter.getByLabel("Platform key file").setInputFiles({name:"fixture.key",mimeType:"application/octet-stream",buffer:Buffer.from(f.arbiterKey)});
+        await loginFixtureAdmin(arbiter,f.arbiterKey);
         await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);
         await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
         await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");

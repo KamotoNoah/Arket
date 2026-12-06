@@ -126,10 +126,13 @@ func TestNativeReplyGenerationsRecoverMissingPositions(t *testing.T) {
 	var work sync.WaitGroup
 	capacity := make(chan struct{}, 32)
 	started := time.Now()
+	// Duplicate the shorter final part so the crowded 1024-event page fits
+	// the stock relay’s outbound limit even with the race detector enabled.
+	crowded := message.count() - 1
 	for i := 0; i < message.count()+1050; i++ {
 		index, created := i, nostr.Now()-100
 		if i >= message.count() {
-			index = 0
+			index = crowded
 			created = nostr.Now() - 1
 		}
 		part, _ := json.Marshal(servicePart{message.group, index, message.count(), message.text[index*servicePartChars : min((index+1)*servicePartChars, len(message.text))], message.expires, message.reply})
@@ -169,7 +172,7 @@ page:
 			}
 			rows++
 			tag := event.Tags.Find("X")
-			if len(tag) < 2 || tag[1] != replyToken(request.Id, 0) {
+			if len(tag) < 2 || tag[1] != replyToken(request.Id, crowded) {
 				t.Fatal("fixture did not crowd unique positions")
 			}
 		case eose := <-sub.EndOfStoredEvents:

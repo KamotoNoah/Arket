@@ -14,11 +14,13 @@ When an offer matches, the traders have until the funding deadline to secure bot
 
 ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
 
-If time runs out, reopen the room. The return or cancellation review shows who gets how much, based on the funds already locked. Moving them still takes approval.
+Either trader can open a dispute once escrow is secured and the original funding deadline has arrived. If escrow is ready sooner, you can already send and confirm payment.
+
+If the maker misses the deadline, the taker can review a claim in the room. The taker’s own funds can return immediately. The maker’s deposit for the matched amount is split between the taker and the platform once the bond unlocks. Any unused deposit returns to the maker.
 
 ## Chat timer, or payment and confirmation
 
-The clock starts once the traders have secured both deposits and the Bitcoin for sale, and the buyer has authorized the payout. The buyer and seller use this window to arrange payment, report it and confirm receipt. Check the closing time in your trade room. For regular SEPA, the room also shows when to send so the transfer has time to arrive.
+The clock starts once the traders have secured both deposits and the Bitcoin for sale, and the buyer has authorized the payout. The buyer and seller use this window to arrange payment, report it and confirm receipt. Check the closing time in your trade room. Regular SEPA allows at least 48 elapsed hours.
 
 ![The conversation after funding](../../../../public/assets/help/screens/buyer-funded-chat.webp)
 

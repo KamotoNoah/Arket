@@ -300,7 +300,7 @@ test("trade funding distinguishes a failed provider refresh from insufficient el
 });
 
 test("trade funding reports a local signing failure without exposing the SDK's input identifier",async()=>{
-  const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+  const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
   const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
   const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
   const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{

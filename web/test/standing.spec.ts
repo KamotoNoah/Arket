@@ -93,7 +93,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await fundTake(takerPage);
       }
       await expect(takerPage.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", /^(matched|funded)$/);
-      if(!race)await confirmTradeAction(maker.page,"Secure trade");
+      if(!race)await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);
       await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).makerBondPaired).toBe(true);
       await expect(maker.page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
       await takerPage.getByRole("button", { name: /^I've sent / }).click();
@@ -143,7 +143,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await expect(first.page.locator("#trade-next-action")).toContainText("Waiting for maker approval");
         expect(JSON.parse((await f.trade(id)).details!).pairingConsent).toBeUndefined();
         await maker.page.goto(f.url);await unlockWallet(maker.page);await openSavedTrade(maker.page,id);
-        await confirmTradeAction(maker.page,"Secure trade");
+        await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);
         await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
         const paired=JSON.parse((await f.trade(id)).details!);
         const approved=financialPSBT(JSON.parse(paired.pairingConsent.command.payload).payout.signedArkTx).id;

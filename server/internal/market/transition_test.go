@@ -254,3 +254,40 @@ func TestCommitLockedTradeStampsAndGuardsInProcess(t *testing.T) {
 		t.Fatalf("expected revision_changed on stale ruling locks, got %v %+v", err, failure)
 	}
 }
+
+func TestMatchedChatRequiresSellerPrincipal(t *testing.T) {
+	for _, makerRole := range []wire.TradeMakerRole{"buyer", "seller"} {
+		peer := "taker"
+		trade := wire.Trade{State: "matched", MakerRole: makerRole, Maker: "maker", Taker: &peer}
+		d := TradeDetails{Taker: &Participant{Actor: peer}}
+		for _, actor := range []string{"maker", peer, "outsider"} {
+			role := Role(trade, actor)
+			if CanChatBeforePayment(trade, d, actor) != (role == "buyer") {
+				t.Fatalf("unfunded %s", role)
+			}
+			secured := d
+			secured.Locks = []Lock{{Role: "principal"}}
+			if CanChatBeforePayment(trade, secured, actor) != (role != "") {
+				t.Fatalf("funded %s", role)
+			}
+		}
+	}
+}
+
+func TestLockedDisputeFundingDeadline(t *testing.T) {
+	const deadline int64 = 1800000000
+	for _, state := range []wire.TradeState{"matched", "funded", "payment_sent", "cancelling"} {
+		trade := wire.Trade{State: state}
+		for _, tc := range []struct {
+			at, deadline int64
+			allowed      bool
+		}{
+			{deadline - 1, deadline, false}, {deadline, deadline, true}, {deadline + 1, deadline, true}, {deadline, 0, false},
+		} {
+			failure := CheckLockedTrade(trade, trade, TradeDetails{FundingDeadline: tc.deadline}, wire.TradeCommand{Action: "dispute"}, false, tc.at)
+			if (failure.Code == "") != tc.allowed || (!tc.allowed && failure.Code != "dispute_too_early") {
+				t.Fatalf("%s at %d, deadline %d: %v", state, tc.at, tc.deadline, failure)
+			}
+		}
+	}
+}

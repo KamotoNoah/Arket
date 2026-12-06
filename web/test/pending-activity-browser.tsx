@@ -48,7 +48,7 @@ export async function templateFixture(){
   });
  });
  wallet.service=async(operation,payload)=>{
-  const result=operation==="configuration"?{paymentWindows:[...new Set(paymentMethods.map(method=>method.class))].map(kind=>({class:kind,default:14400,ceil:86400}))}:
+  const result=operation==="configuration"?{paymentWindows:paymentMethods.map(m=>({method:m.id,class:m.class==="instant"?"instant":m.class==="slow"?"slow":"regular",min:14400,default:86400,ceil:172800}))}:
    operation==="rates"?{currency:(payload as {currency:string}).currency,rate:"100000",source:"Yadio",as_of:new Date().toISOString(),signature:"0".repeat(128)}:undefined;
   if(!result)throw Error("Unexpected fixture service call");
   return {protocol:"arket.service.v1",network:"mutinynet",service:"fixture",id:"fixture",operation,digest:"",status:200,payload:JSON.stringify(result)} as Awaited<ReturnType<typeof wallet.service>>;

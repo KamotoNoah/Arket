@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {CSVMultisigTapscript,MultisigTapscript} from "@arkade-os/sdk";
+import {CLTVMultisigTapscript,CSVMultisigTapscript,MultisigTapscript} from "@arkade-os/sdk";
 import {hex,type Trade} from "../protocol";
 import type {SigningNode} from "../ui/SigningFlow";
 import {escrowContract,type EscrowBinding} from "../wallet/contracts";
@@ -18,10 +18,16 @@ function assertEscrowPairs(node:SigningNode,trade:Trade,role:EscrowBinding["role
  });
  const pairs=parties.flatMap((key,index)=>parties.slice(index+1).map(peer=>[key,peer]));
  const keys=(pubkeys:string[])=>[...pubkeys].sort().join(",");
- assert.equal(scripts.length,2*pairs.length);
+ assert.equal(scripts.length,2*pairs.length+(policy.penaltyAt===undefined?0:1));
+ if(policy.penaltyAt!==undefined){
+  const {absoluteTimelock,pubkeys}=CLTVMultisigTapscript.decode(scripts[scripts.length-1]).params;
+  assert.equal(absoluteTimelock,BigInt(policy.penaltyAt));
+  assert.deepEqual(pubkeys.map(hex),[d.arbiter,d.operator]);
+  assert.match(node.spendApproval.help,/without your wallet/);
+ }
  assert.deepEqual(scripts.slice(0,pairs.length).map(script=>keys(MultisigTapscript.decode(script).params.pubkeys.map(hex))).sort(),
   pairs.map(pair=>keys([...pair,d.operator])).sort());
- assert.deepEqual(scripts.slice(pairs.length).map(script=>keys(CSVMultisigTapscript.decode(script).params.pubkeys.map(hex))).sort(),pairs.map(keys).sort());
+ assert.deepEqual(scripts.slice(pairs.length,2*pairs.length).map(script=>keys(CSVMultisigTapscript.decode(script).params.pubkeys.map(hex))).sort(),pairs.map(keys).sort());
 }
 
 for(const maker of ["buyer","seller"] as const){
@@ -39,7 +45,7 @@ for(const maker of ["buyer","seller"] as const){
  });
  test(`funding diagrams match the publication and paired escrow script branches: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
-   const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,locks:[]})};
+   const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,latestMatchAt:1800000000,directFunding:{fundingWindow:9000},locks:[]})};
    const publish=tradeSigningDiagram(draft,"publish",draft.maker);
    assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,undefined);
    assert.equal(publish.outputs[0].label,"Locked deposit");assert.equal(publish.inputs[0].outpoint,undefined);

@@ -219,13 +219,20 @@ type Funding struct {
 	AdmittedAt int64  `json:"admittedAt,omitempty"`
 }
 
+type PaymentOption struct {
+	Method  string     `json:"method"`
+	Class   SpeedClass `json:"class"`
+	Seconds int64      `json:"seconds"`
+}
+
 type TradeDetails struct {
+	PaymentOptions          []PaymentOption                    `json:"paymentOptions"`
 	DirectFunding           *wire.DirectFundingTerms           `json:"directFunding,omitempty"`
 	FundingDeadline         int64                              `json:"fundingDeadline,omitempty"`
 	Reserve                 int64                              `json:"reserve,omitempty"`
-	InstantWindow           int64                              `json:"instantWindow,omitempty"`
 	SWIFT                   *SWIFTProfile                      `json:"swift,omitempty"`
 	PaymentMethods          []string                           `json:"paymentMethods"`
+	LatestMatchAt           int64                              `json:"latestMatchAt"`
 	PublicDuration          int64                              `json:"publicDuration"`
 	PublicUntil             int64                              `json:"publicUntil,omitempty"`
 	DraftExpiresAt          int64                              `json:"draftExpiresAt"`
@@ -294,15 +301,16 @@ type TradeDetails struct {
 	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
+	PaymentOptions   []PaymentOption          `json:"paymentOptions"`
 	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
 	MakerTimeout     bool                     `json:"makerTimeout,omitempty"`
 	SellerDefault    bool                     `json:"sellerDefault,omitempty"`
 	DirectFunding    *wire.DirectFundingTerms `json:"directFunding,omitempty"`
 	Take             *wire.TakeTerms          `json:"take,omitempty"`
 	Reserve          int64                    `json:"reserve,omitempty"`
-	InstantWindow    int64                    `json:"instantWindow,omitempty"`
 	SWIFT            *SWIFTProfile            `json:"swift,omitempty"`
 	PaymentMethods   []string                 `json:"paymentMethods,omitempty"`
+	LatestMatchAt    int64                    `json:"latestMatchAt"`
 	PublicDuration   int64                    `json:"publicDuration,omitempty"`
 	PremiumBps       int64                    `json:"premiumBps,omitempty"`
 	Bitcoin          *BitcoinSettlement       `json:"bitcoin,omitempty"`
@@ -463,7 +471,8 @@ func AddressScript(address, operator string) ([]byte, error) {
 
 // Identical policy composition to the browser, through ark-lib. Principal has
 // no arbiter-only or timeout-refund leaf. Maker bonds support completed-trade
-// payouts or a full unmatched withdrawal, each with the maker's signature.
+// payouts and unmatched withdrawal with the maker, plus a time-locked
+// operator and arbiter path for a matched maker timeout.
 // Paired contributions can share a script. Spending checks must bind each
 // exact outpoint and amount to the signed trade generation.
 func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxoScript, error) {
@@ -500,6 +509,12 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 	}
 	for _, pair := range pairs {
 		out.Closures = append(out.Closures, &script.CSVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: pair}, Locktime: arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: uint32(d.Delay)}})
+	}
+	if role == "maker_bond" && !d.MakerBondPaired && d.LatestMatchAt > 0 {
+		if d.DirectFunding == nil || !ValidFundingWindow(d.DirectFunding.FundingWindow) || d.LatestMatchAt < 500000000 || d.LatestMatchAt > 0xffffffff-d.DirectFunding.FundingWindow {
+			return nil, errors.New("invalid publication bond maturity")
+		}
+		out.Closures = append(out.Closures, &script.CLTVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{arb, op}}, Locktime: arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)})
 	}
 	return out, nil
 }

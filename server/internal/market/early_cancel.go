@@ -12,10 +12,10 @@ import (
 	btcwire "github.com/btcsuite/btcd/wire"
 )
 
-// Cancellation fixes the original contributions. Each owner signs and settles
-// only their own inputs; an offline peer cannot block the penalty or lose funds.
-// These are market authorizations. The existing financial journal owns execution.
+// A cancellation retains the original inputs, signed returns and any separate
+// publication-bond claim. Each leg records its own settlement evidence.
 type EarlyCancellation struct {
+	Penalty       *MakerPenalty           `json:"penalty,omitempty"`
 	Consent       wire.SignedTradeCommand `json:"consent"`
 	Returns       map[string]EarlyReturn  `json:"returns"`
 	MakerTimeout  bool                    `json:"makerTimeout,omitempty"`
@@ -77,6 +77,9 @@ func EarlyReturnPlan(t wire.Trade, d TradeDetails, actor string) (TradeDetails, 
 	if d.Outcome != "early_refund" || d.EarlyCancellation == nil || role == "" {
 		return d, errors.New("early cancellation is missing")
 	}
+	if d.EarlyCancellation.MakerTimeout && actor == t.Maker {
+		return d, errors.New("maker bond is reserved for the timeout claim")
+	}
 	d.Executor = role
 	if d.EarlyCancellation.SellerDefault {
 		if role != "buyer" || t.MakerRole != "seller" || !d.MakerBondPaired {
@@ -126,8 +129,13 @@ func earlyReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) 
 		if !d.MakerBondPaired || t.MakerRole != "seller" || d.Executor != "buyer" || !roles["maker_bond"] || !roles["taker_bond"] {
 			return nil, errors.New("seller default needs the exact paired deposits")
 		}
-		amounts["coordinator"] = Bond(t, "maker_bond") / 2
-		amounts["buyer"] -= amounts["coordinator"]
+		compensation, platform, change, err := makerPenaltyAmounts(Bond(t, "maker_bond"), Bond(t, "taker_bond"))
+		if err != nil {
+			return nil, err
+		}
+		amounts["coordinator"] = platform
+		amounts["seller"] = change
+		amounts["buyer"] = Bond(t, "taker_bond") + compensation
 	} else if !d.EarlyCancellation.MakerTimeout && Role(t, d.EarlyCancellation.Consent.Command.Actor) == d.Executor {
 		if bond == 0 {
 			return nil, errors.New("cancelling trader's confirmed deposit is missing")

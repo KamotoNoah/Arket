@@ -1,11 +1,11 @@
 // Integer-only market terms, shared by review and execution verification.
 export const MIN_WINDOW=4*3600;
-export const MIN_FUNDING_WINDOW=3600;
-export const DEFAULT_FUNDING_WINDOW=5400;
+export const MIN_FUNDING_WINDOW=7200;
+export const DEFAULT_FUNDING_WINDOW=10800;
 export const MAX_FUNDING_WINDOW=28800;
-export const FUNDING_WINDOW_STEP=300;
+export const FUNDING_WINDOW_STEP=3600;
 export function validFundingWindow(value:number){
-  return Number.isSafeInteger(value)&&value>=MIN_FUNDING_WINDOW&&value<=MAX_FUNDING_WINDOW&&value%FUNDING_WINDOW_STEP===0;
+  return value===9000||Number.isSafeInteger(value)&&value>=MIN_FUNDING_WINDOW&&value<=MAX_FUNDING_WINDOW&&value%FUNDING_WINDOW_STEP===0;
 }
 export const depositSats = (principal: bigint) => (principal + 19n) / 20n;
 // The smallest accepted trade (the server's MinPrincipal): 22,000 sats keeps the

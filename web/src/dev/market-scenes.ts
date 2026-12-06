@@ -4,7 +4,7 @@ import {hex,unhex} from "../protocol";
 import {details,binding,payouts,type Participant} from "../trade/model";
 import {paymentMethods,fiatForSats,currencyMinor} from "../trade/catalog";
 import {closedTrade} from "../trade/view";
-import {labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
+import {labCommand,labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
 import type {WalletActivity} from "../wallet/activity";
 import {tradeActivity} from "../trade/activity";
 import {activityOrder} from "../wallet/activity-presentation";
@@ -28,6 +28,13 @@ export function marketDataset(selection:LabSelection){
       const own=person(`${selection.seed}:${id}:own`),peer=person(`${selection.seed}:${id}:peer`);
       d.maker=group==="public"?peer:own;if(d.taker)d.taker=peer;
       d.paymentMethod=paymentMethods[index%paymentMethods.length].id;d.paymentMethods=scene==="listed"&&index===0?[d.paymentMethod,"wise","revolut","paypal"]:[d.paymentMethod];
+      d.paymentOptions=d.paymentMethods.map(method=>{
+        const speed=paymentMethods.find(entry=>entry.id===method)?.class;
+        const kind=speed==="instant"?"instant":speed==="slow"?"slow":"regular";
+        return {method,class:kind,seconds:method==="sepa"?172800:kind==="instant"?21600:kind==="slow"?259200:86400};
+      });
+      d.window=trade.trade_window=d.paymentOptions[0].seconds;
+      if(d.paymentReadyAt)d.deadline=d.paymentReadyAt+d.window;
       if(index%3===0){trade.maximum_sats="200000";trade.maximum_fiat_minor="20000";trade.maker_bond_sats="10000";d.locks=d.locks.map(lock=>lock.role==="maker_bond"?{...lock,value:10000}:lock);}
       d.premiumBps=[0,250,-300][index%3];
       const price=(sats:string)=>currencyMinor(fiatForSats(sats,rate,d.premiumBps),rate.currency);
@@ -72,13 +79,29 @@ export function marketDataset(selection:LabSelection){
   const activity=[...payments,...tradeActivity(linked,trade=>actors[trade.id],observed).rows].sort(activityOrder);
   return {trades,actors,payments,activity};
 }
-export function labMove(trade:Trade,scene:SceneID){
+export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
   if(scene==="paused"||scene==="listed"&&trade.state==="paused")return {...trade,state:scene,revision:String(BigInt(trade.revision)+1n)};
-  const previous=details(trade),projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role}).trade,d=details(projected);
+  const previous=details(trade),projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role},at).trade,d=details(projected);
   const unmatched=["draft","listed","paused","withdrawing","withdrawn"].includes(projected.state);
-  Object.assign(d,{maker:previous.maker,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentMethods:previous.paymentMethods,publicDuration:previous.publicDuration,publicUntil:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,window:previous.window,
+  Object.assign(d,{maker:previous.maker,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentOptions:previous.paymentOptions,swift:previous.swift,directFunding:previous.directFunding,latestMatchAt:previous.latestMatchAt,paymentMethods:previous.paymentMethods,publicDuration:previous.publicDuration,publicUntil:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,window:previous.window,
     ...(!unmatched?{taker:previous.taker??person(trade.id+":matched-peer"),...(previous.matchedAt?{matchedAt:previous.matchedAt}:{}),...(previous.deadline?{deadline:previous.deadline}:{})}:{}),
     ...(previous.acceptedRate?{acceptedRate:previous.acceptedRate}:{})});
+  if(!unmatched){
+    d.takerConsent=previous.takerConsent??labCommand("match",d.taker!.actor);
+    if(!previous.matchedAt)d.matchedAt=Math.floor(at/1000);
+    if(d.directFunding)d.fundingDeadline=d.matchedAt!+d.directFunding.fundingWindow;
+    if(scene==="funded"||previous.paymentReadyAt){
+      d.paymentReadyAt=previous.paymentReadyAt??Math.floor(at/1000);
+      d.deadline=d.paymentReadyAt+(d.paymentOptions?.find(option=>option.method===d.paymentMethod)?.seconds??d.window!);
+    }
+  }
+  if(scene==="bond-pending"||scene==="bond-settled"){
+    const consent=labCommand("cancel_early",d.taker!.actor,{makerTimeout:true});
+    const early=d.earlyCancellation!;
+    early.returns={[d.taker!.actor]:{...Object.values(early.returns)[0],consent}};
+    early.consent=consent;
+    early.penalty!.at=d.latestMatchAt!+d.directFunding!.fundingWindow;
+  }
   d.locks=d.locks.map(lock=>({...lock,value:Number(lock.role==="principal"?trade.principal_sats:lock.role==="maker_bond"?trade.maker_bond_sats:trade.taker_bond_sats)}));
   return {...trade,state:projected.state,revision:String(BigInt(trade.revision)+1n),taker:unmatched?undefined:d.taker?.actor,details:JSON.stringify(d)};
 }
