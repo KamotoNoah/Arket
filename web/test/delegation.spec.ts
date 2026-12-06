@@ -32,7 +32,9 @@ for (const width of [1440, 390]) test(`offline renewal registers with the execut
     await expect(setting).toBeEnabled();
     await navigate(page, "Home");
     await page.getByRole("button", {name:"Receive",exact:true}).click();
-    expect(executor.attempts.every(attempt => attempt.maxFee === 0)).toBe(true);
+    for (const attempt of executor.attempts) {
+      expect(attempt).toMatchObject({maxFee: 1_000, renewalWindow: 1800});
+    }
     await expect(page.locator("[data-receive-code]").first()).toContainText(executor.attempts.at(-1)!.address);
     expect(fixture.calls.register).toBe(0);
     expect(fixture.calls.submitArk).toBe(0);

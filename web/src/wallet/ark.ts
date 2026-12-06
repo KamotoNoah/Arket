@@ -849,7 +849,8 @@ export const sdkIntents=(actor:string)=>new IndexedDBIntentRepository(`arket.v1.
 export async function sdkPending(repository:Pick<Wallet["walletRepository"],"getWalletState">){
   return (await repository.getWalletState())?.settings?.hasPendingTx===true;
 }
-const executorRenewalWindow = 1800;
+// Arkade Money's ordinary wallet contract parameters, shared by registration and seed restore.
+const walletRenewal = {renewalWindow: 30 * 60, maxFee: 1_000} as const;
 const mainnetExecutorEmulator = "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e";
 
 // Seed restore needs the same contract parameters as the issuing wallet.
@@ -864,11 +865,9 @@ export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestEx
       throw new Error("Financial executor information differs from the wallet network.");
     const keys = {operatorPubkey: service.operatorPubkey, batchCosignerPubkey: service.batchCosignerPubkey, emulatorPubkey};
     const sequence = (value: bigint) => timelockToSequence({type: value < 512n ? "blocks" : "seconds", value});
-    const common = {renewalWindow: executorRenewalWindow, exitDelay: sequence(operator.unilateralExitDelay)};
     guard();
-    await watchExecutorContracts(wallet, keys, {...common, maxFee: 0});
-    guard();
-    await watchExecutorContracts(wallet, keys, {...common, maxFee: 1000, boardingExitDelay: sequence(operator.boardingExitDelay)});
+    await watchExecutorContracts(wallet, keys, {...walletRenewal, exitDelay: sequence(operator.unilateralExitDelay),
+      boardingExitDelay: sequence(operator.boardingExitDelay)});
   } finally {
     // A failed executor lookup still leaves ordinary funds discoverable.
     guard();
@@ -957,7 +956,7 @@ export async function connectArk(
       if (!executorProvider || spending?.delegating?.() !== true) return Promise.resolve();
       registration ??= (async () => {
         const executor = await wallet.getExecutorManager();
-        await executor?.registerRenewal({renewalWindow: executorRenewalWindow, maxFee: 0},
+        await executor?.registerRenewal(walletRenewal,
           NETWORK === "mainnet" ? {emulatorPubkey: mainnetExecutorEmulator} : undefined);
       })().finally(() => { registration = undefined; });
       return registration;

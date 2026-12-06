@@ -951,7 +951,7 @@ export function WalletPanel({
             </section>
           )}
           <h2 className="sr-only" id="wallet-health-group">Wallet health</h2>
-        <Section title="Offline renewal" description="Allow Arkade to renew eligible funds without a fee while your wallet is closed."
+        <Section title="Offline renewal" description="Allow Arkade to renew eligible funds while your wallet is closed."
           help="Arkade can renew these funds only back to your wallet. It does not receive your keys. Funds reserved for trades or unfinished payments are excluded.">
           <label className="checkbox-field">
             <input type="checkbox" checked={pending.delegation==="Enabling offline renewal…"||pending.delegation!=="Pausing offline renewal…"&&state.delegationEnabled!==false} disabled={!!pending.delegation}
@@ -963,7 +963,7 @@ export function WalletPanel({
           <p className="caption">Funds received at an address watched by the service can renew offline. Keep your wallet open for the next renewal of other funds.</p>
           <Disclosure title="How offline renewal works">
             <p>The service can renew eligible funds back to the same wallet contract without your keys. Trade escrow has its own renewal process.</p>
-            <p>Arket registers addresses for free renewals only. Turning this off stops new registrations. Deposits already covered by a renewal service keep their original terms, including deposits restored from Arkade Money.</p>
+            <p>Turning this off stops new registrations. Deposits already covered keep their original renewal terms.</p>
             {state.executorURL&&<p className="caption">Service: {state.executorURL}</p>}
           </Disclosure>
         </Section>

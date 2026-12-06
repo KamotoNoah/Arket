@@ -1,13 +1,23 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
-  collectContracts, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
+  ArkAddress, collectContracts, deriveDescriptorLeafCompressedPubKey, ExecutorContractHandler, HDDescriptorProvider,
   InMemoryContractRepository, InMemoryIntentRepository, InMemoryWalletRepository, MnemonicIdentity,
   RestArkProvider, RestIndexerProvider, Transaction, Wallet,
 } from "@arkade-os/sdk";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly, arkSnapshot, restoreExecutorFunds} from "./ark";
 import {hex} from "../protocol";
+import {deriveKeys} from "./keys";
+import {newTradeMember} from "./trade";
+
+function fundOutput(script: Uint8Array, index: number) {
+  const funding = new Transaction({version: 2});
+  funding.addInput({txid: "12".repeat(32), index});
+  funding.addOutput({amount: 25000n, script});
+  return {txid: funding.id, vout: 0, value: 25000, script: hex(script),
+    createdAt: new Date(), isSpent: false, isUnrolled: false, virtualStatus: {state: "settled" as const}, status: {confirmed: true}};
+}
 
 for (const network of ["bitcoin", "mutinynet"] as const) {
   test(`seed restore discovers and signs Arket and Arkade Money executor outputs on ${network}`, async t => {
@@ -22,41 +32,50 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       assert.equal(String(url), "https://operator.invalid/v1/info");
       return Response.json(operator);
     });
-    const identity = MnemonicIdentity.fromMnemonic("abandon ".repeat(11) + "about", {isMainnet: mainnet});
-    const descriptors = await HDDescriptorProvider.create(identity, new InMemoryWalletRepository());
-    const outputs = [{index: 0, maxFee: 1000}, {index: 1, maxFee: 0}, {index: 3, maxFee: 1000}].map(({index, maxFee}) => {
+    const phrase = "abandon ".repeat(11) + "about";
+    const identity = () => MnemonicIdentity.fromMnemonic(phrase, {isMainnet: mainnet});
+    const descriptors = await HDDescriptorProvider.create(identity(), new InMemoryWalletRepository());
+    const outputs = [0, 3].map(index => {
       const descriptor = descriptors.materializeDescriptorAt(index);
       const pubkey = deriveDescriptorLeafCompressedPubKey(descriptor);
       const owner = Uint8Array.from(pubkey);
       if (index !== 0) owner[0] = 2; // SDK registration of a rotated receive key.
       const params = ExecutorContractHandler.serializeParams({
-        template: "renewal", owner, exitDelay: (1 << 22) + 4, maxFee, renewalWindow: 1800,
+        template: "renewal", owner, exitDelay: (1 << 22) + 4, maxFee: 1_000, renewalWindow: 1800,
         operatorPubKey: Buffer.from(service.operatorPubkey, "hex"), batchCosignerPubKey: Buffer.from(service.batchCosignerPubkey, "hex"),
         emulatorPubKey: mainnet ? Buffer.from(service.emulatorPubkey, "hex") : undefined,
       });
       const script = ExecutorContractHandler.createScript(params);
-      const funding = new Transaction({version: 2});
-      funding.addInput({txid: "12".repeat(32), index});
-      funding.addOutput({amount: 25000n, script: script.pkScript});
-      return {descriptor, script, coin: {txid: funding.id, vout: 0, value: 25000, script: hex(script.pkScript),
-        createdAt: new Date(), isSpent: false, isUnrolled: false, virtualStatus: {state: "settled" as const}, status: {confirmed: true}}};
+      return {descriptor, script, coin: fundOutput(script.pkScript, index)};
     });
+    const coins = outputs.map(output => output.coin);
     const indexer = new class extends RestIndexerProvider {
       override async getVtxos(filter: Parameters<RestIndexerProvider["getVtxos"]>[0]) {
-        return {vtxos: outputs.map(o => o.coin).filter(c => filter?.scripts?.includes(c.script))};
+        return {vtxos: coins.filter(c => filter?.scripts?.includes(c.script))};
       }
       override async subscribeForScripts() { return "fixture"; }
       override async unsubscribeForScripts() {}
       override async *getSubscription() {}
     }("https://indexer.invalid");
-    const wallet = await Wallet.create({
-      identity, walletMode: "hd", settlementConfig: false, manualOnchainSync: true,
+    const openWallet = () => Wallet.create({
+      identity: identity(), walletMode: "hd", settlementConfig: false, manualOnchainSync: true,
       arkProvider: new RestArkProvider("https://operator.invalid"), indexerProvider: indexer,
       onchainProvider: {...arkOnly, async getCoins() { return []; }, async getTransactions() { return []; }},
       storage: {walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository(),
         intentRepository: new InMemoryIntentRepository()},
     });
+    const original = await openWallet();
+    let payout: ReturnType<typeof fundOutput>;
     try {
+      const member = await newTradeMember(original, deriveKeys(phrase), crypto.randomUUID(), crypto.randomUUID(), "ab".repeat(32));
+      payout = fundOutput(ArkAddress.decode(member.address).pkScript, 1);
+      coins.push(payout);
+    } finally { await original.dispose(); }
+    const wallet = await openWallet();
+    try {
+      // Arkade Money's HD restore can discover a settled payout without Arket's trade records.
+      await wallet.restore();
+      assert.deepEqual((await wallet.getSpendableVtxos()).map(coin => coin.txid), [payout.txid]);
       await assert.rejects(restoreExecutorFunds(wallet, {getInfo: async () => ({...service, network: "wrong"})}, () => true), /network/);
       await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);
       await restoreExecutorFunds(wallet, {getInfo: async () => service}, () => true);

@@ -234,7 +234,7 @@ locators retain the SDK-allocated default/delegate contract type, descriptor and
 parameters so fresh recovery reinstalls that exact owned script independently of
 delegate-service availability.
 
-Seed restore installs local watches for Arket and Arkade Money's current executor contracts.
+Seed restore watches the ordinary executor contracts shared by Arket and Arkade Money.
 The SDK scans ordinary and executor addresses together, including rotated receive keys.
 Discovery grants no renewal permission. A vault marker records a successful scan for
 the configured provider. Authenticated reservation restoration proceeds independently.
@@ -274,8 +274,9 @@ inputs in the market journal before disclosure; resuming a trade never sets or c
 ordinary-payment marker.
 
 Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
-receive contract with a 30-minute renewal window and a zero-sat fee cap. Pausing
-offline renewal stops new registrations. Existing watches keep their original terms.
+ordinary receive contract with Arkade Money's 30-minute renewal window and 1,000-sat
+fee cap per renewal. Pausing offline renewal stops new registrations. Existing watches
+keep their original terms.
 Trade escrow uses separate permissions for its current outpoints.
 
 ## Marketplace execution
