@@ -162,7 +162,7 @@ func ValidatePreparation(d TradeDetails, p *PayoutPreparation) error {
 		return errors.New("invalid payout response")
 	}
 	received, err := ParsePSBT(response.FinalArkTx)
-	if err != nil || response.ArkTxid != expected.UnsignedTx.TxHash().String() || verifyPreparedTransaction(received, expected) != nil || len(p.Checkpoints) != len(d.Locks) {
+	if err != nil || response.ArkTxid != expected.UnsignedTx.TxHash().String() || VerifyPreparedTransaction(received, expected) != nil || len(p.Checkpoints) != len(d.Locks) {
 		return errors.New("operator response differs from the authorized payout")
 	}
 	if err := VerifyFinalCheckpoints(p.Checkpoints, d.Released.CheckpointTxs); err != nil {
@@ -182,7 +182,7 @@ func ValidatePreparation(d TradeDetails, p *PayoutPreparation) error {
 	}
 	for _, encoded := range response.SignedCheckpointTxs {
 		tx, e := ParsePSBT(encoded)
-		if e != nil || remaining[tx.UnsignedTx.TxHash().String()] == nil || verifyPreparedTransaction(tx, remaining[tx.UnsignedTx.TxHash().String()], skip...) != nil {
+		if e != nil || remaining[tx.UnsignedTx.TxHash().String()] == nil || VerifyPreparedTransaction(tx, remaining[tx.UnsignedTx.TxHash().String()], skip...) != nil {
 			return errors.New("operator checkpoint differs")
 		}
 		delete(remaining, tx.UnsignedTx.TxHash().String())
@@ -192,7 +192,7 @@ func ValidatePreparation(d TradeDetails, p *PayoutPreparation) error {
 
 // A txid does not commit to PSBT prevouts or signing leaves. Bind them to
 // the authorized material before asking ark-lib to verify every signature.
-func verifyPreparedTransaction(signed, expected *psbt.Packet, skip ...string) error {
+func VerifyPreparedTransaction(signed, expected *psbt.Packet, skip ...string) error {
 	if signed.UnsignedTx.TxHash() != expected.UnsignedTx.TxHash() || len(signed.Inputs) != len(expected.Inputs) {
 		return errors.New("prepared transaction differs")
 	}
@@ -705,7 +705,7 @@ func VerifyFinalCheckpoints(signed, expected []string) error {
 		if remaining[id] == nil {
 			return errors.New("checkpoint identity differs")
 		}
-		if err := verifyPreparedTransaction(tx, remaining[id]); err != nil {
+		if err := VerifyPreparedTransaction(tx, remaining[id]); err != nil {
 			return err
 		}
 		delete(remaining, id)

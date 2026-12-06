@@ -35,7 +35,7 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
     await source.page.evaluate(()=>document.addEventListener("click",()=>{
       const start=performance.now();
       const observer=new MutationObserver(()=>{
-        const dialog=document.querySelector('dialog[open], [role="dialog"]');
+        const dialog=document.querySelector('dialog[open]');
         if(!dialog?.textContent?.includes("Sending your payment")&&!dialog?.querySelector('button[disabled]'))return;
         document.documentElement.dataset.transferFeedbackMs=String(performance.now()-start);
         observer.disconnect();

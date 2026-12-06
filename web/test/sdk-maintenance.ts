@@ -1,16 +1,16 @@
+import {executorFixtureInfo,executorFixtureScript} from "./executor-fixture";
 import {fixtureSwap} from "./swap-record";
 import {collectIntents} from "@arkade-os/sdk";
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,ArkAddress,VtxoScript,buildOffchainTx,HDDescriptorProvider,deriveDescriptorLeafPubKey,DelegateVtxo,SingleKey,VtxoManager} from "@arkade-os/sdk";
+import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,ArkAddress,VtxoScript,buildOffchainTx,HDDescriptorProvider,deriveDescriptorLeafPubKey,VtxoManager} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {deriveKeys,newPhrase} from "../src/wallet/keys";
 import {sdkMaintenance,durableSdkIntents} from "../src/wallet/sdk-maintenance";
 import {sharedIntentRepository,assertSdkOutpointsUnlocked} from "../src/wallet/input-exclusions";
 import type {FinancialOperation} from "../src/wallet/financial";
-import {arkSnapshot,discoverWallet} from "../src/wallet/ark";
-import {hex} from "../src/protocol";
+import {arkSnapshot,restoreExecutorFunds} from "../src/wallet/ark";
 import {InMemoryAssetSwapRepository,getSwapLockedOutpoints,type CorridorSwapRecord} from "@arkade-os/swap";
 const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
 
@@ -220,7 +220,7 @@ test(`SDK maintenance starts once and rejects a held boarding callback after ${s
  }finally{release();await owner.close();await wallet.dispose();await f.close();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
 });
 
-test("SDK balances converge across partial delegate discovery, spent inputs and observed replacements",{timeout:45000},async()=>{
+test("SDK balances converge across partial executor discovery, spent inputs and observed replacements",{timeout:45000},async()=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const repository=new InMemoryWalletRepository();
  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,
@@ -233,19 +233,15 @@ test("SDK balances converge across partial delegate discovery, spent inputs and 
    assert.equal(f.calls.bitcoin,bitcoin,"balance convergence remains Ark-only");
    return value;
   };
-  const descriptors=await HDDescriptorProvider.create(keys.bitcoin,repository),delegateKey=await SingleKey.fromRandomBytes().xOnlyPublicKey();
-  const delegated=new DelegateVtxo.Script({pubKey:deriveDescriptorLeafPubKey(descriptors.materializeDescriptorAt(3)),
-   serverPubKey:Uint8Array.from(Buffer.from(f.info.signerPubkey.slice(2),"hex")),delegatePubKey:delegateKey,csvTimelock:{type:"seconds",value:2048n}});
+  const descriptors=await HDDescriptorProvider.create(keys.bitcoin,repository);
+  const owner=Uint8Array.from([2,...deriveDescriptorLeafPubKey(descriptors.materializeDescriptorAt(3))]);
+  const delegated=executorFixtureScript(owner,f.info.signerPubkey,1000);
   const ordinary=ArkAddress.decode(await wallet.getAddress()).pkScript;
   const ordinaryID=await f.fundVirtual(ordinary,11000),delegatedID=await f.fundVirtual(delegated.pkScript,7000);
-  let ordinaryComplete=false;
-  await assert.rejects(discoverWallet(wallet,{getDelegateInfo:async()=>{throw new Error("fixture metadata unavailable");}},()=>true,false,
-   async()=>{ordinaryComplete=true;}),/delegated discovery is unavailable/);
-  assert.equal(ordinaryComplete,true);
+  await assert.rejects(restoreExecutorFunds(wallet,{getInfo:async()=>{throw new Error("fixture executor unavailable");}},()=>true),/fixture executor unavailable/);
   const partial=await snapshot();
   assert.equal(partial.totalSats,"11000");assert.equal(partial.availableSats,"11000");
-  const delegate={getDelegateInfo:async()=>({pubkey:"02"+hex(delegateKey),delegateAddress:"fixture",fee:"0"})};
-  await discoverWallet(wallet,delegate,()=>true,ordinaryComplete);
+  await restoreExecutorFunds(wallet,{getInfo:async()=>executorFixtureInfo(f.info.signerPubkey)},()=>true);
   const complete=await snapshot();
   assert.equal(complete.totalSats,"18000");assert.equal(complete.availableSats,"18000");
   const oldOrdinary=f.coins.find(coin=>coin.outpoint.txid===ordinaryID)!,oldDelegate=f.coins.find(coin=>coin.outpoint.txid===delegatedID)!;

@@ -4,12 +4,10 @@ import {coverageWindow,ESCROW_RESERVE} from "../trade/payment-timing";
 import {escrowCoverage} from "../trade/terms";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
-import {collectContracts,collectIntents} from "@arkade-os/sdk";
+import {collectContracts} from "@arkade-os/sdk";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
-import {ordinaryDiscoveryComplete,delegateDiscoveryComplete,saveNetworkConfig} from "./storage";
+import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
 import {sharedIntentRepository,assertUnreserved,reservedInputs,assertSdkInputsUnlocked} from "./input-exclusions";
-import {secp256k1} from "@noble/curves/secp256k1.js";
-import {hex as hexBytes} from "@scure/base";
 import {PaymentAmountError,paymentAmount} from "../protocol";
 import {
   CachingArkProvider,
@@ -18,9 +16,9 @@ import {
   IndexedDBWalletRepository,
   Wallet,
   EsploraProvider,
-  RestDelegateProvider,
-  toXOnlySignerHex,identityDescriptor,HDDescriptorProvider,SeedIdentity,deriveDescriptorLeafPubKey,
-  DefaultContractHandler,DelegateContractHandler,BoardingContractHandler,RestExecutorProvider,
+  identityDescriptor,deriveDescriptorLeafPubKey,
+  RestExecutorProvider,
+  timelockToSequence,watchExecutorContracts,
   RestArkProvider,
   RestIndexerProvider,
   type OnchainProvider,
@@ -65,7 +63,7 @@ import {validatePayment, requireFreshInputs, type Payment, type SelectedEligibil
 import {paymentAddress} from "./destination";
 import {type EscrowFunding} from "./escrow-exit";
 import {escrowContract, type EscrowBinding} from "./contracts";
-import {installOwnedContract,restoreSigningDescriptor} from "./trade";
+import {installOwnedContract} from "./trade";
 import type { WriterClient } from "./writer";
 import { recoveryRecord,measured } from "./recovery-store";
 import { hex } from "../protocol";
@@ -108,10 +106,9 @@ export const walletNetwork = {
   fixture:false,
   lightningEnabled:false,
   bitcoinDisputesAcceptance:false,
-  marketEnabled:NETWORK==="mutinynet",
   arbiter:"",feeAddress:"",
   recoveryRelays: undefined as string[] | undefined,
-  delegateURL: CHAIN.delegateURL as string|undefined,
+  executorURL: CHAIN.executorURL as string|undefined,
 };
 let indexer = new RestIndexerProvider(walletNetwork.url);
 let configured:Promise<void>|undefined;
@@ -127,14 +124,13 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
   if(!/^(02|03)[0-9a-f]{64}$/.test(config.signer) || !fixture &&
     (config.signer!==CHAIN.signer || config.arkURL!==CHAIN.arkURL || config.bitcoinURL!==CHAIN.bitcoinURL))
     throw new Error("Financial wallet configuration differs from the pinned network.");
-  const fixtureDelegate=fixture&&typeof config.delegateURL==="string"&&new URL(config.delegateURL).origin===self.location.origin?config.delegateURL:undefined;
+  const fixtureExecutor=fixture&&typeof config.executorURL==="string"&&new URL(config.executorURL).origin===self.location.origin?config.executorURL:undefined;
   // The bundled origin serves assets, not the coordinator's /relay proxy.
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
   Object.assign(walletNetwork,{paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
     bitcoinDisputesAcceptance:NETWORK==="mutinynet"&&["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
-    marketEnabled:config.marketEnabled??NETWORK==="mutinynet",
-    delegateURL:fixture?fixtureDelegate:CHAIN.delegateURL,
+    executorURL:fixture?fixtureExecutor:CHAIN.executorURL,
     boardingEnabled:config.boardingEnabled===true,lightningEnabled:config.lightningEnabled===true,
     arbiter:config.arbiter??"",feeAddress:config.feeAddress??"",
     recoveryRelays:Array.isArray(config.recoveryRelays)?configuredRecoveryRelays(config.recoveryRelays,self.location.origin,installedRelay):undefined,
@@ -853,103 +849,34 @@ export const sdkIntents=(actor:string)=>new IndexedDBIntentRepository(`arket.v1.
 export async function sdkPending(repository:Pick<Wallet["walletRepository"],"getWalletState">){
   return (await repository.getWalletState())?.settings?.hasPendingTx===true;
 }
-// Wallet.restore() has no discovery-only delegate key option.
-// Supplying a delegateProvider at creation changes NEW receiving scripts and
-// controls new scripts. Keep discovery independent with the public scanner;
-// the SDK still owns descriptors, gap limits, storage and VTXO synchronization.
-export async function discoverWallet(wallet:Wallet,delegate?:Pick<RestDelegateProvider,"getDelegateInfo">,current=()=>true,ordinaryDone=false,ordinaryComplete:()=>Promise<void>=async()=>{},delegateDone=false,delegateComplete:()=>Promise<void>=async()=>{}){
-  const guard=()=>{if(!current())throw new Error("Wallet session changed during discovery.");};
-  // Start metadata independently; failed delegation must not suppress the SDK's
-  // ordinary/default/boarding scan. An explicit retry runs only pending branches.
-  const metadataAt=performance.now();
-  const metadata=delegate?(async()=>{
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    try{
-      // This public API has no AbortSignal parameter. Bound this branch's wait;
-      // a late provider reply has no callback that can install or publish data.
-      const value=await Promise.race([delegate.getDelegateInfo(),new Promise<never>((_,reject)=>{
-        timer=setTimeout(()=>reject(new Error("Delegate discovery timed out.")),10000);
-      })]);
-      return {value};
-    }catch{return {error:"Financial delegated discovery is unavailable. Known ordinary funds remain usable; retry discovery when the service returns."};}
-    finally{clearTimeout(timer);}
-  })():undefined;
-  let delegatePubKey:Uint8Array|undefined;
-  const identity=wallet.identity;
-  const hd=identity instanceof SeedIdentity;
-  const [manager,descriptors,staticDescriptor,info]=await Promise.all([
-    wallet.getContractManager(),hd?HDDescriptorProvider.create(identity,wallet.walletRepository):undefined,
-    hd?undefined:identityDescriptor(wallet.identity),wallet.arkProvider.getInfo(),
-  ]);
-  guard();
-  async function scan(){
-  // SDK upsert leaves existing contracts untouched, including missing HD
-  // locators. Capture just those locators from its own scan, preserving saved
-  // metadata. This needs neither another wallet nor another discovery pass.
-  const missing=(await collectContracts(wallet.contractRepository)).filter(contract=>
-    ["default","delegate","boarding"].includes(contract.type)&&typeof contract.metadata?.signingDescriptor!=="string");
-  guard();
-  const missingKeys=new Set(missing.map(contract=>contract.params.pubKey));
-  const locators=new Map<string,string>();
-  const result=await manager.scanContracts({gapLimit:20,hd,materialize:index=>{
-    const descriptor=descriptors?descriptors.materializeDescriptorAt(index):staticDescriptor!;
-    if(missing.length){
-      const key=hex(deriveDescriptorLeafPubKey(descriptor));
-      if(missingKeys.has(key))locators.set(key,descriptor);
-    }
-    return descriptor;
-  },deps:{
-    indexerProvider:wallet.indexerProvider,onchainProvider:wallet.onchainProvider,network:wallet.network,onchainNetwork:wallet.network,
-    serverPubKey:hexBytes.decode(toXOnlySignerHex(info.signerPubkey)),
-    deprecatedSignerPubKeys:info.deprecatedSigners.map(signer=>hexBytes.decode(toXOnlySignerHex(signer.pubkey))),
-    csvTimelocks:wallet.walletContractTimelocks,boardingTimelock:wallet.boardingTapscript.options.csvTimelock,delegatePubKey,
-  }});
-  guard();
-  for(const contract of missing){
-    const descriptor=locators.get(contract.params.pubKey);
-    if(!descriptor)continue;
-    const handler=contract.type==="boarding"?BoardingContractHandler:contract.type==="delegate"?DelegateContractHandler:DefaultContractHandler;
-    if(hex(handler.createScript(contract.params).pkScript)!==contract.script)throw new Error("Financial saved discovery script differs from its parameters.");
-    await restoreSigningDescriptor(wallet,contract.script,descriptor,current=>
-      current.type===contract.type&&current.params.pubKey===contract.params.pubKey&&
-      hex(handler.createScript(current.params).pkScript)===current.script,guard);
-    guard();
-    if(hd)await wallet.advanceSigningDescriptorWatermark(descriptor);
-  }
-  if(result.highestConfirmedUsedIndex>=0)await manager.advanceSigningDescriptorWatermark(result.highestConfirmedUsedIndex);
-  await manager.refillLookAhead();
-  await manager.refreshVtxos({includeInactive:true,after:0});
-  guard();
-  if(result.truncatedAt!==undefined||result.handlerErrors.length)
-    throw new Error("Financial wallet discovery is incomplete. Funds already found remain visible; retry when the provider is available.");
-  }
-  if(!ordinaryDone){
-    const scanAt=performance.now();
-    await scan();guard();
-    diagnosticStage("sdk.discovery",scanAt,{family:"ordinary"});
-    await ordinaryComplete();
-    guard();
-  }
-  if(metadata){
-    const result=await metadata;guard();
-    diagnosticStage("sdk.discovery",metadataAt,{family:"metadata"});
-    if("error" in result)throw new Error(result.error);
-    try{
-      delegatePubKey=hexBytes.decode(toXOnlySignerHex(result.value.pubkey));
-      secp256k1.Point.fromHex("02"+hex(delegatePubKey));
-    }catch{throw new Error("Financial wallet discovery received an invalid delegate public key. Known funds remain visible; discovery is incomplete.");}
-    // scanContracts has no public handler filter: this pass necessarily probes
-    // ordinary scripts again. Its completion marker bounds that repetition to
-    // once per provider and delegate service, so a reopen does not repeat it.
-    if(!delegateDone){
-      const scanAt=performance.now();
-      await scan();guard();
-      diagnosticStage("sdk.discovery",scanAt,{family:"delegate"});
-      await delegateComplete();
-    }
-  }
+const executorRenewalWindow = 1800;
+const mainnetExecutorEmulator = "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e";
 
+// Seed restore needs the same contract parameters as the issuing wallet.
+// These local watches let the SDK scan rotated keys without registering any delegation.
+export async function restoreExecutorFunds(wallet: Wallet, executor: Pick<RestExecutorProvider, "getInfo">, current: () => boolean) {
+  const guard = () => { if (!current()) throw new Error("Wallet session changed during discovery."); };
+  try {
+    const [operator, service] = await Promise.all([wallet.getOperatorInfo(), executor.getInfo()]);
+    const emulatorPubkey = operator.network === "bitcoin" ? mainnetExecutorEmulator : undefined;
+    if (service.network !== operator.network || service.operatorPubkey !== operator.signerPubkey ||
+        (emulatorPubkey && service.emulatorPubkey !== emulatorPubkey))
+      throw new Error("Financial executor information differs from the wallet network.");
+    const keys = {operatorPubkey: service.operatorPubkey, batchCosignerPubkey: service.batchCosignerPubkey, emulatorPubkey};
+    const sequence = (value: bigint) => timelockToSequence({type: value < 512n ? "blocks" : "seconds", value});
+    const common = {renewalWindow: executorRenewalWindow, exitDelay: sequence(operator.unilateralExitDelay)};
+    guard();
+    await watchExecutorContracts(wallet, keys, {...common, maxFee: 0});
+    guard();
+    await watchExecutorContracts(wallet, keys, {...common, maxFee: 1000, boardingExitDelay: sequence(operator.boardingExitDelay)});
+  } finally {
+    // A failed executor lookup still leaves ordinary funds discoverable.
+    guard();
+    await wallet.restore();
+  }
+  guard();
 }
+
 export async function connectArk(
   identity: Identity,
   actor: string,
@@ -976,8 +903,7 @@ export async function connectArk(
     // Reads are exposed only for explicit discovery/receiving. Routine
     // balance and send use Ark-only public methods; mutations remain guarded.
     const explorer = new EsploraProvider(walletNetwork.bitcoinURL);
-    const delegateProvider=walletNetwork.delegateURL?new RestDelegateProvider(walletNetwork.delegateURL):undefined;
-    const executorURL = walletNetwork.fixture ? undefined : CHAIN.executorURL;
+    const executorURL = walletNetwork.executorURL;
     const executorProvider = executorURL ? new RestExecutorProvider(executorURL) : undefined;
     if (executorProvider) {
       const register = executorProvider.registerDelegation.bind(executorProvider);
@@ -989,7 +915,6 @@ export async function connectArk(
     }
     const wallet = await Wallet.create({
       identity,
-      delegateProvider,
       executorProvider,
       walletMode: "hd",
       settlementConfig: false,
@@ -1007,11 +932,6 @@ export async function connectArk(
       storage: { walletRepository, contractRepository, intentRepository },
     });
     diagnosticStage("sdk.wallet",started);
-    const delegate=await wallet.getDelegateManager();
-    delegate?.setPolicy?.(async()=>{
-      if(spending?.current?.()===false||spending?.reservationsKnown?.()===false||spending?.maintenanceAllowed?.()===false||spending?.delegating?.()===false)
-        throw new Error("Offline renewal is paused for this session or its saved reservations.");
-    });
     transport.wallet=wallet;
     const batchObserver=observeBoarding(wallet.indexerProvider,explorer,spending?.withdrawalObserved);
     const maintenanceProvider=new RestArkProvider(walletNetwork.url,{validateInfo:transport.validateInfo,eventSource:url=>{
@@ -1037,8 +957,8 @@ export async function connectArk(
       if (!executorProvider || spending?.delegating?.() !== true) return Promise.resolve();
       registration ??= (async () => {
         const executor = await wallet.getExecutorManager();
-        await executor?.registerRenewal({renewalWindow: 1800, maxFee: 0},
-          NETWORK === "mainnet" ? {emulatorPubkey: "0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e"} : undefined);
+        await executor?.registerRenewal({renewalWindow: executorRenewalWindow, maxFee: 0},
+          NETWORK === "mainnet" ? {emulatorPubkey: mainnetExecutorEmulator} : undefined);
       })().finally(() => { registration = undefined; });
       return registration;
     };
@@ -1052,35 +972,23 @@ export async function connectArk(
       getLockedVtxoOutpoints:(exceptFinancial?:string)=>intentRepository.getLockedVtxoOutpoints(undefined,exceptFinancial),
       async discover(force=false){
         if(transport.maintenance?.active())throw new Error("A signing session is active. Finish it before discovery.");
-        const delegate=delegateProvider;
-        const provider=`${walletNetwork.url}:${walletNetwork.signer}`;
-        const skip=async(complete:boolean)=>!delegate||await delegateDiscoveryComplete(actor,provider,delegate.url,complete);
-        const ordinaryDone = !force && await ordinaryDiscoveryComplete(actor,provider);
-        if (executorProvider && !ordinaryDone) {
-          await registerOfflineRenewal().catch(() => {});
-          await wallet.restore();
-        }
-        await discoverWallet(wallet,delegate,()=>spending?.current?.()??true,
-          ordinaryDone,async()=>{await ordinaryDiscoveryComplete(actor,provider,true);},
-          !force&&await skip(false),async()=>{await skip(true);});
+        const provider = `${walletNetwork.url}|${walletNetwork.signer}|${executorURL ?? ""}`;
+        if (!force && await walletDiscoveryComplete(actor, provider)) return;
+        const current = () => spending?.current?.() ?? true;
+        if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current);
+        else await wallet.restore();
+        if (!current()) throw new Error("Wallet session changed during discovery.");
+        await walletDiscoveryComplete(actor, provider, true);
       },
       observeBoarding:batchObserver,
       get maintenanceStarted(){return transport.maintenance!.started;},
-      delegateURL:executorURL??delegateProvider?.url,
+      executorURL,
       registerOfflineRenewal,
       startMaintenance:()=>transport.maintenance!.start(),
-      delegate:()=>transport.maintenance!.delegate(),
       async retryDelegation(){
-        if(executorProvider){
-          try{await registerOfflineRenewal();if(!delegate?.resume)return;}
-          catch{throw new FinancialPending("Offline renewal could not connect. Try again later.");}
-        }
-        if(!delegate?.resume)throw new FinancialPending("Offline renewal is unavailable.");
-        try{await delegate.resume();}
-        catch(error){
-          const status=error instanceof Error&&/^Delegation was not acknowledged \(HTTP (\d{3})\)$/.exec(error.message);
-          throw new FinancialPending(`Offline renewal is still unconfirmed${status?` (HTTP ${status[1]})`:""}. The same inputs stay reserved.`);
-        }
+        if (!executorProvider) throw new FinancialPending("Offline renewal is unavailable.");
+        try { await registerOfflineRenewal(); }
+        catch { throw new FinancialPending("Offline renewal could not connect. Try again later."); }
       },
       maintenancePending:()=>transport.maintenance!.pending(),
       renew:()=>transport.maintenance!.renew(),
@@ -1194,30 +1102,7 @@ async function readArkSnapshot(wallet: ArkReads,inputBindingsKnown:boolean,local
   }
   const total=balance.total-balance.boarding.total-balance.unrolled;
   if(!Number.isSafeInteger(total)||total<0)throw new Error("Invalid Ark balance.");
-  let delegationReserved=0;
-  if(balance.pendingSettlement>0 && wallet.intentRepository){
-    const spendable=new Set(coins.map(coin=>`${coin.txid}:${coin.vout}`));
-    const held=new Map<string,number>();
-    for(const {vtxos} of contracts)for(const coin of vtxos){
-      const key=`${coin.txid}:${coin.vout}`;
-      if(!spendable.has(key)&&canSpendOffchain(coin,now))held.set(key,coin.value);
-    }
-    if(held.size){
-      // Attribution is optional. A failed details read must preserve the SDK
-      // balance and its full reservation total.
-      const intents=await collectIntents(wallet.intentRepository,{states:["delegation_pending"]}).catch(()=>[]);
-      for(const intent of intents)for(const input of intent.proofInputs){
-        const key=`${input.txid}:${input.vout}`;
-        delegationReserved+=held.get(key)??0;
-        held.delete(key);
-      }
-      // An acknowledgement can land between the two observations. Keep the
-      // SDK total until the intent event refreshes the attribution.
-      if(delegationReserved>balance.pendingSettlement)delegationReserved=0;
-    }
-  }
   return {address,totalSats:String(total),reservedSats:String(balance.pendingSettlement+balance.reserved+balance.gated),
-    delegationReservedSats:String(delegationReserved),
     availableSats:available.toString(),recoverableSats:recoverable.toString(),pendingRecoverySats:String(balance.pendingRecovery??0),
     belowMinimum:subdust>0n?{sats:String(subdust),minimum:String(wallet.dustAmount)}:undefined,coins};
 }

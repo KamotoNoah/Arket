@@ -239,7 +239,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
 
 for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses with its other recipient absent${executor==="buyer"?" outside recent history":""}`,async({browser})=>{
  test.setTimeout(300000);
- const f=await boardingFixture(),contexts=[await browser.newContext(),await browser.newContext(),await browser.newContext()];
+ const f=await boardingFixture({clockOffset:45-3*3600}),contexts=[await browser.newContext(),await browser.newContext(),await browser.newContext()];
  const trace=await observeMarketMessages(contexts[1]);
  let fresh:BrowserContext|undefined;
  try{

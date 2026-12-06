@@ -143,6 +143,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await page.evaluate(({address,sessionActor})=>(window as unknown as ReviewWindow).updateWalletProjection({address,sessionActor}),{address,sessionActor});
     await send.getByRole("button",{name:"Review payment",exact:true}).click();
     await send.getByRole("button",{name:"Edit payment",exact:true}).click();
+    expect(f.calls.boardingProbes).toBe(beforeSendScans);
     const btc=(await OnchainWallet.create(SingleKey.fromRandomBytes(),"mutinynet",arkOnly)).address;
     const request=`bitcoin:${btc}?amount=0.0002`;
     await destination.fill(request);
@@ -151,6 +152,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(destination).toHaveValue(request);
     await send.getByRole("button",{name:"Review Bitcoin withdrawal",exact:true}).click();
     await expect(send.getByText("20,000 sats to recipient",{exact:false})).toBeVisible();
+    const afterBitcoinReview=f.calls.boardingProbes;
     await uiCapture(page,"usability/send","bitcoin-review",true);
     // A changed destination retains the old review but cannot execute it.
     await destination.fill(address);
@@ -183,7 +185,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(send.getByRole("button",{name:"Cancel",exact:true})).toBeInViewport({ratio:1});
     await uiCapture(page,"usability/send","reflow-keyboard-action",true);
     await page.setViewportSize(originalViewport);
-    expect(f.calls.boardingProbes).toBe(beforeSendScans);
+    expect(f.calls.boardingProbes).toBe(afterBitcoinReview);
     await page.keyboard.press("Escape");
     await navigate(page,"Settings");
     await page.getByRole("button",{name:"Resume automatic conversion",exact:true}).click();

@@ -36,7 +36,19 @@ test('opt-in report captures real worker traffic, refuses sensitive fields and r
     await page.addInitScript(()=>{(window as any).originalAPIs={fetch,WebSocket,send:WebSocket.prototype.send,get:IDBObjectStore.prototype.get};});
     await page.goto(f.origin+'/?diagnostics=1');
     await expect(page.getByRole('complementary',{name:'Performance recording'})).toBeVisible();
+    // Wallet startup is lazy. Opening onboarding starts the real worker.
+    await page.getByRole("button",{name:"Create wallet",exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).arketDiagnostics.report().workers[0]?.report?.rows)).toBeTruthy();
+    // Onboarding needs no relay. Exercise the recorder in the actual worker.
+    const worker=page.workers().find(w=>w.url().includes("worker"))!;
+    await worker.evaluate(async()=>{
+      const socket=new WebSocket(location.origin.replace("http:","ws:")+"/relay");
+      try{await new Promise<void>((resolve,reject)=>{
+        socket.onerror=()=>reject(Error("Worker relay unavailable"));
+        socket.onopen=()=>socket.send(JSON.stringify(["REQ","diagnostic-probe",{limit:1}]));
+        socket.onmessage=()=>resolve();
+      });}finally{socket.close();}
+    });
     await page.evaluate(async()=>{
       await fetch('/probe?phrase=secret-request-canary',{method:'POST',body:'secret-body-canary'});
       await new Promise<void>((resolve,reject)=>{
@@ -72,7 +84,7 @@ test('opt-in report captures real worker traffic, refuses sensitive fields and r
     expect(await page.evaluate(()=>JSON.stringify((window as any).arketDiagnostics.report().page))).toBe(saved);
     const download=page.waitForEvent('download');await page.getByRole('button',{name:'Download report',exact:true}).click();
     const file=await download;await file.saveAs(info.outputPath('report.json'));
-    expect(JSON.parse(await readFile(info.outputPath('report.json'),'utf8')).schema).toBe('arket.diagnostics.v1');
+    expect(JSON.parse(await readFile(info.outputPath('report.json'),'utf8')).schema).toBe('arket.diagnostics.v2');
     expect(errors).toEqual([]);
   } finally {await page.close();await f.close();}
 });
@@ -81,6 +93,8 @@ test('timer completes, downloads and can record again with the same worker',asyn
   const f=await fixture();
   try {
     await page.goto(f.origin+'/?diagnostics=1');
+    // Wallet startup is lazy. Opening onboarding starts the real worker.
+    await page.getByRole("button",{name:"Create wallet",exact:true}).click();
     await expect.poll(()=>page.evaluate(()=>(window as any).arketDiagnostics?.report().workers[0]?.report)).toBeTruthy();
     const download=page.waitForEvent('download');
     await page.evaluate(async()=>{await (window as any).arketDiagnostics.stop();(window as any).arketDiagnostics.start({seconds:2});});

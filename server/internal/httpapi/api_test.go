@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -19,6 +20,16 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLiveWalletFeatures(t *testing.T) {
+	config := (&API{}).walletNetworkCall()
+	if !config.LightningEnabled || !config.BoardingEnabled || config.Fixture {
+		t.Fatal("live wallet must enable Lightning and Bitcoin receiving")
+	}
+	if config.Network == nil || string(*config.Network) != deployment.Network || config.Coordinator == nil || *config.Coordinator != deployment.Coordinator {
+		t.Fatal("wallet configuration must identify the compiled deployment")
+	}
+}
 
 func TestTradeLabIsIsolatedAndOnlyItsOwnEntryCanBeFramed(t *testing.T) {
 	for _, path := range []string{"/__dev/trade-lab", "/trade-lab.html", "/", "/index.html", "/assets/app.js"} {
@@ -58,7 +69,7 @@ func TestFrontendEntryRevalidatesWithoutDisablingHashedAssetCaching(t *testing.T
 			want = "no-cache"
 		}
 		policy := reply.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"https://delegator.mutinynet.arkade.sh", "https://executor.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
+		for _, directive := range []string{"https://executor.mutinynet.arkade.sh", "https://mutinynetswap.lendasat.com", "form-action 'none'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' 'wasm-unsafe-eval'"} {
 			if !strings.Contains(policy, directive) {
 				t.Errorf("%s lacks %s", path, directive)
 			}

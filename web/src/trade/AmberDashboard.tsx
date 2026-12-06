@@ -62,14 +62,19 @@ export function AmberDashboard({children}:{children:ReactNode}){
       const [{BunkerSigner,createNostrConnectURI},{SimplePool}]=await Promise.all([import("nostr-tools/nip46"),import("nostr-tools/pool")]);
       if(controller.signal.aborted)return;
       const key=generateSecretKey();
-      const link=createNostrConnectURI({clientPubkey:getPublicKey(key),secret:crypto.randomUUID(),relays:["wss://relay.nsec.app"],name:"Arket Administration",perms:["sign_event:27235"]});
       const pool=new SimplePool();
       const close=()=>pool.destroy();
       controller.signal.addEventListener("abort",close,{once:true});
       try{
+        const candidates=["wss://relay.primal.net","wss://relay.ditto.pub"];
+        const checks=await Promise.allSettled(candidates.map(relay=>pool.ensureRelay(relay,{connectionTimeout:6000,abort:controller.signal})));
+        controller.signal.throwIfAborted();
+        const relays=candidates.filter((_,index)=>checks[index].status==="fulfilled");
+        if(!relays.length)throw new Error("Could not reach a Nostr relay. Try again or use a bunker URI.");
+        const link=createNostrConnectURI({clientPubkey:getPublicKey(key),secret:crypto.randomUUID(),relays,name:"Arket Administration",perms:["sign_event:27235"]});
         const connection=BunkerSigner.fromURI(key,link,{pool,skipSwitchRelays:true},controller.signal);
         setURI(link);
-        const signer=await connection;
+        const signer=await connection.catch(()=>{throw new Error("The Nostr relay disconnected. Generate a new code or use a bunker URI.");});
         try{
           controller.signal.throwIfAborted();
           const {event}=await challenge();

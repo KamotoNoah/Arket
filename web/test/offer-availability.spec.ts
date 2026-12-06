@@ -150,7 +150,8 @@ test("short funded listing stays private through lost publish reply and reload, 
   await uiCapture(page,"publish-timing","shorter-listing");
   await page.getByRole("button",{name:"Edit timing",exact:true}).click();
   const editor=page.getByRole("dialog");
-  await expect(editor.getByLabel("Public timer",{exact:true})).toHaveValue("86400");
+  await editor.getByRole("button",{name:"Review changes",exact:true}).click();
+  await expect(editor.getByRole("slider",{name:"Public timer",exact:true})).toHaveValue("86400");
   await expect(editor).toContainText("168h");
   await page.keyboard.press("Escape");
   expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();

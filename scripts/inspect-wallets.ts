@@ -1,7 +1,6 @@
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
 import * as sdk from "@arkade-os/sdk";
-import { walletNetwork } from "../web/src/wallet/ark";
+import { restoreExecutorFunds, walletNetwork } from "../web/src/wallet/ark";
 
 // Read-only diagnostic: phrases enter over echo-disabled stdin, SDK storage is
 // RAM-only, automatic settlement is off and provider mutations reject. Never
@@ -12,12 +11,8 @@ const output = (value: unknown) => process.stdout.write(JSON.stringify(value) + 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const refused = (): never => { throw new Error("Read-only inspection."); };
 const walletMode = process.argv.includes("--static") ? "static" : "hd";
-const delegateURL = process.argv.find(arg => arg.startsWith("--delegate-url="))?.slice(15);
 const matchAddress = process.argv.find(arg => arg.startsWith("--match="))?.slice(8);
 const matchScript = matchAddress ? hex(sdk.ArkAddress.decode(matchAddress).pkScript) : undefined;
-const previousPath = process.argv.slice(2).find(arg => !arg.startsWith("--"));
-const previous: typeof sdk | undefined = previousPath
-  ? await import(pathToFileURL(previousPath).href) : undefined;
 const input = createInterface({ input: process.stdin, terminal: false });
 const lines = input[Symbol.asyncIterator]();
 let phase="input",walletNumber=0;
@@ -75,10 +70,6 @@ try {
     const setupStart = readTotal();
     const wallet = await sdk.Wallet.create({
       identity,
-      ...(delegateURL ? {delegateProvider:new Proxy(new sdk.RestDelegateProvider(delegateURL),{get(target,property){
-        if(property === "getDelegateInfo")return target.getDelegateInfo.bind(target);
-        return refused;
-      }})} : {}),
       arkProvider, indexerProvider: observed(new sdk.RestIndexerProvider(walletNetwork.url),"ark"),
       onchainProvider, walletMode, settlementConfig: false,
       storage: { walletRepository, contractRepository, intentRepository },
@@ -87,7 +78,7 @@ try {
       phase="public SDK HD restore";
       const discoveryStart = readTotal();
       let discoveryComplete = true;
-      try { await wallet.restore({ gapLimit: 20 }); }
+      try { await restoreExecutorFunds(wallet, new sdk.RestExecutorProvider(walletNetwork.executorURL!), () => true); }
       catch(error) {
         discoveryComplete = false;
         // Never emit raw SDK errors: these may contain addresses or descriptors.
@@ -108,17 +99,6 @@ try {
       const provider = await sdk.HDDescriptorProvider.create(identity, walletRepository);
       const lastUsed = await provider.getLastIndexUsed();
       const balance = await wallet.getBalance();
-      if (previous) {
-        const oldIdentity = previous.MnemonicIdentity.fromMnemonic(line.value.trim(), { isMainnet: false });
-        const oldProvider = await previous.HDDescriptorProvider.create(oldIdentity, new previous.InMemoryWalletRepository());
-        const indices = Array.from({ length: Math.max(20, (lastUsed ?? 0) + 21) }, (_, i) => i);
-        const derivationMatches = identity.descriptor === oldIdentity.descriptor && indices.every(i =>
-          hex(sdk.deriveDescriptorLeafPubKey(provider.materializeDescriptorAt(i))) ===
-          hex(previous.deriveDescriptorLeafPubKey(oldProvider.materializeDescriptorAt(i))));
-        output({ wallet: index + 1, sdk: sdk.sdkVersion, comparedSDK: previous.sdkVersion,
-          derivationMatches, indicesCompared: indices.length });
-        if (!derivationMatches) throw new Error("SDK derivation mismatch.");
-      }
       const totals = new Map<string, { type: string; outputs: number; sats: bigint }>();
       phaseReads.set("observation",readTotal()-observationStart);
       const comparisonStart = readTotal();

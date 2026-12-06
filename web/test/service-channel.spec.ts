@@ -19,8 +19,8 @@ test("service channel: commit, lost reply, restart, fresh session, original rece
   const initial=await channel.call<{cursor:string}>("snapshot",{listed:false});
   const command:SignedTradeCommand["command"]={command_id:crypto.randomUUID(),action:"paid" as const,actor:f.buyerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:"{}"};
   const signed:SignedTradeCommand={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
-  let stopped=false,replyParts=0;
-  const release=network.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.command_id===command.command_id){if(++replyParts===1)return;if(replyParts>2)return false;const outcome=await network.commandResult(command);expect({code:outcome.code,message:outcome.message,state:outcome.trade?.state}).toMatchObject({state:"payment_sent"});await network.pauseService();stopped=true;return false;}});
+  let stopped=false;
+  const release=network.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.command_id===command.command_id){if(stopped)return false;const outcome=await network.commandResult(command);expect({code:outcome.code,message:outcome.message,state:outcome.trade?.state}).toMatchObject({state:"payment_sent"});await network.pauseService();stopped=true;return false;}});
   const attempt=channel.prepare("command",signed);
   await expect(channel.send(attempt,AbortSignal.timeout(2000))).rejects.toThrow();expect(stopped).toBe(true);
   const accepted=await network.trade(f.trade.id);expect(accepted.state).toBe("payment_sent");

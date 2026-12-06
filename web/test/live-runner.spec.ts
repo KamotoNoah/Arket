@@ -26,7 +26,7 @@ test("runner does not count an invalidated confirmation click as a submitted act
   // inspect that outcome before advancing, without repeating an accepted action.
   await page.setContent(`<button id="open">Lock 100,000 sats</button><dialog>
     <p hidden>This trade changed. Close this review and check the updated terms.</p>
-    <button id="confirm">Lock 100,000 sats</button></dialog>`);
+    <button id="confirm">Lock 100,000 sats to escrow</button></dialog>`);
   await page.evaluate(()=>{
     const scope=window as typeof window&{reviews:number;submitted:number};scope.reviews=scope.submitted=0;
     const dialog=document.querySelector("dialog")!,confirm=document.querySelector<HTMLButtonElement>("#confirm")!,changed=dialog.querySelector("p")!;

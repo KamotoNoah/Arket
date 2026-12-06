@@ -228,7 +228,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  return (
   <Dialog
     open={open}
-    onClose={creating?()=>{}:onClose}
+    onClose={onClose}
     title={revision?"Review offer timing":"Create an offer"}
     description={
       step>=REVIEW&&terms

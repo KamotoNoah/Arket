@@ -74,6 +74,8 @@ test("large archives join stale local heads and restore without accepting a miss
         entity: "fixture:chain", revision: 1, parent: null, payload: { fixture: true } };
       let previous = recoveryEvent(key, identity);
       a.records.set(previous.id, previous); b.records.set(previous.id, previous);
+      await openSettingsSection(page,"recovery");
+      await openDisclosure(page,"Advanced recovery service addresses");
       await page.getByRole("button", { name: "Check recovery backups" }).click();
       await expect(page.getByRole("button", { name: "Check recovery backups" })).toBeEnabled();
       for (let revision = 2; revision <= 4; revision++) {
@@ -140,6 +142,7 @@ test("large archives join stale local heads and restore without accepting a miss
       a.reads.filter((filter) => filter.authors).length,
     ).toBeGreaterThanOrEqual(5);
     b.hideRecords = true;
+    await openDisclosure(peer,"Advanced recovery service addresses");
     await peer.getByRole("button", { name: "Check recovery backups" }).click();
     await expect(peer.getByRole("alert")).toContainText(
       "Recovery records are incomplete",

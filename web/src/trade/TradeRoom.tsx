@@ -783,7 +783,7 @@ function ReadyTradeRoom({
   ) ? waiting : undefined;
   const showActionStatus=!securing&&!closed&&(!d.dispute||busy)&&
     (busy||Boolean(waiting&&!headerWaiting));
-  const sentAmount=trade.state==="funded"&&role==="buyer"
+  const sentAmount=(trade.state==="matched"||trade.state==="funded")&&role==="buyer"
     ? minorText(trade.fiat_minor,trade.fiat_currency).replace(/(\.\d*?[1-9])0+$|\.0+$/,"$1")
     : undefined;
   const depositTerms = (
@@ -812,7 +812,7 @@ function ReadyTradeRoom({
     </>
   );
 
-  const conversation = (canChat || trade.state==="matched" && !!role) && chatReady && !closed;
+  const conversation = !closed && (trade.state==="matched" && !!role || canChat && chatReady);
   const awaitingPrincipal=trade.state==="matched"&&!d.locks.some(lock=>lock.role==="principal");
   const chatReadOnly = agreedTimePassed(trade, now, d);
   const showAmounts = !conversation && !d.dispute && !closed;
@@ -927,7 +927,7 @@ function ReadyTradeRoom({
           >
             {awaitingPrincipal && role==="buyer" && <p role="status">The seller still has to fund the escrow. Do not send any payment yet. You can write in chat in the meantime.</p>}
             {!messages.length && trade.state!=="matched" && <p className="caption">{!canChat?"No messages were exchanged.":role === "buyer" ? "Agree with seller on where to send the payment" : "Agree with buyer on where to send the payment"}</p>}
-            {messages.map((message) => (
+            {chatReady && messages.map((message) => (
               <div
                 className={`chat-message ${message.actor === actor ? "is-own" : ""}`}
                 key={message.id}
@@ -967,6 +967,7 @@ function ReadyTradeRoom({
               <Field label="Message">
                 <textarea
                   rows={2}
+                  disabled={!chatReady}
                   value={draft.text}
                   maxLength={2000}
                   onChange={event=>{const text=event.target.value;updateDraft(old=>({...old,text}));}}

@@ -150,11 +150,13 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
     }
     // Independent waits begin together; neither side's completion is sampled
     // only after the other. Event timestamps also survive a fast self-payment.
+    const receiveReceipt=async()=>incoming.lnurl?(await walletState(receiver)).lightning:
+      (await walletRead(receiver,{method:"lightningDetails",id:incoming.id!})).lightningDetails?.lightning;
     const [usableAt,paidAt]=await Promise.all([
-      expect.poll(async()=>{const s=(await walletRead(receiver,{method:"lightningDetails",id:incoming.id!})).lightningDetails?.lightning;return s?.id===incoming.id&&s?.phase==="ready";},{timeout:180000}).toBe(true).then(()=>Date.now()),
+      expect.poll(async()=>{const s=await receiveReceipt();return s?.id===incoming.id&&s?.phase==="ready";},{timeout:180000}).toBe(true).then(()=>Date.now()),
       expect.poll(async()=>{const details=await walletRead(payer,{method:"lightningDetails",id:id!}).catch(()=>undefined);const s=details?.lightningDetails?.lightningSend;return s?.id===id&&s?.phase==="paid";},{timeout:180000}).toBe(true).then(()=>Date.now()),
     ]);
-    const received=(await walletRead(receiver,{method:"lightningDetails",id:incoming.id})).lightningDetails?.lightning;
+    const received=await receiveReceipt();
     if(!received)fail("Original settled invoice unavailable.");
     if(!Number.isSafeInteger(received.expectedAmount)||received.expectedAmount!<=0)fail("Verified receive amount missing.");
     if(!resume){

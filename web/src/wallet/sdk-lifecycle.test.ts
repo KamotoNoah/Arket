@@ -5,7 +5,7 @@ import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMe
 import {newPhrase,deriveKeys} from "./keys";
 import {offchainFixture} from "../../test/offchain-fixture";
 import {arkFixtureInfo} from "../../test/ark-fixture";
-import {arkOnly,discoverWallet} from "./ark";
+import {arkOnly} from "./ark";
 import {installOwnedContract} from "./trade";
 import {verifyTapscriptSignatures,Transaction} from "@arkade-os/sdk";
 import {hex} from "../protocol";
@@ -41,12 +41,6 @@ for(const delegated of [false,true])for(const interrupted of ["submit","finalize
   const params=handler.serializeParams((delegated?(sdk.script as DelegateVtxo.Script).options:{pubKey:deriveDescriptorLeafPubKey(descriptor),serverPubKey:sdk.operatorKey,csvTimelock:{type:"seconds",value:86016n}}) as never);
   await (await wallet.getContractManager()).createContract({type:delegated?"delegate":"default",params,script,
     address:sdk.script.address(wallet.network.hrp,sdk.operatorKey).encode(),metadata:{signingDescriptor:descriptor}});
-  const [known]=await collectContracts(wallet.contractRepository, {script});
-  await wallet.contractRepository.saveContract({...known,label:"retained",metadata:{kept:true}});
-  await discoverWallet(wallet,delegated?{getDelegateInfo:async()=>({pubkey:"02"+hex((sdk.script as DelegateVtxo.Script).options.delegatePubKey),delegateAddress:"fixture",fee:"0"})}:undefined);
-  const [discovered]=await collectContracts(wallet.contractRepository, {script});
-  assert.equal(discovered.metadata?.signingDescriptor,descriptor);
-  assert.equal(discovered.metadata?.kept,true);assert.equal(discovered.label,"retained");
   excluded.push({id:sdk.built.arkTx.id,status:"uncertain",stages:new Map([["submit",{stage:"submit",request:sdk.request}]])} as FinancialOperation);
   assert.deepEqual(await wallet.getSpendableVtxos(),[]);
   await assert.rejects(wallet.send({address:await wallet.getAddress(),amount:10000}));

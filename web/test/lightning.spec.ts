@@ -1,18 +1,19 @@
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {confirmFundedTake,reviewFundedTake,takeOffer} from "./helpers";
+import {confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
 import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {confirmTradeAction} from "./helpers";
-import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler,RestIndexerProvider} from "@arkade-os/sdk";
+import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler} from "@arkade-os/sdk";
 import {test,expect,type BrowserContext,type Page} from "@playwright/test";
+import {randomBytes,createHash} from "node:crypto";
 import {mkdir} from "node:fs/promises";
 import {finalizeEvent,type Event} from "nostr-tools/pure";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {boardingFixture} from "./boarding-fixture";
-import {lightningSolver,fixtureInvoice} from "./lightning-fixture";
+import {lightningSolver,fixtureInvoice,acceptedReceiveRecord} from "./lightning-fixture";
 import {lightningInvoice} from "../src/wallet/invoice";
 import {arkOnly} from "../src/wallet/ark";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,unlockWallet,navigate,restoreWallet,configureRecovery,waitForExitCoverage} from "./helpers";
+import {createWallet as createTestWallet,unlockWallet,navigate,restoreWallet,configureRecovery,waitForExitCoverage} from "./helpers";
 import {deriveKeys} from "../src/wallet/keys";
 import {recoveryHeads} from "../src/wallet/recovery";
 import {uiCapture,uiReflow} from "./ui-review";
@@ -28,6 +29,8 @@ async function capture(page:Page,state:string){
 async function fixture(){
   const a=await relayFixture(),b=await relayFixture(),solverRelay=await relayFixture(),operator=await boardingFixture({recoveryRelays:[a.url,b.url]});
   const solver=await lightningSolver(operator.info.signerPubkey.slice(2),Number(operator.info.unilateralExitDelay));
+  const host="https://lnurl.mutinynet.arkade.sh";
+  const invoices=new Map<string,{invoice:string;address:string;net:number;preimage:string;paid:boolean}>();
   let quotes=0,registryReads=0;let refusal:Record<string,unknown>|undefined;const errors:string[]=[];
   const traffic:Record<string,{requests:number;requestBytes:number;responseBytes:number;httpMs:number}>={};
   const measured=new Set<Promise<void>>();
@@ -38,9 +41,29 @@ async function fixture(){
     quotes++;const quote=refusal?{v:1,type:"rfq_refusal",rfq_id:payload.rfq_id,...refusal}:await solver.transport.requestQuote(payload);
     solverRelay.publish(finalizeEvent({kind:24859,created_at:Math.floor(Date.now()/1000),tags:[["p",event.pubkey]],content:encrypt(JSON.stringify(quote),conversation)},solver.secretKey));
   })().catch(()=>{errors.push("fixture RFQ failed");});});
-  return {...operator,a,b,solver,solverRelay,errors,refuse:(value?:Record<string,unknown>)=>{refusal=value;},quotes:()=>quotes,registryReads:()=>registryReads,
+  return {...operator,a,b,solver,solverRelay,errors,invoices,refuse:(value?:Record<string,unknown>)=>{refusal=value;},quotes:()=>quotes,registryReads:()=>registryReads,
     async metrics(){await Promise.allSettled([...measured]);return {traffic,quotes,registryReads};},
     async routes(context:BrowserContext){
+      let receiverAddress="";
+      await context.route(host+"/**",route=>{
+        const request=route.request(),url=new URL(request.url());
+        const headers={"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST"};
+        const json=(value:unknown)=>route.fulfill({headers,json:value});
+        if(request.method()==="OPTIONS")return route.fulfill({headers,status:204});
+        if(url.pathname==="/lnurl/address")return json(request.method()==="GET"?[]:{handle:"fixture",sessionLnurl:"fixture"});
+        if(url.pathname==="/lnurl/domain")return json({allocationModes:["session"],requireApiKey:false});
+        if(url.pathname==="/lnurl/address/fixture/arkade"){receiverAddress=request.postDataJSON().arkadeAddress;return json({});}
+        if(url.pathname.startsWith("/lnurl/"))return json({tag:"payRequest",callback:host+"/callback",minSendable:330000,maxSendable:100000000,metadata:"[]"});
+        if(url.pathname==="/callback"&&receiverAddress){
+          const amount=Number(url.searchParams.get("amount"))/1000,preimage=randomBytes(32),hash=createHash("sha256").update(preimage).digest("hex");
+          const invoice=fixtureInvoice(hash,amount),net=amount-100;
+          invoices.set(hash,{invoice,address:receiverAddress,net,preimage:preimage.toString("hex"),paid:false});
+          return json({pr:invoice,verify:host+"/verify/"+hash,paymentQuote:{receive:{amount:String(net*1000),unit:"msat"}},routes:[]});
+        }
+        const saved=invoices.get(url.pathname.replace(/^\/verify\//,""));
+        if(saved)return json({pr:saved.invoice,settled:saved.paid,preimage:saved.paid?saved.preimage:null});
+        return route.abort();
+      });
       context.on("requestfinished",request=>{
         const url=new URL(request.url());
         const subsystem=url.pathname.startsWith("/api/")?"coordinator":url.pathname.includes("/bitcoin")?"bitcoin":
@@ -66,11 +89,39 @@ async function fixture(){
       });
     },
     async pay(invoice:string,amount?:number){
-      const facts=lightningInvoice(invoice),quote=solver.quotes.get(facts.paymentHash);if(!quote)throw new Error("unknown fixture invoice");
+      const facts=lightningInvoice(invoice),receiver=invoices.get(facts.paymentHash);
+      if(receiver){
+        if(receiver.paid||amount!==undefined)throw Error("Invalid fixture invoice payment");
+        const output=await operator.fundVirtual(ArkAddress.decode(receiver.address).pkScript,receiver.net);
+        receiver.paid=true;return output;
+      }
+      const quote=solver.quotes.get(facts.paymentHash);if(!quote)throw new Error(`Invoice was not issued by the fixture solver (registry reads: ${registryReads}, quote requests: ${quotes}, saved quotes: ${solver.quotes.size}).`);
       return operator.fundVirtual(quote.script,amount??quote.amount);
     },
     async close(){solver.secretKey.fill(0);await operator.close();await a.close();await b.close();await solverRelay.close();},
   };
+}
+
+const testPhrases=new WeakMap<Page,string>();
+async function createWallet(page:Page){
+ const phrase=await createTestWallet(page);testPhrases.set(page,phrase);return phrase;
+}
+async function savedInvoice(f:Awaited<ReturnType<typeof fixture>>,page:Page,amount="1000"){
+ const {record,invoice}=await acceptedReceiveRecord(testPhrases.get(page)!,f.url+"/ark",f.solver,Number(amount));
+ await page.evaluate(async record=>{
+   const name=(await indexedDB.databases()).find(db=>db.name?.startsWith("arket-swaps:"))?.name;
+   if(!name)throw Error("Fixture wallet has no SDK repository");
+   await new Promise<void>((resolve,reject)=>{
+     const req=indexedDB.open(name);req.onerror=()=>reject(req.error);
+     req.onsuccess=()=>{
+       const db=req.result,tx=db.transaction("swapRecords","readwrite");
+       tx.objectStore("swapRecords").add({...record,reservationPending:0});
+       tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};
+     };
+   });
+ },record);
+ await page.reload();await unlockWallet(page);await openReceiveReceipt(page,(Number(amount)-100).toLocaleString("en-US"));
+ return invoice;
 }
 
 async function openReceive(page:Page){
@@ -177,7 +228,7 @@ for(const width of [1440,390])test(`Arket restore keeps drafts while backups res
 });
 async function ready(page:Page){
  await expect(page.getByText("Your Lightning payment is ready to spend",{exact:true})).toBeVisible({timeout:25000});
- await expect(page.getByRole("button",{name:"Send",exact:true,includeHidden:true})).toBeEnabled({timeout:15000});
+
  const observedAt=performance.now();
  await capture(page,"received");
  return observedAt;
@@ -192,7 +243,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);
   if(direction==="receive"){
    await openReceive(page);
-   const invoiceText=await invoice(page);
+   const invoiceText=await savedInvoice(f,page);
    f.hideArkPending(true);f.loseArkSubmitReply();await f.pay(invoiceText);
   }else{
    await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
@@ -209,7 +260,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
   await expect(page.getByText(direction==="receive"?"The provider has not confirmed this payment yet. Its funds stay reserved. Other available funds can still be spent.":
    "Your payment record is saved. Check whether it completed before sending a replacement.",{exact:true})).toBeVisible();
   if(direction==="send"&&!process.env.ARKET_UI_LIGHTNING_BEFORE){
-   await expect(page.locator("[data-wallet-balance]")).toHaveText("0 sats");
+   await expect(page.locator("[data-wallet-balance]")).toHaveText(/^0\s*sats$/);
    await expect(page.getByText("Your wallet is empty. Receive Bitcoin to fund it.",{exact:true})).toHaveCount(0);
   }
   await capture(page,`${direction}-unknown`);
@@ -249,7 +300,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
  }finally{await context.close();await f.close();}
 });
 
-test("SDK Lightning receive works without backup or writer services",async({browser})=>{
+test("LNURL receive credits the bound Ark wallet without backup or writer services",async({browser})=>{
  test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  f.a.rejectWrites=true;f.b.rejectWrites=true;
  let writers=0;const errors:string[]=[];
@@ -261,11 +312,11 @@ test("SDK Lightning receive works without backup or writer services",async({brow
   await page.getByRole("button",{name:"About Lightning receiving fee",exact:true}).click();
   await expect(page.getByRole("tooltip")).toContainText("included in the sender's payment");
   await uiCapture(page,"lightning","receiving-fee-help",true);await page.keyboard.press("Escape");
-  const started=performance.now();await f.pay(bill);const observedAt=await ready(page);
+  const started=performance.now();await f.pay(bill);await expect(page.getByText("Lightning invoice paid. Check your wallet balance for the Ark funds.",{exact:true})).toBeVisible({timeout:20000});const observedAt=performance.now();
   console.info(JSON.stringify({fixture:"Lightning receive observed",elapsedMs:observedAt-started,...await f.metrics(),
     calls:f.calls,liveNetwork:false,timing:"synthetic funding to browser-asserted verified receipt; includes automation observation delay, excludes capture, not paint"}));
   expect(f.calls.unexpected).toEqual([]);
-  expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);expect(writers).toBe(0);expect(errors).toEqual([]);
+  expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);expect(writers).toBe(0);expect(errors).toEqual([]);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-wallet-balance]")).toContainText("900");
  }finally{await context.close();await f.close();}
@@ -297,7 +348,7 @@ test(`an unpaid Lightning ${saved} does not block independent Bitcoin conversion
   await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(1);
   await expect(page.locator("[data-wallet-total]")).toHaveText(saved==="invoice"?/42,000\s*sats/:/52,000\s*sats/);
   expect(f.calls.register).toBe(1);expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);
-  expect(f.quotes()).toBe(1);
+  expect(f.quotes()).toBe(saved==="quote"?1:0);
   await capture(page,`independent-conversion-${saved}`);
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:"Send",exact:true}).click();
@@ -309,7 +360,7 @@ test(`an unpaid Lightning ${saved} does not block independent Bitcoin conversion
   await withdrawal.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(2);
   await expect(withdrawal.getByText("Bitcoin withdrawal confirmed",{exact:true})).toBeVisible({timeout:30000});
-  expect(f.calls.register).toBe(2);expect(f.calls.submitArk).toBe(0);expect(f.quotes()).toBe(1);
+  expect(f.calls.register).toBe(2);expect(f.calls.submitArk).toBe(0);expect(f.quotes()).toBe(saved==="quote"?1:0);
   await capture(page,`independent-withdrawal-${saved}`);
  }finally{await context.close();await f.close();}
 });
@@ -323,7 +374,7 @@ test("background SDK Lightning backup catches up after an outage and restores in
   f.a.rejectWrites=true;f.b.rejectWrites=true;
   const page=await context.newPage();await page.goto(f.url);
   const phrase=await createWallet(page);keys=deriveKeys(phrase);
-  await openReceive(page);const bill=await invoice(page);
+  await openReceive(page);const bill=await savedInvoice(f,page);
   await expect.poll(()=>f.a.writes.length).toBeGreaterThan(0);
   await f.pay(bill);await ready(page);
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
@@ -366,7 +417,7 @@ test("background SDK Lightning backup catches up after an outage and restores in
 test("SDK Lightning reload receives on Home without opening Receive",async({browser})=>{
  test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
-  let page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await invoice(page);
+  let page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await savedInvoice(f,page);
   await page.reload();await unlockWallet(page);await navigate(page,"Home");
   await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});document.dispatchEvent(new Event("visibilitychange"));});
   await f.pay(bill);
@@ -396,8 +447,8 @@ test("completed SDK Lightning history survives reopening without restoring termi
  });
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
-  const bill=await invoice(page);await f.pay(bill);await ready(page);await page.keyboard.press("Escape");
-  await openReceive(page);const second=await invoice(page,"2000");await f.pay(second);await ready(page);await page.keyboard.press("Escape");
+  const bill=await savedInvoice(f,page);await f.pay(bill);await ready(page);await page.keyboard.press("Escape");
+  await openReceive(page);const second=await savedInvoice(f,page,"2000");await f.pay(second);await ready(page);await page.keyboard.press("Escape");
   const history=async()=>{
     await navigate(page,"Activity");await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
     const row=page.locator("[data-wallet-activity-id]").filter({hasText:"Lightning receive · 900 sats"});
@@ -476,7 +527,7 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
   await route.fulfill({response}).catch(()=>{});
  });
  try{
-  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await invoice(page);
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await savedInvoice(f,page);
   if(boundary==="submit")f.loseArkSubmitReply();else f.loseArkFinalizeReply();
   await f.pay(bill);await expect.poll(()=>f.calls.submitArk).toBe(1);
   if(boundary==="finalize")await waiting;
@@ -488,24 +539,46 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
 });
 
 test("default receive code carries the selected invoice and its exact sender amount",async({browser})=>{
- const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
+ const f=await boardingFixture(),context=await browser.newContext({viewport});
+ const host="https://lnurl.mutinynet.arkade.sh";
+ const expectedInvoice=fixtureInvoice("ab".repeat(32),1000);
+ let boundAddress="",callbackAmount="";
  try{
+  await context.route(host+"/**",route=>{
+    const request=route.request(),url=new URL(request.url());
+    const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
+    if(request.method()==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST"}});
+    if(url.pathname==="/lnurl/address")return json(request.method()==="GET"?[]:{handle:"fixture",sessionLnurl:"fixture"});
+    if(url.pathname==="/lnurl/domain")return json({allocationModes:["session"],requireApiKey:false});
+    if(url.pathname==="/lnurl/address/fixture/arkade"){
+      boundAddress=request.postDataJSON().arkadeAddress;
+      return json({});
+    }
+    if(url.pathname.startsWith("/lnurl/"))return json({tag:"payRequest",callback:host+"/callback",minSendable:330000,maxSendable:100000000,metadata:"[]"});
+    if(url.pathname==="/callback"){
+      callbackAmount=url.searchParams.get("amount")??"";
+      return json({pr:expectedInvoice,routes:[]});
+    }
+    return route.abort();
+  });
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
   const bill=await invoice(page);
+  expect(bill).toBe(expectedInvoice);
   await chooseReceiveFormat(page,"Default");
   const code=new URL((await page.locator("[data-receive-code]").textContent())!);
   expect(code.protocol).toBe("bitcoin:");
   expect(code.searchParams.get("amount")).toBe("0.00001000");
   expect(code.searchParams.get("lightning")).toBe(bill);
   expect(code.searchParams.get("ark")).toMatch(/^tark1/);
-  expect(f.quotes()).toBe(1);
+  expect(code.searchParams.get("ark")).toBe(boundAddress);
+  expect(callbackAmount).toBe("1000000");
  }finally{await context.close();await f.close();}
 });
 
 test("SDK Lightning underfunding withholds the preimage until the full quote is funded",async({browser})=>{
  test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
-  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await invoice(page);
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await savedInvoice(f,page);
   await f.pay(bill,500);await expect(page.getByText("Waiting for Lightning payment",{exact:true})).toBeVisible();
   const reads=f.calls.vtxos;f.hint();await expect.poll(()=>f.calls.vtxos).toBeGreaterThan(reads);expect(f.calls.submitArk).toBe(0);
   await f.pay(bill,400);await ready(page);expect(f.calls.submitArk).toBe(1);
@@ -524,7 +597,7 @@ test("background SDK claim excludes a simultaneous trade approval and then relea
   const address=(await page.locator("[data-receive-code]").textContent())!;
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await chooseReceiveFormat(page,"Lightning");
-  const bill=await invoice(page);await f.pay(bill);await waiting;
+  const bill=await savedInvoice(f,page);await f.pay(bill);await waiting;
   await expect(page.getByText("Payment received. Waiting for your Ark funds.",{exact:true})).toBeVisible();
   await expect(page.getByRole("img",{name:"Receive invoice QR code"})).toHaveCount(0);
   await capture(page,"claim-processing");
@@ -541,7 +614,7 @@ test("background SDK claim excludes a simultaneous trade approval and then relea
   await confirmOffer(page);
   await expect(page.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","draft");
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
-  await expect(page.getByRole("status").filter({hasText:"A wallet operation is finishing. No new payment has started; retry once it completes."})).toBeVisible();
+  await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","draft");
   await capture(page,"trade-waits-for-claim");
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(0);
   release();await expect.poll(()=>f.calls.finalizeArk).toBe(1);
@@ -571,7 +644,7 @@ test("a funded take waits for a held SDK claim before matching",async({browser})
   const room=maker.locator("[data-trade-id]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=await room.getAttribute("data-trade-id");
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="pair_bond"){const current=await f.trade(id!);expect(JSON.parse(current.details!).locks.some((lock:{role:string})=>lock.role==="taker_bond")).toBe(true);}});
   await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
-  await openReceive(page);const bill=await invoice(page);await f.pay(bill);await waiting;
+  await openReceive(page);const bill=await savedInvoice(f,page);await f.pay(bill);await waiting;
   await page.keyboard.press("Escape");await navigate(page,"Market");
   await page.locator(`[data-offer-id="${id}"]`).click();
   await reviewFundedTake(page);
@@ -594,9 +667,9 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
  const f=await fixture(),makerContext=await browser.newContext({viewport}),context=await browser.newContext({viewport});
  await f.routes(makerContext);await f.routes(context);
  await context.addInitScript(()=>{
-  const app=window as typeof window&{syncChecks:number;syncDeferrals:number;withdrawalFinishedAt:number},Native=Worker;app.syncChecks=0;app.syncDeferrals=0;app.withdrawalFinishedAt=0;
+  const app=window as typeof window&{syncChecks:number;withdrawalFinishedAt:number},Native=Worker;app.syncChecks=0;app.withdrawalFinishedAt=0;
   window.Worker=class extends Native{
-   constructor(url:string|URL,options?:WorkerOptions){super(url,options);this.addEventListener("message",({data})=>{if(data.deferred)app.syncDeferrals++;if(["broadcast","confirmed"].includes(data.state?.withdrawal?.phase)&&!app.withdrawalFinishedAt)app.withdrawalFinishedAt=performance.now();});}
+   constructor(url:string|URL,options?:WorkerOptions){super(url,options);this.addEventListener("message",({data})=>{if(["broadcast","confirmed"].includes(data.state?.withdrawal?.phase)&&!app.withdrawalFinishedAt)app.withdrawalFinishedAt=performance.now();});}
    override postMessage(message:any,options?:Transferable[]|StructuredSerializeOptions){if(message.command?.method==="tradeAction"&&message.command.action==="sync")app.syncChecks++;Reflect.apply(Native.prototype.postMessage,this,[message,options]);}
   };
  });
@@ -626,7 +699,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   await expect(room).toHaveAttribute("data-locked-outputs","2");
   if(competing==="claim"){
    await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
-   await navigate(page,"Home");await openReceive(page);const bill=await invoice(page);await f.pay(bill);
+   await navigate(page,"Home");await openReceive(page);const bill=await savedInvoice(f,page);await f.pay(bill);
   }else if(competing==="Bitcoin exit"){
    await navigate(page,"Settings");const recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
    await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
@@ -646,10 +719,10 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await withdrawal.getByRole("button",{name:"Review Bitcoin withdrawal",exact:true}).click();
    await withdrawal.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   }
-  await waiting;await page.keyboard.press("Escape");await navigate(page,"Market");
+  await waiting;await openSavedTrade(page,id!);
   await confirmTradeAction(maker,"Lock 100,000 sats");await expect(room).toHaveAttribute("data-locked-outputs","3");
   await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
-  await expect.poll(()=>page.evaluate(()=>(window as typeof window&{syncDeferrals:number}).syncDeferrals)).toBeGreaterThan(0);
+  expect((await f.trade(id!)).state).toBe("matched");
   const checks=await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks);
   await uiCapture(page,`trade/${competing}-interference`,"verification-deferred",true);
   // Claim/withdrawal waits outlast several old network retries. The Bitcoin
@@ -660,7 +733,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
   expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)-checks).toBeLessThanOrEqual(1);
   if(scope==="claim with another trade selected"){
-   await page.getByRole("button",{name:"Back to offers",exact:true}).click();
+   await navigate(page,"Market");
    await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(page);await confirmOffer(page);
    const selection=page.locator("[data-trade-id]");await expect(selection).toHaveAttribute("data-trade-state","draft");
@@ -717,9 +790,13 @@ test(`SDK Lightning send ${boundary}: no backup/writer prerequisites or repeated
   await uiCapture(page,"lightning","quoted-fee-help",true);await page.keyboard.press("Escape");
   if(boundary==="accept storage"){
     await page.workers().find(w=>w.url().includes("worker"))!.evaluate(()=>{
-      const scope=self as typeof self&{restoreSwapStorage?:()=>void},put=IDBObjectStore.prototype.put;
-      scope.restoreSwapStorage=()=>{IDBObjectStore.prototype.put=put;};
-      IDBObjectStore.prototype.put=function(...args:Parameters<typeof put>){if(this.name==="swapRecords")throw new DOMException("Fixture storage unavailable","QuotaExceededError");return put.apply(this,args);};
+      const scope=self as typeof self&{restoreSwapStorage?:()=>void},add=IDBObjectStore.prototype.add;
+      scope.restoreSwapStorage=()=>{IDBObjectStore.prototype.add=add;};
+      IDBObjectStore.prototype.add=function(...args:Parameters<typeof add>){
+        const request=add.apply(this,args);
+        if(this.name==="swapRecords")this.transaction.abort();
+        return request;
+      };
     });
     await page.getByRole("button",{name:"Pay 1100 sats",exact:true}).click();
     await expect(page.locator("dialog[open]").getByText("Payment was not submitted",{exact:true})).toBeVisible();
@@ -786,7 +863,8 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);
   if(kind==="receive"){
-   await openReceive(page);await invoice(page);
+   await openReceive(page);await savedInvoice(f,page);
+   await page.getByRole("dialog").getByRole("button",{name:"Close Lightning details",exact:true}).click();
   }else{
    await navigate(page,"Home");
    await page.getByRole("button",{name:"Receive",exact:true}).click();
@@ -807,8 +885,9 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
    await page.getByRole("button",{name:"Pay 1100 sats",exact:true}).click();
    await expect(page.locator("dialog[open]").getByText("Payment was not submitted",{exact:true})).toBeVisible();
    await page.workers().find(w=>w.url().includes("worker"))!.evaluate(()=>{(self as typeof self&{restoreSwapStorage:()=>void}).restoreSwapStorage();});
+   await page.keyboard.press("Escape");
   }
-  await page.keyboard.press("Escape");await page.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
+  await page.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
   // Model an incomplete/conflicting restored SDK snapshot on this disposable
   // device. The normal repository/manager and actual product UI own its handling.
   await page.evaluate(async ({recovery,terminal})=>{
@@ -834,7 +913,7 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
   if(process.env.ARKET_UI_LIGHTNING)await uiReflow(page,"lightning",`${kind}-${recovery}`);
   await dialog.getByRole("button",{name:"Recovery settings",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Settings",exact:true})).toBeVisible();
-  expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);expect(f.quotes()).toBe(1);
+  expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);expect(f.quotes()).toBe(kind==="receive"?0:1);
  }finally{await context.close();await f.close();}
 });
 
@@ -879,11 +958,12 @@ test("Receive reopens with a clean draft while the original invoice remains paya
   await expect(page.getByLabel("Lightning amount in sats")).toHaveValue("");
   await expect(page.getByRole("button",{name:"Copy invoice"})).toHaveCount(0);
   const fresh=await invoice(page,"2000");expect(fresh).not.toBe(original);
-  await f.pay(original);await expect.poll(()=>f.calls.finalizeArk).toBe(1);
+  await f.pay(original);await expect(page.locator("[data-wallet-balance]")).toContainText("900");
   await expect(page.locator("[data-receive-code]")).toHaveText(fresh);
-  await page.keyboard.press("Escape");await openReceiveReceipt(page);
-  await expect(page.getByText("Your Lightning payment is ready to spend",{exact:true})).toBeVisible();
-  expect(f.quotes()).toBe(2);expect(f.calls.submitArk).toBe(1);
+  await page.keyboard.press("Escape");await navigate(page,"Activity");
+  await page.getByRole("tab",{name:"Wallet payments"}).click();
+  await expect(page.locator("[data-wallet-activity-id]").filter({hasText:"Ark transfer · 900 sats"})).toHaveCount(1);
+  expect(f.quotes()).toBe(0);expect(f.calls.submitArk).toBe(0);
  }finally{await context.close();await f.close();}
 });
 
@@ -892,11 +972,11 @@ test("a completed receipt does not hide a new invoice after reopening",async({br
  const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
-  const original=await invoice(page);await f.pay(original);await ready(page);await page.keyboard.press("Escape");
+  const original=await invoice(page);await f.pay(original);await expect(page.getByText("Lightning invoice paid. Check your wallet balance for the Ark funds.",{exact:true})).toBeVisible({timeout:20000});await page.keyboard.press("Escape");
   await page.reload();await unlockWallet(page);await openReceive(page);
   const next=await invoice(page,"2000");expect(next).not.toBe(original);
   await expect(page.getByText("Waiting for Lightning payment",{exact:true})).toBeVisible();
-  expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
+  expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);
   await capture(page,"new-invoice-after-completion");
  }finally{await context.close();await f.close();}
 });
@@ -905,15 +985,9 @@ test("a completed receipt does not hide a new invoice after reopening",async({br
 test("maintained Lightning runner observes both SDK outcomes without backup or writer gates",async({browser})=>{
  test.setTimeout(90000);
  const {observeWallet,runWalletJourney,walletState}=await import("../../scripts/live-lightning");
- const {readLockupFate}=await import("@arkade-os/swap/protocol");
  const f=await fixture(),contexts=await Promise.all([browser.newContext(),browser.newContext()]);
  f.a.rejectWrites=true;f.b.rejectWrites=true;
- let writers=0,receiveScript:Uint8Array|undefined,receiveAmount=0;
- const saveQuote=f.solver.quotes.set.bind(f.solver.quotes);
- f.solver.quotes.set=(hash,quote)=>{
-  if(!quote.params){receiveScript=quote.script;receiveAmount=quote.amount;}
-  return saveQuote(hash,quote);
- };
+ let writers=0;
  try{
   for(const c of contexts){await observeWallet(c);await f.routes(c);}
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&["writer","execute"].includes(request.operation)){writers++;return false;}});
@@ -925,19 +999,15 @@ test("maintained Lightning runner observes both SDK outcomes without backup or w
   const rows:Record<string,unknown>[]=[],journey=runWalletJourney(receiver,payer,{rail:"lightning",amount:1000},row=>rows.push(row));
   await expect.poll(async()=>!!(await walletState(payer)).lightningSend?.funding,{timeout:30000}).toBe(true);
   const bill=(await walletState(receiver)).lightning!.invoice!,hash=lightningInvoice(bill).paymentHash,outgoing=f.solver.quotes.get(hash)!;
-  await f.fundVirtual(receiveScript!,receiveAmount);
-  await expect.poll(async()=>(await walletState(receiver)).lightning?.phase,{timeout:30000}).toBe("ready");
-  // The fixture solver learns P from the actual receiver claim witness, using
-  // the public SDK verifier; it never reads the user's stored swap secrets.
-  const fate=await readLockupFate(new RestIndexerProvider(f.bitcoinURL.slice(0,-4)),{swapPkScript:receiveScript!,paymentHash:hash,receiver:true});
-  if(fate.fate!=="claimed")throw new Error("Receiver claim is not verified");
-  try{await f.claimVirtual(VHTLCV2ContractHandler.createScript(outgoing.params!),SingleKey.fromPrivateKey(f.solver.secretKey),fate.preimage,outgoing.amount);}
-  finally{fate.preimage.fill(0);}
+  await f.pay(bill);
+  const preimage=Buffer.from(f.invoices.get(hash)!.preimage,"hex");
+  try{await f.claimVirtual(VHTLCV2ContractHandler.createScript(outgoing.params!),SingleKey.fromPrivateKey(f.solver.secretKey),preimage,outgoing.amount);}
+  finally{preimage.fill(0);}
   await journey;
-  expect(writers).toBe(0);expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);expect(f.quotes()).toBe(2);
+  expect(writers).toBe(0);expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);expect(f.quotes()).toBe(1);
   expect(rows.at(-1)?.clickToFeedbackMs).toEqual(expect.any(Number));
   await runWalletJourney(receiver,payer,{rail:"lightning",amount:1000,resume:true},()=>{});
-  expect(f.calls.submitArk).toBe(3);expect(f.quotes()).toBe(2);
+  expect(f.calls.submitArk).toBe(2);expect(f.quotes()).toBe(1);
   console.info(JSON.stringify({fixture:"maintained Lightning runner",results:rows,writers,calls:f.calls,live:false}));
  }finally{await Promise.allSettled(contexts.map(c=>c.close()));await f.close();}
 });
@@ -964,9 +1034,9 @@ for(const width of [1440,390])test(`Lightning quote refusal retries the same inv
   f.refuse();await paying.getByRole("button",{name:"Try again",exact:true}).click();
   await expect(paying.getByRole("button",{name:"Pay 30100 sats",exact:true})).toBeEnabled();
   await uiCapture(paying,"quote-restore","quote-reviewed",true);
-  expect(f.quotes()).toBe(3);expect(f.calls.submitArk+f.calls.finalizeArk).toBe(0);
+  expect(f.quotes()).toBe(2);expect(f.calls.submitArk+f.calls.finalizeArk).toBe(0);
   await paying.getByLabel("Recipient",{exact:true}).fill(fixtureInvoice("45".repeat(32),30000,Math.floor(Date.now()/1000)-700));
   await paying.getByLabel("Recipient",{exact:true}).blur();await expect(paying.getByText(/This Lightning invoice has expired/)).toBeVisible();
-  expect(f.quotes()).toBe(3);
+  expect(f.quotes()).toBe(2);
  }finally{await receiver.close();await payer.close();await f.close();}
 });

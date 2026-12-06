@@ -193,8 +193,7 @@ export interface components {
         WalletNetwork: {
             network?: components["schemas"]["DeploymentNetwork"];
             coordinator?: string;
-            marketEnabled?: boolean;
-            delegateURL?: string;
+            executorURL?: string;
             signer: string;
             arkURL: string;
             bitcoinURL: string;

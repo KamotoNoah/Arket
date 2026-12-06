@@ -19,7 +19,6 @@ export const CHAIN = Object.freeze(NETWORK === "mainnet" ? {
   forfeitAddress: "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs",
   forfeitScript: "0014109a20d315ac590cac5d5a543eeaf6e454a27b34",
   executorURL: "https://executor.arkade.sh",
-  delegateURL: undefined,
 } as const : {
   sdk: "mutinynet",
   hrp: "tark",
@@ -32,5 +31,4 @@ export const CHAIN = Object.freeze(NETWORK === "mainnet" ? {
   forfeitAddress: undefined,
   forfeitScript: "001415048e41633084bfcae91d03b3c2bb7f6ac78440",
   executorURL: "https://executor.mutinynet.arkade.sh",
-  delegateURL: "https://delegator.mutinynet.arkade.sh",
 } as const);

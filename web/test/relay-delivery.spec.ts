@@ -75,7 +75,9 @@ const retainedContext = (page: Page, tradeID: string) => expect.poll(async () =>
 
 async function operatorReview(page: Page, network: { url: string; arbiterKey: Uint8Array }, f: Awaited<ReturnType<typeof bitcoinDisputeFixture>>) {
   await page.goto(network.url + "/#arbiter");
-  await loginFixtureAdmin(page,network.arbiterKey);
+  const login=page.getByRole("button",{name:"Sign in with Amber",exact:true}),tradeID=page.getByLabel("Trade ID",{exact:true});
+  await login.or(tradeID).first().waitFor();
+  if(await login.isVisible())await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByLabel("Trade ID", { exact: true }).fill(f.trade.id);
   await page.getByRole("button", { name: "Review submissions", exact: true }).click();
   await openDisclosure(page, "Bitcoin dispute package");

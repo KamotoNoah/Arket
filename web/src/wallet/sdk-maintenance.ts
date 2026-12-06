@@ -505,7 +505,6 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   // The SDK calls its own wallet's provider inside settle, rather than the
   // manager view's provider. Bind only batch calls at the connection boundary.
   return {provider:native,get started(){return !!manager;},get signal(){return round?.signal;},
-    delegate:()=>manager?.delegateVtxos(),
     active:()=>!!work,interrupt(signal:AbortSignal|undefined){if(signal&&round?.signal===signal)round.abort();},
     withdraw:(plan:WithdrawalPlan)=>maintain(plan.params,undefined,plan),
     async conversion(action:"review"|"send"|"cancel"|"inspect",id?:string){

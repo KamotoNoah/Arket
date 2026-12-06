@@ -51,3 +51,29 @@ export async function lightningSolver(operatorKey:string,exitDelay:number) {
     sendQuoteTerms(seconds:number,fee:number){sendQuoteSeconds=seconds;sendFee=fee;},
     expireQuoteAfter(seconds:number){quoteSeconds=seconds;}};
 }
+
+// Produce the same durable record as an SDK client that already accepted a
+// receive quote. Browser recovery tests start from this record. Newly issued
+// invoices in the product use the separate LNURL route.
+export async function acceptedReceiveRecord(phrase:string,providerURL:string,solver:Awaited<ReturnType<typeof lightningSolver>>,amount:number){
+  const {Wallet,MnemonicIdentity,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository}=await import("@arkade-os/sdk");
+  const {InMemoryAssetSwapRepository,createSwapClient}=await import("@arkade-os/swap");
+  const {arkOnly}=await import("../src/wallet/ark");
+  const wallet=await Wallet.create({identity:MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}),walletMode:"hd",settlementConfig:false,
+    manualOnchainSync:true,oneShotSubmit:false,arkProvider:new RestArkProvider(providerURL),indexerProvider:new RestIndexerProvider(providerURL),
+    onchainProvider:arkOnly,storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
+  const repository=new InMemoryAssetSwapRepository();
+  const client=createSwapClient({wallet,repository,restoreFamilies:["rfq"],policy:{drive:"manual"},
+    discovery:{network:"mutinynet",snapshot:[{solver:"fixture-ln",source:"fixture",sourceType:"local",pair:"BTC/lightning:BTC",
+      base_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_corridor:"lightning",
+      fee_bps:100,min_base_amount:"330",max_base_amount:"100000",min_quote_amount:"330",max_quote_amount:"100000",
+      discovery_pubkey:solver.pubkey,transports:{nostr:{relays:["wss://fixture.invalid"]}}}]},
+    transportFor:()=>Object.assign(solver.transport,{attestedResponder:solver.pubkey}),corridors:{lightning:{decode:lightningInvoice}}});
+  try{
+    const quote=await client.quote({via:"lightning",amount:BigInt(amount),amountOn:"give"});
+    await client.accept(quote);
+    const record=await repository.getSwapRecord(quote.id);
+    if(record?.family!=="rfq"||record.artifact?.kind!=="invoice")throw Error("Fixture receive quote has no saved invoice");
+    return {record,invoice:record.artifact.bolt11};
+  }finally{await client[Symbol.asyncDispose]();await wallet.dispose();}
+}

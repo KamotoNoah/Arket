@@ -139,7 +139,7 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     await expect(receive.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();
     await expect(receive.locator("[data-receive-code]")).toBeInViewport({ratio:1});await uiCapture(page,"onboarding","receive");
     await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);
-    await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("This step needs 5,000 sats.");
+    await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("You need 5,000 more sats for this deposit.");
     await uiCapture(page,"onboarding","insufficient-trade-funds");
     const peer=await restored.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase);await configureRecovery(peer,[a.url,b.url]);
     await openSettingsSection(peer,"recovery");
@@ -211,7 +211,7 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
       await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
       await receive.getByText("Other formats",{exact:true}).click();
       const ark = receive.getByRole("tab", { name: "Ark", exact: true });
-      await ark.focus();
+      await ark.click();
       await page.keyboard.press("ArrowRight");
       await expect(receive.getByRole("tab", { name: "Bitcoin", exact: true })).toBeFocused();
       await page.keyboard.press("ArrowLeft");

@@ -43,11 +43,11 @@ export async function tradeFailureProbe(){
   await click("Cancel trade");await click("Cancel and pay 5,000 sats");
   const cancellationRetry=!!button("Review cancellation again");
   const wrongRetry=!!button("Review funding again")||!!button("Retry funding");
-  await click("Lock 100,000 sats");await click("Lock 100,000 sats to escrow");
+  await click("Lock 100,000 sats");await click("Confirm and secure trade");
   await click("Review funding again");
-  const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Lock 100,000 sats");
+  const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Secure trade?");
   const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
-  const approved={...trade,details:JSON.stringify({...terms,pairingConsent:approval})};
+  const approved={...trade,details:JSON.stringify({...terms,makerBondPaired:true,pairingConsent:approval})};
   await act(async()=>root.render(null));
   await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Locking your Bitcoin",funding:true,pending:true}});
   const busyStatus=host.querySelector("#trade-next-action")?.textContent;

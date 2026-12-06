@@ -5,6 +5,10 @@ import {COORDINATOR,NETWORK,hex} from "../protocol";
 import {blindStanding,finalizeStanding,standingTier,verifyStanding,type StandingPass,type StandingKeys,type StandingBlind} from "../trade/standing";
 import type {Receipt} from "../protocol";
 
+export class StandingClosurePending extends Error {
+  constructor(readonly trade:string){super("Reputation is recovering a saved update. Check again shortly.");}
+}
+
 type StandingWindowIntent={purpose:"open";initial:{new:true}|StandingPass}|{purpose:"join"|"close"};
 export type StandingWindowEnvelope={sender:string;box:string};
 export type WindowDeclaration={window:StandingWindowEnvelope};
@@ -71,7 +75,7 @@ export function standingWindowState(options:{
           await options.write(state);
         }
         const w=state.window;
-        if(w.closing)throw new Error("Reputation is recovering a saved update. Check again shortly.");
+        if(w.closing)throw new StandingClosurePending(w.closing.trade);
         return envelope(w.secret,service,w.opened?{purpose:"join"}:{purpose:"open",initial:state.pass??{new:true}},trade,actor);
       });
     },

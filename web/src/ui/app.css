@@ -2681,6 +2681,7 @@ body:has(dialog[open]) {
   }
 }
 @media (max-width: 350px) {
+  .chat-transcript { max-height: clamp(112px, 25dvh, 220px); }
   .home-market-heading, .home-market-action.button {
     padding-inline: var(--s3);
   }

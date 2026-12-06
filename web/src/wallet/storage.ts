@@ -81,11 +81,9 @@ export async function completeDiscovery(account: string): Promise<void> {
   } finally { db.close(); }
 }
 
-// Completion markers for each successful scan family. They are local scan
-// progress, never input eligibility or spending authority. Bind them to this
-// vault and provider so a delegate retry or a reopen does not repeat a
-// finished scan; the SDK scan has no type filter, so skipping is all-or-nothing.
-async function discoveryMarked(account:string,key:"ordinaryDiscovery"|"delegateDiscovery",value:string,complete:boolean):Promise<boolean>{
+// A successful SDK scan is local to this vault, operator and executor.
+export async function walletDiscoveryComplete(account:string,value:string,complete=false):Promise<boolean>{
+  const key="walletDiscovery";
   const db=await vaultDatabase();
   try{return await new Promise<boolean>((resolve,reject)=>{
     // A completion marker written during a scan must survive an immediate
@@ -100,16 +98,12 @@ async function discoveryMarked(account:string,key:"ordinaryDiscovery"|"delegateD
     tx.onerror=tx.onabort=()=>reject(new Error("Could not retain wallet discovery progress."));
   });}finally{db.close();}
 }
-export const ordinaryDiscoveryComplete=(account:string,provider:string,complete=false)=>discoveryMarked(account,"ordinaryDiscovery",provider,complete);
-export const delegateDiscoveryComplete=(account:string,provider:string,url:string,complete=false)=>discoveryMarked(account,"delegateDiscovery",`${provider}|${url}`,complete);
-
 export type CachedWalletSnapshot = {
   accountID: string;
   address?: string;
   totalSats?: string;
   availableSats?: string;
   reservedSats?: string;
-  delegationReservedSats?: string;
   recoverableSats?: string;
   pendingRecoverySats?: string;
   belowMinimum?: { sats: string; minimum: string };

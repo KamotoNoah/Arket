@@ -175,9 +175,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 	if saved != nil {
 		return a.savedTradeResult(ctx, signed, *saved)
 	}
-	if a.marketAdmissionPaused() && (c.Action == "draft" || c.Action == "publish" || c.Action == "match" || c.Action == "resume") {
-		return applicationResult{}, marketPausedError()
-	}
+
 	var p market.TradePayload
 	if json.Unmarshal([]byte(c.Payload), &p) != nil {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
@@ -188,7 +186,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 	}
 	operator, fee := a.financialConfig()
 	if a.TradeAuthority == nil || fee == "" {
-		failure = &applicationError{409, "trade_disabled", "Financial trading needs a configured test arbiter."}
+		failure = &applicationError{409, "trade_disabled", "Financial trading needs a configured arbiter."}
 		return
 	}
 	if p.Person != nil && (p.Person.Key == operator || p.Person.Key == a.TradeAuthority.PublicKey) {
@@ -209,9 +207,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			failure = &applicationError{404, "trade_missing", "Financial trade was not found."}
 			return
 		}
-		if a.marketAdmissionPaused() && c.Action == "funding" && t.State == "draft" {
-			return applicationResult{}, marketPausedError()
-		}
+
 		d, e = market.ReadDetails(t)
 		_, rangeError := market.SelectAmount(t, t.FiatMinor)
 		if e != nil || rangeError != nil || t.PolicyId != market.PolicyID || d.Bitcoin != nil && c.Action != "complete" && c.Action != "standing" || d.Operator != operator || d.Arbiter != a.TradeAuthority.PublicKey {

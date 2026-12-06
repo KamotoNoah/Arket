@@ -652,12 +652,11 @@ type WalletNetwork struct {
 	BitcoinURL                string             `json:"bitcoinURL"`
 	BoardingEnabled           bool               `json:"boardingEnabled"`
 	Coordinator               *string            `json:"coordinator,omitempty"`
-	DelegateURL               *string            `json:"delegateURL,omitempty"`
 	EscrowReserve             *int               `json:"escrowReserve,omitempty"`
+	ExecutorURL               *string            `json:"executorURL,omitempty"`
 	FeeAddress                *string            `json:"feeAddress,omitempty"`
 	Fixture                   bool               `json:"fixture"`
 	LightningEnabled          bool               `json:"lightningEnabled"`
-	MarketEnabled             *bool              `json:"marketEnabled,omitempty"`
 	Network                   *DeploymentNetwork `json:"network,omitempty"`
 
 	// PaymentWindows Effective whole-hour payment policy per catalog method, with durations expressed in seconds.

@@ -88,7 +88,7 @@ test("two matched trades reconcile one maker reputation without another admissio
    await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
   }
   expect(new Set(ids).size).toBe(2);
-  expect(await Promise.all(ids.map(async id=>(await f.trade(id)).state))).toEqual(["funded","funded"]);
+  await expect.poll(()=>Promise.all(ids.map(async id=>(await f.trade(id)).state)),{timeout:30000}).toEqual(["funded","funded"]);
   expect(f.serviceCalls.filter(c=>c.action==="standing")).toHaveLength(0);
   for(const [index,taker] of takers.entries()){
    const id=ids[index]!;

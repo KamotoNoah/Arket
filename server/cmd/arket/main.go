@@ -92,12 +92,11 @@ func main() {
 	serviceRelays := flag.String("service-relays", "", "one to three coordinator and recovery relay URLs, comma separated")
 	serviceKey := flag.String("service-key", "", "persistent private service envelope key file")
 	relayProxy := flag.String("relay-proxy", "", "optional HTTP proxy target for the first loopback relay")
-	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local mainnet relay")
+	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local relay")
 	tlsCert := flag.String("tls-cert", "", "HTTPS certificate")
 	tlsKey := flag.String("tls-key", "", "HTTPS private key")
 	servicePin := flag.String("service-pubkey", "", "expected public key of the service signing file")
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
-	mainnetOffers := flag.Bool("mainnet-offers", false, "enable new offers and takes on a qualified mainnet deployment")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	descriptor := flag.String("treasury-descriptor", "", "public BIP86 receive descriptor")
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
@@ -112,10 +111,6 @@ func main() {
 	}
 	if *adminKey != "" && (!market.ValidKey(*adminKey) || !strings.HasPrefix(*origin, "https://")) {
 		slog.Error("Amber requires a valid public key and HTTPS origin")
-		os.Exit(2)
-	}
-	if deployment.Mainnet && *mainnetOffers && *descriptor == "" {
-		slog.Error("mainnet offers require a treasury descriptor")
 		os.Exit(2)
 	}
 	if err := godotenv.Load(*envFile); err != nil && (!errors.Is(err, os.ErrNotExist) || *envFile != ".env") {
@@ -157,16 +152,15 @@ func main() {
 			slog.Error("mainnet signing files must already exist, be private and match their pinned public keys")
 			os.Exit(2)
 		}
-		if *backupRelayProxy != "" && *relayProxy == "" {
-			slog.Error("the backup relay proxy needs the primary relay proxy")
+	}
+	if *serviceRelays != "" {
+		if err := validateServiceRelays(*serviceRelays); err != nil {
+			slog.Error("invalid service relay routes", "error", err)
 			os.Exit(2)
 		}
-		if err := validateMainnetRelays(*serviceRelays, *mainnetOffers); err != nil {
-			slog.Error("invalid mainnet recovery routes", "error", err)
-			os.Exit(2)
-		}
-	} else if *mainnetOffers || *backupRelayProxy != "" {
-		slog.Error("mainnet options require the arket_mainnet build")
+	}
+	if *backupRelayProxy != "" && (*relayProxy == "" || !strings.HasPrefix(*origin, "https://")) {
+		slog.Error("the backup relay proxy requires the primary proxy and an HTTPS origin")
 		os.Exit(2)
 	}
 	if *disputeAcceptance {
@@ -247,7 +241,7 @@ func main() {
 		os.Exit(2)
 	}
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
-		MainnetLightning: os.Getenv("ARKET_MAINNET_LIGHTNING") == "1", MainnetOffers: *mainnetOffers, ExpectedServicePubKey: *servicePin}
+		ExpectedServicePubKey: *servicePin}
 	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	if *disputeAcceptance {
 		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}
@@ -295,7 +289,7 @@ func main() {
 		mux.Handle("/relay", http.StripPrefix("/relay", httputil.NewSingleHostReverseProxy(target)))
 		if *backupRelayProxy != "" {
 			if len(relays) != 2 || relays[0] == relays[1] {
-				slog.Error("local mainnet relay proxy requires two distinct relay routes")
+				slog.Error("the backup relay proxy requires two distinct relay routes")
 				os.Exit(2)
 			}
 			backup, err := localRelayProxy(*backupRelayProxy, relays[1])
@@ -401,7 +395,7 @@ func checkMainnetChain(ctx context.Context) error {
 	return nil
 }
 
-func validateMainnetRelays(raw string, offers bool) error {
+func validateServiceRelays(raw string) error {
 	seen := map[string]bool{}
 	for _, route := range strings.Split(raw, ",") {
 		u, err := neturl.Parse(route)
@@ -435,8 +429,8 @@ func validateMainnetRelays(raw string, offers bool) error {
 		}
 		seen[id] = true
 	}
-	if len(seen) > 3 || offers && len(seen) < 2 {
-		return errors.New("configure up to three distinct routes, with at least two for offers")
+	if len(seen) > 3 {
+		return errors.New("configure one to three distinct service relay routes")
 	}
 	return nil
 }

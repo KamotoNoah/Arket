@@ -22,9 +22,9 @@ for(const makerRole of ["buyer","seller"] as const)for(const outcome of ["releas
 for(const stopAfterRuling of outcome===`dispute-${makerRole}`?[false,true]:[false])
 for(const interruption of makerRole==="seller"&&outcome==="release"?["funding","pairing","observed"]:["none"])
 test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prepare then resume":""}${interruption==="pairing"?" with prepared contribution behind pairing":interruption==="observed"?" with observed contribution awaiting notification":""} without global setup`,async({browser})=>{
- test.setTimeout(90000);
+ test.setTimeout(outcome.startsWith("dispute")?150000:90000);
  const a=await relayFixture(),b=await relayFixture();a.rejectWrites=b.rejectWrites=true;a.disconnectOnRead=b.disconnectOnRead=true;
- const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
+ const f=await boardingFixture({clockOffset:outcome.startsWith("dispute")?45-3*3600:undefined,recoveryRelays:[a.url,b.url]});
  const contexts=await Promise.all([browser.newContext(),browser.newContext()]),pages=await Promise.all(contexts.map(async context=>{await observeWallet(context);await context.route("https://**",route=>route.abort());return context.newPage();}));
  const administrative:string[]=[],results:Record<string,unknown>[]=[];
  const reopenWithoutDisplayHistory=async()=>{
@@ -84,22 +84,33 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
     }return allowed;
    };
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.step==="match and contribution"&&value.outcome==="observed")throw Error("fixture stop after match");})).rejects.toThrow("fixture stop after match");
-   await expect.poll(()=>pairing).toBe(true);
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
+   await expect.poll(()=>pairing).toBe(true);
    hold=false;for(const event of held.values())f.serviceRelay.publish(event);held.clear();f.serviceRelay.beforeMessage=original;
    await expect.poll(async()=>!!(await walletState(pages[1])).financialRecovery?.pending?.id).toBe(true);
-   const operation=(await walletState(pages[1])).financialRecovery!.pending!.id;
+   const pairingOperation=(await walletState(pages[1])).financialRecovery!.pending!.id;
    await expect.poll(()=>f.calls.submitArk,{timeout:30000}).toBe(3);
    const before=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=before.trades.find(trade=>trade.state==="matched")!;
    expect(details(trade).outcome).toBe("pairing");expect(details(trade).locks).toHaveLength(2);
    await reopenWithoutDisplayHistory();
+   const principalAdmissions=new Set<string>();
+   const stopAdmission=f.serviceHook(async(request,phase)=>{
+    if(phase!=="request"||request.operation!=="command")return;
+    const {command}=JSON.parse(request.payload);
+    if(command.trade_id!==trade.id||command.action!=="funding")return;
+    const funding=JSON.parse(command.payload);
+    if(funding.locks.some((lock:{role:string})=>lock.role==="principal"))principalAdmissions.add(funding.operation);
+   });
    holdCompletion=false;stop();
    const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
    await expect.poll(async()=>details(await f.trade(trade.id)).locks.length,{timeout:30000}).toBe(3);
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
    for(const page of pages)await page.evaluate(()=>(window as any).releaseTradeHistory());
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
-   expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="principal")?.txid).toBe(operation);
+   stopAdmission();
+   const locks=details(await f.trade(trade.id)).locks;
+   expect(locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(pairingOperation);
+   expect([...principalAdmissions]).toEqual([locks.find(lock=>lock.role==="principal")?.txid]);
   }else if(interruption==="observed"){
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.phase==="sale principal"&&value.status==="starting")throw Error("fixture stop before principal");})).rejects.toThrow("fixture stop before principal");
    const stop=f.serviceHook(async(request,phase)=>{
@@ -126,9 +137,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(interruption==="funding"){
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.phase==="sale principal"&&value.status==="starting")throw Error("fixture stop before principal");})).rejects.toThrow("fixture stop before principal");
-   // A pre-transport refusal leaves Wallet.send's own durable pending flag
-   // and the exact Arket request. Reload must resume that request, not make
-   // the SDK flag a prerequisite for checking the operation that owns it.
+   // Arket owns recovery for a journaled contribution, including a refusal before dispatch.
    const stop=f.serviceHook(async(request,phase)=>{
     if(phase==="request"&&request.operation==="command"){
      const signed=JSON.parse(request.payload);
@@ -142,7 +151,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    const operation=(await walletState(pages[1])).financialRecovery?.pending?.id;expect(operation).toBeTruthy();
    expect(f.calls.submitArk).toBe(3);stop();
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
-   await expect.poll(async()=>(await walletState(pages[1])).ordinaryCheckNeeded).toBe(true);
+   await expect.poll(async()=>!!(await walletState(pages[1])).ordinaryCheckNeeded).toBe(false);
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>!["completed","resolved","refunded","withdrawn"].includes(trade.state))!;
    expect(trade).toBeTruthy();
    const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);

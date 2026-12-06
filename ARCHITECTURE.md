@@ -234,11 +234,10 @@ locators retain the SDK-allocated default/delegate contract type, descriptor and
 parameters so fresh recovery reinstalls that exact owned script independently of
 delegate-service availability.
 
-Ordinary discovery, delegated-contract discovery (`https://delegator.mutinynet.arkade.sh`
-by default on Mutinynet) and authenticated reservation restoration proceed independently
-in the same wallet, bounded to one scan pass per script family per vault/provider/delegate
-configuration unless explicitly forced. One vault marker tracks pending phrase discovery
-until both scans finish. Provider-scoped scan markers preserve progress through an interruption.
+Seed restore installs local watches for Arket and Arkade Money's current executor contracts.
+The SDK scans ordinary and executor addresses together, including rotated receive keys.
+Discovery grants no renewal permission. A vault marker records a successful scan for
+the configured provider. Authenticated reservation restoration proceeds independently.
 
 Restore choices at vault installation:
 
@@ -274,12 +273,10 @@ effects; known bindings reserve only those exact inputs. Trade funding saves its
 inputs in the market journal before disclosure; resuming a trade never sets or clears an
 ordinary-payment marker.
 
-Offline renewal is enabled by default for zero-deduction SDK delegate contracts. The SDK
-manager retains signed delegation intents/forfeits before disclosure, checks shared
-exclusions and owned destinations, and uses same-wallet replacement so an older scheduled
-renewal cannot strand a fresh phrase restore unless local reservations block it. Home
-identifies funds held for offline renewal and Settings can retry the exact saved
-authorization.
+Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
+receive contract with a 30-minute renewal window and a zero-sat fee cap. Pausing
+offline renewal stops new registrations. Existing watches keep their original terms.
+Trade escrow uses separate permissions for its current outpoints.
 
 ## Marketplace execution
 

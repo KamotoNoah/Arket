@@ -198,7 +198,7 @@ for(const mode of ['success','different account','aborted commit'] as const)test
   await installVault(envelope,true);await saveReplicas(['wss://saved.example/','wss://another.example/']);const device=await deviceScope(account);
   const db=await vaultDatabase();await new Promise<void>((resolve,reject)=>{const tx=db.transaction('vault','readwrite');tx.objectStore('vault').put({ciphertext:'retained exact attempt'},'secret:pending');tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});db.close();
   if(mode==='aborted commit'){
-   const del=IDBObjectStore.prototype.delete;t.mock.method(IDBObjectStore.prototype,'delete',function(this:IDBObjectStore,...args:Parameters<typeof del>){const request=del.apply(this,args);if(args[0]==='delegateDiscovery')this.transaction.abort();return request;});
+   const del=IDBObjectStore.prototype.delete;t.mock.method(IDBObjectStore.prototype,'delete',function(this:IDBObjectStore,...args:Parameters<typeof del>){const request=del.apply(this,args);if(args[0]==='walletDiscovery')this.transaction.abort();return request;});
   }
   if(mode==='success'){await removeVault(account);assert.equal(await loadVault(),undefined);}
   else{await assert.rejects(removeVault(mode==='different account'?'46'.repeat(32):account));assert.equal((await loadVault())?.accountID,account);}

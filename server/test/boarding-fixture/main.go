@@ -73,7 +73,7 @@ type request struct {
 	Values                                   map[string]string
 	RecoveryRelays                           []string
 	ServiceRelays                            []string
-	Delegate                                 bool
+	Executor                                 bool
 	BitcoinDisputes                          bool
 }
 type response struct {
@@ -230,7 +230,7 @@ func main() {
 				}
 			}
 		case "serve":
-			out.URL, out.Error = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Delegate, req.BitcoinDisputes)
+			out.URL, out.Error = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes)
 		case "build":
 			proof, err := psbt.NewFromRawBytes(strings.NewReader(req.Proof), true)
 			if err != nil {
@@ -692,7 +692,7 @@ func (f fixtureTransport) RefreshDispute(ctx context.Context, cosigner *btcec.Pr
 func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
 	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee)
 }
-func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, delegate, bitcoinDisputes bool) (string, string) {
+func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes bool) (string, string) {
 	target, err := url.Parse(endpoint)
 	if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" {
 		return "", "fixture requires a loopback operator"
@@ -753,9 +753,9 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 	api := &httpapi.API{Store: db, Hub: &httpapi.Hub{}, Fixture: true, BitcoinDisputesAcceptance: bitcoinDisputes, FixtureOnlyClockOffset: clockOffset, Offchain: transport, Ark: &ark.Observer{Indexer: transport},
 		WalletNetwork: &httpapi.WalletNetwork{Signer: signer, ArkURL: origin + "/ark", BitcoinURL: origin + "/bitcoin/api", BoardingEnabled: true, LightningEnabled: true, Fixture: true}}
-	if delegate {
-		url := origin + "/delegate"
-		api.WalletNetwork.DelegateURL = &url
+	if executor {
+		url := origin + "/executor"
+		api.WalletNetwork.ExecutorURL = &url
 	}
 	if len(recoveryRelays) > 0 {
 		api.WalletNetwork.RecoveryRelays = &recoveryRelays

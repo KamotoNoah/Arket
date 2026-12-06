@@ -98,12 +98,12 @@ for(const width of [1440,390])test(`wallet payments isolate a marketplace outage
   try{
     const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page);
     const sdk=await arkFixture(context,phrase,0);roots=sdk.holdRoots();
-    sdk.serviceHook(async(request,phase)=>{if(request.operation==="snapshot"&&phase==="request"&&JSON.parse(request.payload).listed){await sdk.fulfillService(request,503,{code:"unavailable",message:"The trade service is unavailable."});return false;}});
+    sdk.serviceHook(async(request,phase)=>{if(request.operation==="snapshot"&&phase==="request"&&JSON.parse(request.payload).history){await sdk.fulfillService(request,503,{code:"unavailable",message:"The trade service is unavailable."});return false;}});
     await page.reload();await unlockWallet(page);await connectWallet(page);
     await roots.started;
     const before={...sdk.calls};
     await navigate(page,"Activity");
-    const retry=page.getByRole("button",{name:"Check trades again",exact:true});
+    const retry=page.getByRole("button",{name:"Retry history",exact:true});
     await expect(retry).toBeVisible();
     await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
     await expect(page.locator("[data-wallet-activity-id]")).toContainText("Ark transfer · 42,000 sats");
@@ -165,7 +165,7 @@ async function pagedWallet(browser:Browser,count:number,rows = pending(count)){
     app.activitySettled=async account=>{await Promise.all(pending.get(account)??[]);};
   });
   await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0),roots=sdk.holdRoots();
-  sdk.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="snapshot"&&JSON.parse(request.payload).listed){await sdk.fulfillService(request,200,{trades:[offer],cursor:"0"});return false;}});
+  sdk.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="snapshot"&&JSON.parse(request.payload).history){await sdk.fulfillService(request,200,{trades:[offer],cursor:"0"});return false;}});
   await page.reload();await unlockWallet(page);
   await connectWallet(page);
   // Separate the already scheduled exit capture from receipt inspection. Its

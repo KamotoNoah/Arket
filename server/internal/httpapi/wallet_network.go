@@ -23,7 +23,7 @@ func (a *API) walletNetworkCall() WalletNetwork {
 	// marketplace executor or synchronous recovery replicas.
 	config := WalletNetwork{
 		Signer: deployment.Signer, ArkURL: deployment.ArkURL, BitcoinURL: deployment.BitcoinURL,
-		BoardingEnabled: !a.Fixture, LightningEnabled: !deployment.Mainnet || a.MainnetLightning, Fixture: a.Fixture,
+		BoardingEnabled: !a.Fixture, LightningEnabled: true, Fixture: a.Fixture,
 	}
 	if !a.Fixture {
 		// Recovery uses the same deployment routes as the coordinator. Saved
@@ -38,11 +38,9 @@ func (a *API) walletNetworkCall() WalletNetwork {
 	if a.Fixture && a.WalletNetwork != nil {
 		config = *a.WalletNetwork
 	}
-	if deployment.Mainnet {
-		network := wire.DeploymentNetwork(deployment.Network)
-		coordinator := deployment.Coordinator
-		config.Network, config.Coordinator, config.MarketEnabled = &network, &coordinator, &a.MainnetOffers
-	}
+	network := wire.DeploymentNetwork(deployment.Network)
+	coordinator := deployment.Coordinator
+	config.Network, config.Coordinator = &network, &coordinator
 	if !a.Fixture && a.BitcoinDisputesAcceptance {
 		// Dedicated live acceptance uses its isolated service relays for recovery;
 		// never publish private test packages to the normal public defaults.

@@ -55,8 +55,8 @@ import {
 import {psbtString, withholdCheckpoints, financialPSBT, selectedInputs} from "./psbt";
 import {read,writeCommand,writeMember,pendingCommands,commandReceipts,exclusive,retainRestoredCommand} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
-import type {StandingOwner,StandingNotification} from "./standing-store";
-import type {StandingWindowState,WindowStatus} from "./standing-window";
+import type {StandingOwner,StandingNotification,StandingJoin} from "./standing-store";
+import {StandingClosurePending,type StandingWindowState,type WindowStatus} from "./standing-window";
 import {
   decryptTradeMessage,
   encryptTradeMessage,
@@ -766,6 +766,17 @@ export function tradeSession(s:Session){
       })()]);
     });admitted.add(id);
   }
+  async function admitStanding(join:StandingJoin){
+    try{return await s.standing.admit(join);}
+    catch(error){
+      if(!(error instanceof StandingClosurePending))throw error;
+      // A new offer can race the background replay of the previous trade's receipt.
+      // Reconcile that exact closure before generating the next admission proof.
+      await claimStanding(await call<Trade>("trade",{id:error.trade}));
+      guard();
+      return s.standing.admit(join);
+    }
+  }
   async function funding(trade:Trade,member:TradeMember,action:"publish"|"lock"){
     if(action==="lock"&&member.actor===trade.maker&&(!details(trade).makerBondPaired||details(trade).outcome==="pairing")&&details(trade).locks.some(l=>l.role==="taker_bond")){
       trade=await sync(trade,member);
@@ -780,7 +791,7 @@ export function tradeSession(s:Session){
       throw new FinancialPending("This taker contribution has no saved operation. Its original records are retained.");
     const savedSubmit=savedOperation?.stages.get("submit");
     const retainedStanding=savedSubmit?.stage==="submit"?savedSubmit.funding?.trade?.standing:undefined;
-    const standing=action==="publish"?(retainedStanding??await s.standing.admit({trade:trade.id,role:"maker"})):undefined;
+    const standing=action==="publish"?(retainedStanding??await admitStanding({trade:trade.id,role:"maker"})):undefined;
     emitProgress(trade.id,savedOperation?"Continuing your saved contribution":(member.actor===trade.taker?"Offer accepted. ":"")+contributionProgress(fundingTargets(trade,member.actor).map(t=>t.binding.role)),true,true,trade);
     let id:string,reserved:Trade|undefined;
     const execution={funding:async(id:string,saved:SubmitRecord)=>{
@@ -1470,7 +1481,6 @@ export function tradeSession(s:Session){
     }return canonical;
   }
   async function start(terms:OfferTerms){
-    if(!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
     const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,reserve,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
     if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
     verifyRate(rate,walletNetwork.arbiter,true);
@@ -1488,7 +1498,7 @@ export function tradeSession(s:Session){
     }finally{emitProgress(id,"Preparing your offer",false);}
   }
   async function fundTake(trade:Trade,prospect:Trade,member:TradeMember){
-    const standing=await s.standing.admit({trade:trade.id,role:"taker"});
+    const standing=await admitStanding({trade:trade.id,role:"taker"});
     const targets=fundingTargets(prospect,member.actor);
     emitProgress(trade.id,contributionProgress(targets.map(target=>target.binding.role)),true,true,trade);
     let id:string,prepared:{command:SavedCommand;created:boolean}|undefined;
@@ -1518,7 +1528,6 @@ export function tradeSession(s:Session){
       const actor=tradeActor(keys,trade.id);
       const pendingTake=await findPendingTake(trade,actor);
       if(pendingTake)return finishTake(pendingTake,trade);
-      if(!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
       if(!appearance||!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
       if(!rate)throw new Error("Review the current exchange rate before accepting.");
       verifyRate(rate,d.arbiter,true);
@@ -1569,7 +1578,6 @@ export function tradeSession(s:Session){
         return sync(trade,member,true);
       }
     }
-    if(action==="publish"&&!walletNetwork.marketEnabled)throw new Error("New offers and takes are paused on this deployment.");
     if(action==="publish"||action==="lock")return funding(trade,member,action);
     if(action==="sync"&&member.actor===trade.taker&&trade.state==="matched"){
       const d=details(trade);

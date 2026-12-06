@@ -49,7 +49,6 @@ import {mobileShell,ConnectionSettings} from "./ConnectionChoice";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
 import {fetchRate} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
-import {NETWORK} from "./deployment";
 
 // Connection display reads the browser's current fact, separately from the
 // coordinator stream. It grants no spending authority and schedules no work.
@@ -70,7 +69,6 @@ function App() {
   const [reputationChecking,setReputationChecking]=useState(false);
   const [reputationError,setReputationError]=useState("");
   const identity = useWallet();
-  const offersEnabled=identity.marketEnabled??(NETWORK==="mutinynet");
   const sessionRef=useRef(identity.sessionActor);sessionRef.current=identity.sessionActor;
   const unlocked = identity.status === "unlocked";
   type Page="Home"|"Market"|"Trades"|"Activity"|"Settings";
@@ -151,7 +149,6 @@ function App() {
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
   }
   function openOffer(){
-    if(!offersEnabled)return;
     if(market.connectionError&&!market.checking)market.reconnect();
     setCreateError("");
     if(offerRevision&&!offerRevision.discarded){
@@ -431,7 +428,7 @@ function App() {
             view={route === "Home"?"wallet":route === "Settings"?"settings":undefined}
             settingsSection={settingsSection} onSettings={openSettingsScreen}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
-            onCreateOffer={offersEnabled?openOffer:undefined}
+            onCreateOffer={openOffer}
             liveTrades={route === "Home" ? tradesInProgress.slice(0, 5) : []}
             publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
             actorFor={market.ownActor}
@@ -455,7 +452,7 @@ function App() {
               }}>{reputationChecking?"Checking reputation…":"Retry reputation"}</Button>}
               {identity.standing?.pendingTrade&&reputationError&&<p role="status">{reputationError}</p>}
             </div>
-            {route === "Market" && offersEnabled && (
+            {route === "Market" && (
               <Button
                 variant="primary"
                 onClick={openOffer}
@@ -465,7 +462,6 @@ function App() {
               </Button>
             )}
           </header>
-          {route === "Market" && identity.marketEnabled === false && <Notice tone="caution">New offers and takes are paused.</Notice>}
           {route === "Activity" && (
             <Tabs
               label="Activity view"
@@ -501,12 +497,12 @@ function App() {
           >
             <div className="trade-index-host" hidden={showTrade}>
               {route==="Market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
-                onMore={()=>void market.more("market")} onCreate={offersEnabled?openOffer:undefined}
+                onMore={()=>void market.more("market")} onCreate={openOffer}
                 onOwnOffers={ownedOffers.length||activePage.next?()=>setPage("Trades",null):undefined}/>:
                 tradesRoute?<div className="trades-sections">
                   <header className="page-title">
                     <h1>Your trades</h1>
-                    {offersEnabled&&<Button variant="secondary" onClick={openOffer}>Create offer</Button>}
+                    <Button variant="secondary" onClick={openOffer}>Create offer</Button>
                   </header>
                   {!restoringTrades && tradesInProgress.length > 0 &&
                     <TradeList trades={tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}

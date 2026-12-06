@@ -121,6 +121,7 @@ test('publish and accept traced through existing owners with one optional backup
   await taker.locator(`[data-offer-id="${id}"]`).click();
   phase='accept';const acceptAt=Date.now(),acceptStart=performance.now();await takeOffer(taker);
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});const acceptMs=performance.now()-acceptStart,accept=await snapshot(taker),makerAccept=await snapshot(maker);
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe('funded');
   expect(details(await f.trade(id)).locks).toHaveLength(3);
   const compact=(report:any)=>({spans:report.workers.flatMap((w:any)=>w.spans??[]),timings:report.workers.map((w:any)=>w.timings),storage:report.workers.map((w:any)=>Object.fromEntries(Object.entries(w.report?.rows??{}).filter(([k])=>k.startsWith('idb.'))))});
   console.info(JSON.stringify({fixture:'publish/accept required-path spans',baseline:!!process.env.ARKET_BACKUP_BASELINE,publishMs:Math.round(publishMs),acceptMs:Math.round(acceptMs),epoch,acceptAt,trace,publish:compact(publish),accept:compact(accept),makerAccept:compact(makerAccept),submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));

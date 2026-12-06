@@ -51,8 +51,8 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    const warning=panel.getByRole("status").filter({hasText:/^Waiting for confirmation/});
    await expect(warning).toBeVisible();
    await uiCapture(page,"sdk-withdrawal","observation-failure");
-   await expect(panel.getByText("The withdrawal result is not confirmed. Your withdrawal record is saved.",{exact:true})).toBeVisible();
-   await expect(warning).toContainText("was sent, but its result is not confirmed");
+   await expect(panel.getByText("Bitcoin confirmation could not be checked. Your withdrawal record is saved.",{exact:true})).toBeVisible();
+   await expect(warning).toContainText("Its funds stay reserved");
    await expect(panel).not.toContainText("No new withdrawal was submitted");
    await openDisclosure(page,"Provider confirmation needed");
    const details=panel.locator("details").filter({hasText:"Provider confirmation needed"});
@@ -61,7 +61,7 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    expect(f.calls.register).toBe(1);expect(f.calls.finalize).toBe(1);expect(writers).toBe(0);
    await page.keyboard.press("Escape");
    await page.locator(".wallet-overview").getByRole("button",{name:"View withdrawal",exact:true}).click();
-   await expect(panel.getByText("The withdrawal result is not confirmed. Your withdrawal record is saved.",{exact:true})).toBeVisible();
+   await expect(panel.getByText("Bitcoin confirmation could not be checked. Your withdrawal record is saved.",{exact:true})).toBeVisible();
    await openDisclosure(page,"Provider confirmation needed");
    await expect(details.locator("code")).toHaveText(operationID);
    await context.unroute(f.url+"/bitcoin/api/tx/*/hex");
@@ -79,7 +79,7 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   }
   if(mode==="lost registration"||mode==="lost forfeits"){
-   if(mode==="lost registration")await expect(panel.getByText("The withdrawal result is not confirmed. Your withdrawal record is saved.",{exact:true})).toBeVisible();
+   if(mode==="lost registration")await expect(panel.getByText("Bitcoin confirmation could not be checked. Your withdrawal record is saved.",{exact:true})).toBeVisible();
    else {
     // Interrupt at the actual lost reply, even if the SDK is still waiting
     // for its event stream. The receipt must survive this reload too.

@@ -26,7 +26,7 @@ import {
 import { wallet, reconciling, type DeviceVaultAccess } from "./client";
 import {formatLockMinutes,lockOptions,readLockMinutes,type LockMinutes} from "./reload-session";
 import type { WalletState } from "./types";
-import { NETWORK, sats, paymentAmount, type Trade } from "../protocol";
+import { sats, paymentAmount, type Trade } from "../protocol";
 import {
   Button,
   Dialog,
@@ -336,14 +336,13 @@ export function WalletPanel({
     BigInt(state.availableSats ?? "0") > 0n;
   const walletTotal=state.totalSats??state.availableSats;
   const balancePending=walletTotal===undefined&&state.preparation?.phase!=="paused";
-  const canPreviewLightning=NETWORK==="mainnet"&&newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
+  const canPreviewLightning=newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
   const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
   const showTotalBalance=state.discoveryRequired||state.marketRecoveryRequired||state.inputBindingsKnown===false||state.ordinaryCheckNeeded||state.availableSats===undefined;
   const headlineBalance=showTotalBalance?walletTotal:state.availableSats;
   const {belowMinimum}=state;
   const needsRenewal=BigInt(state.recoverableSats??"0")-BigInt(belowMinimum?.sats??"0");
-  const delegationReserved=BigInt(state.delegationReservedSats??"0");
-  const otherReserved=BigInt(state.reservedSats??"0")-delegationReserved;
+  const reserved=BigInt(state.reservedSats??"0");
   const walletEmpty=walletTotal==="0"&&BigInt(state.receiving?.pendingSats??"0")===0n&&!(state.conversion?.phase==="paused"&&state.conversion.id);
   const balanceNote=state.discoveryRequired?"Looking for more funds. The balance shown so far may be incomplete."
     :!state.connected?walletTotal===undefined?undefined:"Last checked balance. Reconnecting for an update."
@@ -755,11 +754,7 @@ export function WalletPanel({
               : <>{sats(headlineBalance)}<span>sats</span></>}
           </div>
           {balanceNote&&<p className="balance-note">{balanceNote}</p>}
-          {otherReserved>0n&&!state.marketRecoveryRequired&&<p className="pending-funds">{sats(String(otherReserved))} sats reserved</p>}
-          {delegationReserved>0n&&!state.marketRecoveryRequired&&<div className="pending-funds">
-            <p>{sats(String(delegationReserved))} sats awaiting offline renewal confirmation</p>
-            <Button variant="quiet" onClick={()=>onSettings("wallet")}>Review renewal</Button>
-          </div>}
+          {reserved>0n&&!state.marketRecoveryRequired&&<p className="pending-funds">{sats(String(reserved))} sats reserved</p>}
           {belowMinimum&&<div className="wallet-small-change help-label">
             <span>{sats(belowMinimum.sats)} sats below the spending minimum</span>
             <HelpTip label="the spending minimum">An Ark output needs at least {sats(belowMinimum.minimum)} sats to be spendable. The wallet can combine these sats with other eligible funds in a later batch.</HelpTip>
@@ -964,15 +959,12 @@ export function WalletPanel({
             Allow offline renewal
           </label>
           {feedback("delegation")}
-          {delegationReserved>0n&&<div>
-            <p>{sats(String(delegationReserved))} sats are reserved until the renewal service acknowledges your saved authorization.</p>
-          </div>}
-          {state.delegationEnabled&&state.delegateURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Checking offline renewal…",()=>wallet.retryDelegation())}>Check offline renewal</Button>}
+          {state.delegationEnabled&&state.executorURL&&<Button disabled={!!pending.delegation} onClick={()=>void run("delegation","Checking offline renewal…",()=>wallet.retryDelegation())}>Check offline renewal</Button>}
           <p className="caption">Funds received at an address watched by the service can renew offline. Keep your wallet open for the next renewal of other funds.</p>
           <Disclosure title="How offline renewal works">
             <p>The service can renew eligible funds back to the same wallet contract without your keys. Trade escrow has its own renewal process.</p>
-            <p>Turning this off stops new registrations. Existing watches can still renew the funds they cover. Automatic renewal never charges a fee.</p>
-            {state.delegateURL&&<p className="caption">Service: {state.delegateURL}</p>}
+            <p>Arket registers addresses for free renewals only. Turning this off stops new registrations. Deposits already covered by a renewal service keep their original terms, including deposits restored from Arkade Money.</p>
+            {state.executorURL&&<p className="caption">Service: {state.executorURL}</p>}
           </Disclosure>
         </Section>
         {state.boardingEnabled&&<Section title="Bitcoin receiving" description="Convert incoming Bitcoin into spendable Ark funds while this wallet is open.">

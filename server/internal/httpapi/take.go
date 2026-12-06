@@ -45,9 +45,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		payload.Take.AccountBinding != market.TakeAccountBinding(recovery.Account, c.TradeId, d.Generation) {
 		return nil, &applicationError{400, "recovery_invalid", "The exact encrypted take recovery is missing."}
 	}
-	if a.marketAdmissionPaused() && request.Phase == "prepare" {
-		return nil, marketPausedError()
-	}
+
 	switch request.Phase {
 	case "prepare":
 		_, settlementErr := market.SettlementAmounts(candidate)

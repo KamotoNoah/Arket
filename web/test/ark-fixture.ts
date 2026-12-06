@@ -1,7 +1,8 @@
+import {executorFixtureScript,routeExecutor} from "./executor-fixture";
 import {boardingFixture} from "./boarding-fixture";
 import {unlockWallet} from "./helpers";
 import type { BrowserContext, Route } from "@playwright/test";
-import { HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey, DefaultVtxo, DelegateVtxo, Transaction, OnchainWallet } from "@arkade-os/sdk";
+import { HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey, DefaultVtxo, OnchainWallet, Transaction } from "@arkade-os/sdk";
 import { deriveKeys } from "../src/wallet/keys";
 import { walletNetwork, arkOnly } from "../src/wallet/ark";
 import { hex } from "../src/protocol";
@@ -12,11 +13,9 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
   const keys = deriveKeys(phrase);
   const provider = await HDDescriptorProvider.create(keys.bitcoin, new InMemoryWalletRepository());
   const child = deriveDescriptorLeafPubKey(provider.materializeDescriptorAt(hdIndex));
-  const delegateKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-  const script = new (delegated ? DelegateVtxo.Script : DefaultVtxo.Script)({ pubKey: child,
-    delegatePubKey: Uint8Array.from(Buffer.from(delegateKey.slice(2), "hex")),
-    serverPubKey: Uint8Array.from(Buffer.from(walletNetwork.signer.slice(2),"hex")),
-    csvTimelock: { type: "seconds", value: 2048n } });
+  const script = delegated ? executorFixtureScript(Uint8Array.from([2,...child]), walletNetwork.signer, 1000) :
+    new DefaultVtxo.Script({pubKey:child, serverPubKey:Buffer.from(walletNetwork.signer.slice(2),"hex"),
+      csvTimelock:{type:"seconds",value:2048n}});
   const feeAddress = (await OnchainWallet.create(keys.bitcoin,"mutinynet",arkOnly)).address;
   keys.recovery.fill(0); keys.lifecycles.fill(0); keys.coordination.fill(0);
   const root = new Transaction({version:2});
@@ -49,12 +48,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
     await service.fulfillService(request,200,{fixture:false,signer:walletNetwork.signer,arkURL:walletNetwork.url,bitcoinURL:walletNetwork.bitcoinURL,boardingEnabled:false,lightningEnabled:false,recoveryRelays:["ws://127.0.0.1:1","ws://127.0.0.1:2"]});return false;
   });
   let openInfo!:()=>void;const initialInfo=new Promise<void>(resolve=>{openInfo=resolve;});
-  await context.route("https://delegator.mutinynet.arkade.sh/**", async route => {
-    if (route.request().method() === "GET" && new URL(route.request().url()).pathname === "/v1/delegator/info")
-      return route.fulfill({json:{pubkey:delegateKey,fee:"0",delegateAddress:feeAddress}});
-    calls.effects++;
-    return route.abort();
-  });
+  await routeExecutor(context, "https://executor.mutinynet.arkade.sh", walletNetwork.signer);
   await context.route("https://mutinynet.arkade.sh/**", async route => {
     const request=route.request(),url=new URL(request.url());
     if(url.pathname==="/v1/info"){await initialInfo;return route.fulfill({json:info});}

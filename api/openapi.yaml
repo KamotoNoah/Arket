@@ -215,8 +215,7 @@ components:
       properties:
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
-        marketEnabled: { type: boolean }
-        delegateURL: { type: string }
+        executorURL: { type: string }
         signer: { type: string }
         arkURL: { type: string }
         bitcoinURL: { type: string }

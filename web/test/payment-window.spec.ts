@@ -48,7 +48,7 @@ test("payment window: funding starts the one clock, it survives reload, and late
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     const dialog = maker.getByRole("dialog", { name: "Create an offer", exact: true });
     await prepareOfferReview(maker,{role:"seller"});
-    await expect(dialog.getByRole("region",{name:"Timing",exact:true}).locator("dd").last()).toHaveText("ACH transfer: 24h");
+    await expect(dialog.getByRole("region",{name:"Timing settings",exact:true}).locator("dd").last()).toHaveText("ACH transfer · regular · 24h");
     await dialog.getByRole("button",{name:"About chat timer",exact:true}).click();
     await expect(dialog.getByRole("tooltip")).toContainText("The clock starts when the Bitcoin and both deposits are secured");
     await dialog.getByRole("button",{name:"About chat timer",exact:true}).press("Escape");
@@ -77,6 +77,7 @@ test("payment window: funding starts the one clock, it survives reload, and late
     await expect(room).toHaveAttribute("data-locked-outputs", "2", { timeout: 30000 });
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(room).toHaveAttribute("data-trade-state", "funded", { timeout: 30000 });
     const funded = timing(await f.trade(id));
     expect(funded.paymentReadyAt!).toBeGreaterThan(0);
     expect(funded.deadline).toBe(funded.paymentReadyAt! + funded.window!);
@@ -143,6 +144,7 @@ test("payment window: an elapsed chat window keeps reporting and release availab
     await expect(room).toHaveAttribute("data-locked-outputs", "2", { timeout: 30000 });
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(room).toHaveAttribute("data-trade-state", "funded", { timeout: 30000 });
     const funded = timing(await f.trade(id));
     expect(funded.timingProof).toBeDefined();
     await taker.getByRole("button", { name: /^I've sent / }).click();

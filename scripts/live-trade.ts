@@ -70,6 +70,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
       if(button){
         if(typeof button==="string"&&["Ask to cancel","Open dispute"].includes(button))await openDisclosure(page,/Resolve this trade|More trade options/);
         const control=page.getByRole("button",{name:button,exact:true});
+        if(button==="Open dispute")await expect(control).toBeEnabled({timeout:65000});
         await control.evaluate(element=>{
           const scope=window as typeof window&{arketTradeClickAt?:number};delete scope.arketTradeClickAt;
           element.addEventListener("click",()=>{scope.arketTradeClickAt=Date.now();},{capture:true,once:true});
@@ -149,8 +150,10 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
   }
   const matched=await snapshot(),matchedTerms=details(matched);
   if(matched.state==="matched"&&matchedTerms.directFunding&&!matchedTerms.makerBondPaired){
-    if(!matchedTerms.outcome){
-      if(makerRole==="seller")await confirmTradeAction(maker,"Secure trade");
+    if(makerRole==="seller"&&!matchedTerms.outcome){
+      // This single approval pairs the deposit and authorizes the exact sale amount.
+      await step("sale principal",maker,await lockLabel(maker),()=>expect.poll(
+        async()=>details(await snapshot()).makerBondPaired,{timeout:180000}).toBe(true));
     }
     await expect.poll(async()=>details(await snapshot()).makerBondPaired,{timeout:180000}).toBe(true);
   }
@@ -182,6 +185,7 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     await step("sale principal"+(makerRole==="buyer"?" + taker bond":""),seller,button,observed);
   }
   if(["matched","funded"].includes((await snapshot()).state))await step("chat readiness",buyer,undefined,async()=>{
+    await expect.poll(async()=>(await snapshot()).state,{timeout:180000}).toBe("funded");
     for(const p of pages)await expect(p.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:180000});
   });
   if(outcome==='cancel'&&['funded','payment_sent'].includes((await snapshot()).state)){

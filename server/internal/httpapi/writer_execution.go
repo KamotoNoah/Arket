@@ -147,7 +147,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			}
 		}
 
-		makerTimeoutReturn := false
+		matchedTakeReturn := false
 		if grant != nil {
 			if c.OperationId == grant.Return {
 				var authorized bool
@@ -155,12 +155,12 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 					a.TradeAuthority.PublicKey, "take-return:"+grant.Funding).Scan(&authorized); err != nil {
 					return err
 				}
-				// The winner's full timeout return can have the same transaction
+				// The winner's full cancellation return can have the same transaction
 				// ID as its original losing-take return. Only the locked market
-				// closure authorizes that operation after a winning match.
-				makerTimeoutReturn = !authorized
+				// early return authorizes that operation after a winning match.
+				matchedTakeReturn = !authorized
 			}
-			if !makerTimeoutReturn {
+			if !matchedTakeReturn {
 				return a.Offchain.Ready(ctx)
 			}
 		}
@@ -176,16 +176,23 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			if market.RetiredTradeHeld(trade) {
 				return errors.New("the selected Bitcoin release cannot authorize an Ark spend")
 			}
-			if makerTimeoutReturn {
-				if d.Outcome != "early_refund" || d.EarlyCancellation == nil || !d.EarlyCancellation.MakerTimeout ||
+			if matchedTakeReturn {
+				if d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
 					trade.Taker == nil || c.Scope.Actor != *trade.Taker {
 					return errors.New("the exact take return has no coordinator authorization")
 				}
 				leg := d.EarlyCancellation.Returns[c.Scope.Actor]
 				tx, err := market.ParsePSBT(leg.Payout.SignedArkTx)
-				if err != nil || tx.UnsignedTx.TxID() != c.OperationId || c.Phase == "submit" &&
-					(submit.SignedArkTx != leg.Payout.SignedArkTx || !sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs)) {
-					return errors.New("the exact take return differs from the committed timeout")
+				if err != nil || tx.UnsignedTx.TxID() != c.OperationId {
+					return errors.New("the exact take return differs from the committed cancellation")
+				}
+				if c.Phase == "submit" {
+					// The returning taker adds their signature after the coordinator commits this leg.
+					signed, err := market.ParsePSBT(submit.SignedArkTx)
+					if err != nil || market.VerifyPreparedTransaction(signed, tx, d.Operator) != nil ||
+						!sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs) {
+						return errors.New("the signed take return differs from the committed cancellation")
+					}
 				}
 			}
 

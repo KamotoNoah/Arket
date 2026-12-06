@@ -116,7 +116,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       try {
         await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
         await submit.entered;
-        await expect(status).toHaveText("Locking your deposit");
+        await expect(status).toHaveText("Preparing your deposit…");
         await expect(bar).toHaveCSS("height","3px");
         await bar.scrollIntoViewIfNeeded();
         await uiCapture(page,"home/390","locking-status",true);

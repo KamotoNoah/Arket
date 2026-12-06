@@ -1,9 +1,8 @@
-import {collectContracts} from "@arkade-os/sdk";
 import {hex} from "../protocol";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {arkFixtureInfo,emptyArkBalance} from "../../test/ark-fixture";
-import { arkOnlyHistory, arkSnapshot, localArkSnapshot, PinnedArkProvider, walletNetwork, arkOnly, discoverWallet, configureWalletNetwork } from "./ark";
+import { arkOnlyHistory, arkSnapshot, localArkSnapshot, PinnedArkProvider, walletNetwork, arkOnly, configureWalletNetwork } from "./ark";
 import {ArkAddress,CachingArkProvider,InMemoryContractRepository,InMemoryWalletRepository,RestIndexerProvider,SingleKey,Wallet,type ArkProvider} from "@arkade-os/sdk";
 import type {FinancialJournal,FinancialRecord,FinancialOperation} from "./financial";
 import {sharedIntentRepository} from "./input-exclusions";
@@ -342,15 +341,14 @@ test("unknown retained inputs stop ordinary signing before SDK state or selectio
   assert.equal(reads,0);
 });
 
-test("public SDK discovers an existing delegated output without invoking new delegation",async t=>{
-  const {Wallet,SingleKey,DelegateVtxo,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,RestArkProvider,RestIndexerProvider}=await import("@arkade-os/sdk");
-  const {arkFixtureInfo}=await import("../../test/ark-fixture");
-  const owner=SingleKey.fromRandomBytes(),operator=SingleKey.fromRandomBytes(),delegate=SingleKey.fromRandomBytes();
-  const signer=hex(await operator.xOnlyPublicKey()),delegateKey=await delegate.xOnlyPublicKey();
-  const script=new DelegateVtxo.Script({pubKey:await owner.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),delegatePubKey:delegateKey,csvTimelock:{type:"seconds",value:2048n}});
+test("SDK snapshot, reservations and exit recovery use the same ordinary output",async t=>{
+  const {DefaultVtxo,RestArkProvider}=await import("@arkade-os/sdk");
+  const owner=SingleKey.fromRandomBytes(),operator=SingleKey.fromRandomBytes();
+  const signer=hex(await operator.xOnlyPublicKey());
+  const script=new DefaultVtxo.Script({pubKey:await owner.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}});
   const root=new (await import("@arkade-os/sdk")).Transaction({version:2});root.addInput({txid:"11".repeat(32),index:0});root.addOutput({script:script.pkScript,amount:187495n});
   const raw={...arkFixtureInfo(),signerPubkey:"02"+signer};
-  let delegations=0,bitcoin=0;
+  let bitcoin=0;
   const provider=new class extends RestArkProvider{override async getInfo(){return new Response(JSON.stringify(raw)).json() as Promise<import("@arkade-os/sdk").ArkadeInfo>;}}("https://fixture.invalid");
   const indexer=new class extends RestIndexerProvider{
     override async getVtxos(filter:Parameters<InstanceType<typeof RestIndexerProvider>["getVtxos"]>[0]){
@@ -360,29 +358,11 @@ test("public SDK discovers an existing delegated output without invoking new del
     override async unsubscribeForScripts(){}
     override async *getSubscription(){}
   }("https://fixture.invalid");
-  const delegateProvider={async getDelegateInfo(){return {pubkey:"02"+hex(delegateKey),delegateAddress:"fixture",fee:"0"};},async delegate(){delegations++;throw new Error("new delegation prohibited");}};
   const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:owner,walletMode:"static",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,
-    onchainProvider:{...arkOnly,async getCoins(){bitcoin++;return [];}},
+    onchainProvider:{...arkOnly,async getCoins(){bitcoin++;return [];},async getTransactions(){return [];}},
     storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()}});
   try{
-    const receiving=await wallet.getAddress();
-    const {DelegateContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
-    const known={type:"delegate",script:hex(script.pkScript),address:script.address("tark",await operator.xOnlyPublicKey()).encode(),
-      params:DelegateContractHandler.serializeParams(script.options),state:"active" as const,createdAt:1,label:"retained",metadata:{kept:true}};
-    await wallet.contractRepository.saveContract(known);
-    await discoverWallet(wallet,delegateProvider);
-    assert.equal(await wallet.getAddress(),receiving,"discovery must not change new receiving policy");
-    const [located]=await collectContracts(wallet.contractRepository, {script:known.script});
-    assert.deepEqual(located,{...known,metadata:{kept:true,signingDescriptor:await identityDescriptor(owner)}});
-    await wallet.contractRepository.saveContract({...located,metadata:{...located.metadata,signingDescriptor:"retained locator"}});
-    await discoverWallet(wallet,delegateProvider);
-    assert.equal((await collectContracts(wallet.contractRepository, {script:known.script}))[0].metadata?.signingDescriptor,"retained locator");
-    await wallet.contractRepository.saveContract(located);
-    await assert.rejects(discoverWallet(wallet,{getDelegateInfo:async()=>{throw new Error("fixture metadata outage");}}),/delegated discovery is unavailable/);
-    await assert.rejects(discoverWallet(wallet,{getDelegateInfo:async()=>({...await delegateProvider.getDelegateInfo(),pubkey:"02"+"ff".repeat(32)})}),/invalid delegate public key/);
-    await assert.rejects(discoverWallet(wallet,delegateProvider,()=>false),/session changed/);
-    const [contract]=await collectContracts(wallet.contractRepository, {script:hex(script.pkScript)});
-    assert.equal(contract?.type,"delegate");
+    await wallet.restore();
     assert.equal((await wallet.getSpendableVtxos({withRecoverable:true})).reduce((n,c)=>n+c.value,0),187495);
     const manager=await wallet.getContractManager(),materialize=manager.getContractsWithVtxos.bind(manager);
     let snapshotReads=0,lockReads=0;
@@ -435,7 +415,7 @@ test("public SDK discovers an existing delegated output without invoking new del
     changedRoot.addOutput({script:script.pkScript,amount:187494n});
     await assert.rejects(verifyExitGraph({...material,roots:{[root.id]:changedRoot.hex}}));
 
-    assert.equal(delegations,0);assert.ok(bitcoin>=1);
+    assert.ok(bitcoin>=1);
   }finally{await wallet.dispose();}
 });
 

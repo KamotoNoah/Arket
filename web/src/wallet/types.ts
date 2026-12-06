@@ -89,7 +89,6 @@ export type WalletState = {
   availableSats?: string;
   totalSats?:string;
   reservedSats?:string;
-  delegationReservedSats?:string;
   recoverableSats?: string;
   pendingRecoverySats?: string;
   belowMinimum?: {sats:string;minimum:string};
@@ -99,7 +98,6 @@ export type WalletState = {
   ordinaryOutcomeUnknown?:boolean;
   standing?:{count:number;tier:string;note?:string;pendingTrade?:string};
   marketRecoveryRequired?:boolean;
-  marketEnabled?:boolean;
   setupAvailable?: boolean;
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;
@@ -107,7 +105,7 @@ export type WalletState = {
   bitcoinDispute?:{trade:string;phase:"review"|"ready"|"running"|"waiting"|"paused"|"done";stage:string;review?:import("./bitcoin-recovery").BitcoinDisputeReview;packageID?:string;error?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
-  delegateURL?:string;
+  executorURL?:string;
   receiving?:{address?:string;pendingSats:string;stage:string;error?:string};
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
     review?:import("./sdk-maintenance").ConversionReview;error?:string;unsubmitted?:true;

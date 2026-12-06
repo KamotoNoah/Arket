@@ -83,7 +83,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       await maker.page.getByRole("dialog").getByRole("button", { name: /^Lock [\d,]+ sats to escrow$/, exact: true }).click();
       try{await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});}
       catch(error){
-        const feedback=await room.locator("#trade-next-action").allTextContents();
+        const feedback=await room.getByRole("alert").allTextContents();
         const actions=f.serviceCalls.filter(call=>call.trade===id).map(call=>call.action??call.operation);
         throw new Error(`Publication stalled: ${feedback.join(" ")}; requests=${actions.join(",")}; Ark submits=${f.calls.submitArk}, finalizes=${f.calls.finalizeArk}`,{cause:error});
       }
@@ -122,6 +122,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           if(command.actor===winner)await bothFunded;
         }
         if(request.operation==="command"&&command.actor===winner&&phase==="reply"&&dropWinner){
+          dropWinner=false;
           winningReplies.add(command.command_id);
           return false;
         }
@@ -138,9 +139,8 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         const accepted=await f.trade(id);
         expect(accepted.taker).toBe(winner);
         await first.page.reload();await unlockWallet(first.page);
-        await navigate(first.page,"Trades");
-        await first.page.locator(`[data-activity-trade="${id}"]:visible`).click({timeout:30000});
-        await expect(first.page.locator("#trade-next-action")).toContainText("Waiting for maker approval");
+        await openSavedTrade(first.page,id);
+        await expect(first.page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
         expect(JSON.parse((await f.trade(id)).details!).pairingConsent).toBeUndefined();
         await maker.page.goto(f.url);await unlockWallet(maker.page);await openSavedTrade(maker.page,id);
         await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);
@@ -154,6 +154,8 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         const payout=financialPSBT(contribution.payout.signedArkTx);
         for(const lock of contribution.locks)expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({script:lock.script,amount:String(lock.value),isSpent:false});
         await second.context.close();
+        // The restored device may claim the return only after the old device's lease expires.
+        await f.expireWriter(second.keys.coordinationPublicKey,{trade_id:id,generation:paired.generation});
         await Promise.all([maker,first].map(({page})=>page.goto("about:blank")));
         holdLoser=false;
         const restored=await browser.newContext({viewport});
@@ -170,7 +172,6 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           for(const lock of attempts.get(winner)!.locks)expect(f.coins.find(c=>c.outpoint.txid===attempts.get(winner)!.operation&&c.outpoint.vout===lock.vout)?.isSpent).toBe(false);
           expect((await f.trade(id)).taker).toBe(winner);
         }finally{await restored.close();}
-        dropWinner=false;
         for(const {page} of [maker,first]){await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);}
       }finally{releaseWinner();remove();}
     }

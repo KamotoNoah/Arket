@@ -41,9 +41,10 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   await confirmFundedTake(taker);
   const cancelPage=canceller==="maker"?maker:taker;let peerPage=canceller==="maker"?taker:maker;
   await expect(cancelPage.getByRole("button",{name:"Cancel trade",exact:true})).toBeEnabled({timeout:30000});
+  let restorePayoutDelivery:(()=>void)|undefined;
   if(approvalRace){
    let reached=false;
-   f.serviceHook(async(request,phase)=>{
+   restorePayoutDelivery=f.serviceHook(async(request,phase)=>{
     if(request.operation!=="command"||phase!=="request")return;
     const command=JSON.parse(request.payload).command;
     if(command?.action==="payout"){reached=true;return false;}
@@ -82,6 +83,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
    await review.getByRole("button",{name:"Cancel and pay 5,000 sats",exact:true}).click();
   }
   await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
+  restorePayoutDelivery?.();
   if(drop){await cancelPage.reload();drop=false;await unlock(cancelPage);await openRoom(cancelPage,id);}
   await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[actor]?.observed,{timeout:45000}).toBeTruthy();
   const afterPenalty=await f.trade(id);let submitted=f.calls.submitArk;
@@ -123,7 +125,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   else{await navigate(peerPage,"Trades");}
   const collect=peerPage.getByRole("button",{name:/^Return my [\d,]+ sats$/});
   await openRoom(peerPage,id);
-  await expect(collect).toBeEnabled();expect(f.calls.submitArk).toBe(submitted);
+  await expect(collect).toBeEnabled({timeout:approvalRace?45000:5000});expect(f.calls.submitArk).toBe(submitted);
   const registrations=f.calls.register;
   if(swept){
    const lock=details(before).locks.find(l=>l.role==="maker_bond")!;
@@ -162,7 +164,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
 test("paired seller default returns the exact deposits with the seller offline",async({browser})=>{
  test.setTimeout(180000);
  // Leave a short real window to pair before the signed funding deadline.
- const f=await boardingFixture({clockOffset:-5340,verifyArkScripts:true});
+ const f=await boardingFixture({clockOffset:60-3*3600,verifyArkScripts:true});
  const makerContext=await browser.newContext(),buyerContext=await browser.newContext({viewport:{width:390,height:844}});
  const maker=await makerContext.newPage(),buyer=await buyerContext.newPage();
  try{

@@ -5,7 +5,7 @@ import {POLICY,type Trade,type Receipt} from "../protocol";
 import {allocateContributions,returnContributions,type Allocation} from "./terms";
 import {details,roleOf,rulingConsent,requiredRulingExecutor,verifyDispute,verifyRuling,type RulingApprovers} from "./model";
 import type {SelectedEvidence} from "../wallet/dispute";
-import {post,query} from "./admin-api";
+import {AdminRequestError,post,query} from "./admin-api";
 import { Button, Disclosure, Field, Notice } from "../ui/controls";
 import { Scale } from "lucide-react";
 import { Persona } from "../ui/Persona";
@@ -114,7 +114,12 @@ function OperatorWorkspace() {
       if(!live.current)return;
       verifyRuling(receipt.trade);focusResult.current=true;
       setTrade(receipt.trade);setConfirmation(undefined);setDashboardRevision(n=>n+1);
-    }catch(e){if(live.current)setError(e instanceof Error?e.message:"Could not confirm the ruling.")}
+    }catch(e){
+      if(!live.current)return;
+      if(e instanceof AdminRequestError && e.status===409){
+        setConfirmation(undefined);setReviewed(false);setRenewalStatus(e.message.trim());
+      }else setError(e instanceof Error?e.message:"Could not confirm the ruling.");
+    }
     finally{submitting.current=false;if(live.current)setBusy(false)}
   }
   function closeCase(){

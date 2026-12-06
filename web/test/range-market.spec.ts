@@ -15,7 +15,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
   test.setTimeout(120000);
   const a = await relayFixture(), b = await relayFixture();
   a.rejectWrites = b.rejectWrites = true; a.disconnectOnRead = b.disconnectOnRead = true;
-  const f = await boardingFixture({ recoveryRelays: [a.url, b.url] });
+  const f = await boardingFixture({ clockOffset:outcome==="dispute"?45-9000:undefined, recoveryRelays: [a.url, b.url] });
   const width = makerRole === "buyer" ? 1440 : 390;
   const contexts = await Promise.all([browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } }), browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } })]);
   const pages = await Promise.all(contexts.map(context => context.newPage()));
@@ -61,7 +61,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await expect(terms.locator(".trade-principal")).toContainText("$99.99");
     await expect(terms.locator(".trade-principal")).not.toContainText("200,000");
     await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("123.46");
-    await taker.getByRole("radio",{name:"Wise",exact:true}).check();
+    await taker.getByRole("radio",{name:/^Wise/}).check();
     await reviewFundedTake(taker);
     await expect(taker.getByRole("dialog")).toContainText("$123.46 USD");
     await expect(taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/})).toBeEnabled();
@@ -93,11 +93,13 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(seller.getByRole("progressbar")).toBeVisible();heldFunding!.release();
     }
     for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(buyer.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await expect(buyer.getByRole("log",{name:"Trade messages"})).toHaveText("Agree with seller on where to send the payment");
     expect((await buyer.getByRole("log",{name:"Trade messages"}).boundingBox())!.height).toBeLessThan(50);
+    await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     const funded = await f.trade(id!);
     expect(funded).toMatchObject({ principal_sats: "123460", fiat_minor: "12346", maker_bond_sats: "10000", taker_bond_sats: "6173", maker_fee_sats: "618", taker_fee_sats: "1235" });
-    expect(JSON.parse(funded.details!)).toMatchObject({makerBondPaired:true,paymentMethods:["sepa","wise"],paymentMethod:"wise"});
+    expect(JSON.parse(funded.details!)).toMatchObject({makerBondPaired:true,paymentMethods:["ach","wise"],paymentMethod:"wise"});
     if (outcome === "release") {
       await buyer.getByRole("button", { name: "I've sent 123.46 USD", exact: true }).click();
       await buyer.getByRole("button", { name: "Confirm payment sent", exact: true }).click();

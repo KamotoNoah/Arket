@@ -140,7 +140,7 @@ export async function removeVault(account:string):Promise<void>{
     const tx=db.transaction("vault","readwrite",{durability:"strict"}),store=tx.objectStore("vault"),request=store.get("current");
     request.onsuccess=()=>{
       if(request.result?.accountID!==account){tx.abort();return;}
-      for(const key of ["current","session","walletSnapshot","networkConfig","discoveryPending","reservationRestorePending","ordinaryDiscovery","delegateDiscovery",`secret:settings:cached-trades:${account}`])store.delete(key);
+      for(const key of ["current","session","walletSnapshot","networkConfig","discoveryPending","reservationRestorePending","walletDiscovery",`secret:settings:cached-trades:${account}`])store.delete(key);
     };
     tx.oncomplete=()=>resolve();tx.onabort=tx.onerror=()=>reject(new Error("Could not remove this wallet's saved sign-in."));
   });}finally{db.close();}

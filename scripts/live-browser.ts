@@ -7,7 +7,7 @@ import type {WalletState} from "../web/src/wallet/types";
 export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
 
 export async function chooseReceiveFormat(scope:Page|Locator,name:"Ark"|"Bitcoin"|"Lightning"|"Default"){
- const formats=scope.locator("details").filter({has:scope.getByText("Other formats",{exact:true})});
+ const formats=scope.locator("details").filter({hasText:"Other formats"});
  await formats.waitFor();
  if(await formats.getAttribute("open")===null)await formats.locator("summary").click();
  await formats.getByRole("tab",{name,exact:true}).click();
@@ -84,15 +84,16 @@ export async function walletScreen(page:Page,name:"Home"|"Market"|"Trades"|"Acti
 }
 
 export async function openSavedTrade(page:Page,id:string,history=false){
+  if(!history&&await page.locator(`[data-trade-id="${id}"][data-trade-state]:visible`).isVisible())return;
   await walletScreen(page,history?"Activity":"Trades");
   const screen=page.getByRole("main",{name:history?"Activity":"Your trades",exact:true});
-  const row=screen.locator(`[data-activity-trade="${id}"]:visible, [data-owned-offer="${id}"]:visible`);
+  const open=screen.locator(`[data-activity-trade="${id}"]:visible`).or(
+    screen.locator(`[data-owned-offer="${id}"]:visible`).getByRole("button",{name:/^(Continue|Open offer)$/}),
+  );
   const back=screen.getByRole("button",{name:"Back to your trades",exact:true});
   if(history)await screen.getByRole("tab",{name:"Trade history",exact:true}).click();
-  if(!await row.isVisible()&&await back.isVisible()){await back.click();await walletIdle(page);}
-  if(!await row.isVisible())await walletIdle(page);
-  if(await row.getAttribute("data-owned-offer"))await row.getByRole("button",{name:/^(Continue|Open offer)$/}).click();
-  else await row.click();
+  if(!await open.isVisible()&&await back.isVisible()){await back.click();await walletIdle(page);}
+  await open.click();
 }
 
 // Settings keeps its controls in tabs, so a disclosure opens in the section
@@ -175,6 +176,7 @@ export async function confirmTradeAction(page:Page,name:string|RegExp){
     if(typeof name==="string"&&["Ask to cancel","Open dispute"].includes(name))
       await openDisclosure(page,/Resolve this trade|More trade options/);
     const action=page.getByRole("button",{name,exact:typeof name==="string"});
+    if(name==="Open dispute")await expect(action).toBeEnabled({timeout:65000});
     await action.click();
     const dialog=page.getByRole("dialog");
     await expect(dialog).toBeVisible();

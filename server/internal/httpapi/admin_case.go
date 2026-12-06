@@ -76,7 +76,11 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 			writeJSON(w, 200, wire.Receipt{CommandId: d.Ruling.Command.CommandId, Trade: reviewed.Trade})
 			return
 		}
-		if reviewed.RenewalStatus != "" || d.Ruling != nil || req.Revision != reviewed.Trade.Revision || req.Generation != d.Generation || req.Allocation == nil || !slices.Equal(req.EvidenceIDs, market.EvidenceIDs(d)) {
+		if reviewed.RenewalStatus != "" {
+			http.Error(w, reviewed.RenewalStatus, http.StatusConflict)
+			return
+		}
+		if d.Ruling != nil || req.Revision != reviewed.Trade.Revision || req.Generation != d.Generation || req.Allocation == nil || !slices.Equal(req.EvidenceIDs, market.EvidenceIDs(d)) {
 			http.Error(w, "The case changed. Review the current submissions.", 409)
 			return
 		}

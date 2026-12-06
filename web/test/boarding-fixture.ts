@@ -31,7 +31,7 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
-export async function boardingFixture(options:{fundingLifetime?:number;delegate?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
+export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;
   verifyArkScripts?:boolean;
@@ -455,7 +455,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;delegate?
     const arbiterKey=crypto.getRandomValues(new Uint8Array(32));
     // Optional backups are offline loopback endpoints unless the case supplies
     // its own relays. Fresh fixture records must never reach public backups.
-    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:options.webRoot??process.env.ARKET_TEST_WEB_ROOT,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Delegate:options.delegate===true,BitcoinDisputes:options.bitcoinDisputes===true});
+    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:options.webRoot??process.env.ARKET_TEST_WEB_ROOT,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true});
     let closed=false,dropReply=false,blockedReply:string|undefined;
     const assembly=new ServiceAssembly(),activeRequests=new Map<string,ServiceRequest>();
     const serviceCalls:{operation:string;action?:string;trade?:string;command?:string;takePhase?:string}[]=[];
@@ -521,7 +521,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;delegate?
         return pushClaim({getInfo:()=>new RestArkProvider(endpoint).getInfo(),
           submitTx:(signedArkTx,checkpointTxs)=>post({phase:"submit",signedArkTx,checkpointTxs}),
           finalizeTx:async(arkTxid,finalCheckpointTxs)=>{await post({phase:"finalize",arkTxid,finalCheckpointTxs});}},
-          {contract:script,receiver,preimage,expectedAmount,destinationPkScript:script.options.nonInteractiveParameters!.receiverPkScript,
+          {oneShot:false,contract:script,receiver,preimage,expectedAmount,destinationPkScript:script.options.nonInteractiveParameters!.receiverPkScript,
             vtxos:coins.filter(c=>c.script===hex(script.pkScript)&&!c.isSpent).map(c=>({txid:c.outpoint.txid,vout:c.outpoint.vout,value:Number(c.amount),recoverable:false}))});
       },
       loseArkSubmitReply(){dropArkSubmit=true;},loseArkFinalizeReply(){dropArkFinalize=true;},

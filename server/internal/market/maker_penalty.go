@@ -140,7 +140,7 @@ func (a *Authority) FinishMakerPenalty(ctx context.Context, p MakerPenalty, fina
 	if err != nil {
 		return "", err
 	}
-	if err = verifyPreparedTransaction(actual, expected); err != nil {
+	if err = VerifyPreparedTransaction(actual, expected); err != nil {
 		return "", err
 	}
 	if len(checkpoints) != 1 {
@@ -154,7 +154,7 @@ func (a *Authority) FinishMakerPenalty(ctx context.Context, p MakerPenalty, fina
 	if err != nil {
 		return "", err
 	}
-	if err = verifyPreparedTransaction(cp, original, a.PublicKey); err != nil {
+	if err = VerifyPreparedTransaction(cp, original, a.PublicKey); err != nil {
 		return "", err
 	}
 	// Sign our original packet with only the verified operator signatures added.

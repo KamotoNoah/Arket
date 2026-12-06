@@ -37,7 +37,7 @@ psql -X -d postgres -v database=arket_mutinynet -v app_role=arket_mutinynet_app 
   -v network=mutinynet -v coordinator=arket-local-v1 -f server/db/provision.sql
 ```
 
-Configure authentication for the new login through your database credential manager. Use its connection string for the coordinator. The same script accepts a distinct mainnet database, role and coordinator ID. The current coordinator binary accepts only its compiled Mutinynet identity.
+Configure authentication for the new login through your database credential manager. Use its connection string for the coordinator. The same script accepts a distinct mainnet database, role and coordinator ID. Each coordinator binary accepts only its compiled network identity.
 
 Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
 
@@ -53,7 +53,7 @@ Set `ARKET_WEB_RELEASE` in the build environment. It contains four public values
 ARKET_WEB_RELEASE="{\"origin\":\"https://mutynynet.market.example\",\"network\":\"mutinynet\",\"coordinator\":\"arket-local-v1\",\"service\":\"$SERVICE_PUBKEY\"}" npm run build
 ```
 
-On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Mainnet builds currently stop before wallet access even when the identity matches. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
+On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Both release profiles open the wallet after verifying the coordinator identity. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
 
 For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
 
@@ -104,4 +104,4 @@ If the maker fails to secure a match, the taker can claim after the funding dead
 
 The VTXO enforces the earliest spend time and requires both the arbitrator and Ark operator to sign the penalty path. The coordinator enforces claim eligibility and the allocation. Those two signers acting together after maturity can choose different outputs. An unavailable operator can delay collection.
 
-Mainnet and Mutinynet use the same bond contract with their pinned operators. Mainnet retains its existing offer-enable flag. The local regtest qualification (including recovery of a lost submit reply) runs with `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run TestMakerPenaltyRegtest -count=1` from `server/` against the funded local renewal regtest stack.
+Mainnet and Mutinynet use the same bond contract with their pinned operators. The local regtest qualification (including recovery of a lost submit reply) runs with `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run TestMakerPenaltyRegtest -count=1` from `server/` against the funded local renewal regtest stack.

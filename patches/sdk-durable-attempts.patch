@@ -6304,3 +6304,109 @@ index f0f9c64..0c13178 100644
      verifyPair(wire.pair, pair);
      const parsed = parseRfqQuote(wire, input.policy);
      verifyQuotedAmount({ pair, pinned, give: parsed.give, take: parsed.take });
+--- a/packages/sdk/src/utils/arkTransaction.ts
++++ b/packages/sdk/src/utils/arkTransaction.ts
+@@ -518,6 +518,12 @@
+  * import (and of the dependency cycle that would create).
+  */
+ export interface OffchainTxSubmitProvider {
++    /** A journaled provider identifies the recovery owner immediately before disclosure. */
++    submitWithRecovery?(
++        signedArkTx: string,
++        checkpointTxs: string[],
++        beforeDisclosure: (owner: "wallet" | "provider") => Promise<void>,
++    ): ReturnType<OffchainTxSubmitProvider["submitTx"]>;
+     submitTx(
+         signedArkTx: string,
+         checkpointTxs: string[],
+@@ -920,7 +926,7 @@
+     provider: OffchainTxSubmitProvider,
+     offchainTx: OffchainTx,
+     signer: OffchainTxSigner,
+-    hooks?: { beforeSubmit?: () => Promise<void>; afterFinalize?: () => Promise<void> },
++    hooks?: { beforeSubmit?: (owner?: "wallet" | "provider") => Promise<void>; afterFinalize?: () => Promise<void> },
+     options?: { verifyServerSignatures?: VerifyServerSignatures; oneShot?: boolean; attempt?: OffchainTxAttemptStore },
+ ): Promise<{ arkTxid: string; finalArkTx?: string; signedCheckpointTxs: string[] }> {
+     const store = options?.attempt;
+@@ -1047,7 +1053,8 @@
+     const execute = async () => {
+         // Mark pending before submitting — if the caller crashes between submit and
+         // finalize, its recovery hook can retry from persisted state.
+-        await hooks?.beforeSubmit?.();
++        const journaled = !store && provider.submitWithRecovery;
++        if (!journaled) await hooks?.beforeSubmit?.();
+
+         if (store && saved!.phase === "prepared") {
+             await save({ ...saved!, phase: "submit_attempted" });
+@@ -1063,10 +1070,10 @@
+         const response =
+             saved?.response ??
+             recoveredResponse ??
+-            (await provider.submitTx(
+-                saved?.signedArkTx ?? base64.encode(signedArkTx.toPSBT()),
+-                checkpointTxs,
+-            ));
++            (journaled
++                ? await journaled.call(provider, base64.encode(signedArkTx.toPSBT()), checkpointTxs,
++                      async (owner) => { await hooks?.beforeSubmit?.(owner); })
++                : await provider.submitTx(saved?.signedArkTx ?? base64.encode(signedArkTx.toPSBT()), checkpointTxs));
+         assertSubmittedArkTxid(response, signedArkTx, "submitTx");
+         const { arkTxid, signedCheckpointTxs } = response;
+
+--- a/packages/sdk/src/wallet/wallet.ts
++++ b/packages/sdk/src/wallet/wallet.ts
+@@ -7805,7 +7805,11 @@
+                     : {
+                           // Mark pending before submitting — if we crash between submit and
+                           // finalize, the next init recovers via finalizePendingTxs.
+-                          beforeSubmit: async () => {
++                          beforeSubmit: async (owner) => {
++                              if (owner === "provider") {
++                                  assertSendDeadline(validUntil);
++                                  return;
++                              }
+                               const ownsPendingFlag =
+                                   validUntil !== undefined && !(await this.hasPendingTxFlag());
+                               this._submitsAwaitingFinalize++;
+@@ -7831,6 +7835,7 @@
+                               }
+                           },
+                           afterFinalize: async () => {
++                              if (!awaitingFinalize) return;
+                               this._submitsAwaitingFinalize--;
+                               awaitingFinalize = false;
+                               // An overlapping submit still needs the flag if this process dies.
+--- a/packages/swap/src/indexedDbRepository.ts
++++ b/packages/swap/src/indexedDbRepository.ts
+@@ -196,7 +196,11 @@
+             const existing = store.getKey(record.id);
+             existing.onsuccess = () => {
+-                if (existing.result !== undefined) return;
+-                store.add({ ...record, reservationPending: Number(swapHasReservations(record)) });
+-                created = true;
++                try {
++                    if (existing.result !== undefined) return;
++                    store.add({ ...record, reservationPending: Number(swapHasReservations(record)) });
++                    created = true;
++                } catch {
++                    store.transaction.abort();
++                }
+             };
+         });
+@@ -209,8 +213,12 @@
+             const existing = store.get(id);
+             existing.onsuccess = () => {
+-                const next = existing.result && claimedFunding(existing.result as SwapRecord);
+-                if (!next) return;
+-                store.put({ ...next, reservationPending: Number(swapHasReservations(next)) });
+-                claimed = true;
++                try {
++                    const next = existing.result && claimedFunding(existing.result as SwapRecord);
++                    if (!next) return;
++                    store.put({ ...next, reservationPending: Number(swapHasReservations(next)) });
++                    claimed = true;
++                } catch {
++                    store.transaction.abort();
++                }
+             };
+         });

@@ -36,19 +36,17 @@ test("the shell stays anonymous: only trades carry faces", async ({ browser }) =
   } finally { await context.close(); await f.close(); }
 });
 
-test("board rows stay compact: short names, palette tint, no full personas", async ({ browser,baseURL }) => {
+test("public board rows keep the side and amount visible without displaying a persona", async ({ browser,baseURL }) => {
   test.setTimeout(60000);
   const context = await browser.newContext({baseURL, viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
   await context.route("https://**", route => route.abort());
   const page = await context.newPage();
   try {
     await page.goto("/"); await createWallet(page); await navigate(page, "Market");
-    const names = page.locator(".offer-person .identity-name");
-    await expect(names.first()).toBeVisible();
-    await expect(names.first()).not.toHaveText("Loading name...");
-    const words = await names.evaluateAll(nodes => nodes.map(node => node.textContent!.trim().split(/\s+/).length));
-    expect(words.every(count=>count===2)).toBe(true);
-    await expect(page.locator(".offer-person .identity.is-tinted").first()).toBeVisible();
+    const rows=page.locator("[data-offer-id] .market-row");
+    await expect(rows.first()).toBeVisible();
+    await expect(rows.first().locator(".market-amount")).toBeVisible();
+    await expect(rows.locator(".identity")).toHaveCount(0);
     await uiCapture(page, "persona/board", "offers", true);
   } finally { await context.close(); }
 });

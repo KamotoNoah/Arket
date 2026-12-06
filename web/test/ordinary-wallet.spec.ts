@@ -6,50 +6,6 @@ import {relayFixture} from "./relay-fixture";
 import {createWallet,unlockWallet,restoreWallet,navigate,openPayment,openDisclosure} from "./helpers";
 import {uiCapture} from "./ui-review";
 
-for(const malformed of [false,true])test(`SDK batch database cutover preserves old inputs and independent balance: malformed ${malformed}`,async({browser})=>{
-  const f=await boardingFixture(),context=await browser.newContext({viewport:process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900}});
-  let releaseGraphs!:()=>void;
-  const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
-  await context.route("**/bitcoin/api/tx/*/hex",async route=>{await graphs;await route.continue().catch(()=>{});});
-  await context.route("https://**",route=>route.abort());
-  try{
-    const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
-    await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
-    const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,22000);
-    await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
-    await page.keyboard.press("Escape");await expect(page.locator("[data-wallet-balance]")).toContainText("64,000");
-    await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
-    await page.evaluate(async({reserved,malformed})=>{
-      const wallet=(await indexedDB.databases()).find(db=>db.name?.endsWith(".wallet"))!;
-      const request=indexedDB.open(wallet.name!.replace(/\.wallet$/,".intents"),5);
-      request.onupgradeneeded=()=>request.result.createObjectStore("intents",{keyPath:"proofTxId"})
-        .put({proofTxId:"retained",state:"waiting_for_batch",proofInputs:malformed?[]:[{txid:reserved,vout:0}]});
-      const db=await new Promise<IDBDatabase>((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});db.close();
-    },{reserved,malformed});
-    await unlockWallet(page);await navigate(page,"Home");
-    if(malformed){
-      await expect(page.locator("[data-wallet-total]")).toContainText("64,000");
-      await expect(page.getByRole("button",{name:"Send",exact:true})).toBeDisabled();
-      await expect(page.getByText("An unfinished payment needs its original records",{exact:true})).toBeVisible();
-      await expect(page.getByRole("button",{name:"Check pending payments",exact:true})).toHaveCount(0);
-      await uiCapture(page,"wallet/retained-inputs","missing-bindings",true);
-      expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);return;
-    }
-    await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
-    await expect(page.getByText("22,000 sats reserved",{exact:true})).toBeVisible();
-    await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
-    await uiCapture(page,"wallet/retained-inputs","bound-inputs",true);
-    await openPayment(page,"ark");await page.getByLabel("Recipient",{exact:true}).fill(address);
-    await page.getByLabel("Amount in sats",{exact:true}).fill("10000");
-    await page.getByRole("button",{name:"Review payment",exact:true}).click();
-    await page.getByRole("button",{name:"Send 10000 sats",exact:true}).click();
-    await expect.poll(()=>f.calls.finalizeArk).toBe(1);
-    expect(f.coins.find(coin=>coin.outpoint.txid===reserved)?.isSpent).toBe(false);
-    expect(f.calls.submitArk).toBe(1);expect(f.calls.bitcoin).toBe(0);
-  }finally{releaseGraphs();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
-});
-
 for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary SDK send without backup/marketplace; lost reply ${interrupted??"none"}`,async({browser})=>{
   const a=await relayFixture(),b=await relayFixture();
   a.rejectWrites=true;b.disconnectOnRead=true;
@@ -80,10 +36,11 @@ for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary
     await page.getByLabel("Recipient").fill(address);
     await page.getByLabel("Amount in sats").fill("10000");
     await page.getByRole("button",{name:"Review payment",exact:true}).click();
-    const diagram=page.getByRole("dialog").getByRole("figure",{name:"Signing overview"});
-    await expect(diagram).toContainText("To recipient");await expect(diagram).toContainText("10,000 sats");
-    await expect(diagram.getByRole("img",{name:"Platform",exact:true})).toHaveCount(0);
-    await expect.poll(()=>diagram.locator(".signing-connections path").count()).toBe(2);
+    const review=page.getByRole("dialog").getByRole("region",{name:"Ark payment"});
+    await expect(review).toContainText("10,000 sats to recipient");
+    await expect(review.locator("code")).toHaveText(address);
+    await expect(review.getByText("Fee",{exact:true}).locator("..")).toContainText("0 sats");
+    await expect(review.getByText("Total cost",{exact:true}).locator("..")).toContainText("10,000 sats");
     expect(f.calls.submitArk).toBe(0);
     await uiCapture(page,"signing-wallet","ark-review",true);
     if(interrupted==="submit")f.loseArkSubmitReply();

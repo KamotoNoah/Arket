@@ -218,7 +218,7 @@ function wakeTradeSync(){
 function startWalletMaintenance(){
   if(!connection||connection.maintenanceStarted||!observation||!state.connected||state.marketRecoveryRequired||admission.foregroundBusy())return;
   const receivingBitcoin=state.receivingEnabled&&state.boardingEnabled;
-  if(state.delegationEnabled&&state.delegateURL&&BigInt(state.totalSats??"0")>0n||receivingBitcoin||BigInt(state.recoverableSats??"0")>0n||
+  if(state.delegationEnabled&&state.executorURL&&BigInt(state.totalSats??"0")>0n||receivingBitcoin||BigInt(state.recoverableSats??"0")>0n||
     observation.coins.some(coin=>isVtxoExpiringSoon(coin,RENEWAL_WINDOW_MS)))connection.startMaintenance();
 }
 // Bitcoin confirmation is display metadata. It never authorizes completion or
@@ -513,7 +513,7 @@ async function adopt(phrase: string) {
       discoveryRequired: settings.discoveryRequired,
       marketRecoveryRequired: settings.marketRecoveryRequired,
       ...(saved?{address:saved.address,totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
-        delegationReservedSats:saved.delegationReservedSats,recoverableSats:saved.recoverableSats,pendingRecoverySats:saved.pendingRecoverySats,
+        recoverableSats:saved.recoverableSats,pendingRecoverySats:saved.pendingRecoverySats,
         belowMinimum:saved.belowMinimum}:{}),
     };
     const session = state.sessionActor;
@@ -548,7 +548,6 @@ async function finishOpening(phrase:string,vault:VaultEnvelope,ticket?:string):P
 function applyNetworkFlags(){
   if(!keys)return;
   state = { ...state, setupAvailable: !!walletNetwork.recoveryRelays,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
-    marketEnabled:walletNetwork.marketEnabled,
     bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance,...(recoveryReaders?.active||!walletNetwork.recoveryRelays?{}:{relays:validateReplicas(walletNetwork.recoveryRelays)}) };
   self.postMessage({state});
 }
@@ -869,7 +868,6 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     if(command.enabled){
       await connection?.registerOfflineRenewal();
       void observation?.refresh().catch(()=>{});
-      void connection?.delegate()?.catch(()=>{});
     }
     return {state};
   }
@@ -1734,7 +1732,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(keys!==owner||writer!==coordinator){await active.close();throw new Error("Wallet session changed.");}
       connection=active;
       const ordinaryCheckNeeded=await active.ordinaryPending();guard();
-      state={...state,delegateURL:active.delegateURL,inputBindingsKnown:active.inputBindingsKnown,ordinaryCheckNeeded};
+      state={...state,executorURL:active.executorURL,inputBindingsKnown:active.inputBindingsKnown,ordinaryCheckNeeded};
       const maintenancePending=await active.maintenancePending();guard();
       if(maintenancePending){
         const withdrawal=await active.pendingWithdrawal();guard();
@@ -1769,9 +1767,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
           if(!firstSnapshot){firstSnapshot=true;diagnosticStage("session.firstSnapshot",connectStarted);}
           activityChanged();
           state={...state,...snapshot,connected:true,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
-            marketEnabled:walletNetwork.marketEnabled,bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
+            bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
           void saveWalletSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
-            reservedSats:snapshot.reservedSats,delegationReservedSats:snapshot.delegationReservedSats,recoverableSats:snapshot.recoverableSats,
+            reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
             pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum},guard).catch(()=>{});
           startWalletMaintenance();
           self.postMessage({state});
@@ -2022,7 +2020,7 @@ self.onmessage = (
   }
   // Observer/persona grants sign session challenges, never spending intent.
   // Local access reads must remain available during SDK scans/financial waits.
-  if(command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"){
+  if((command.method==="tradeChat"&&command.text===undefined&&!!connection)||command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"){
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
       ()=>handle(command,command.method==="tradeIDs"?display=>self.postMessage({id,display}):undefined),()=>"Trade access is unavailable. Unlock or reconnect to retry.","Trade access is unavailable. Unlock or reconnect to retry.");
     return;

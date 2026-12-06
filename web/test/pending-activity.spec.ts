@@ -71,7 +71,6 @@ test("template reads, writes, reopen and accounts keep one current collection",a
   await dialog.getByRole("option",{name:"ACH transfer",exact:true}).click();
   await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100.00");
   await advance.click();
-  await advance.click();
   await expect(dialog.getByRole("button",{name:"Save this order as preset",exact:true})).toBeDisabled();
   expect(await page.evaluate(()=>(window as any).review.stats.writes)).toBe(0);
   await dialog.getByRole("button",{name:"Retry templates",exact:true}).click();await expect(dialog.getByLabel("Offer template")).toBeEnabled();
@@ -103,7 +102,7 @@ test("a refused template edit reloads the collection without replacing the offer
  try{
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
-  for(let i=0;i<3;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  for(let i=0;i<2;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   const review=dialog.getByRole("button",{name:"Confirm offer terms",exact:true});
   await expect(review).toBeEnabled();
   const manager=await openPresetManager(page);
@@ -126,7 +125,7 @@ for(const failed of [false,true])test(`template settings retain ordering across 
  try{
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
-  for(let i=0;i<3;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  for(let i=0;i<2;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   let manager=await openPresetManager(page);await manager.getByLabel("Template name").fill("First save");
   await page.evaluate(failed=>{(window as any).heldWrite=(window as any).review.holdWrite(failed);},failed);
   await manager.getByRole("button",{name:"Rename",exact:true}).click();

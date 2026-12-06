@@ -1,3 +1,4 @@
+import {openSavedTrade} from "./helpers";
 import { expect, test } from "@playwright/test";
 import { createWallet, unlockWallet, password, navigate, readRecoveryPhrase ,openSettingsSection,prepareOfferReview,confirmOffer} from "./helpers";
 import { boardingFixture } from "./boarding-fixture";
@@ -94,6 +95,7 @@ test("a delayed offer reply preserves navigation and an opened trade survives re
     });
     await confirmOffer(page);
     const id=JSON.parse((await draft).payload).command.trade_id;
+    await page.keyboard.press("Escape");
     await navigate(page,"Market");await navigate(page,"Home");
     release();stop();
     await expect.poll(()=>cachedTradesSaved(page)).toBe(true);
@@ -105,7 +107,7 @@ test("a delayed offer reply preserves navigation and an opened trade survives re
     await page.locator(`[data-owned-offer="${id}"]`).getByRole("button",{name:"Continue",exact:true}).click();
     const room=page.getByRole("complementary",{name:"Trade room"});
     await expect(room).toBeVisible();
-    await navigate(page,"Home");await navigate(page,"Trades");
+    await navigate(page,"Home");await openSavedTrade(page,id);
     await expect(room).toBeVisible();
     await expect.poll(()=>page.evaluate(()=>history.state?.walletDestination?.trade)).toBe(id);
     let authenticationStarted!:()=>void;

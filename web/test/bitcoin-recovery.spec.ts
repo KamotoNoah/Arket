@@ -205,6 +205,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
     await first.close();page=restored;await navigate(page,"Settings");
     await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
+    await openSettingsSection(page,"wallet");
     recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
     await expect(recovery.locator('[aria-label="Saved fee sponsorships"] code').first()).toHaveText(child);
     await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");

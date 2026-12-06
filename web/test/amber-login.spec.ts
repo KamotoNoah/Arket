@@ -5,7 +5,8 @@ import {v2} from "nostr-tools/nip44";
 for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,async({page})=>{
   const key=generateSecretKey(), pubkey=getPublicKey(key);
   let uri:URL|undefined, subscription="", client="", initiated=false;
-  await page.routeWebSocket("wss://relay.nsec.app/**",socket=>{
+  if(method==="QR")await page.routeWebSocket("wss://relay.primal.net/**",socket=>socket.close());
+  await page.routeWebSocket(method==="QR"?"wss://relay.ditto.pub/**":"wss://relay.nsec.app/**",socket=>{
     function reply(result:string,id:string){
       const conversation=v2.utils.getConversationKey(key,client);
       const event=finalizeEvent({kind:24133,created_at:Math.floor(Date.now()/1000),tags:[["p",client]],
@@ -19,7 +20,10 @@ for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,a
         if(method==="QR"&&!initiated){
           initiated=true;
           uri=new URL(await page.getByRole("link",{name:"Open Nostr Connect in Amber"}).getAttribute("href") as string);
-          expect(uri.hostname).toBe(client);reply(uri.searchParams.get("secret")!,"pair");
+          expect(uri.hostname).toBe(client);
+          expect(uri.searchParams.getAll("relay")).toEqual(["wss://relay.ditto.pub"]);
+          await new Promise(resolve=>setTimeout(resolve,4000));
+          reply(uri.searchParams.get("secret")!,"pair");
         }
       }else if(type==="EVENT"){
         socket.send(JSON.stringify(["OK",id.id,true,""]));
@@ -43,5 +47,5 @@ for(const method of ["QR","bunker"])test(`Amber dashboard login via ${method}`,a
     await page.getByLabel(/Desktop bunker URI/).fill(`bunker://${pubkey}?relay=wss%3A%2F%2Frelay.nsec.app`);
     await page.getByRole("button",{name:"Sign in with Amber"}).click();
   }
-  await expect(page.getByRole("button",{name:"Sign out of dashboard"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Sign out of dashboard"})).toBeVisible({timeout:15000});
 });

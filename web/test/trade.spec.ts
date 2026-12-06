@@ -34,7 +34,7 @@ test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with re
   a.rejectWrites=a.disconnectOnRead=b.rejectWrites=b.disconnectOnRead=!backups;
   const transport=await relayFixture();transport.loseAcks=true;
   const receiptProbe=outcome==="dispute"&&makerRole==="buyer";
-  const f=await boardingFixture({fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
+  const f=await boardingFixture({clockOffset:outcome==="dispute"?45-3*3600:undefined,fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
   const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900};
   const options={viewport,isMobile:!!process.env.ARKET_UI_PHONE,hasTouch:!!process.env.ARKET_UI_PHONE};
   const makerContext=await browser.newContext(options),takerContext=await browser.newContext(options);
@@ -306,6 +306,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await confirmTradeAction(buyer,"Agree to cancel and return funds");
     }else if(outcome==="dispute"){
       await openDisclosure(buyer,"More trade options");
+      await expect(buyer.getByRole("button",{name:"Open dispute",exact:true})).toBeEnabled({timeout:65000});
       await buyer.getByRole("button",{name:"Open dispute",exact:true}).click();
       await expect(room).toHaveAttribute("data-trade-state","payment_sent");
       await expect(buyer.getByRole("dialog")).toContainText("Chat closes. The conversation so far is saved for the dispute.");
@@ -426,7 +427,21 @@ IDBObjectStore.prototype.put=function(value,...args){
             await arbiter.getByRole("button",{name:"Review ruling",exact:true}).click();
           }else await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
         }
+        const rulingReply=arbiter.waitForResponse(response=>new URL(response.url()).pathname==="/api/admin/ruling");
         await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+        const response=await rulingReply;
+        if(response.status()===409){
+          await expect(arbiter.getByText("The case changed. Review the current submissions.",{exact:true})).toBeVisible();
+          const latest=await f.trade(id);
+          expect(BigInt(latest.revision)).toBeGreaterThan(BigInt(response.request().postDataJSON().revision));
+          expect(JSON.parse(latest.details!).ruling).toBeUndefined();
+          await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
+          if(backups){
+            await arbiter.getByRole("checkbox").check();
+            await arbiter.getByRole("button",{name:"Review ruling",exact:true}).click();
+          }else await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
+          await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
+        }
         await expect(arbiter.getByRole("heading",{name:"Exact ruling saved.",exact:true})).toBeVisible();
         const current=await f.trade(id);
         if(makerRole==="seller"){
