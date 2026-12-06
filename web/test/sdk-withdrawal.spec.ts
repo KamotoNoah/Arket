@@ -2,7 +2,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,unlockWallet,connectWallet,navigate,openDisclosure} from "./helpers";
+import {receiveArkAddress, createWallet,unlockWallet,connectWallet,navigate,openDisclosure} from "./helpers";
 import {arkOnly} from "../src/wallet/ark";
 import {uiCapture} from "./ui-review";
 
@@ -19,7 +19,7 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await page.keyboard.press("Escape");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");

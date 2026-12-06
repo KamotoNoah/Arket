@@ -1,4 +1,4 @@
-import {confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,prepareOfferReview,reviewFundedTake} from "./helpers";
+import {receiveArkAddress, confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,prepareOfferReview,reviewFundedTake} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
@@ -38,7 +38,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     }
     await uiCapture(page,`home/${width}`,"empty",true);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await page.keyboard.press("Escape");
     for(let i=0;i<6;i++)await f.fundVirtual(ArkAddress.decode(address).pkScript,10000+i*1000);
     await expect(page.locator("[data-wallet-total]")).toContainText("75,000");
@@ -209,7 +209,7 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     await navigate(page,"Home");
     await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await page.keyboard.press("Escape");
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
@@ -265,7 +265,7 @@ test("Home keeps one action hierarchy and explains the empty wallet once", async
     await expect(home.getByText("Your wallet is empty. Receive Bitcoin to fund it.")).toBeVisible();
     await uiCapture(page, "home/hierarchy", "empty", true);
     await page.getByRole("button", { name: "Receive", exact: true }).click();
-    const address = (await page.locator("[data-receive-code]").textContent())!;
+    const address = receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await page.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 10000);
     await expect(page.locator("[data-wallet-total]")).toContainText("10,000");

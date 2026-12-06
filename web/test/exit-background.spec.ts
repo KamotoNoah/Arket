@@ -2,7 +2,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,connectWallet,navigate,unlockWallet,waitForExitCoverage,openDisclosure} from "./helpers";
+import {receiveArkAddress, createWallet,connectWallet,navigate,unlockWallet,waitForExitCoverage,openDisclosure} from "./helpers";
 
 for(const mode of ["replica failure","locked session","device status"] as const)
 test(`background exit capture needs no writer or audit and survives ${mode}`,async({browser})=>{
@@ -21,7 +21,7 @@ test(`background exit capture needs no writer or audit and survives ${mode}`,asy
   try{
     await page.goto(f.url);await createWallet(page);await connectWallet(page);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
     await reading;
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");

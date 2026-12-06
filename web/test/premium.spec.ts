@@ -1,4 +1,4 @@
-import {reviewFundedTake,confirmFundedTake} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
@@ -16,7 +16,7 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   for(const p of [page,other]){
    await p.goto(f.url);await createWallet(p);await connectWallet(p);await navigate(p,"Home");
    await p.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await p.locator("[data-receive-code]").textContent())!;await p.keyboard.press("Escape");
+   const address=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await p.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(p.locator("[data-wallet-balance]")).toContainText("300,000");
   }
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();

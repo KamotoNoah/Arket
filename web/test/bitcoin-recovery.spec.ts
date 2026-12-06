@@ -1,4 +1,4 @@
-import {openDisclosure,writerAction,openSettingsSection} from "./helpers";
+import {receiveArkAddress, openDisclosure,writerAction,openSettingsSection} from "./helpers";
 import {uiCapture} from "./ui-review";
 import {test,expect as standardExpect,type Page} from "@playwright/test";
 import {ArkAddress,Transaction} from "@arkade-os/sdk";
@@ -30,7 +30,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   });
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
   await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
-  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const unpublished=mode.startsWith("unpublished root");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,unpublished);
   await waitForExitCoverage(page,1);
@@ -163,7 +163,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
   await routes(first);
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
   await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
-  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const root=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,true,true);
   await waitForExitCoverage(page,1);
   if(mode==="stale writer"){

@@ -45,7 +45,7 @@ export function commandContention(command: WalletCommand): Contention {
         default: return {withdrawal:"refuse",bitcoinExit:"refuse",sdk:"tradeFunding"};
       }
     case "receiveLightning":
-      return {withdrawal:"refuse",bitcoinExit:"refuse",sdk:command.amount===undefined?undefined:"refuse"};
+      return {withdrawal:"refuse",bitcoinExit:"refuse",sdk:command.amount===undefined&&!command.reusable?undefined:"refuse"};
     case "recovery":
       return {withdrawal:"wait"};
     case "discover":

@@ -1,5 +1,5 @@
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
+import {receiveArkAddress, confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
 import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler} from "@arkade-os/sdk";
@@ -136,6 +136,7 @@ async function openReceiveReceipt(page:Page, amount="900"){
 }
 
 async function invoice(page:Page,amount="1000"){
+ if(!await page.getByLabel("Lightning amount in sats",{exact:true}).isVisible())await page.getByText("Set an amount",{exact:true}).click();
  await page.getByLabel("Lightning amount in sats",{exact:true}).fill(amount);
  await page.getByRole("button",{name:/^(Create Lightning invoice|Create another invoice)$/}).click();
  await expect(page.getByRole("img",{name:"Receive invoice QR code"})).toBeVisible({timeout:20000});
@@ -151,7 +152,7 @@ for(const width of [1440,390])test(`Arket restore keeps drafts while backups res
   await f.routes(original);await f.routes(fresh);
   const page=await original.newPage();await page.goto(f.url);const phrase=await createWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await page.keyboard.press("Escape");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page);await confirmOffer(page);
@@ -195,7 +196,7 @@ for(const width of [1440,390])test(`Arket restore keeps drafts while backups res
    await restored.getByLabel("Amount in sats",{exact:true}).fill("1000");
   }
   await restored.keyboard.press("Escape");
-  await openReceive(restored);await restored.getByLabel("Lightning amount in sats",{exact:true}).fill("2300");
+  await openReceive(restored);await restored.getByText("Set an amount",{exact:true}).click();await restored.getByLabel("Lightning amount in sats",{exact:true}).fill("2300");
   if(width===390)await expect(restored.getByRole("dialog").getByRole("button",{name:"Retry account recovery",exact:true})).toBeVisible({timeout:15000});
   else await expect(restored.getByRole("dialog")).toContainText("Account recovery needs attention");
   await expect(restored.getByText("Opening Lightning receiving…",{exact:true})).toHaveCount(0);
@@ -247,7 +248,7 @@ test(`SDK Lightning ${direction} keeps an unknown attempt visible and continues 
    f.hideArkPending(true);f.loseArkSubmitReply();await f.pay(invoiceText);
   }else{
    await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
-   await f.fundVirtual(ArkAddress.decode((await page.locator("[data-receive-code]").textContent())!).pkScript,42000);
+   await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!)).pkScript,42000);
    await page.keyboard.press("Escape");
    await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
    await page.getByRole("button",{name:"Send",exact:true}).click();
@@ -332,7 +333,7 @@ test(`an unpaid Lightning ${saved} does not block independent Bitcoin conversion
    await openReceive(page);await invoice(page);await page.keyboard.press("Escape");
   }else{
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   await f.fundVirtual(ArkAddress.decode((await page.locator("[data-receive-code]").textContent())!).pkScript,10000);
+   await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!)).pkScript,10000);
    await page.keyboard.press("Escape");await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
    await page.getByRole("button",{name:"Send",exact:true}).click();
    await page.getByLabel("Recipient",{exact:true}).fill(fixtureInvoice("73".repeat(32),1000));
@@ -562,9 +563,22 @@ test("default receive code carries the selected invoice and its exact sender amo
     return route.abort();
   });
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
+  await chooseReceiveFormat(page,"Unified");
+  const initial=new URL((await page.locator("[data-receive-code]").textContent())!);
+  expect(initial.searchParams.get("lightning")).toMatch(/^lnurl1/i);
+  await page.getByText("Set an amount",{exact:true}).click();
+  await page.getByLabel("Amount in sats (optional)").fill("1234");
+  const manual=new URL((await page.locator("[data-receive-code]").textContent())!);
+  expect(manual.searchParams.get("amount")).toBe("0.00001234");
+  expect(manual.searchParams.has("lightning")).toBe(false);
+  await page.getByLabel("Amount in sats (optional)").fill("");
+  await chooseReceiveFormat(page,"Lightning");
+  await expect(page.locator("[data-receive-code]")).toHaveText(/^lnurl1/i);
+  expect(callbackAmount).toBe("");
+  await chooseReceiveFormat(page,"Lightning");
   const bill=await invoice(page);
   expect(bill).toBe(expectedInvoice);
-  await chooseReceiveFormat(page,"Default");
+  await chooseReceiveFormat(page,"Unified");
   const code=new URL((await page.locator("[data-receive-code]").textContent())!);
   expect(code.protocol).toBe("bitcoin:");
   expect(code.searchParams.get("amount")).toBe("0.00001000");
@@ -594,7 +608,7 @@ test("background SDK claim excludes a simultaneous trade approval and then relea
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
   await chooseReceiveFormat(page,"Ark");
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await chooseReceiveFormat(page,"Lightning");
   const bill=await savedInvoice(f,page);await f.pay(bill);await waiting;
@@ -635,7 +649,7 @@ test("a funded take waits for a held SDK claim before matching",async({browser})
   const maker=await makerContext.newPage(),page=await context.newPage();
   for(const p of [maker,page]){
    await p.goto(f.url);await createWallet(p);await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await p.locator("[data-receive-code]").textContent())!;
+   const address=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);
    await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await p.keyboard.press("Escape");
    await expect(p.locator("[data-wallet-balance]")).toContainText("42,000");
   }
@@ -683,12 +697,12 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    if(p===page&&competing==="Bitcoin exit"){
     await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"recovery");await p.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
-    const own=(await p.locator("[data-receive-code]").textContent())!;await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
+    const own=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
     await p.keyboard.press("Escape");await waitForExitCoverage(p,1);
     const coin=f.coins.at(-1)!;exitPoint=`${coin.outpoint.txid}:0`;coin.isUnrolled=true;f.hint();
    }
    await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await p.locator("[data-receive-code]").textContent())!,amount=p===maker?250000:42000;
+   const address=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!),amount=p===maker?250000:42000;
    await f.fundVirtual(ArkAddress.decode(address).pkScript,amount);await p.keyboard.press("Escape");
    await expect(p.locator("[data-wallet-balance]")).toContainText(amount.toLocaleString("en-US"));await navigate(p,"Market");
   }
@@ -779,7 +793,7 @@ test(`SDK Lightning send ${boundary}: no backup/writer prerequisites or repeated
   const {sha256}=await import("@noble/hashes/sha2.js"),hash=Buffer.from(sha256(preimage)).toString("hex"),bill=fixtureInvoice(hash,1000);
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled({timeout:15000});await page.getByRole("button",{name:"Send",exact:true}).click();
   await page.getByLabel("Recipient",{exact:true}).fill(bill);
@@ -868,7 +882,7 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
   }else{
    await navigate(page,"Home");
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   await f.fundVirtual(ArkAddress.decode((await page.locator("[data-receive-code]").textContent())!).pkScript,42000);
+   await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!)).pkScript,42000);
    await page.keyboard.press("Escape");await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
    await page.getByRole("button",{name:"Send",exact:true}).click();
    await page.getByLabel("Recipient",{exact:true}).fill(fixtureInvoice("87".repeat(32),1000));
@@ -923,7 +937,7 @@ test("SDK timed refund waits for Bitcoin maturity and observed credit",async({br
   const page=await context.newPage(),bill=fixtureInvoice("12".repeat(32),1000);
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await f.fundVirtual(ArkAddress.decode((await page.locator("[data-receive-code]").textContent())!).pkScript,42000);
+  await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!)).pkScript,42000);
   await page.keyboard.press("Escape");await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
   await page.getByRole("button",{name:"Send",exact:true}).click();await page.getByLabel("Recipient",{exact:true}).fill(`lightning:${bill}`);
   await page.getByRole("button",{name:"Review Lightning payment",exact:true}).click();
@@ -994,7 +1008,7 @@ test("maintained Lightning runner observes both SDK outcomes without backup or w
   const [receiver,payer]=await Promise.all(contexts.map(c=>c.newPage()));
   for(const p of [receiver,payer]){await p.goto(f.url);await createWallet(p);await navigate(p,"Home");}
   await payer.getByRole("button",{name:"Receive",exact:true}).click();
-  await f.fundVirtual(ArkAddress.decode((await payer.locator("[data-receive-code]").textContent())!).pkScript,42000);
+  await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await payer.locator("[data-receive-code]").textContent())!)).pkScript,42000);
   await payer.keyboard.press("Escape");await expect(payer.locator("[data-wallet-balance]")).toContainText("42,000");
   const rows:Record<string,unknown>[]=[],journey=runWalletJourney(receiver,payer,{rail:"lightning",amount:1000},row=>rows.push(row));
   await expect.poll(async()=>!!(await walletState(payer)).lightningSend?.funding,{timeout:30000}).toBe(true);
@@ -1021,7 +1035,7 @@ for(const width of [1440,390])test(`Lightning quote refusal retries the same inv
   const bill=await invoice(receiving,"30000");expect(lightningInvoice(bill).amountSats).toBe(30000);
   // ReceiveCode binds the QR and copy control to this same value; no re-encoding.
   const paying=await payer.newPage();await paying.goto(f.url);await createWallet(paying);await navigate(paying,"Home");
-  await paying.getByRole("button",{name:"Receive",exact:true}).click();const address=(await paying.locator("[data-receive-code]").textContent())!;
+  await paying.getByRole("button",{name:"Receive",exact:true}).click();const address=receiveArkAddress((await paying.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await paying.keyboard.press("Escape");
   await paying.getByRole("button",{name:"Send",exact:true}).click();await paying.getByLabel("Recipient",{exact:true}).fill(bill);
   f.refuse({reason:"pricing_unavailable"});

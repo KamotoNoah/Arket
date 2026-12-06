@@ -1,4 +1,4 @@
-import {confirmOffer,prepareOfferReview} from "./helpers";
+import {receiveArkAddress, confirmOffer,prepareOfferReview} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import {test,expect} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
@@ -17,7 +17,7 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
    await route.fulfill({status:response.status,contentType:response.headers.get('content-type')??'text/plain',body:await response.text()});
   });
   const page=await original.newPage();await page.goto(f.url);const phrase=await createWallet(page);await connectWallet(page);
-  await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;
+  await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
   const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
   await expect(page.locator('[data-wallet-balance]')).toContainText('30,000');
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);

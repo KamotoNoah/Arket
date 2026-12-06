@@ -3,7 +3,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,navigate,unlockWallet} from "./helpers";
+import {receiveArkAddress, createWallet,navigate,unlockWallet} from "./helpers";
 import {observeWallet,options,runWalletJourney,walletState} from "../../scripts/live-lightning";
 import {confirmTradeAction} from "../../scripts/live-browser";
 
@@ -14,7 +14,7 @@ test("runner observes background SDK balances before any execution reply",async(
   const page=await context.newPage();page.on("pageerror",error=>errors.push(error.name));
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  await f.fundVirtual(ArkAddress.decode((await page.locator("[data-receive-code]").textContent())!).pkScript,12345);
+  await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await page.locator("[data-receive-code]").textContent())!)).pkScript,12345);
   await expect(page.locator("[data-wallet-balance]")).toContainText("12,345");
   await expect.poll(async()=>(await walletState(page)).availableSats).toBe("12345");
   expect(errors).toEqual([]);expect(f.calls.submitArk).toBe(0);
@@ -60,7 +60,7 @@ test(`maintained ${rail} runner uses normal UI without relay/writer prerequisite
     const [receiver,payer]=await Promise.all(contexts.map(c=>c.newPage()));
     for(const page of [receiver,payer]){await page.goto(f.url);await createWallet(page);await navigate(page,"Home");}
     await payer.getByRole("button",{name:"Receive",exact:true}).click();
-    await f.fundVirtual(ArkAddress.decode((await payer.locator("[data-receive-code]").textContent())!).pkScript,42000);
+    await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await payer.locator("[data-receive-code]").textContent())!)).pkScript,42000);
     await payer.keyboard.press("Escape");await expect(payer.locator("[data-wallet-balance]")).toContainText("42,000");
     a.rejectWrites=true;b.rejectWrites=true;
     const journey=runWalletJourney(receiver,payer,{rail,amount:10000},value=>rows.push(value));

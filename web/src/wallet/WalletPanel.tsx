@@ -151,6 +151,8 @@ export function WalletPanel({
     [receiveRail, setReceiveRail] = useState<Rail | "default">("default"),
     [lightningAmount, setLightningAmount] = useState(""),
     [receiveInvoiceID, setReceiveInvoiceID] = useState<string>();
+  const [receiver,setReceiver]=useState<{account:typeof state.accountID; actor:typeof state.sessionActor; url:string}>();
+  const lnurl=receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor ? receiver.url : undefined;
   const receiveOpening = useRef(0);
   function resetReceiveInvoice() {
     receiveOpening.current++;
@@ -251,6 +253,7 @@ export function WalletPanel({
   useLayoutEffect(() => {
     if (state.status !== "locked" && state.status !== "empty" && !state.loggingOut) return;
     revealRequest.current = undefined;
+    setReceiver(undefined);
     setBackup("");
     setRevealed("");
     setPassword("");
@@ -507,9 +510,35 @@ export function WalletPanel({
     setReview(false);
     setSend(true);
   }
+  function createInvoice(){
+    if(state.marketRecoveryRequired)return;
+    const opening=receiveOpening.current;
+    void run("receive","Creating your Lightning invoice…",async()=>{
+      const reply=await wallet.receiveLightning(lightningAmount);
+      if(receiveOpening.current!==opening)return;
+      if(!reply.lightningInvoiceID)
+        throw new Error(reply.state?.lightning?.error??"Could not create a Lightning invoice.");
+      setReceiveInvoiceID(reply.lightningInvoiceID);
+    });
+  }
+  async function loadLnurl(opening:number){
+    const reply=await wallet.receiveLightning(undefined,undefined,true);
+    if(receiveOpening.current===opening && reply.receiverLnurl)setReceiver({account:state.accountID,actor:state.sessionActor,url:reply.receiverLnurl});
+  }
+  useEffect(()=>{
+    if(import.meta.env.MODE==="native" || state.status!=="unlocked" || !navigator.storage?.persist)return;
+    void (async()=>{
+      try{
+        const key="arket.storage-persistence-requested";
+        if(localStorage.getItem(key))return;
+        localStorage.setItem(key,"1");
+        if(!await navigator.storage.persisted())await navigator.storage.persist();
+      }catch{ /* Browser storage permission is optional. */ }
+    })();
+  },[state.status]);
   const boardingAddress=state.boardingEnabled && state.receivingEnabled ? state.receiving?.address : undefined;
   const rails = [
-    { value: "default" as const, label: "Default" },
+    { value: "default" as const, label: "Unified" },
     { value: "ark" as const, label: "Ark" },
     ...(state.boardingEnabled
       ? [{ value: "bitcoin" as const, label: "Bitcoin" }]
@@ -793,10 +822,13 @@ export function WalletPanel({
                 setReceiveRail("default");
                 setConversionOpen(false);
                 setReceive(true);
-                if (!state.connected)
-                  void run("receive", "Opening receiving…", () =>
-                    wallet.connect(),
-                  );
+                const opening=receiveOpening.current;
+                void run("receive", "Preparing your QR code…", async () => {
+                  const current = state.connected ? state : (await wallet.connect()).state;
+                  if(current?.boardingEnabled && current.receivingEnabled !== false && !current.receiving?.address)
+                    await wallet.receiveBitcoin();
+                  if(!lnurl && current?.lightningEnabled && !current.marketRecoveryRequired && opening===receiveOpening.current)await loadLnurl(opening);
+                });
               }}
             >
               <ArrowDownLeft aria-hidden="true" />
@@ -1332,7 +1364,7 @@ export function WalletPanel({
         open={receive}
         onClose={() => {closeConversion();resetReceiveInvoice();setReceive(false);}}
         title={conversionOpen?"Bitcoin conversion":"Receive Bitcoin"}
-        description={conversionOpen?"Convert confirmed Bitcoin deposits into Ark funds you can spend.":"Use the same network as the wallet sending to you."}
+        description={conversionOpen?"Convert confirmed Bitcoin deposits into Ark funds you can spend.":undefined}
         focusSelector="[data-dialog-heading]"
       >
         {receiveRail==="bitcoin"&&conversionOpen?<section ref={receivingContent} className="receive-content" aria-label="Bitcoin conversion" data-conversion-phase={state.conversion?.phase??"loading"}>
@@ -1379,12 +1411,12 @@ export function WalletPanel({
           aria-label="Receiving details"
           data-receive-panel
         >
-          <h3 tabIndex={-1}>
-            {receiveRail === "default" ? "Receive payment" : receiveRail === "ark"
+          <h3 className={receiveRail==="default"?"sr-only":undefined} tabIndex={-1}>
+            {receiveRail === "default" ? "Scan or share" : receiveRail === "ark"
               ? "Receive with Ark"
               : receiveRail === "bitcoin"
                 ? "Receive Bitcoin into Ark"
-                : "Receive Lightning into Ark"}
+                : "Receive with Lightning"}
           </h3>
           {receiveRail !== "default" && <p>
             {receiveRail === "ark"
@@ -1392,10 +1424,10 @@ export function WalletPanel({
               : receiveRail === "bitcoin"
                 ? "Incoming Bitcoin converts into Ark funds you can spend. Automatic conversion only accepts a zero fee. Keep this wallet open until the funds are available."
                 : newLightning
-                  ? "Choose an amount to create an Arkade Money invoice payable to this wallet."
+                  ? "Share this code and the sender chooses the amount."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
-          {receiveRail === "default" && state.address && (receiveInvoiceID && !receiveInvoice ? <p role="status">Check the saved invoice in Activity.</p> : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} receipt={receiveInvoice || undefined}/>)}
+          {receiveRail === "default" && state.address && (pending.receive==="Preparing your QR code…" ? null : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} lnurl={lnurl} receipt={receiveInvoice || undefined} amount={lightningAmount} onAmount={setLightningAmount} onInvoice={newLightning && !state.marketRecoveryRequired && !pending.receive ? createInvoice : undefined}/>)}
           {receiveRail === "ark" && state.address && (
             <ReceiveCode value={state.address} />
           )}
@@ -1409,23 +1441,18 @@ export function WalletPanel({
               <ReceiveCode value={`bitcoin:${state.receiving.address}`} />
             </>
           )}
+          {receiveRail==="lightning" && newLightning && !receiveInvoice && !lightningAmount && !state.marketRecoveryRequired && (lnurl
+            ? <ReceiveCode value={lnurl} label="LNURL"/>
+            : !pending.receive && <Button onClick={()=>void run("receive","Preparing your QR code…",()=>loadLnurl(receiveOpening.current))}>Get Lightning QR</Button>)}
           {receiveRail === "lightning" && (
             receiveInvoice ? <LightningReceiveDetails value={receiveInvoice} pending={!!pending.receive}
               onContinue={id=>void run("receive","Continuing your saved invoice…",()=>wallet.receiveLightning(undefined,id))}
               onRecovery={()=>{resetReceiveInvoice();setReceive(false);onSettings();}}/>
-            : newLightning && <form
+            : newLightning && <details className="receive-amount"><summary>{lightningAmount ? "Invoice amount" : "Set an amount"}</summary><form
               className="form-stack"
               onSubmit={event=>{
                 event.preventDefault();
-                if(state.marketRecoveryRequired)return;
-                const opening=receiveOpening.current;
-                void run("receive","Creating your Lightning invoice…",async()=>{
-                  const reply=await wallet.receiveLightning(lightningAmount);
-                  if(receiveOpening.current!==opening)return;
-                  if(!reply.lightningInvoiceID)
-                    throw new Error(reply.state?.lightning?.error??"Could not create a Lightning invoice.");
-                  setReceiveInvoiceID(reply.lightningInvoiceID);
-                });
+                createInvoice();
               }}
             >
               <Field label="Lightning amount in sats">
@@ -1434,7 +1461,7 @@ export function WalletPanel({
               </Field>
               {state.marketRecoveryRequired ? accountRecovery() : <Button
                 type="submit" variant="primary" disabled={!!pending.receive}>Create Lightning invoice</Button>}
-            </form>
+            </form></details>
           )}
           {receiveRail === "bitcoin" && state.receiving && (
             <>
@@ -1457,20 +1484,17 @@ export function WalletPanel({
             </>
           )}
         </section>}
-        {!conversionOpen&&<Disclosure title="Other formats"><Tabs
+        {!conversionOpen && pending.receive!=="Preparing your QR code…" && <Disclosure title={<span className="receive-format-label"><strong>Choose another QR format</strong><span>{["Arkade", state.boardingEnabled && "Bitcoin", newLightning && "Lightning"].filter(Boolean).join(" · ")}</span></span>}><Tabs
           label="Receive method"
           value={receiveRail}
           items={rails}
           onChange={(rail) => {
             closeConversion();
             setReceiveRail(rail);
+
             if (rail === "bitcoin")
               void run("receive", "Opening Bitcoin receiving…", () =>
                 wallet.receiveBitcoin(),
-              );
-            if (rail === "lightning" && newLightning && state.connected && !state.marketRecoveryRequired)
-              void run("receive", "Opening Lightning receiving…", () =>
-                wallet.receiveLightning(),
               );
           }}
         /></Disclosure>}

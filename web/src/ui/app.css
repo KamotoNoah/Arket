@@ -3141,3 +3141,31 @@ body:has(dialog[open]) .trade-update-notice { display:none; }
 @media (prefers-reduced-motion: reduce) {
   .tor-connection-indicator:is([data-route="connecting"], [data-route="reconnecting"]) svg { animation: none; }
 }
+
+.payment-code .payment-qr {
+  width: min(100%, 288px);
+  border: 6px solid white;
+  border-radius: 16px;
+}
+.payment-code .payment-address {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.payment-code .payment-address:focus {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.receive-symbol { position:relative; width:min(100%,320px); justify-self:center; }
+.receive-symbol .payment-qr { width:100%; box-sizing:border-box; display:block; }
+.qr-fox { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:14%; aspect-ratio:1; background:#242229; border:3px solid white; border-radius:25%; display:grid; place-items:center; }
+.qr-fox img { width:72%; height:80%; }
+.receive-amount { font-size:var(--type-size-label); }
+.receive-amount summary { cursor:pointer; color:var(--text-secondary); padding-block:.4rem; }
+.receive-amount[open] summary { margin-bottom:.4rem; }
+.receive-content .payment-code { min-width:0; grid-template-columns:minmax(0,1fr); }
+.receive-content .payment-address:not(:focus) { white-space:nowrap; line-height:1.5; overflow:hidden; text-overflow:ellipsis; }
+
+.receive-format-label { display: grid; gap: .2rem; }
+.receive-format-label strong { color: var(--text, CanvasText); font-weight: 600; }

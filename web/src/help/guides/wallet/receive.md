@@ -1,6 +1,6 @@
 # Receive Bitcoin
 
-Open Receive and choose a method the sender can use. Check that their wallet uses the same network as yours.
+Open **Receive** for a unified QR. Leave the amount blank for the sender to choose, or enter the amount you want in sats. Select **Choose another QR format** to share one payment method. Check that their wallet uses the same network as yours.
 
 ## From another Ark wallet
 
@@ -22,7 +22,7 @@ Open Receive and choose a method the sender can use. Check that their wallet use
 
 ![Bitcoin receiving](../../../../public/assets/help/screens/390-bitcoin-receiving.webp)
 
-**Lightning** appears on supported setups. Enter the amount in sats and choose **Create Lightning invoice**. Give the invoice to the sender and keep the wallet open until the payment completes, before the refund deadline shown. If new invoices are unavailable, ask the sender to use a receiving method you both support.
+**Lightning** opens a reusable LNURL QR so the sender can choose the amount. Select **Set an amount** for a fixed-amount invoice. Enter the amount in sats and choose **Create Lightning invoice**. Give the invoice to the sender and keep the wallet open until the payment completes, before the refund deadline shown. If new invoices are unavailable, ask the sender to use a receiving method you both support.
 
 ## Why does my balance look smaller?
 

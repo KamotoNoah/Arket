@@ -6,8 +6,8 @@ import type {WalletState} from "../web/src/wallet/types";
 // progress blocks a runner; this helper never retries a financial command.
 export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
 
-export async function chooseReceiveFormat(scope:Page|Locator,name:"Ark"|"Bitcoin"|"Lightning"|"Default"){
- const formats=scope.locator("details").filter({hasText:"Other formats"});
+export async function chooseReceiveFormat(scope:Page|Locator,name:"Ark"|"Bitcoin"|"Lightning"|"Unified"){
+ const formats=scope.locator("details:has([aria-label='Receive method'])");
  await formats.waitFor();
  if(await formats.getAttribute("open")===null)await formats.locator("summary").click();
  await formats.getByRole("tab",{name,exact:true}).click();

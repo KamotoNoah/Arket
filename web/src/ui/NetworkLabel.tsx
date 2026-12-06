@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
+import { NETWORK } from "../deployment";
 import { Button } from "./controls";
 
 export function NetworkLabel({ administration = false }: { administration?: boolean }) {
+  if (NETWORK === "mainnet") return null;
+  return <VerifiedNetworkLabel administration={administration}/>;
+}
+
+function VerifiedNetworkLabel({ administration }: { administration: boolean }) {
   const [label, setLabel] = useState<"Checking network…" | "Mutinynet" | "Mainnet" | null>("Checking network…");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -18,6 +24,7 @@ export function NetworkLabel({ administration = false }: { administration?: bool
     return () => abort.abort();
   }, [attempt]);
 
+  if (label === "Mainnet") return null;
   if (label === null) return <Button variant="quiet" className="environment-label"
     aria-label="Network not verified. Retry network check"
     onClick={() => { setLabel("Checking network…"); setAttempt(n => n + 1); }}>Retry network check</Button>;

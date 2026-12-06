@@ -8,7 +8,7 @@ import {details} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
+import {receiveArkAddress, createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
 
 test("dispute preparation requires dedicated runtime and profiles",()=>{
  const base=["--mutinynet-owner-authorized","--outcome=dispute-buyer","--stop-after-ruling"];
@@ -52,7 +52,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
   for(const page of pages){
    await page.goto(f.url);await createWallet(page);await connectWallet(page);
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await page.locator("[data-receive-code]").textContent())!;await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
+   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");await navigate(page,"Market");
   }
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");});

@@ -188,7 +188,7 @@ export type WalletCommand =
   | { method:"delegation";enabled:boolean }
   | { method:"retryDelegation" }
   | {method:"conversion";action:"review"|"send"|"cancel"|"inspect";id?:string}
-  | { method:"receiveLightning";amount?:string;id?:string }
+  | { method:"receiveLightning";amount?:string;id?:string;reusable?:boolean }
   | { method:"quoteLightning";invoice:string;target?:string }
   | { method:"payLightning";id:string }
   | { method:"lightningDetails";id:string }
@@ -223,6 +223,7 @@ export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"r
 export type WalletReply = {
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
+  receiverLnurl?:string;
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;

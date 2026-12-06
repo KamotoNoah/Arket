@@ -639,7 +639,7 @@ export default function Arket() {
                 <a className="brand" href="/">
                   <Brand/>
                 </a>
-                <span className="environment-label">Administration</span>
+                <NetworkLabel administration/>
               </header>
               <main>
                 <header className="page-title">

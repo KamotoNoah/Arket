@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,unlockWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,restoreWallet,openDisclosure,openSavedTrade} from "./helpers";
+import {receiveArkAddress, createWallet,unlockWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,restoreWallet,openDisclosure,openSavedTrade} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
@@ -12,7 +12,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
  const otherContext=await browser.newContext(),other=await otherContext.newPage();
  try{
   await page.goto(f.url);const phrase=await createWallet(page);await connectWallet(page);await navigate(page,"Home");
-  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
   await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
@@ -128,7 +128,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   f.info.fees.intentFee.offchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
   f.coins[0].expiresAt=String(Math.floor(Date.now()/1000)+ESCROW_RESERVE+7*86400+10800+1320*60);
@@ -212,7 +212,7 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await page.keyboard.press("Escape");
   f.quietHints(true);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);

@@ -233,3 +233,9 @@ export async function workerProfiler(browser:Browser,url:string,page?:Page){
       heapUsedBytes:heap.usedSize,heapTotalBytes:heap.totalSize};
   },async close(){clearInterval(sampler);await send("Runtime.evaluate",{expression:"clearInterval(globalThis.__arketProfileTimer)"});await cdp.send("Target.detachFromTarget",{sessionId});await cdp.detach();await pageSession?.detach();}};
 }
+
+
+// Funding fixtures use the Ark destination even when Receive offers multiple rails.
+export function receiveArkAddress(request:string){
+  return request.startsWith("bitcoin:") ? new URL(request).searchParams.get("ark")! : request;
+}

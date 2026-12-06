@@ -1,6 +1,6 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
@@ -246,7 +246,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   const [maker,taker,arbiter]=await Promise.all(contexts.map(context=>context.newPage())),phrases:string[]=[];
   for(const page of [maker,taker]){
    await page.goto(f.url);phrases.push(await createWallet(page));await connectWallet(page);await page.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");await navigate(page,"Market");
   }
   const newer:string[]=[];

@@ -1,5 +1,5 @@
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {reconnectWallet} from "./helpers";
+import {receiveArkAddress, reconnectWallet} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
@@ -12,7 +12,7 @@ test("manual renewal explains when eligible funds cannot form a batch",async({br
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await page.keyboard.press("Escape");
   const script=ArkAddress.decode(address).pkScript;
   await f.fundVirtual(script,134793);
@@ -64,7 +64,7 @@ test(`SDK ordinary maintenance without coordinator permission or recovery relays
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await page.keyboard.press("Escape");
   const point=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
@@ -203,7 +203,7 @@ for(const width of [1440,390])test(`Bitcoin conversion fee review, progress and 
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
-  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   await f.deposit(address,42000);
   await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
   await uiCapture(page,"bitcoin-conversion","needs-review-home",true);
@@ -253,7 +253,7 @@ test(`Bitcoin conversion review preserves ${mode}`,async({browser})=>{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
-  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");await f.deposit(address,42000);
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");await f.deposit(address,42000);
   await expect.poll(async()=>(await walletState(page)).conversion?.phase,{timeout:20000}).toBe("needs_review");
   if(mode==="provider outage")f.bitcoinOutage(true);
   await page.getByRole("button",{name:"Review conversion",exact:true}).click();
@@ -415,7 +415,7 @@ for(const width of [1440,390])test(`conversion approval accepts reordered equal 
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
-  const address=(await page.locator("[data-receive-code]").textContent())!;await f.deposit(address,42000);await f.deposit(address,5000);await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await f.deposit(address,42000);await f.deposit(address,5000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});await expect(panel).toHaveAttribute("data-conversion-phase","review");reverse=true;
   await panel.getByRole("button",{name:"Approve 200-sat fee & convert",exact:true}).click();
@@ -432,7 +432,7 @@ for(const width of [1440,390])test(`review new deposits while an older conversio
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");f.info.fees.intentFee.onchainInput="100.0";
   await page.getByRole("button",{name:"Receive",exact:true}).click();await chooseReceiveFormat(page,"Bitcoin");
-  const address=(await page.locator("[data-receive-code]").textContent())!;await f.deposit(address,42000);await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await f.deposit(address,42000);await page.keyboard.press("Escape");
   await expect(page.getByRole("button",{name:"Review conversion",exact:true})).toBeVisible({timeout:20000});await page.getByRole("button",{name:"Review conversion",exact:true}).click();
   const panel=page.getByRole("region",{name:"Bitcoin conversion",exact:true});f.loseRegisterReply(true);
   await panel.getByRole("button",{name:"Approve 100-sat fee & convert",exact:true}).click();await expect(panel).toHaveAttribute("data-conversion-phase","paused");

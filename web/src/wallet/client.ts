@@ -426,7 +426,7 @@ export const wallet = {
   receiveBitcoin:(enabled?:boolean)=>rpc({method:"receiveBitcoin",enabled}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),
   retryDelegation:()=>rpc({method:"retryDelegation"}),
-  receiveLightning:(amount?:string,id?:string)=>rpc({method:"receiveLightning",amount,id}),
+  receiveLightning:(amount?:string,id?:string,reusable?:boolean)=>rpc({method:"receiveLightning",amount,id,reusable}),
   quoteLightning:(invoice:string,target?:string)=>rpc({method:"quoteLightning",invoice,target}),
   payLightning:(id:string)=>rpc({method:"payLightning",id}),
   // A reopened view needs its own read, not a promise retained by a closed one.

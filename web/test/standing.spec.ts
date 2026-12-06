@@ -6,7 +6,7 @@ import { hex } from "../src/protocol";
 import {financialPSBT} from "../src/wallet/psbt";
 import { boardingFixture } from "./boarding-fixture";
 import {observeWallet} from "../../scripts/live-lightning";
-import { confirmOffer,prepareOfferReview, confirmTradeAction } from "./helpers";
+import {receiveArkAddress, confirmOffer,prepareOfferReview, confirmTradeAction } from "./helpers";
 import { createWallet, connectWallet, navigate, openSavedTrade, restoreWallet, unlockWallet } from "./helpers";
 
 // One mandatory reputation path through the real browser → TS worker → Go
@@ -34,7 +34,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       context.once("close",()=>{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);});
       await connectWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
-      const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000");
       await navigate(page, "Market");

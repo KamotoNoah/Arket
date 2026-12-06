@@ -1,7 +1,7 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewRuling} from "../../scripts/live-browser";
-import {reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, Transaction } from "@arkade-os/sdk";
@@ -120,7 +120,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       if(paidRenewal&&page===buyer)buyerPhrase=phrase;
       await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+      const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
       if(maintenance){
@@ -588,7 +588,7 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
     });
     const page=await original.newPage();await page.goto(f.url);phrase=await createWallet(page);await connectWallet(page);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("30,000");

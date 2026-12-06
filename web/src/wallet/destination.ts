@@ -19,6 +19,7 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
       return {rail:"ark",address,amount};
     }
     const invoice=address.replace(/^lightning:/i,"");
+    if(isValidLnUrl(invoice) && !amount)return {rail:"lightning",address:invoice,lnurl:true};
     if(isLightningInvoice(invoice)){
       let facts:ReturnType<typeof lightningInvoice>;
       try{facts=lightningInvoice(invoice);}catch{throw new Error("Use a Lightning invoice on your wallet’s network with a whole-sat amount.");}

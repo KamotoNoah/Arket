@@ -1,4 +1,4 @@
-import {reviewFundedTake,confirmFundedTake} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {financialPSBT} from "../src/wallet/psbt";
@@ -26,7 +26,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
   for(const page of [maker,taker]){
    await page.goto(f.url);phrases.set(page,await createWallet(page));await connectWallet(page);
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
    await navigate(page,"Market");
   }
@@ -171,7 +171,7 @@ test("paired seller default returns the exact deposits with the seller offline",
   for(const page of [maker,buyer]){
    await page.goto(f.url);await createWallet(page);await connectWallet(page);
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await page.locator("[data-receive-code]").textContent())!;
+   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
    await page.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");

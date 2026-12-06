@@ -1,4 +1,4 @@
-import {reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
@@ -34,7 +34,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
  f.serviceHook(async(request,event)=>{if(event==='request'||event==='reply'){const payload=JSON.parse(request.payload);trace.push({phase,at:Date.now(),operation:request.operation,action:payload.command?.action??payload.authorization?.command?.action,event});}});
  try{
   for(const page of pages){await page.goto(f.url+'/?diagnostics=1');await createWallet(page);await navigate(page,'Home');await connectWallet(page);
-   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
   const draft=await report(maker);
@@ -70,7 +70,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   for(const page of [maker,taker]){
    await page.goto(f.url);await createWallet(page);await connectWallet(page);
    await page.getByRole('button',{name:'Receive',exact:true}).click();
-   const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+   const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
    await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
    await navigate(page,'Market');
@@ -135,7 +135,7 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
  const writerBeforeMatch:string[]=[];
  try{
   for(const page of pages){await page.goto(f.url);await createWallet(page);await navigate(page,'Home');await connectWallet(page);
-   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
+   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Market');}
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role});await confirmOffer(maker);
   let resumePublish:()=>void=()=>{};
   const publishHeld=new Promise<void>(resolve=>{resumePublish=resolve;});
@@ -253,7 +253,7 @@ for(const recover of ['immediately','after a later confirmation','after reload']
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole('button',{name:'Receive',exact:true}).click();
-  const address=(await page.locator('[data-receive-code]').textContent())!;
+  const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
   await page.keyboard.press('Escape');
   const seller=recover==='after reload';
   await f.fundVirtual(ArkAddress.decode(address).pkScript,seller?180056:18056);
@@ -306,7 +306,7 @@ for(const recover of ['immediately','after a later confirmation','after reload']
    try{
     const taker=await peer.newPage();await taker.goto(f.url);await createWallet(taker);await connectWallet(taker);
     await taker.getByRole('button',{name:'Receive',exact:true}).click();
-    const address=(await taker.locator('[data-receive-code]').textContent())!;
+    const address=receiveArkAddress((await taker.locator('[data-receive-code]').textContent())!);
     await taker.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,500000);
     await expect(taker.locator('[data-wallet-balance]')).toContainText('500,000');await navigate(taker,'Market');
     await taker.locator(`[data-offer-id="${id}"]`).click();
@@ -347,7 +347,7 @@ test('near-expiry seller lease and unselected buyer background sync survive lost
   for(const page of [maker,taker]){
    await page.goto(f.url);await createWallet(page);await connectWallet(page);
    await page.getByRole('button',{name:'Receive',exact:true}).click();
-   const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+   const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
    await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
    await navigate(page,'Market');

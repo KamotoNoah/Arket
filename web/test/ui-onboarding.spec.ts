@@ -1,4 +1,4 @@
-import {confirmOffer,prepareOfferReview} from "./helpers";
+import {receiveArkAddress, confirmOffer,prepareOfferReview} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {createWallet,configureRecovery,restoreWallet,unlockWallet,password,navigate,connectWallet,enableSpending,openSettingsSection} from "./helpers";
@@ -161,14 +161,14 @@ for(const width of [390,320])test(`Receive opens in the actual ${width}px phone 
   try{
     const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
     const receive=page.getByRole("button",{name:"Receive",exact:true});await receive.tap();await uiCapture(page,`receive/${width}`,"receive-tap",true);
-    const dialog=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true}),copy=dialog.getByRole("button",{name:"Copy address",exact:true});
-    await expect(dialog).toHaveAccessibleDescription("Use the same network as the wallet sending to you.");
+    const dialog=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true}),copy=dialog.getByRole("button",{name:"Copy payment request",exact:true});
+    await expect(dialog.getByText("Scan or share to receive bitcoin.")).toBeVisible();
     await expect(dialog.getByRole("banner")).toHaveCount(0);
-    await expect(dialog.getByText("Other formats",{exact:true})).toBeVisible();
+    await expect(dialog.locator("summary").filter({hasText:"Arkade"})).toBeVisible();
     await expect(dialog.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();await expect(dialog.locator("[data-receive-code]")).toBeInViewport({ratio:1});await expect(copy).toBeInViewport({ratio:1});
     const bounds=await dialog.boundingBox(),button=await copy.boundingBox();expect(button!.y+button!.height).toBeLessThanOrEqual(Math.min(844,bounds!.y+bounds!.height));
     await uiCapture(page,`receive/${width}`,"receive-ready",true);
-    const address=(await dialog.locator("[data-receive-code]").textContent())!;await copy.focus();const scroll=await page.evaluate(()=>scrollY);
+    const address=receiveArkAddress((await dialog.locator("[data-receive-code]").textContent())!);await copy.focus();const scroll=await page.evaluate(()=>scrollY);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     await expect(copy).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);
     await page.keyboard.press("Escape");await expect(dialog).not.toBeVisible();await expect(receive).toBeFocused();
@@ -206,10 +206,10 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
         expect(await receive.evaluate(element => element.getAnimations({ subtree: true })
           .some(animation => Number(animation.effect?.getComputedTiming().duration) > 1))).toBe(false);
       }
-      const address = (await receive.locator("[data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await receive.locator("[data-receive-code]").textContent())!);
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
       await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
-      await receive.getByText("Other formats",{exact:true}).click();
+      await receive.locator("summary").filter({hasText:"Arkade"}).click();
       const ark = receive.getByRole("tab", { name: "Ark", exact: true });
       await ark.click();
       await page.keyboard.press("ArrowRight");
@@ -299,8 +299,8 @@ test("network badge follows the descriptor and retries an unknown network", asyn
   await expect(page.locator(".environment-label")).toHaveText("Mutinynet");
   network = "mainnet";
   await page.reload();
-  await expect(page.locator(".environment-label")).toHaveText("Mainnet");
+  await expect(page.locator(".environment-label")).toHaveCount(0);
   await page.goto("/#admin");
   await page.reload();
-  await expect(page.locator(".environment-label")).toHaveText("Administration · Mainnet");
+  await expect(page.locator(".environment-label")).toHaveCount(0);
 });

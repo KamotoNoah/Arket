@@ -1,5 +1,5 @@
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
+import {receiveArkAddress, confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {openDisclosure} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, DefaultVtxo, HDDescriptorProvider, InMemoryWalletRepository, deriveDescriptorLeafPubKey } from "@arkade-os/sdk";
@@ -34,7 +34,7 @@ test("offer review prepares trading in place without optional recovery services"
   try{
     const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await page.keyboard.press("Escape");
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     b.disconnectOnRead=true;
@@ -64,8 +64,8 @@ for (const width of [1440, 390]) test(`wallet opens automatically with usable re
     await uiCapture(page, `automatic/${width}`, "wallet-ready");
     await page.getByRole("button", { name: "Receive", exact: true }).click();
     const receive = page.getByRole("dialog", { name: "Receive Bitcoin", exact: true });
-    const address = (await receive.locator("[data-receive-code]").textContent())!;
-    await expect(receive.getByRole("button", { name: "Copy address", exact: true })).toBeInViewport({ ratio: 1 });
+    const address = receiveArkAddress((await receive.locator("[data-receive-code]").textContent())!);
+    await expect(receive.getByRole("button", { name: "Copy payment request", exact: true })).toBeInViewport({ ratio: 1 });
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     await chooseReceiveFormat(receive,"Bitcoin");
@@ -154,7 +154,7 @@ test("Home separates small change, renewal and available sats while exit capture
     const page = await context.newPage(); await page.goto(f.url); await createWallet(page); await navigate(page, "Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
     await page.getByRole("button", {name: "Receive", exact: true}).click();
-    const address = (await page.getByRole("dialog").locator("[data-receive-code]").textContent())!;
+    const address = receiveArkAddress((await page.getByRole("dialog").locator("[data-receive-code]").textContent())!);
     await page.keyboard.press("Escape");
     const script = ArkAddress.decode(address).pkScript;
     await f.fundVirtual(script, 134793);
@@ -190,7 +190,7 @@ test("phrase restore discovers funds automatically, survives reopen, and never t
     const page = await original.newPage(); await page.goto(f.url); const phrase = await createWallet(page); await navigate(page, "Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
     await page.getByRole("button", { name: "Receive", exact: true }).click();
-    const address = (await page.getByRole("dialog").locator("[data-receive-code]").textContent())!;
+    const address = receiveArkAddress((await page.getByRole("dialog").locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript, 42000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     const peer = await restored.newPage(); await peer.goto(f.url); await restoreWallet(peer, phrase,true); await navigate(peer, "Home");

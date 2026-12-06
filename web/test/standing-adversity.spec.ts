@@ -1,4 +1,4 @@
-import {takeOffer} from "./helpers";
+import {receiveArkAddress, takeOffer} from "./helpers";
 import { test, expect, type Page } from "@playwright/test";
 import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 import { ArkAddress } from "@arkade-os/sdk";
@@ -78,7 +78,7 @@ async function openFunded(page: Page, f: Awaited<ReturnType<typeof boardingFixtu
   const keys=deriveKeys(await createWallet(page));accountKeys.set(page,keys);page.context().once("close",()=>{keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);});
   await connectWallet(page);
   await page.getByRole("button", { name: "Receive", exact: true }).click();
-  const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-wallet-balance]")).toContainText("400,000");
@@ -179,7 +179,7 @@ test("standing: reload and unlock during a pending claim keep the exact request 
     const calls=standingMonitor(f,maker,0),hold=holdClosure(f,maker);
     await runTrade(maker,taker);await expect.poll(hold.issued,{timeout:30000}).toBe(true);
     await navigate(taker,"Home");await taker.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await taker.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await taker.locator("[data-receive-code]").textContent())!);
     await navigate(maker,"Home");
     const before=f.calls.finalizeArk;
     await maker.getByRole("button",{name:"Send",exact:true}).click();

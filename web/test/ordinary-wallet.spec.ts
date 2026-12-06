@@ -1,4 +1,4 @@
-import {reconnectWallet} from "./helpers";
+import {receiveArkAddress, reconnectWallet} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
@@ -28,7 +28,7 @@ for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary
     await createWallet(page);await navigate(page,"Home");
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     const receive=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true});
-    const address=(await receive.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await receive.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
@@ -126,7 +126,7 @@ test("Home trade discovery failure does not block an ordinary wallet after reope
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
     await reconnectWallet(page);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await page.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
@@ -162,7 +162,7 @@ test("ordinary SDK send never turns unapproved change into a fee",async({browser
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await page.keyboard.press("Escape");await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
   await openPayment(page,"ark");await page.getByLabel("Recipient",{exact:true}).fill(address);
@@ -197,7 +197,7 @@ test("ordinary send keeps feedback and navigation usable while exact output obse
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await page.keyboard.press("Escape");await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
   await openPayment(page,"ark");await page.getByLabel("Recipient",{exact:true}).fill(address);
@@ -234,7 +234,7 @@ for(const first of ["empty","error"] as const)test(`SDK events converge an ordin
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!,script=ArkAddress.decode(address).pkScript;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!),script=ArkAddress.decode(address).pkScript;
   await f.fundVirtual(script,42000);await page.keyboard.press("Escape");
   await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
   await openPayment(page,"ark");await page.getByLabel("Recipient",{exact:true}).fill(address);
@@ -278,7 +278,7 @@ for(const replacement of ["payment","session"] as const)test(`a late exact outpu
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!,script=ArkAddress.decode(address).pkScript;
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!),script=ArkAddress.decode(address).pkScript;
   await f.fundVirtual(script,42000);await page.keyboard.press("Escape");
   await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
   await context.route("**/v1/indexer/vtxos?**",async route=>{

@@ -1,3 +1,4 @@
+import {receiveArkAddress} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {tradeCryptoFixture} from "./trade-fixture";
@@ -172,7 +173,7 @@ test("stock relay: browser reopen reconciles an accepted command after lost repl
  await context.route("**/service.json",async route=>{const response=await route.fetch(),config=await response.json();await route.fulfill({response,json:{...config,relays:[`ws://127.0.0.1:${(proxy.address() as {port:number}).port}`]}});});
  try{
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
-  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,100000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("100,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:"buyer"});await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});const id=(await room.getAttribute("data-trade-id"))!;

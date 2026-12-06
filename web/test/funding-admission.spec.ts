@@ -3,7 +3,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {walletState,observeWallet} from "../../scripts/live-lightning";
 import {boardingFixture} from "./boarding-fixture";
-import {reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,prepareOfferReview,unlockWallet,workerFaultScript} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,prepareOfferReview,unlockWallet,workerFaultScript} from "./helpers";
 
 test("paused listing refuses a prepared take and failed cleanup survives reload",async({browser})=>{
   test.setTimeout(180000);
@@ -43,7 +43,7 @@ IDBObjectStore.prototype.put=function(row,...key){
     for(const page of [maker,taker]){
       await page.goto(f.url);await createWallet(page);await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=(await page.locator("[data-receive-code]").textContent())!;
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       const input=await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
       if(page===taker){

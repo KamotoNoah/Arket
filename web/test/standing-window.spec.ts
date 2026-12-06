@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade,restoreWallet,takeOffer} from "./helpers";
+import {receiveArkAddress, createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade,restoreWallet,takeOffer} from "./helpers";
 
 test("a funded offer does not block another offer, and each bond returns once",async({browser})=>{
  test.setTimeout(120000);
@@ -9,7 +9,7 @@ test("a funded offer does not block another offer, and each bond returns once",a
  try{
   const page=await context.newPage();await page.goto(f.url);const phrase=await createWallet(page);await navigate(page,"Home");
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
   await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
   const offers:string[]=[];
@@ -63,7 +63,7 @@ test("two matched trades reconcile one maker reputation without another admissio
   const [maker,...takers]=await Promise.all(contexts.map(async context=>{
    const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
    await page.getByRole("button",{name:"Receive",exact:true}).click();
-   const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+   const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,500000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("500,000");
    await navigate(page,"Market");return page;

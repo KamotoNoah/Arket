@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
+import {encodeLnurl} from "@arkade-os/lnurl-client/arkade";
 import {paymentDestinations} from "./destination";
 import {arkOnly} from "./ark";
 import {fixtureInvoice} from "../../test/lightning-fixture";
@@ -18,6 +19,8 @@ test("one payment destination uses public parsers without effects",()=>{
 });
 test("multi-method requests retain an explicit choice and exact amount",()=>{
   const invoice=fixtureInvoice("34".repeat(32),1000);
+  const lnurl=encodeLnurl("https://example.org/lnurl/receiver");
+  assert.deepEqual(paymentDestinations(`bitcoin:${bitcoin}?ark=${own}&lightning=${lnurl}`,own).at(-1),{rail:"lightning",address:lnurl,lnurl:true});
   const choices=paymentDestinations(`bitcoin:${bitcoin}?amount=0.00001&ark=${own}&lightning=${invoice}`,own);
   assert.deepEqual(choices.map(choice=>choice.rail),["bitcoin","ark","lightning"]);
   assert.deepEqual(choices.map(choice=>choice.amount),["1000","1000","1000"]);

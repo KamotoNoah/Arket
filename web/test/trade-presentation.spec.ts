@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,connectWallet,navigate,prepareOfferReview,confirmTradeAction} from "./helpers";
+import {receiveArkAddress, createWallet,connectWallet,navigate,prepareOfferReview,confirmTradeAction} from "./helpers";
 import {uiCapture} from "./ui-review";
 
 for(const width of [1440,390])test(`offer progress and returned deposit remain clear at ${width}px`,async({browser})=>{
@@ -11,7 +11,7 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
  try{
   await page.goto(f.url);await createWallet(page);await connectWallet(page);
   await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+  const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
   await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
   await navigate(page,"Market");

@@ -1,4 +1,4 @@
-import {takeOffer} from "./helpers";
+import {receiveArkAddress, takeOffer} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
@@ -33,7 +33,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   }
   relays[2].rejectWrites=true;relays[2].disconnectOnRead=true;relays[2].disconnect();
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
-  const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:ordinary?"buyer":"seller"});
   await confirmOffer(page);const before={service:f.serviceCalls.length,submit:f.calls.submitArk,finalize:f.calls.finalizeArk,timings:(await view()).timings},started=performance.now();
@@ -75,7 +75,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
     await taker.goto(f.url);const phrase=await createWallet(taker);await taker.getByRole("button",{name:"Lock wallet",exact:true}).click();
     const cdp=await takerContext.newCDPSession(taker);await cdp.send("Storage.clearDataForOrigin",{origin:f.url,storageTypes:"all"});await cdp.detach();
     await taker.reload();await restoreWallet(taker,phrase,!ordinary);await navigate(taker,"Home");
-    await taker.getByRole("button",{name:"Receive",exact:true}).click();const address=(await taker.locator("[data-receive-code]").textContent())!;await taker.keyboard.press("Escape");
+    await taker.getByRole("button",{name:"Receive",exact:true}).click();const address=receiveArkAddress((await taker.locator("[data-receive-code]").textContent())!);await taker.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(taker.locator("[data-wallet-balance]")).toContainText("300,000");
     await navigate(taker,"Market");await taker.locator(`[data-offer-id="${id}"]`).click();
     const count=f.serviceCalls.length,started=performance.now();await takeOffer(taker);
@@ -93,7 +93,7 @@ test('session replacement during the funding reservation recovers without anothe
  test.setTimeout(90000);const f=await boardingFixture({extraServiceRelays:['ws://127.0.0.1:1']}),context=await browser.newContext(),page=await context.newPage();
  let release!:()=>void,entered!:()=>void,claimed=false,held=false;const blocked=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>entered=r);
  try{
-  await page.goto(f.url);await createWallet(page);await navigate(page,'Home');await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+  await page.goto(f.url);await createWallet(page);await navigate(page,'Home');await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);
   const logins=f.serviceCalls.filter(c=>c.operation==='authenticate').length;

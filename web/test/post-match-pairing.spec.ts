@@ -2,7 +2,7 @@ import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
+import {receiveArkAddress, confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
 
 for(const makerRole of ["buyer","seller"] as const)
 for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout"] as const:["pair","timeout"] as const)
@@ -22,7 +22,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       if(page===taker)takerPhrase=phrase;
       await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=(await page.locator("[data-receive-code]").textContent())!;
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("300,000",{timeout:30000});

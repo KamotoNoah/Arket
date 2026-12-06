@@ -1,4 +1,4 @@
-import {openDisclosure} from "./helpers";
+import {receiveArkAddress, openDisclosure} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {test,expect,type Browser} from "@playwright/test";
 import {arkFixture} from "./ark-fixture";
@@ -22,7 +22,7 @@ for(const width of [1440,390])test(`ordinary receipts survive reload and open wi
     const [receiver,payer]=await Promise.all(contexts.map(context=>context.newPage()));
     for(const page of [receiver,payer]){await page.goto(f.url);await createWallet(page);await navigate(page,"Home");}
     await payer.getByRole("button",{name:"Receive",exact:true}).click();
-    await f.fundVirtual(ArkAddress.decode((await payer.locator("[data-receive-code]").textContent())!).pkScript,42000);
+    await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await payer.locator("[data-receive-code]").textContent())!)).pkScript,42000);
     await payer.keyboard.press("Escape");await expect(payer.locator("[data-wallet-balance]")).toContainText("42,000");
     // A movement the wallet newly observes celebrates once, then retires; the
     // row below stays the durable statement of what happened.

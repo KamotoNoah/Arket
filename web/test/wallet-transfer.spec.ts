@@ -1,7 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,navigate,openPayment} from "./helpers";
+import {receiveArkAddress, createWallet,navigate,openPayment} from "./helpers";
 
 for(const delayed of [false,true])test(`everyday SDK transfer reaches both browsers; delayed output observation ${delayed}`,async({browser})=>{
   const f=await boardingFixture(),sender=await browser.newContext(),receiver=await browser.newContext();
@@ -22,7 +22,7 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
     async function open(context:typeof sender){
       const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
       await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=(await page.locator("[data-receive-code]").textContent())!;await page.keyboard.press("Escape");
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
       return {page,address};
     }
     const source=await open(sender),target=await open(receiver);

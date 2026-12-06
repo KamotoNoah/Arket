@@ -1,7 +1,7 @@
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
-import {createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,restoreWallet,openSavedTrade} from './helpers';
+import {receiveArkAddress, createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,restoreWallet,openSavedTrade} from './helpers';
 import {uiCapture} from './ui-review';
 
 async function retained(page:Page){
@@ -21,7 +21,7 @@ test('logout checks phrase backup, stops the session and preserves exact contrib
  test.setTimeout(120000);const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage();let lost=false;
  try{
   await page.goto(f.url);const phrase=await createWallet(page);await navigate(page,'Home');
-  await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
+  await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
   await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Settings');
   const logout=page.getByRole('region',{name:'Wallet session'}).getByRole('button',{name:'Log out',exact:true});
   await logout.click();const dialog=page.getByRole('dialog',{name:'Log out',exact:true}),confirm=dialog.getByRole('button',{name:'Log out',exact:true}),backup=dialog.getByRole('checkbox',{name:'My recovery phrase is safely backed up.'});

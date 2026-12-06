@@ -1,4 +1,4 @@
-import {takeOffer} from "./helpers";
+import {receiveArkAddress, takeOffer} from "./helpers";
 import {test,expect,type Page} from '@playwright/test';
 import {ArkAddress} from '@arkade-os/sdk';
 import {boardingFixture} from './boarding-fixture';
@@ -21,7 +21,7 @@ test('a publish keeps the backup cloud between batches until its deposit finishe
  try{
   await page.goto(f.url+"/?diagnostics=1");const phrase=await createWallet(page);await connectWallet(page);
   await page.getByRole('button',{name:'Receive',exact:true}).click();
-  const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+  const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
   await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);
   await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();
@@ -108,7 +108,7 @@ test('publish and accept traced through existing owners with one optional backup
  const snapshot=async(page:Page)=>page.evaluate(()=>(window as any).arketDiagnostics.stop());
  try{
   for(const page of pages){await page.goto(f.url+'/?diagnostics=1');await createWallet(page);await navigate(page,'Home');await connectWallet(page);
-   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=(await page.locator('[data-receive-code]').textContent())!;await page.keyboard.press('Escape');
+   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');await navigate(page,'Market');
   }
   const [maker,taker]=pages;await maker.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(maker,{role:'buyer'});await confirmOffer(maker);

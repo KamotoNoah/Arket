@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
 import { confirmOffer,prepareOfferReview, confirmTradeAction } from "../../scripts/live-browser";
-import { createWallet, connectWallet, navigate, openSavedTrade, unlockWallet } from "./helpers";
+import {receiveArkAddress, createWallet, connectWallet, navigate, openSavedTrade, unlockWallet } from "./helpers";
 
 // The payment-and-confirmation policy through the real browser → Go stack:
 // matching fixes the amount and the agreed four-hour-or-longer duration but
@@ -34,7 +34,7 @@ test("payment window: funding starts the one clock, it survives reload, and late
       await createWallet(page);
       await connectWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
-      const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       const funding=await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
       if(page===maker){
@@ -122,7 +122,7 @@ test("payment window: an elapsed chat window keeps reporting and release availab
       await createWallet(page);
       await connectWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
-      const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });

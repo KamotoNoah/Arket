@@ -4,7 +4,7 @@ import { readFile,writeFile,rm } from "node:fs/promises";
 import { bitcoinDisputeFixture } from "./bitcoin-dispute-fixture";
 import { boardingFixture } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import { confirmOffer,workerFaultScript, restoreWallet, unlockWallet, openSavedTrade, openDisclosure, navigate, createWallet, connectWallet } from "./helpers";
+import {receiveArkAddress, confirmOffer,workerFaultScript, restoreWallet, unlockWallet, openSavedTrade, openDisclosure, navigate, createWallet, connectWallet } from "./helpers";
 import { uiCapture } from "./ui-review";
 
 await import(new URL("../public/wasm_exec.js", import.meta.url).href);
@@ -256,7 +256,7 @@ test("relay delivery: ordinary payments and trades work with every relay down", 
       await createWallet(page);
       await connectWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
-      const address = (await page.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       await network.fundVirtual((await import("@arkade-os/sdk")).ArkAddress.decode(address).pkScript, 400000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });

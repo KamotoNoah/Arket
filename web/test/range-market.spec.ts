@@ -1,5 +1,5 @@
 import {loginFixtureAdmin} from "./amber-fixture";
-import {reviewFundedTake,confirmFundedTake} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
 import {reviewRuling} from "../../scripts/live-browser";
 import {confirmOffer,prepareOfferReview} from "./helpers";
 import { test, expect } from "@playwright/test";
@@ -32,7 +32,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       page.on("pageerror", error => errors.push(error.name));
       await page.goto(f.url); await createWallet(page); await connectWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
-      const address = (await page.locator("[data-receive-code]").textContent())!;
+      const address = receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 500000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("500,000");
       await navigate(page, "Market");

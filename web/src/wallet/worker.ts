@@ -857,7 +857,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
   }
   if(command.method==="receiveLightning"){
     const lightningInvoiceID=await receiving!.receive(command);
-    return {state,lightningInvoiceID};
+    return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
   }
   if(command.method==="delegation"){
     const owner=keys;
