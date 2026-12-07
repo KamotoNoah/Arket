@@ -2,6 +2,13 @@ export type PaymentOption={method:string;class:"instant"|"regular"|"slow";second
 
 export type SWIFTProfile = import("../api.gen").components["schemas"]["SWIFTProfile"];
 
+type NetworkPolicy = import("../api.gen").components["schemas"]["WalletNetwork"];
+export function makerFundingPolicy(methods:readonly string[], policy?:Pick<NetworkPolicy,"paymentWindows"|"fundingWindows">) {
+  if (!policy?.fundingWindows) return;
+  const instant = methods.some(id => policy.paymentWindows?.some(method => method.method === id && method.class === "instant"));
+  return instant ? policy.fundingWindows.instant : policy.fundingWindows.other;
+}
+
 export const ESCROW_RESERVE = 102 * 3600;
 export function methodAvailable(method:string, currency:string, profiles:readonly SWIFTProfile[] = []) {
   if(method==="sepa" || method==="sepa-instant") return currency==="EUR";

@@ -66,6 +66,7 @@ func (a *API) walletNetworkCall() WalletNetwork {
 	{
 		windows := market.WindowPolicies()
 		config.PaymentWindows = &windows
+		config.FundingWindows = &market.MakerFundingWindows
 		reserve := int(market.ConfiguredEscrowReserve())
 		config.EscrowReserve = &reserve
 		if profiles := market.SWIFTProfiles(); len(profiles) != 0 {

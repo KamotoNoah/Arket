@@ -566,7 +566,7 @@ track it.
 
 An offer signs one to eight unique catalog `paymentMethods` (inspired by
 [Bisq's catalog](https://github.com/bisq-network/bisq/blob/master/core/src/main/java/bisq/core/payment/payload/PaymentMethod.java))
-and a public duration (`publicDuration`) of 10 minutes to 24 hours. The taker selects and
+and a public duration (`publicDuration`) of 3 to 24 hours. The taker selects and
 signs one offered rail. SQL stamps `draftExpiresAt` (30 minutes for unfunded drafts, or
 removed earlier by `discard`) and `publicUntil` at first publication. Public expiry stops
 listing, matching and resuming (including while paused) without unlocking the bond; the
@@ -602,7 +602,7 @@ authorization.
 
 #### Funding deadline and returns
 
-An offer containing an instant rail allows a 2, 2.5 or 3 hour funding window (default 2.5). Other offers allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both peers can read chat immediately. The seller can write once the coordinator observes the principal. The separate payment clock starts at verified escrow readiness.
+The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. An offer containing an instant rail allows a 2, 2.5 or 3 hour funding window (default 2.5). Other offers allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both peers can read chat immediately. The seller can write once the coordinator observes the principal. The separate payment clock starts at verified escrow readiness.
 
 An unpaired maker deposit has a third spending path requiring the arbitrator and Ark operator after `latestMatchAt + fundingWindow`. The maker signs the latest allowed match time before funding. Publication and resume respect that bound. A taker’s signed timeout claim races pairing under the trade lock. A successful claim reserves the original publication outpoint and commits the exact penalty transaction alongside the independent taker return. The background worker can recover an operator reply by the exact transaction ID and saves the verified final checkpoint before dispatch. Both legs must be observed before the trade becomes refunded.
 
@@ -616,8 +616,9 @@ Publication and take checks budget for the funding time, the applicable
 maximum chat window and 102 hours of escrow reserve by default. An operator
 can raise the reserve for new offers with `ARKET_ESCROW_RESERVE_HOURS`. The maker also budgets
 for the public listing. At payment readiness the coordinator independently
-observes all three outputs and records their earliest expiry. If ordinary
-wallet funds are short on lifetime, automatic maintenance can refresh eligible
+observes all three outputs and records their earliest expiry. The wallet evaluates eligible inputs and reviewable timing changes in
+`web/src/wallet/contribution-coverage.ts` before funding and again with fresh inputs
+and time after renewal. If ordinary wallet funds are short on lifetime, automatic maintenance can refresh eligible
 inputs at zero cost during the approved funding action. Readiness requires
 enough observed lifetime to reach the resolved deadline plus the reserve.
 

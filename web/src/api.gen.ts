@@ -210,8 +210,17 @@ export interface components {
             }[];
             escrowReserve?: number;
             swiftProfiles?: components["schemas"]["SWIFTProfile"][];
+            fundingWindows?: components["schemas"]["FundingWindows"];
             /** @description Effective whole-hour payment policy per catalog method, with durations expressed in seconds. */
             paymentWindows?: components["schemas"]["PaymentMethodPolicy"][];
+        };
+        FundingWindows: {
+            instant: components["schemas"]["FundingWindowPolicy"];
+            other: components["schemas"]["FundingWindowPolicy"];
+        };
+        FundingWindowPolicy: {
+            choices: number[];
+            default: number;
         };
         PaymentMethodPolicy: {
             method: string;

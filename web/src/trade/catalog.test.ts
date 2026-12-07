@@ -200,9 +200,9 @@ test("draft expiration never hides reserved funding, locks or a non-draft trade"
 test("public timer uses enough eligible sats and rounds down to supported minutes",()=>{
  const now=1800000000000, window=14400;
  const coin=(value:number,seconds:number)=>({value,expiresAt:new Date(now+(window+seconds)*1000)});
- assert.equal(escrowCoverage([coin(3000,3600),{value:10000},coin(2000,659)],5000,window,now).longestListing,600);
- assert.equal(escrowCoverage([coin(5000,599)],5000,window,now).longestListing,0);
- assert.equal(escrowCoverage([coin(5000,600)],5000,window,now).longestListing,600);
+ assert.equal(escrowCoverage([coin(3000,14400),{value:10000},coin(2000,10859)],5000,window,now).longestListing,10800);
+ assert.equal(escrowCoverage([coin(5000,10799)],5000,window,now).longestListing,0);
+ assert.equal(escrowCoverage([coin(5000,10800)],5000,window,now).longestListing,10800);
  assert.equal(escrowCoverage([coin(5000,90000)],5000,window,now).longestListing,86400);
  const early={id:"early",...coin(5000,600)},lateSmall={id:"late-small",...coin(3000,86400)},lateLarge={id:"late-large",...coin(5000,86400)};
  assert.deepEqual(escrowCoverage([early,lateSmall,lateLarge],5000,window,now).coins.map(c=>c.id),["late-large"]);

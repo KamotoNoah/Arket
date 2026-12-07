@@ -1606,7 +1606,10 @@ body:has(dialog[open]) {
 .duration-picker { border: 0; border-bottom: 1px solid var(--border); padding: 0 0 var(--s2); margin: 0; min-width: 0; }
 .duration-picker:last-of-type { border-bottom: 0; }
 .offer-duration-row { display: flex; align-items: center; gap: var(--s3); }
-.offer-duration-row output { min-width: 5ch; text-align: end; font-variant-numeric: tabular-nums; }
+.offer-duration-row output { flex: 0 0 8ch; white-space: nowrap; text-align: end; font-variant-numeric: tabular-nums; }
+.offer-duration-presets { display: flex; gap: .25rem; flex-wrap: wrap; }
+.offer-duration-presets button { background: transparent; color: var(--muted); border: 0; border-radius: .375rem; padding: .25rem .6rem; min-height: 28px; font: inherit; font-size: var(--type-size-meta); cursor: pointer; }
+.offer-duration-presets button:hover, .offer-duration-presets button[aria-pressed="true"] { background: var(--raised); color: var(--text); }
 .duration-picker legend { padding: 0; font-size: var(--type-size-label); font-weight: var(--type-weight-semibold); }
 .duration-picker input[type="range"] { width: 100%; min-width: 0; min-height: 40px; margin: 0; padding: 0; background: transparent; border: 0; accent-color: var(--text); cursor: pointer; }
 .offer-step[aria-label="Offer timer"] { gap: var(--s2); }

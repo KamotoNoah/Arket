@@ -22,9 +22,9 @@ func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 				name := hex.EncodeToString(id)
 				name = name[:8] + "-" + name[8:12] + "-4" + name[13:16] + "-8" + name[17:20] + "-" + name[20:]
 				var receipt wire.Receipt
-				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "wise"}, PublicDuration: 3600}), 200, &receipt)
+				maker.call(t, "command", tradeSigned(maker, wire.Trade{Id: name, Revision: "0"}, "draft", market.TradePayload{MakerRole: role, Minimum: "100000", Principal: "100000", Fiat: "10000", Generation: d.Generation, Person: &d.Maker, PaymentMethods: []string{"ach", "wise"}, PublicDuration: 3 * 3600}), 200, &receipt)
 				terms, _ := market.ReadDetails(receipt.Trade)
-				if terms.DraftExpiresAt < time.Now().Unix()+1790 || len(terms.PaymentMethods) != 2 || terms.PublicDuration != 3600 {
+				if terms.DraftExpiresAt < time.Now().Unix()+1790 || len(terms.PaymentMethods) != 2 || terms.PublicDuration != 3*3600 {
 					t.Fatal("draft lost its canonical terms")
 				}
 				return receipt.Trade

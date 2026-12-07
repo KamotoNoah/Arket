@@ -47,6 +47,28 @@ const (
 	BitcoinFundingCutoff int64 = 1800
 )
 
+// MakerFundingWindows is the policy advertised to wallets and applied to new drafts.
+var MakerFundingWindows = wire.FundingWindows{
+	Instant: wire.FundingWindowPolicy{Choices: []int{7200, 9000, 10800}, Default: 9000},
+	Other:   wire.FundingWindowPolicy{Choices: []int{7200, 10800, 14400, 18000, 21600, 25200, 28800}, Default: int(DefaultFundingWindow)},
+}
+
+func draftFundingWindowAllowed(methods []string, seconds int64) bool {
+	policy := MakerFundingWindows.Other
+	for _, method := range methods {
+		if MethodSpeedClass(method) == SpeedInstant {
+			policy = MakerFundingWindows.Instant
+			break
+		}
+	}
+	for _, choice := range policy.Choices {
+		if seconds == int64(choice) {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidFundingWindow(seconds int64) bool {
 	return seconds == 9000 || seconds >= MinFundingWindow && seconds <= MaxFundingWindow && seconds%FundingWindowStep == 0
 }

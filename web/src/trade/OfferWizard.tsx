@@ -1,5 +1,5 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
-import {methodAvailable,type SWIFTProfile} from "./payment-timing";
+import {makerFundingPolicy,methodAvailable,type SWIFTProfile} from "./payment-timing";
 import {fetchWindowPolicies,type OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
 import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
@@ -8,7 +8,7 @@ import {Persona,freshPersonaAppearance} from "../ui/Persona";
 import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,MIN_PRINCIPAL} from "./terms";
-import {DEFAULT_FUNDING_WINDOW} from "./terms";
+import {MIN_PUBLIC_DURATION} from "./terms";
 import {currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 import {fetchRate} from "./client";
 import {MethodAsset} from "./PaymentMethod";
@@ -22,7 +22,7 @@ export function CurrencyAsset({code}:{code:string}) {
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. It covers payment and confirmation. When time runs out, funds stay locked; you can still report or confirm payment.";
 const fundingHelp="Starts at the verified match and sets the time to secure the remaining Bitcoin. If you miss it, the taker can claim the deposit for the matched amount. Half goes to the taker and half to the platform.";
-function DurationPicker({label,hint,min,max,step,value,onChange}:{label:string;hint:string;min:number;max:number;step:number;value:number;onChange:(n:number)=>void}){
+function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){
  const hintId=useId();
  return <fieldset className="duration-picker">
    <legend>{label}</legend>
@@ -31,6 +31,10 @@ function DurationPicker({label,hint,min,max,step,value,onChange}:{label:string;h
      {min!==max&&<input type="range" aria-label={label} aria-describedby={hintId} min={min} max={max} step={step} value={value} aria-valuetext={formatWindow(value)} onChange={event=>onChange(Number(event.target.value))}/>}
      <output>{formatWindow(value)}</output>
    </div>
+   {min<max&&<div className="offer-duration-presets">
+     {[...new Set([min,...presets,max])].filter(n=>n>=min&&n<=max).sort((a,b)=>a-b).map(n=>
+       <button type="button" key={n} aria-pressed={value===n} onClick={()=>onChange(n)}>{formatWindow(n)}</button>)}
+   </div>}
  </fieldset>;
 }
 
@@ -140,10 +144,9 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  const [publicDuration,setPublicDuration]=useState(initial?.publicDuration??86400);
  const [methodOptions,setMethodOptions]=useState<OfferTimingPolicy>();
  const policyFor=(id:string)=>methodOptions?.paymentWindows.find(option=>option.method===id);
- const instantFunding=methods.some(id=>policyFor(id)?.class==="instant");
- const fundingChoices=instantFunding?[7200,9000,10800]:[7200,10800,14400,18000,21600,25200,28800];
+ const fundingPolicy=makerFundingPolicy(methods,methodOptions);
  const [requestedFunding,setFundingWindow]=useState(initial?.fundingWindow);
- const fundingWindow=requestedFunding&&fundingChoices.includes(requestedFunding)?requestedFunding:instantFunding?9000:DEFAULT_FUNDING_WINDOW;
+ const fundingWindow=requestedFunding&&fundingPolicy?.choices.includes(requestedFunding)?requestedFunding:fundingPolicy?.default;
  const [secondsByMethod,setSecondsByMethod]=useState<Record<string,number>>(()=>Object.fromEntries((initial?.paymentOptions??[]).map(o=>[o.method,o.seconds])));
  const [policyError,setPolicyError]=useState(false),[policyRetry,setPolicyRetry]=useState(0);
  useEffect(()=>{
@@ -359,11 +362,11 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
         )}
         {step===DETAILS&&(
           <>
-            <DurationPicker label="Public listing window" hint="How long takers can accept your published offer." min={600} max={86400} step={60} value={publicDuration} onChange={setPublicDuration}/>
+            <DurationPicker label="Public listing window" hint="How long takers can accept your published offer." presets={[6*3600,12*3600]} min={MIN_PUBLIC_DURATION} max={86400} step={60} value={publicDuration} onChange={setPublicDuration}/>
             <p className="caption">Once Bitcoin and both deposits are secured, the buyer must pay and the seller must confirm within the selected window.</p>
             {Array.from(groups,([key,group])=><DurationPicker key={key} label={group.label}
               hint={group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")+(group.methods.includes("swift")&&swift?" · "+swift.route:"")}
-              min={group.min} max={group.max} step={3600} value={paymentSeconds.get(group.methods[0])!}
+              presets={[group.default]} min={group.min} max={group.max} step={3600} value={paymentSeconds.get(group.methods[0])!}
               onChange={seconds=>setSecondsByMethod(old=>({...old,...Object.fromEntries(group.methods.map(id=>[id,seconds]))}))}/>)}
             <Field label="Contract description (optional)"
               hint={<>Tell the taker what they need to do for this trade. These instructions are public. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
@@ -408,7 +411,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             </section>}
             <section className="offer-review-group" aria-label="Timing settings">
               <details open={revision && !revision.review || undefined}><summary>Timing settings</summary>
-            <Field label="Maker funding window" hint={fundingHelp}><select value={fundingWindow} onChange={e=>setFundingWindow(Number(e.target.value))}>{fundingChoices.map(seconds=><option key={seconds} value={seconds}>{formatWindow(seconds)}</option>)}</select></Field>
+            <Field label="Maker funding window" hint={fundingHelp}><select value={fundingWindow} onChange={e=>setFundingWindow(Number(e.target.value))}>{fundingPolicy?.choices.map(seconds=><option key={seconds} value={seconds}>{formatWindow(seconds)}</option>)}</select></Field>
               </details>
               <dl className="offer-review-timing">
                 <div><dt>Public listing window</dt><dd>{formatWindow(publicDuration)}</dd></div>

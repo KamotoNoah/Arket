@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"testing"
@@ -64,6 +65,36 @@ func TestAdvertisedWindow(t *testing.T) {
 	}
 	if w, ok := AdvertisedWindow("ach", 86400); !ok || w != 86400 {
 		t.Errorf("bank above the floor = %d,%v want %d,true", w, ok, MinWindow+3600)
+	}
+}
+
+func TestDraftFundingWindowByPaymentMethod(t *testing.T) {
+	for _, tc := range []struct {
+		methods              []string
+		halfHour, eightHours bool
+	}{
+		{[]string{"ach"}, false, true},
+		{[]string{"sepa-instant"}, true, false},
+		{[]string{"ach", "sepa-instant"}, true, false},
+	} {
+		for seconds, want := range map[int64]bool{7200: true, 9000: tc.halfHour, 10800: true, 28800: tc.eightHours, 10801: false} {
+			if got := draftFundingWindowAllowed(tc.methods, seconds); got != want {
+				t.Errorf("methods %v, window %d: got %t, want %t", tc.methods, seconds, got, want)
+			}
+		}
+	}
+}
+
+func TestAdvertisedFundingWindowsPassTradeValidation(t *testing.T) {
+	for group, policy := range map[string]wire.FundingWindowPolicy{"instant": MakerFundingWindows.Instant, "other": MakerFundingWindows.Other} {
+		if !slices.Contains(policy.Choices, policy.Default) {
+			t.Errorf("%s default %d is missing from its choices", group, policy.Default)
+		}
+		for _, seconds := range policy.Choices {
+			if !ValidFundingWindow(int64(seconds)) {
+				t.Errorf("%s advertises unsupported duration %d", group, seconds)
+			}
+		}
 	}
 }
 

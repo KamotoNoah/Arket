@@ -1,7 +1,6 @@
 import {ownedContractHandler,ownedContractKey,ownedContractTypes,type OwnedContractType} from "./owned-contract";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
-import {coverageWindow,ESCROW_RESERVE} from "../trade/payment-timing";
-import {escrowCoverage} from "../trade/terms";
+import {contributionCoverage} from "./contribution-coverage";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
@@ -97,6 +96,7 @@ type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean
 };
 
 export const walletNetwork = {
+  fundingWindows:undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["fundingWindows"],
   paymentWindows:[] as NonNullable<import("../api.gen").components["schemas"]["WalletNetwork"]["paymentWindows"]>,
   standingKeys: undefined as import("../api.gen").components["schemas"]["WalletNetwork"]["standingKeys"],
   url: CHAIN.arkURL as string,
@@ -128,7 +128,7 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
   // The bundled origin serves assets, not the coordinator's /relay proxy.
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
-  Object.assign(walletNetwork,{paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
+  Object.assign(walletNetwork,{fundingWindows:config.fundingWindows,paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
     bitcoinDisputesAcceptance:NETWORK==="mutinynet"&&["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
     executorURL:fixture?fixtureExecutor:CHAIN.executorURL,
     boardingEnabled:config.boardingEnabled===true,lightningEnabled:config.lightningEnabled===true,
@@ -648,38 +648,20 @@ export class PinnedArkProvider extends RestArkProvider {
       let fresh=await readFunding();
       this.checkSession();
       const amount=targets.reduce((sum,t)=>sum+t.value,0);
-      const checkBalance=()=>{
-        const shortfall=amount-fresh.reduce((sum,coin)=>sum+coin.value,0);
-        if(shortfall<=0)return;
-        if(action==="publish")throw new PublishRefusal({kind:"balance",shortfall},
-          `You need ${shortfall.toLocaleString()} more sats for this deposit.`);
-        throw new TradeFundsUnavailable("There isn’t enough available Bitcoin to lock this trade amount. Check the balance in Wallet.");
-      };
-      checkBalance();
       const terms=details(snapshot);
-      const fixed=snapshot.trade_window??0;
-      if(fixed<=0)throw new Error("The trade payment window could not be verified.");
-      const methods=action==="publish"?terms.paymentMethods:[terms.paymentMethod];
-      const options=terms.paymentOptions?.filter(o=>methods.includes(o.method));
-      if(!options||options.length!==methods.length)throw new Error("The signed payment options are missing.");
-      const chatCoverage=coverageWindow(options,terms.reserve);
-      const publicSeconds=action==="publish"?terms.publicDuration:0;
-      function budget(at:number){
-        const now=Math.floor(at/1000);
-        const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
-        if(cutoff && now>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
-        const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??now)-now):terms.directFunding?.fundingWindow??0;
-        return chatCoverage+funding;
-      }
-      let now=Date.now(),window=budget(now);
-      let coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
-      if(!coverage.coversWindow&&coverage.coins.length&&this.maintenance){
-        const threshold=window+publicSeconds;
-        const short=coverage.coins.filter(coin=>coin.expiresAt!.getTime()<now+threshold*1000);
-        const points=new Set(short.map(coin=>`${coin.txid}:${coin.vout}`));
+      const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.paymentWindows);
+      let allowRenewal=!!this.maintenance;
+      let coins:typeof fresh;
+      for(;;){
+        const decision=assess(fresh,Date.now(),allowRenewal);
+        if("coins" in decision){
+          coins=decision.coins;
+          break;
+        }
+        allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
-          await this.maintenance.prepareTradeFunds(points,threshold,scope);
+          await this.maintenance!.prepareTradeFunds(decision.points,decision.threshold,scope);
         }catch(error){
           if(error instanceof RenewalPaused&&error.reason==="provider"){
             if(action==="publish")throw walletUnavailable();
@@ -702,47 +684,6 @@ export class PinnedArkProvider extends RestArkProvider {
         this.checkSession();
         fresh=await readFunding();
         this.checkSession();
-        checkBalance();
-        now=Date.now();
-        window=budget(now);
-        coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
-      }
-      const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
-      if(!coversWindow){
-        if(coverage.expiresAt===undefined){
-          if(action==="publish")throw walletUnavailable();
-          throw new TradeFundsUnavailable("Your wallet couldn’t verify when enough of your available Bitcoin expires. Refresh your wallet before trying again.");
-        }
-        if(action==="publish"){
-          if(maximum>=600){
-            const publicDuration=maximum>=3600?Math.floor(maximum/3600)*3600:maximum;
-            throw new PublishRefusal({kind:"timing",suggestion:{publicDuration}},"Your deposit can cover a shorter listing.");
-          }
-          for(const publicDuration of new Set([publicSeconds,600])){
-            const seconds=Math.floor(((coverage.expiresAt-now)/1000-(window-chatCoverage)-publicDuration-(terms.reserve??ESCROW_RESERVE))/3600)*3600;
-            const adjusted=options.map(o=>({...o,seconds:Math.min(o.seconds,seconds)}));
-            if(adjusted.some((o,i)=>{
-              if(o.seconds===options[i].seconds)return false;
-              const policy=walletNetwork.paymentWindows.find(p=>p.method===o.method);
-              return !policy||o.method==="swift"||o.seconds<policy.min||o.seconds>policy.ceil||policy.class!==o.class;
-            }))continue;
-            if(adjusted.some((o,i)=>o.seconds<options[i].seconds))
-              throw new PublishRefusal({kind:"timing",suggestion:{publicDuration,paymentOptions:adjusted}},"Your deposit can cover shorter payment windows.");
-          }
-          throw new PublishRefusal({kind:"timing"},"Your deposit can’t cover these timers, even with a 10-minute listing. Adjust the timing or use different wallet funds.");
-        }
-        const dates=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
-        throw new TradeFundsUnavailable(`Your deposit covers this trade until ${dates.format(coverage.expiresAt)}. These terms need coverage through ${dates.format(now+(window+publicSeconds)*1000)}, including dispute time. Use funds that expire later.`);
-      }
-      let coins=preferred;
-      if(coins.length>50){
-        const minimumExpiry=now+(window+publicSeconds)*1000;
-        coins=fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=minimumExpiry)
-          .sort((a,b)=>b.value-a.value).slice(0,MAX_ARK_INPUTS);
-        let total=0;
-        const last=coins.findIndex(coin=>(total+=coin.value)>=amount);
-        if(last<0)throw new TradeFundsUnavailable("This contribution needs too many wallet inputs. Renew your Ark funds in Wallet and try again.");
-        coins=coins.slice(0,last+1);
       }
       const needsRetryTag=action==="take"&&[...this.journal()?.operations.values()??[]].some(operation=>{
         const stage=operation.stages.get("submit");

@@ -1,4 +1,5 @@
 // Integer-only market terms, shared by review and execution verification.
+export const MIN_PUBLIC_DURATION=3*3600;
 export const MIN_WINDOW=4*3600;
 export const MIN_FUNDING_WINDOW=7200;
 export const DEFAULT_FUNDING_WINDOW=10800;
@@ -73,7 +74,7 @@ export function escrowCoverage<T extends DatedCoin>(
     return {
       expiresAt:expiry,
       coins:dated.slice(0,index+1),
-      longestListing:minutes>=10?Math.min(86400,minutes*60):0,
+      longestListing:minutes*60>=MIN_PUBLIC_DURATION?Math.min(86400,minutes*60):0,
       coversWindow:expiry>=requiredUntil+publicSeconds*1000,
     };
   }

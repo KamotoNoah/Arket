@@ -378,6 +378,18 @@ type Failure struct {
 	Message string `json:"message"`
 }
 
+// FundingWindowPolicy defines model for FundingWindowPolicy.
+type FundingWindowPolicy struct {
+	Choices []int `json:"choices"`
+	Default int   `json:"default"`
+}
+
+// FundingWindows defines model for FundingWindows.
+type FundingWindows struct {
+	Instant FundingWindowPolicy `json:"instant"`
+	Other   FundingWindowPolicy `json:"other"`
+}
+
 // PaymentMethodPolicy defines model for PaymentMethodPolicy.
 type PaymentMethodPolicy struct {
 	Ceil    int                      `json:"ceil"`
@@ -656,6 +668,7 @@ type WalletNetwork struct {
 	ExecutorURL               *string            `json:"executorURL,omitempty"`
 	FeeAddress                *string            `json:"feeAddress,omitempty"`
 	Fixture                   bool               `json:"fixture"`
+	FundingWindows            *FundingWindows    `json:"fundingWindows,omitempty"`
 	LightningEnabled          bool               `json:"lightningEnabled"`
 	Network                   *DeploymentNetwork `json:"network,omitempty"`
 

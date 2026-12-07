@@ -242,11 +242,25 @@ components:
         swiftProfiles:
           type: array
           items: { $ref: "#/components/schemas/SWIFTProfile" }
+        fundingWindows:
+          $ref: "#/components/schemas/FundingWindows"
         paymentWindows:
           type: array
           description: Effective whole-hour payment policy per catalog method, with durations expressed in seconds.
           items:
             $ref: '#/components/schemas/PaymentMethodPolicy'
+    FundingWindows:
+      type: object
+      required: [instant, other]
+      properties:
+        instant: { $ref: "#/components/schemas/FundingWindowPolicy" }
+        other: { $ref: "#/components/schemas/FundingWindowPolicy" }
+    FundingWindowPolicy:
+      type: object
+      required: [choices, default]
+      properties:
+        choices: { type: array, items: { type: integer } }
+        default: { type: integer }
     PaymentMethodPolicy:
       type: object
       additionalProperties: false

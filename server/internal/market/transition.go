@@ -513,7 +513,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 		maxSats, _ = SatsForFiat(p.Fiat, *p.Rate, p.PremiumBps)
 	}
 	_, validCurrency := CurrencyDecimals(p.Currency)
-	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency || mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal || !validCurrency || (!ValidPaymentMethods(p.PaymentMethods) || p.PaymentMethod != p.PaymentMethods[0] || p.PublicDuration < 600 || p.PublicDuration > 86400 || p.PublicDuration%60 != 0) || c.ExpectedRevision != "0" || p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < MinPrincipal || minimum > sats || sats > 5000000 || fiat < 1 || fiat > 1000000000 || !slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
+	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency || mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal || !validCurrency || (!ValidPaymentMethods(p.PaymentMethods) || p.PaymentMethod != p.PaymentMethods[0] || p.PublicDuration < 3*3600 || p.PublicDuration > 86400 || p.PublicDuration%60 != 0) || c.ExpectedRevision != "0" || p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < MinPrincipal || minimum > sats || sats > 5000000 || fiat < 1 || fiat > 1000000000 || !slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
 		return t, d, wire.Failure{Code: "trade_terms", Message: "Financial trade terms do not meet the market limits."}
 	}
 	t = wire.Trade{Id: c.TradeId, Revision: "1", State: "draft", MakerRole: wire.TradeMakerRole(p.MakerRole), Maker: c.Actor, PrincipalSats: p.Principal, FiatMinor: p.Fiat, FiatCurrency: p.Currency, PolicyId: PolicyID, Fixture: fixture}
@@ -557,8 +557,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	}
 	d.LatestMatchAt = p.LatestMatchAt
 	d.PublicDuration = p.PublicDuration
-	instantFunding := slices.ContainsFunc(p.PaymentMethods, func(id string) bool { return MethodSpeedClass(id) == SpeedInstant })
-	if p.DirectFunding == nil || !ValidFundingWindow(p.DirectFunding.FundingWindow) || instantFunding && p.DirectFunding.FundingWindow > 10800 || !instantFunding && p.DirectFunding.FundingWindow == 9000 {
+	if p.DirectFunding == nil || !draftFundingWindowAllowed(p.PaymentMethods, p.DirectFunding.FundingWindow) {
 		return t, d, wire.Failure{Code: "funding_window", Message: "Choose a funding window supported by all selected payment methods."}
 	}
 	if p.DirectFunding.AutoPairBuyer && (t.MakerRole != "buyer") {

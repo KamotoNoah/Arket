@@ -2,7 +2,20 @@ import {test,expect} from "@playwright/test";
 import {createWallet,navigate,confirmOffer,prepareOfferReview,unlockWallet,openSettingsSection} from "./helpers";
 import { chooseOfferCurrency,replaceOfferMethod } from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
+import {validFundingWindow} from "../src/trade/terms";
 import {uiCapture} from "./ui-review";
+
+test("wallet accepts every funding duration advertised by the coordinator",async()=>{
+ const fixture=await boardingFixture();
+ try{
+  const {fundingWindows}=await fixture.configuration();
+  expect(fundingWindows).toBeDefined();
+  for(const [group,policy] of Object.entries(fundingWindows!)){
+   expect(policy.choices,group).toContain(policy.default);
+   for(const seconds of policy.choices)expect(validFundingWindow(seconds),group+" funding window "+seconds).toBe(true);
+  }
+ }finally{await fixture.close();}
+});
 
 for(const width of [1440,390])test(`multiple methods, timers and draft deletion at ${width}px`,async({browser})=>{
  test.setTimeout(90000);
@@ -47,7 +60,14 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await uiCapture(page,`offer-controls/${width}`,"payment-and-amount",true);
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   const chat=dialog.getByRole("slider",{name:"Instant payment window",exact:true});
-  await dialog.getByRole("slider",{name:"Public listing window"}).fill(String(7*3600));
+  const listing=dialog.getByRole("group",{name:"Public listing window",exact:true});
+  await listing.getByRole("button",{name:"3h",exact:true}).click();
+  const slider=listing.getByRole("slider");
+  await expect(slider).toHaveValue("10800");
+  await slider.press("ArrowRight");
+  await expect(listing.locator("output")).toHaveText("3h 1m");
+  expect(await listing.locator("output").evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await slider.fill(String(7*3600));
   await chat.fill(String(12*3600));
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   const timing=dialog.getByRole("region",{name:"Timing settings",exact:true});

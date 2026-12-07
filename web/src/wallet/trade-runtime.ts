@@ -2,7 +2,7 @@ import {ownedContractHandler} from "./owned-contract";
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {validContractDescription,type OfferTerms,type ExchangeRate} from "../trade/catalog";
 import {verifyRate} from "../trade/rates";
-import {DEFAULT_FUNDING_WINDOW,validFundingWindow} from "../trade/terms";
+import {makerFundingPolicy} from "../trade/payment-timing";
 import {canRecoverOnchain,canSpendOffchain,collectContracts,contractSigner,Estimator,identityDescriptor,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
@@ -1486,10 +1486,12 @@ export function tradeSession(s:Session){
     }return canonical;
   }
   async function start(terms:OfferTerms){
-    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,reserve,window,fundingWindow=DEFAULT_FUNDING_WINDOW,contractDescription=""}=terms;
+    const {role,principal,minimum,fiat,minimumFiat,currency,paymentMethod,paymentMethods,publicDuration,appearance,rate,premiumBps=0,swift,reserve,window,contractDescription=""}=terms;
     if(!validContractDescription(contractDescription))throw new Error("Enter a contract description of up to 1,000 characters.");
     verifyRate(rate,walletNetwork.arbiter,true);
-    if(!validFundingWindow(fundingWindow))throw new Error("Choose a supported maker funding window.");
+    const fundingPolicy=makerFundingPolicy(paymentMethods,walletNetwork);
+    const fundingWindow=terms.fundingWindow??fundingPolicy?.default;
+    if(!fundingWindow||!fundingPolicy?.choices.includes(fundingWindow))throw new Error("Choose a supported maker funding window.");
     if(!walletNetwork.arbiter)throw new Error("The marketplace platform is unavailable.");
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before starting a trade.");
     if(!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");

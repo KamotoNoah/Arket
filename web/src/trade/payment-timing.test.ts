@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {coverageWindow, ESCROW_RESERVE, paymentTiming} from "./payment-timing";
+import {coverageWindow, ESCROW_RESERVE, makerFundingPolicy, paymentTiming} from "./payment-timing";
 
 const seconds = (iso:string) => Date.parse(iso) / 1000;
 
@@ -17,4 +17,18 @@ test("mixed offers reserve for the longest applicable rule", () => {
   assert.equal(coverageWindow([fast]),instant+ESCROW_RESERVE);
   assert.equal(coverageWindow([fast,regular]),twoDays+ESCROW_RESERVE);
   assert.equal(coverageWindow([regular,wire]),sevenDays+ESCROW_RESERVE);
+});
+
+test("a mixed offer uses the coordinator's instant funding choices and default", () => {
+  const instant={choices:[7200,9000,10800],default:7200};
+  const other={choices:[10800,14400],default:14400};
+  const paymentWindows=[
+    {method:"first",class:"regular" as const,min:14400,default:86400,ceil:172800},
+    {method:"second",class:"instant" as const,min:14400,default:14400,ceil:86400},
+  ];
+  const policy={fundingWindows:{instant,other},paymentWindows};
+  assert.equal(makerFundingPolicy(["first"],policy),other);
+  assert.equal(makerFundingPolicy(["first","second"],policy),instant);
+  assert.equal(makerFundingPolicy(["second"],policy),instant);
+  assert.equal(makerFundingPolicy(["second"]),undefined);
 });
