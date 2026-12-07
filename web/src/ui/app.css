@@ -1584,7 +1584,7 @@ body:has(dialog[open]) {
   .market-filters { grid-template-columns: minmax(0, .85fr) minmax(0, 1.35fr) minmax(0, .8fr) minmax(0, 1fr); }
   .market-row, .market-columns {
     display: grid;
-    grid-template-columns: 85px minmax(0, 1.3fr) minmax(0, 1fr) 76px 82px 16px;
+    grid-template-columns: 68px minmax(112px, .8fr) minmax(0, 1.65fr) 64px 106px 14px;
     grid-template-areas: "side amount method premium expiry review";
     align-items: center;
     gap: var(--s3);
@@ -3157,3 +3157,16 @@ body:has(dialog[open]) .trade-update-notice { display:none; }
 
 .receive-format-label { display: grid; gap: .2rem; }
 .receive-format-label strong { color: var(--text, CanvasText); font-weight: 600; }
+
+.progress-rail li { align-items: center; justify-content: center; }
+.receipt .trade-status-line { justify-items: center; text-align: center; }
+.market-method { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2); }
+.market-method .method-asset { width: 16px; height: 16px; }
+.listing-clock { display: inline-flex; align-items: center; gap: var(--s1); color: var(--muted); font-size: var(--type-size-meta); white-space: nowrap; }
+.offer-summary .market-method { grid-area: auto; }
+@container (max-width: 599px) {
+  .market-row { grid-template-columns: auto minmax(0,1fr) auto; grid-template-areas: "side amount premium" "method method expiry"; row-gap: var(--s2); padding-block: var(--s3); }
+  .market-review { display: none; }
+  .market-row:has(.payment-method-label:nth-child(3)) { grid-template-areas: "side amount premium" "method method method" "expiry expiry expiry"; }
+  .market-row:has(.payment-method-label:nth-child(3)) .market-expiry { justify-self: start; }
+}

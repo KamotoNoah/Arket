@@ -75,8 +75,8 @@ export function satsForFiat(minor:string,quote:ExchangeRate,premiumBps=0):string
  return ((numerator+denominator-1n)/denominator).toString();
 }
 
-export function validPaymentMethods(values:unknown):values is string[]{
- return Array.isArray(values)&&values.length>0&&values.length<=8&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
+export function validPaymentMethods(values:unknown,maximum=4):values is string[]{
+ return Array.isArray(values)&&values.length>0&&values.length<=maximum&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
 }
 type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
 export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {

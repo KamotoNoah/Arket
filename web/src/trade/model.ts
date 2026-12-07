@@ -250,7 +250,7 @@ export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   const d=parsed??details(value);
   const sats=BigInt(trade.principal_sats);
   const minimum=BigInt(trade.minimum_sats!),maximum=BigInt(trade.maximum_sats!);
-  if(sats<MIN_PRINCIPAL||sats>5000000n||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||(!Number.isSafeInteger(d.publicDuration)||d.publicDuration<MIN_PUBLIC_DURATION||d.publicDuration>86400||d.publicDuration%60!==0)||!validPaymentMethods(d.paymentMethods)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
+  if(sats<MIN_PRINCIPAL||sats>5000000n||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||(!Number.isSafeInteger(d.publicDuration)||d.publicDuration<MIN_PUBLIC_DURATION||d.publicDuration>86400||d.publicDuration%60!==0)||!validPaymentMethods(d.paymentMethods,8)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
     minimum<MIN_PRINCIPAL||maximum>5000000n||minimum>maximum||
     trade.maker_bond_sats!==depositSats(maximum).toString()||trade.taker_bond_sats!==depositSats(sats).toString()||
     trade.maker_fee_sats!==((sats*50n+9999n)/10000n).toString()||trade.taker_fee_sats!==((sats*100n+9999n)/10000n).toString())

@@ -101,7 +101,7 @@ function MethodPicker({value,onChange,currency,swiftProfiles}:{value:string[];cu
  return <div className={`method-select${open?" method-select-open":""}`} onKeyDown={keyDown} ref={root}>
    <button type="button" className="method-trigger" ref={trigger} aria-haspopup="listbox" aria-expanded={open} aria-controls={listID} aria-label="Payment methods" onClick={()=>open?close():setOpen(true)}>
      <span className="method-trigger-assets" aria-hidden="true">{value.slice(0,2).map(id=><MethodAsset key={id} id={id}/>)}</span>
-     <span className="method-trigger-text"><strong>{selected||"Select payment methods"}</strong><small>{value.length?`${value.length} of 8 selected`:"Choose one to eight"}</small></span>
+     <span className="method-trigger-text"><strong>{selected||"Select payment methods"}</strong><small>{value.length?`${value.length} of 4 selected`:"Choose up to four"}</small></span>
      <ChevronDown className="method-chev" aria-hidden="true"/>
    </button>
    {open&&<div className="method-menu">
@@ -111,7 +111,7 @@ function MethodPicker({value,onChange,currency,swiftProfiles}:{value:string[];cu
        }}/>{query&&<Button variant="quiet" className="method-clear" aria-label="Clear payment method search" onClick={()=>setQuery("")}>Clear</Button>}</div>
      <ul className="method-options" role="listbox" id={listID} aria-label="Payment methods" aria-multiselectable="true">
        {filtered.map(item=>{const active=value.includes(item.id);return <li key={item.id}>
-         <button type="button" role="option" aria-selected={active} disabled={!active&&value.length>=8} className={active?"method-option is-active":"method-option"}
+         <button type="button" role="option" aria-selected={active} disabled={!active&&value.length>=4} className={active?"method-option is-active":"method-option"}
            onClick={()=>{onChange(active?value.filter(id=>id!==item.id):[...value,item.id]);close();feedbackCue("selection");}}>
            <MethodAsset id={item.id}/><span className="method-name">{item.name}</span>{active&&<Check className="method-check" aria-hidden="true"/>}
          </button>
@@ -180,7 +180,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    return policy?[{method,class:policy.class,seconds:paymentSeconds.get(method)!}]:[];
  });
  const selectedWindow=paymentOptions[0]?.seconds;
- const windowValid=methods.length>0&&paymentOptions.length===methods.length&&paymentOptions.every(o=>{
+ const windowValid=methods.length>0&&methods.length<=4&&paymentOptions.length===methods.length&&paymentOptions.every(o=>{
    const p=policyFor(o.method)!;
    return o.method==="swift"?!!swift:o.seconds>=p.min&&o.seconds<=p.ceil&&Number.isInteger(o.seconds/3600);
  });

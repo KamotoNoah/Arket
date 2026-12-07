@@ -506,9 +506,9 @@ for(const width of [1440,390])test(`market filters, sorting and compact fiat row
   await expect(rows).toHaveCount(25);
   await expect(rows.first()).toContainText('USD');
   const methods=rows.first().locator('.market-method');
-  await expect(methods).toContainText('Cash in person · slow · 72h');
-  await expect(methods).toContainText('Wise · instant · 6h');
-  await expect(methods).toContainText('+2 methods');
+  await expect(methods).toContainText('Cash in person');
+  await expect(methods).toContainText('Wise');
+  await expect(methods.locator('.payment-method-label')).toHaveCount(4);
   await expect(rows.first()).not.toContainText(/sats/i);
   const currency=page.getByLabel('Filter currency',{exact:true});
   await currency.selectOption('EUR');

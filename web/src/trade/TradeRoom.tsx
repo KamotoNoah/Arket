@@ -793,7 +793,7 @@ function ReadyTradeRoom({
       <dl className="value-list">
         <div>
           <dt>
-            <span className="help-label">{terminalOutcome ? "Your locked deposit" : "Your deposit"}<HelpTip label="trade deposit">Your deposit is 5%. The offer creator's deposit uses the maximum offer amount. The other trader's deposit uses the accepted amount. When the trade completes, you get your deposit back minus your platform fee. Voluntarily cancelling a matched trade before payment is ready forfeits your deposit, split equally between the peer and platform. The platform can divide the trade amount and both deposits differently.</HelpTip></span>
+            <span className="help-label">{terminalOutcome ? "Your locked deposit" : "Your deposit"}<HelpTip label="trade deposit">Your deposit is 5%. When the trade completes, you get your deposit back minus your platform fee.</HelpTip></span>
           </dt>
           <dd>{taking&&!quote?"—":`${sats(String(terminalOutcome ? lockedDeposit : deposit))} sats`}</dd>
         </div>
@@ -990,6 +990,15 @@ function ReadyTradeRoom({
         </section>
       );
   if(readOnly)return <Notice tone="caution">This saved trade is read-only. Its signed records and input reservations are retained.</Notice>;
+  if(actor===trade.maker && (makerTimeout || sellerDefault || fundingWindowClosed && trade.taker && fundingClosurePlan(trade,trade.taker,now,d))){
+    const settled=early?.penalty?.observed || trade.state==="refunded";
+    return <section className="trade-actions"><div className="receipt">
+      <h3>The funding window ended</h3>
+      <p>You missed the deadline to secure the trade.</p>
+      <dl className="value-list"><div><dt>{settled?"Deposit forfeited":"Deposit subject to penalty"}</dt><dd>{sats(trade.taker_bond_sats)} sats</dd></div></dl>
+      <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
+    </div></section>;
+  }
   return (
     <>
       {!!role && !closed && !!d.followUpAt && now>=d.followUpAt*1000 && <Notice tone="caution">If payment is still unresolved, use the trade options to get help.</Notice>}
@@ -1012,7 +1021,6 @@ function ReadyTradeRoom({
             ))}
           </ol>
         )}
-        <div className="trade-window"><DeadlineChip state={trade.state} terms={d} now={now}/></div>
         <div className={`trade-personas ${waitingForMatch ? "is-waiting" : !shownPeer ? "is-single" : ""}`} role="group" aria-label="You and your trading partner">
           <div className="trade-persona is-own">
             <span>{role?`You · ${role}`:"You · reviewing offer"}</span>
@@ -1046,9 +1054,10 @@ function ReadyTradeRoom({
         {securing && (trade.state!=="matched" || awaitingPrincipal || !!verificationIssue) && <TradeProgress id="trade-next-action" className="trade-security-status"
           message={waitingOnMaker?actionStatus:securityStatus} milestone={milestone} label="Securing trade funds"
           working={!waitingOnMaker&&(advancingContribution || verifyingSecurity && !verificationIssue)}/>}
+        <div className="trade-window"><DeadlineChip state={trade.state} terms={d} now={now}/></div>
       </header>
       {conversation && chat}
-      {!conversation && !d.dispute && (closed ? <Disclosure title="Trade amounts and platform fees">{amounts}</Disclosure> : amounts)}
+      {!conversation && !d.dispute && !closed && amounts}
       {!showAmounts && makerInstructions}
       <section
         ref={actionArea}
@@ -1447,7 +1456,6 @@ function ReadyTradeRoom({
           {confirmation?.action==="paid"&&<p>Confirm that you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller.</p>}
           {confirmation&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
           {financialReview?<>
-            {financialReview.action==="publish"&&<p>If you miss the funding window after a match, the taker can claim the deposit for the matched amount. Half goes to the taker and half to the platform.</p>}
             {reviewedSecure&&<p>Move your existing {sats(String(financialReview.lockedDeposit))}-sat deposit into the matched escrow, then lock {sats(String(reviewedAmount))} sats for the sale.</p>}
             {financialReview.action==="match"&&(
               <section className="offer-persona-choice taker-persona-choice" aria-label="Your name and picture for this trade">

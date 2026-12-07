@@ -1,4 +1,5 @@
-import {ArrowLeft} from "lucide-react";
+import {formatWindow} from "../ui/time";
+import {ArrowLeft,Clock3} from "lucide-react";
 import type {Trade} from "../protocol";
 import {Button} from "../ui/controls";
 import {tradeTitle,closedTrade,tradeStatus} from "./view";
@@ -11,12 +12,18 @@ export function TradeWorking({label="Trade action in progress"}:{label?:string})
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
 }
 
+export function ListingClock({end,now,label="Listed",compact=false}:{end?:number;now:number;label?:string;compact?:boolean}){
+  if(!end)return null;
+  const minutes=Math.max(0,Math.ceil((end*1000-now)/60000));
+  return <span className="listing-clock" role="timer" title={new Date(end*1000).toLocaleString()}>
+    <Clock3 size={13} aria-hidden="true"/>{compact?<span className="sr-only">Listing time: </span>:`${label} · `}{minutes?`${formatWindow(minutes*60)} left`:"ended"}
+  </span>;
+}
+
 export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<TradeDetails,"deadline"|"publicUntil"|"draftExpiresAt"|"timingProof">;now:number}) {
   if(["draft","listed","paused"].includes(state)){
     const end=state==="draft"?terms.draftExpiresAt:terms.publicUntil;
-    if(!end)return null;
-    const minutes=Math.max(0,Math.ceil((end*1000-now)/60000));
-    return <span className="trade-deadline" role="timer">{state==="draft"?"Draft":"Public timer"}: {minutes?minutes>=60?`${Math.floor(minutes/60)}h ${minutes%60}m left`:`${minutes}m left`:"ended"}</span>;
+    return <ListingClock end={end} now={now} label={state==="draft"?"Draft":state==="paused"?"Listing window":"Listed"}/>;
   }
   const deadline=terms.deadline??0,window=deadline-(terms.timingProof?.readyAt??deadline);
   // The one shared clock: absent until the trade is funded, then the agreed

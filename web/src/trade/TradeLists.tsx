@@ -6,9 +6,9 @@ import {Button,Dialog,Empty,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
 import {currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
-import {formatWindow} from "../ui/time";
+import {ListingClock} from "./TradeNavigation";
 import {MethodAsset} from "./PaymentMethod";
-import {useNow,timeLeft} from "../ui/time";
+import {useNow} from "../ui/time";
 import {activityAction,estimatedTrade,statusTone,tradePeople,tradeStatus,tradeTitle} from "./view";
 import type {WalletReply} from "../wallet/types";
 
@@ -70,13 +70,13 @@ export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;a
 // they are displayed. Execution still consumes the original signed trade.
 const displays=new WeakMap<Trade,{
   minimumFiat?:string;premiumBps?:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
-  timings:Record<string,string>;reserved:boolean;methods:string[];appearance?:string;
+  reserved:boolean;methods:string[];appearance?:string;
 }>();
 function offerDisplay(trade:Trade){
   let view=displays.get(trade);
   if(!view){
     const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
-    view={timings:Object.fromEntries((d.paymentOptions??[]).map(o=>[o.method,`${o.class} · ${formatWindow(o.seconds)}`])),minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
+    view={minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
       discardedAt:d.discardedAt,reserved:!!d.locks?.length||!!Object.keys(d.funding??{}).length,
       methods:d.paymentMethods??[],appearance:d.maker?.appearance};
     displays.set(trade,view);
@@ -94,12 +94,15 @@ function offerStatus(trade:Trade,now:number){
   if(trade.state==="paused")return view.publicUntil?"Paused · Hidden from the market":"Offer wasn’t published";
   return tradeStatus(trade);
 }
+function OfferMethods({methods}:{methods:string[]}){
+  return <span className="market-method">{methods.map(id=><span key={id} className="payment-method-label"><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}</span>;
+}
 function OfferAmount({trade}:{trade:Trade}){
   const {premiumBps,methods}=offerDisplay(trade);
   return <div className="offer-summary">
     <strong>{offerFiat(trade)} <small>{trade.fiat_currency}</small></strong>
     <small className="offer-fiat">{premiumPercent(premiumBps)}</small>
-    <span className="offer-method" title={methods.map(id=>paymentMethod(id)?.name).join(" · ")}>{methods.map(id=><span className="payment-method-label" key={id}><MethodAsset id={id}/>{paymentMethod(id)?.name}</span>)}</span>
+    <OfferMethods methods={methods} />
   </div>;
 }
 
@@ -216,26 +219,19 @@ export function MarketOffers({
       </div>
       {shown.length > 0 && <div className="market-book">
         <div className="market-columns" aria-hidden="true">
-          <span>Side</span><span>Fiat amount</span><span>Payment method</span><span>Premium</span><span>Expires</span>
+          <span>Side</span><span>Fiat amount</span><span>Payment method</span><span>Premium</span><span>Listing time</span>
         </div>
         {shown.map(({trade,view,side,own}) => {
           const DirectionIcon = side === "buy" ? ArrowDownLeft : side === "sell" ? ArrowUpRight : Settings2;
           const amount = `${offerFiat(trade)} ${trade.fiat_currency}`;
           const methods = method && view.methods.includes(method) ? [method, ...view.methods.filter(id => id !== method)] : view.methods;
-          const methodNames = methods.map(id => paymentMethod(id)?.name).filter(Boolean);
-          const remaining = timeLeft(view.publicUntil, now);
           return <article key={trade.id} data-offer-id={trade.id}>
             <button type="button" className="market-row" data-side={side} onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>
               <span className="market-side"><DirectionIcon aria-hidden="true" />{side === "manage" ? "Manage" : side === "buy" ? "Buy" : "Sell"}<span className="sr-only">{side === "manage" ? " offer" : " Bitcoin"}</span></span>
               <strong className="market-amount">{amount}</strong>
-              <span className="market-method" title={methodNames.join(" · ")}>
-                {methodNames.length ? <>
-                  {methods.slice(0,method?1:2).map(id=><span key={id} className="payment-method-label"><MethodAsset id={id}/>{paymentMethod(id)?.name}{view.timings[id]&&` · ${view.timings[id]}`}</span>)}
-                  {methods.length>(method?1:2)&&<small>+{methods.length-(method?1:2)} {methods.length-(method?1:2)===1?"method":"methods"}</small>}
-                </> : "—"}
-              </span>
+              <OfferMethods methods={methods} />
               <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>
-              <span className="market-expiry">{remaining ? <><span className="sr-only">Expires </span>{remaining}</> : "—"}</span>
+              <span className="market-expiry"><ListingClock compact end={view.publicUntil} now={now}/></span>
               {own && side !== "manage" && <span className="sr-only">Manage offer</span>}
               <ChevronRight className="market-review" aria-hidden="true" />
             </button>
@@ -363,7 +359,7 @@ export function OwnedOffers({
                 </div>
                 <OfferAmount trade={trade} />
                 <div className="offer-state">
-                  <span>{offerStatus(trade, now)}</span>
+                  {trade.state==="listed" && view.publicUntil ? <ListingClock end={view.publicUntil} now={now}/> : <span>{offerStatus(trade, now)}</span>}
                   <strong>
                     {trade.state === "draft"
                       ? "Deposit not locked"

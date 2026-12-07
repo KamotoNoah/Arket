@@ -54,7 +54,7 @@ func MethodClass(method string) string {
 
 // Offered methods are bounded signed terms. The scalar method is the selected rail.
 func ValidPaymentMethods(methods []string) bool {
-	if len(methods) < 1 || len(methods) > 8 {
+	if len(methods) < 1 || len(methods) > 4 {
 		return false
 	}
 	for i, method := range methods {

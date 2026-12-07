@@ -193,7 +193,7 @@ test("draft expiration never hides reserved funding, locks or a non-draft trade"
  for(const d of [{locks:[{value:5000}]},{funding:{maker:{operation:"unresolved"}}}])assert.equal(inactiveDraft({...row,details:JSON.stringify({draftExpiresAt:1000,...d})},1000001),false);
  assert.equal(inactiveDraft({...row,state:"matched"},1000001),false);
  assert.equal(expiredOffer({state:"listed",details:JSON.stringify({publicUntil:1000})},1000000),true);
- for(const v of [[],["bank"],["ach","ach"],Array(9).fill("wise")])assert.equal(validPaymentMethods(v),false);
+ for(const v of [[],["bank"],["ach","ach"],["ach","wise","revolut","paypal","cash"]])assert.equal(validPaymentMethods(v),false);
  assert.equal(validPaymentMethods(["ach","wise","zengin"]),true);
 });
 
