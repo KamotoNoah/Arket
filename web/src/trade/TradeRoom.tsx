@@ -1,3 +1,4 @@
+import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft} from "../ui/time";
 import {currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
@@ -418,8 +419,9 @@ function ReadyTradeRoom({
   ) {
     clickStart.current = performance.now();
     observedAfterClick.current = {};
+    if(action==="match")diagnosticStage("trade.takeConfirm",clickStart.current);
     setWorking({
-      publish:"Preparing your deposit…",match:"Checking offer and wallet…",lock:"Locking your trade funds...",
+      publish:"Preparing your deposit…",match:"Locking your funds…",lock:"Locking your trade funds...",
       paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
       cancel_early:"Cancelling the trade...",return_cancelled:"Returning your funds...",
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
@@ -742,7 +744,7 @@ function ReadyTradeRoom({
     continuingSellerPrincipal && !fundingWindowClosed && !pendingFunding ? waiting :
     busy ? trade.state==="draft"&&progress?.funding&&progress.pending ? "Preparing your deposit…" : progress?.pending ? progress.stage : working : waiting;
   const milestone=waitingOnMaker?"Offer accepted"
-    : actionStatus==="Confirming the match…"?"Your contribution is locked"
+    : actionStatus==="Confirming the match…"?"Funds locked"
     : actionStatus==="Publishing the offer…"?"Offer deposit locked"
     : trade.state==="payment_sent"?"Payment reported"
     : trade.state==="releasing"?"Release approved"
@@ -813,6 +815,10 @@ function ReadyTradeRoom({
   );
 
   const conversation = !closed && (trade.state==="matched" && !!role || canChat && chatReady);
+  const takerChatVisible=visible&&conversation&&actor===trade.taker;
+  useLayoutEffect(()=>{
+    if(takerChatVisible)diagnosticStage("trade.takerChatRendered",performance.now());
+  },[takerChatVisible,trade.id]);
   const awaitingPrincipal=trade.state==="matched"&&!d.locks.some(lock=>lock.role==="principal");
   const chatReadOnly = agreedTimePassed(trade, now, d);
   const showAmounts = !conversation && !d.dispute && !closed;

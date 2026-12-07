@@ -47,7 +47,7 @@ import {Brand} from "./ui/Brand";
 import {TorConnection} from "./ui/TorConnection";
 import {mobileShell,ConnectionSettings} from "./ConnectionChoice";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
-import {fetchRate} from "./trade/client";
+import {fetchRate,fetchWindowPolicies} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
 
 // Connection display reads the browser's current fact, separately from the
@@ -621,7 +621,7 @@ function App() {
         </div>
       </main>
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
-        <OfferWizard revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
+        <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 
     </div>

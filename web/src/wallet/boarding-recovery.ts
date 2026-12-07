@@ -1,4 +1,4 @@
-import {CSVMultisigTapscript,DefaultVtxo,DefaultContractHandler,identityDescriptor,deriveDescriptorLeafPubKey,resolveDescriptorSigner,HDDescriptorProvider,InMemoryWalletRepository,
+import {CSVMultisigTapscript,DefaultVtxo,DefaultContractHandler,ExecutorContractHandler,identityDescriptor,deriveDescriptorLeafPubKey,resolveDescriptorSigner,HDDescriptorProvider,InMemoryWalletRepository,
  MultisigTapscript,Transaction,VtxoScript,timelockToSequence,type Contract,type MnemonicIdentity,type OnchainWallet,type OnchainProvider,type Wallet} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
 import {retainedEscrowInputs,validateBoarding} from "./boarding";
@@ -7,23 +7,26 @@ import type {RecoveryRecord} from "./recovery";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";
 import {arkOnly} from "./ark";
 
-export type BoardingInput={txid:string;vout:number;script:string;value:number;tapTree:string;signingDescriptor?:string;blocked?:string};
+export type BoardingInput={txid:string;vout:number;script:string;value:number;tapTree:string;signingDescriptor?:string;blocked?:string;executorParams?:Record<string,string>};
 const bytes=unhex;
 
 // HD discovery remains Wallet.restore. For known SDK contracts, public provider
 // reads suffice without opening a Wallet (whose constructor needs Ark info).
 export async function knownBoardingInputs(contracts:Contract[],identity:MnemonicIdentity,provider:Pick<OnchainProvider,"getCoins">,network:OnchainWallet["network"]){
- const baseline=await identityDescriptor(identity),inputs:BoardingInput[]=[],boarding=contracts.filter(contract=>contract.type==="boarding");
+ const baseline=await identityDescriptor(identity),inputs:BoardingInput[]=[];
+ const boarding=contracts.filter(contract=>contract.type==="boarding"||
+  (contract.type==="executor"&&contract.params.template==="boarding"));
  for(let offset=0;offset<boarding.length;offset+=4){
   const batch=await Promise.all(boarding.slice(offset,offset+4).map(async contract=>{
-   const script=DefaultContractHandler.createScript(contract.params);
+   const executorParams=contract.type==="executor"?contract.params:undefined;
+   const script=(executorParams?ExecutorContractHandler:DefaultContractHandler).createScript(contract.params);
    if(hex(script.pkScript)!==contract.script)throw new Error("Bitcoin boarding SDK contract binding differs.");
    const descriptor=typeof contract.metadata?.signingDescriptor==="string"?contract.metadata.signingDescriptor:baseline;
    const signingDescriptor=hex(deriveDescriptorLeafPubKey(descriptor))===hex(script.options.pubKey)?descriptor:undefined;
    return (await provider.getCoins(script.onchainAddress(network))).map(coin=>{
     if(!/^[a-f0-9]{64}$/.test(coin.txid)||!Number.isSafeInteger(coin.vout)||coin.vout<0||!Number.isSafeInteger(coin.value)||coin.value<=0)
      throw new Error("Bitcoin boarding provider returned an invalid input.");
-    return {txid:coin.txid,vout:coin.vout,value:coin.value,script:contract.script,tapTree:hex(script.encode()),signingDescriptor};
+    return {txid:coin.txid,vout:coin.vout,value:coin.value,script:contract.script,tapTree:hex(script.encode()),executorParams,signingDescriptor};
    });
   }));inputs.push(...batch.flat());
  }
@@ -67,6 +70,7 @@ export function boardingRecoveryInputs(records:Map<string,{record:RecoveryRecord
   if(previous){
    if(previous.script!==candidate.script||previous.value!==candidate.value||previous.tapTree!==candidate.tapTree)throw new Error("Bitcoin discovery differs from the retained boarding input.");
    previous.signingDescriptor??=candidate.signingDescriptor;
+   previous.executorParams??=candidate.executorParams;
   }else{
    const saved=records.get(`exit:${point}`)?.record.payload;
    inputs.set(point,{...candidate,...(!verifiedHistory&&saved?.source!=="boarding"?{blocked:"Verify both recovery backups before preparing an input with no saved boarding operation."}:{})});
@@ -87,7 +91,10 @@ export async function prepareBoardingRecovery(input:BoardingInput,identity:Mnemo
  const signer=await resolveDescriptorSigner(input.signingDescriptor,identity,descriptors),pubkey=await signer.xOnlyPublicKey();
  const tree=VtxoScript.decode(bytes(input.tapTree));
  let params:Record<string,string>|undefined;
- for(const leaf of tree.scripts){
+ if(input.executorParams){
+  const script=ExecutorContractHandler.createScript(input.executorParams);
+  if(input.executorParams.template==="boarding"&&hex(script.options.pubKey)===hex(pubkey)&&hex(script.pkScript)===input.script&&hex(script.encode())===input.tapTree)params=input.executorParams;
+ }else for(const leaf of tree.scripts){
   let exit;try{exit=CSVMultisigTapscript.decode(leaf);}catch{continue;}
   if(exit.params.pubkeys.length!==1||hex(exit.params.pubkeys[0])!==hex(pubkey))continue;
   for(const other of tree.scripts){
@@ -110,7 +117,7 @@ export async function prepareBoardingRecovery(input:BoardingInput,identity:Mnemo
  // Selection, fee sizing, signing and finalization remain public SDK operations.
  const view={identity,network:feeWallet.network,onchainProvider:arkOnly} as unknown as Wallet;
  const material=await prepareSavedOwnedExit(view,input,new Map(),{[parent.id]:parent.hex},feeWallet.address,
-  {identity:signer,params,type:"boarding",feeRate});
+  {identity:signer,params,type:input.executorParams?"executor":"boarding",feeRate});
  await verifyExitGraph(material);
  // Retain the pre-broadcast barrier even after phrase restore, when there is
  // no original registration record from which to identify this Bitcoin input.

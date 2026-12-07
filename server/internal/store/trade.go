@@ -337,7 +337,7 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 	if err != nil {
 		return payout, err
 	}
-	if previous != nil {
+	if previous != nil && (refresh == nil || previous.Refresh != nil || previous.Receipt != nil) {
 		return *previous, nil
 	}
 	var accepted bool
@@ -361,7 +361,7 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 	if err != nil {
 		return payout, err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4) ON CONFLICT(actor,command_id) DO UPDATE SET result=excluded.result`,
 		authority.PublicKey, "take-return:"+operation, market.TradeDigest(c), raw); err != nil {
 		return payout, err
 	}

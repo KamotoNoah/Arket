@@ -414,6 +414,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         }finally{indexReads.mock.restore();}
       }
       if(swept){
+        assert.ok((await returnCall<Payout>(exact)).signedArkTx);
         for(const lock of loser.locks){
           const coin=f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)!;
           coin.isSwept=true;

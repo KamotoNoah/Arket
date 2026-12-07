@@ -2790,17 +2790,6 @@ body:has(dialog[open]) {
 .chat-message .identity { margin: 0; }
 .chat-message .identity-portrait { width: 28px; height: 28px; flex-basis: 28px; }
 .offer-wizard{display:grid;gap:24px}
-.offer-steps{display:flex;list-style:none;margin:0;padding:0 1px 2px;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;mask-image:linear-gradient(to right,#000 0,#000 calc(100% - 28px),transparent 100%)}
-.offer-steps::-webkit-scrollbar{display:none}
-.offer-steps li{flex:1 0 auto;min-width:0;color:var(--muted)}
-.offer-steps button{display:flex;align-items:center;gap:var(--s2);padding:0;min-height:44px;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
-.offer-steps button:disabled{opacity:1;cursor:default}
-.offer-steps button:not(:disabled):hover small{text-decoration:underline;text-underline-offset:4px}
-.offer-steps button>span{display:grid;place-items:center;width:24px;height:24px;border:1px solid var(--border);border-radius:50%;font-size: var(--type-size-meta)}
-.offer-steps svg{width:14px;height:14px}
-.offer-steps [aria-current=step]{color:var(--text)}
-.offer-steps [aria-current=step] button>span{background:var(--raised);border-color:var(--text)}
-.offer-steps [data-complete=true] button>span{color:var(--positive)}
 .offer-step{display:grid;gap:20px;min-width:0}
 .offer-step[aria-label="Offer review"]{gap:var(--s3)}
 .offer-step[aria-label="Offer persona"]>.offer-persona-choice{border:0;padding-block:var(--s4)}
@@ -2915,18 +2904,19 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 .offer-review-method { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s1) var(--s3); font-size: var(--type-size-label); }
 .offer-review-method .method-asset { width: 20px; height: 20px; }
 .offer-review-pricing { gap: var(--s1); margin: var(--s1) 0 0; }
-.offer-review-timing { display: grid; gap: var(--s1) var(--s3); margin: 0; }
-.offer-review-timing > div { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
-.offer-review-timing dt { display: flex; align-items: center; color: var(--muted); font-size: var(--type-size-label); min-height: 28px; }
-.offer-review-timing dd { margin: 0; font-size: var(--type-size-body); font-variant-numeric: var(--type-figures-data); white-space: nowrap; }
-.offer-review-timing .help-trigger { width: 28px; height: 28px; }
-@media (min-width: 480px) {
-  .offer-review-timing { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .offer-review-timing > div { display: grid; gap: 0; }
-}
+.offer-adjustment > summary { cursor: pointer; font-size: var(--type-size-label); padding-block: var(--s2); }
+.offer-adjustment[open] > :not(summary) { margin-block-start: var(--s2); }
+.offer-funding-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s1) var(--s3); }
+.offer-funding-control label { font-size: var(--type-size-label); font-weight: var(--type-weight-semibold); }
+.offer-funding-control select { width: auto; min-width: 7rem; }
+.offer-funding-control .caption { grid-column: 1 / -1; }
+.offer-review-timing { display: grid; gap: var(--s2); margin: 0; font-size: var(--type-size-label); }
+.offer-review-timing > div { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(50%); align-items: baseline; gap: var(--s3); }
+.offer-review-timing dt { color: var(--muted); overflow-wrap: anywhere; }
+.offer-review-timing dd { margin: 0; text-align: end; font-variant-numeric: var(--type-figures-data); }
 .offer-wizard-actions{display:flex;justify-content:space-between;gap:12px;padding-top:4px}
 .offer-wizard-actions>.button:last-child{margin-left:auto}
-@media(max-width:420px){.offer-side{grid-template-columns:1fr}.offer-steps button{gap:0}.offer-steps li{flex:1 1 0;min-width:0}.offer-steps small{display:none}.offer-steps button{justify-content:center;min-height:36px}.offer-steps button>span{width:26px;height:26px;flex:none}.offer-steps{mask-image:none;overflow-x:visible;padding-bottom:0}.offer-rate{gap:4px}.offer-rate .button{padding-inline:8px}}
+@media(max-width:420px){.offer-side{grid-template-columns:1fr}.offer-rate{gap:4px}.offer-rate .button{padding-inline:8px}}
 
 .offer-side legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(max-width:540px){.method-picker{grid-template-columns:repeat(2,minmax(0,1fr))}}

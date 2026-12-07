@@ -139,7 +139,8 @@ test("short funded listing stays private through lost publish reply and reload, 
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person",contractDescription:"Bring the reference number."});
   const wizard=page.getByRole("dialog");
   await wizard.getByRole("button",{name:"Back",exact:true}).click();
-  await wizard.getByRole("slider",{name:"Slow payment window"}).press("End");
+  await wizard.getByText("Change timing",{exact:true}).click();
+  await wizard.getByRole("slider",{name:"Cash in person"}).press("End");
   await wizard.getByRole("button",{name:"Continue",exact:true}).click();
   await confirmOffer(page);
   const room=page.locator("[data-trade-state]"),original=(await room.getAttribute("data-trade-id"))!;
@@ -224,7 +225,8 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person"});
   const dialog=page.getByRole("dialog");
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
-  await dialog.getByRole("slider",{name:"Slow payment window"}).press("End");
+  await dialog.getByText("Change timing",{exact:true}).click();
+  await dialog.getByRole("slider",{name:"Cash in person"}).press("End");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("168h");
   await expect(dialog).not.toContainText("requires a free renewal");

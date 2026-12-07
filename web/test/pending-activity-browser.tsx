@@ -1,3 +1,4 @@
+import {fetchRate,fetchWindowPolicies} from "../src/trade/client";
 import {act,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {OfferWizard} from "../src/trade/OfferWizard";
@@ -55,7 +56,7 @@ export async function templateFixture(){
  };
  let show!:(account:string,open:boolean)=>void;
  function Screen(){const [scope,setScope]=useState({account:"A",open:false,draft:0});show=(account,open)=>{if(activeAccount!==account){activeAccount=account;session++;}setScope(old=>({...old,account,open}));};
-  return <OfferWizard key={`${scope.account}:${scope.draft}`} {...scope} presetStore={stores.get(scope.account)} creating={false} error="" onCreate={async()=>{stats.offers++;setScope(old=>({...old,open:false,draft:old.draft+1}));}} onClose={()=>show(scope.account,false)}/>;
+  return <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} key={`${scope.account}:${scope.draft}`} {...scope} presetStore={stores.get(scope.account)} creating={false} error="" onCreate={async()=>{stats.offers++;setScope(old=>({...old,open:false,draft:old.draft+1}));}} onClose={()=>show(scope.account,false)}/>;
  }
  await act(async()=>root.render(<Screen/>));
  return {stats,saved:(account:string)=>offerPresets(keys.get(account)!),failRead:()=>{failed=true;},holdRead:()=>readGate=gate(),holdWrite:(fail=false)=>{writeGate=gate();writeGate.fail=fail;return writeGate;},

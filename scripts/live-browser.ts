@@ -53,8 +53,11 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  }
  if(options.maximum)await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- if(options.contractDescription!==undefined)
-  await dialog.getByLabel("Contract description (optional)",{exact:true}).fill(options.contractDescription);
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+ if(options.contractDescription!==undefined){
+  await dialog.getByText("Instructions for the taker (optional)",{exact:true}).click();
+  await dialog.getByLabel("Public instructions",{exact:true}).fill(options.contractDescription);
+ }
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  await expect(dialog.getByRole("button",{name:"Confirm offer terms",exact:true})).toBeVisible();
 }

@@ -88,9 +88,12 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		if saved == nil {
+		if saved == nil || saved.Refresh == nil && saved.Receipt == nil {
 			coins, err := a.observedFunding(ctx, candidate, d, payload.Locks)
 			if err != nil {
+				if saved != nil && request.Refresh == nil {
+					return saved.Submission, nil
+				}
 				return nil, &applicationError{409, "take_unobserved", "The original contribution is unavailable."}
 			}
 			var expiry time.Time
@@ -100,17 +103,19 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 					return nil, &applicationError{409, "take_batch_required", "The original contribution requires batch recovery."}
 				}
 				refresh = &market.DisputeRefresh{Proof: request.Refresh.Proof, Message: request.Refresh.Message, Forfeits: request.Refresh.Forfeits}
-			} else {
+			} else if saved == nil {
 				expiry, err = fundingExpiry(coins, time.Now().Add(30*time.Second), false)
 				if err != nil {
 					return nil, &applicationError{409, "take_unobserved", "The contribution lacks escrow coverage."}
 				}
 			}
-			approved, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, expiry, a.TradeAuthority, refresh)
-			if err != nil {
-				return nil, &applicationError{409, "take_return", "Only a losing take may use this return authorization."}
+			if saved == nil || refresh != nil {
+				approved, err := a.Store.AuthorizeTakeReturn(ctx, signed, payload.Operation, expiry, a.TradeAuthority, refresh)
+				if err != nil {
+					return nil, &applicationError{409, "take_return", "Only a losing take may use this return authorization."}
+				}
+				saved = &approved
 			}
-			saved = &approved
 		}
 		if saved.Receipt != nil {
 			return saved.Receipt, nil

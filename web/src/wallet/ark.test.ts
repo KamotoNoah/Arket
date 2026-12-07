@@ -287,11 +287,13 @@ test("trade funding distinguishes a failed provider refresh from insufficient el
   } as never);
   let offline=true;
   provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+    getOperatorInfo:async()=>({vtxoMinAmount:330n}),
     getSpendableVtxos:async()=>{if(offline)throw new Error("private provider response");return [];},
     send:()=>assert.fail("must never submit on failed preflight"),
   } as unknown as Wallet;
   const {TradeFundsUnavailable,WalletRefusal}=await import("./types");
-  const attempt=()=>provider.fundTrade({id:"trade"} as never,{} as never,[{value:33000} as never],"lock");
+  const {trade,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
+  const attempt=()=>provider.fundTrade({id:trade.id,actor} as never,trade,[{value:33000} as never],"lock");
   await assert.rejects(attempt,error=>error instanceof WalletRefusal&&/refresh available Bitcoin/.test(error.message));
   offline=false;
   await assert.rejects(attempt,error=>error instanceof TradeFundsUnavailable&&/enough available Bitcoin/.test(error.message));
@@ -306,6 +308,7 @@ test("trade funding reports a local signing failure without exposing the SDK's i
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+    getOperatorInfo:async()=>({vtxoMinAmount:330n}),
     getSpendableVtxos:async()=>[{value:200000,expiresAt:new Date(Date.now()+7*86400000)}],
     send:async()=>{throw new Error("Cannot sign input for delegate contract private-identifier: metadata.signingDescriptor is missing.");},
   } as unknown as Wallet;

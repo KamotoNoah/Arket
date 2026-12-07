@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
 import {makerFundingPolicy,methodAvailable,type SWIFTProfile} from "./payment-timing";
-import {fetchWindowPolicies,type OfferTimingPolicy} from "./client";
+import type {OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
 import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
@@ -10,7 +10,7 @@ import {fiat,sats} from "../protocol";
 import {depositSats,MIN_PRINCIPAL} from "./terms";
 import {MIN_PUBLIC_DURATION} from "./terms";
 import {currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
-import {fetchRate} from "./client";
+
 import {MethodAsset} from "./PaymentMethod";
 
 import {OfferPresets} from "./OfferPresets";
@@ -21,14 +21,14 @@ export function CurrencyAsset({code}:{code:string}) {
  return flag?<img className="currency-asset" src={`/assets/currencies/${flag}.svg`} alt=""/>:<Coins className="currency-asset" aria-hidden="true"/>;
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. It covers payment and confirmation. When time runs out, funds stay locked; you can still report or confirm payment.";
-const fundingHelp="Starts at the verified match and sets the time to secure the remaining Bitcoin. If you miss it, the taker can claim the deposit for the matched amount. Half goes to the taker and half to the platform.";
-function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){
+const fundingHelp="If you miss this deadline, the taker can claim the deposit for the matched amount. Half goes to the taker and half to the platform.";
+function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint?:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){
  const hintId=useId();
  return <fieldset className="duration-picker">
    <legend>{label}</legend>
-   <span id={hintId} className="caption">{hint}</span>
+   {hint&&<span id={hintId} className="caption">{hint}</span>}
    <div className="offer-duration-row">
-     {min!==max&&<input type="range" aria-label={label} aria-describedby={hintId} min={min} max={max} step={step} value={value} aria-valuetext={formatWindow(value)} onChange={event=>onChange(Number(event.target.value))}/>}
+     {min!==max&&<input type="range" aria-label={label} aria-describedby={hint?hintId:undefined} min={min} max={max} step={step} value={value} aria-valuetext={formatWindow(value)} onChange={event=>onChange(Number(event.target.value))}/>}
      <output>{formatWindow(value)}</output>
    </div>
    {min<max&&<div className="offer-duration-presets">
@@ -121,12 +121,12 @@ function MethodPicker({value,onChange,currency,swiftProfiles}:{value:string[];cu
    </div>}
  </div>;
 }
-const SIDE=0,PAYMENT=1,DETAILS=2,REVIEW=3,PERSONA=4;
-const steps=["Side","Payment","Details","Review","Persona"];
-export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,revision}:{revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
+const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4,PERSONA=5;
+const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer","Your persona for this trade"];
+export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{readRate:(currency:string,signal:AbortSignal)=>Promise<ExchangeRate>;readPolicy:()=>Promise<OfferTimingPolicy>;revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
  const formID=useId();
  const initial=revision?.terms;
- const [step,setStep]=useState(revision?(revision.review?REVIEW:DETAILS):SIDE);
+ const [step,setStep]=useState(revision?(revision.review?REVIEW:TIMING):SIDE);
  const [reviewEdit,setReviewEdit]=useState(!!revision);
  const [role,setRole]=useState<"buyer"|"seller">(initial?.role??"buyer");
  const [appearance,setAppearance]=useState(()=>initial?.appearance||freshPersonaAppearance());
@@ -153,11 +153,11 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    if(!open)return;
    let live=true;
    setPolicyError(false);
-   fetchWindowPolicies().then(policy=>{if(live)setMethodOptions(policy);}).catch(()=>{if(live)setPolicyError(true);});
+   readPolicy().then(policy=>{if(live)setMethodOptions(policy);}).catch(()=>{if(live)setPolicyError(true);});
    return()=>{live=false;};
- },[open,policyRetry]);
+ },[open,policyRetry,readPolicy]);
  const swift=methods.includes("swift")?methodOptions?.swiftProfiles?.find(profile=>profile.currency===currency):undefined;
- const groups=new Map<string,{label:string;methods:string[];min:number;max:number;default:number}>();
+ const groups=new Map<string,{methods:string[];min:number;max:number;default:number}>();
  for(const method of methods){
    const policy=policyFor(method);
    if(!policy)continue;
@@ -165,7 +165,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    const fixed=method==="swift"&&swift?swift.hours*3600:undefined;
    const min=fixed??policy.min,max=fixed??policy.ceil;
    const key=[category,min,max,policy.default].join("/");
-   const group=groups.get(key)??{label:category+" payment window",methods:[],min,max,default:fixed??policy.default};
+   const group=groups.get(key)??{methods:[],min,max,default:fixed??policy.default};
    group.methods.push(method);
    groups.set(key,group);
  }
@@ -193,13 +193,13 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    moved.current=false;editDescription.current=false;
  }},[step]);
  useEffect(()=>{
-   if(!open||step<PAYMENT||(!revision&&step>=REVIEW))return;
+   if(!open||step<AMOUNT||(!revision&&step>=REVIEW))return;
    if(rate?.currency===currency&&Date.now()-Date.parse(rate.as_of)<=15*60000&&Date.parse(rate.as_of)<=Date.now()+120000&&refresh===rateRefresh.current)return;
    const abort=new AbortController();setLoading(true);setRateError("");
-   fetchRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
+   readRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
    return ()=>abort.abort();
  // Keep the observed rate while editing payment terms. Review freezes it.
- },[open,currency,refresh,step>=PAYMENT&&step<REVIEW,revision]);
+ },[open,currency,refresh,step>=AMOUNT&&step<REVIEW,revision,readRate]);
  let terms:OfferTerms|undefined,amountError="",premiumBps=0;
  try { premiumBps=parsePremium(premium);
    if(premiumBps < -1000 || premiumBps > 5000)throw new Error("Enter a premium from −10% to 50%.");
@@ -218,8 +218,8 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
  function edit(next:number){setReviewEdit(true);goTo(next);}
  function next(){
-   if((step===PAYMENT||step===DETAILS)&&!terms){setValidation(amountError);return;}
-   if(step>=DETAILS&&!windowValid){setValidation("Choose a chat timer within the available hours.");return;}
+   if((step>=AMOUNT&&step<=PAYMENT)&&!terms){setValidation(amountError);return;}
+   if(step>=PAYMENT&&!windowValid){setValidation("Choose a chat timer within the available hours.");return;}
    if(reviewEdit&&terms&&windowValid){setReviewEdit(false);goTo(REVIEW);}
    else goTo(step+1);
  }
@@ -239,6 +239,16 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
  const presetDraft=step===REVIEW&&terms&&windowValid&&selectedWindow!==undefined
    ?{role,currency,methods,publicDuration,range,minimum,maximum,premiumBps,window:selectedWindow,fundingWindow,paymentOptions}
    :undefined;
+ const listingSummary=<dl className="offer-review-timing">
+                <div><dt>Offer listed for</dt><dd>{formatWindow(publicDuration)}</dd></div>
+                {fundingWindow&&<div><dt>Your time to secure the trade</dt><dd>{formatWindow(fundingWindow)}</dd></div>}
+              </dl>;
+ const paymentSummary=<dl className="offer-review-timing">
+                {Array.from(groups,([key,group])=><div key={key}>
+                  <dt>{group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")}{group.methods.includes("swift")&&swift&&` · ${swift.route}`}</dt>
+                  <dd>{formatWindow(paymentSeconds.get(group.methods[0])!)}</dd>
+                </div>)}
+              </dl>;
  const side=role==="buyer"?"Buy":"Sell";
  return (
   <Dialog
@@ -253,7 +263,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
     footer={
       <div className="offer-wizard-actions">
         {(revision?step===REVIEW:step>SIDE)&&(
-          <Button disabled={creating} onClick={()=>{setReviewEdit(!!revision);goTo(step-1);}}>
+          <Button disabled={creating} onClick={()=>{goTo(step-1);}}>
             <ArrowLeft aria-hidden="true"/>Back
           </Button>
         )}
@@ -263,9 +273,9 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
           form={formID}
           disabled={
             creating || (revision&&(loading||!!rateError)) ||
-            (step===PAYMENT&&(!rate||loading||!!rateError||!methods.length)) ||
+            (step===AMOUNT&&(!rate||loading||!!rateError||!methods.length)) ||
             (step>=REVIEW&&(!terms||!windowValid)) ||
-            (step===DETAILS&&!windowValid)
+            (step===TIMING&&!fundingWindow) || (step===PAYMENT&&!windowValid)
           }
         >
           {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===PERSONA?(creating?"Preparing your offer…":"Create offer draft"):step===REVIEW?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
@@ -284,28 +294,14 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
         else if(terms&&windowValid&&!creating)void onCreate(terms);
       }}
     >
-      {!revision&&<ol className="offer-steps" aria-label="Offer steps">
-        {steps.map((label,i)=>(
-          <li key={label} aria-current={step===i?"step":undefined} data-complete={i<step}>
-            <button
-              type="button"
-              disabled={creating||i>=step}
-              aria-label={i<step?`Revisit ${label.toLowerCase()}`:label}
-              onClick={()=>step>=REVIEW&&i<REVIEW?edit(i):goTo(i)}
-            >
-              <span>{i<step?<Check aria-hidden="true"/>:i+1}</span>
-              <small>{label}</small>
-            </button>
-          </li>
-        ))}
-      </ol>}
       <section
         key={step}
         className="offer-step"
-        aria-label={["Offer side","Offer payment","Offer details","Offer review","Offer persona"][step]}
+        aria-label={["Offer side","Offer amount and methods","Offer timing","Payment","Offer review","Offer persona"][step]}
       >
+        {!revision&&<small className="caption">Step {step+1} of {headings.length}</small>}
         <h3 id="offer-step-heading" ref={heading} tabIndex={-1}>
-          {["What would you like to do?","Payment and amount","Payment timing and instructions","Review your offer","Your persona for this trade"][step]}
+          {headings[step]}
         </h3>
         {step===SIDE&&(
           <fieldset className="offer-side">
@@ -322,7 +318,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             ))}
           </fieldset>
         )}
-        {step===PAYMENT&&(
+        {step===AMOUNT&&(
           <>
             <div className="offer-amount-mode" role="group" aria-label="Amount type">
               <Button aria-pressed={!range} onClick={()=>setRange(false)}>Fixed amount</Button>
@@ -360,29 +356,57 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             </div>
           </>
         )}
-        {step===DETAILS&&(
+        {step===TIMING&&(
           <>
-            <DurationPicker label="Public listing window" hint="How long takers can accept your published offer." presets={[6*3600,12*3600]} min={MIN_PUBLIC_DURATION} max={86400} step={60} value={publicDuration} onChange={setPublicDuration}/>
-            <p className="caption">Once Bitcoin and both deposits are secured, the buyer must pay and the seller must confirm within the selected window.</p>
-            {Array.from(groups,([key,group])=><DurationPicker key={key} label={group.label}
-              hint={group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")+(group.methods.includes("swift")&&swift?" · "+swift.route:"")}
+            {listingSummary}
+            {fundingWindow&&<div className="caption">
+              {role==="seller"
+                ?`Once someone accepts, you have ${formatWindow(fundingWindow)} to lock the Bitcoin you’re selling in escrow.`
+                :`Once someone accepts, open your wallet within ${formatWindow(fundingWindow)} and leave it unlocked until it secures your deposit automatically.`}
+              {" "}If you miss the deadline, you can lose your deposit. <HelpTip label="deposit penalty">{fundingHelp}</HelpTip>
+            </div>}
+            <details className="offer-adjustment" open={reviewEdit||undefined}>
+              <summary>Change timing</summary>
+            <DurationPicker label="Keep my offer listed for" presets={[6*3600,12*3600]} min={MIN_PUBLIC_DURATION} max={86400} step={60} value={publicDuration} onChange={setPublicDuration}/>
+            <div className="offer-funding-control">
+              <label htmlFor={formID+"-funding"}>Time to secure the trade</label>
+              <select id={formID+"-funding"} value={fundingWindow} onChange={e=>setFundingWindow(Number(e.target.value))}>
+                {fundingPolicy?.choices.map(seconds=><option key={seconds} value={seconds}>{formatWindow(seconds)}</option>)}
+              </select>
+
+            </div>
+            </details>
+          </>
+        )}
+        {step===PAYMENT&&(
+          <>
+            <p className="caption">This clock starts after the Bitcoin and both deposits are secured. <HelpTip label="chat timer">{timerHelp}</HelpTip></p>
+            {paymentSummary}
+            {Array.from(groups.values()).some(g=>g.min<g.max)&&<details className="offer-adjustment" open={reviewEdit&&!editDescription.current||undefined}>
+              <summary>Change timing</summary>
+            {Array.from(groups,([key,group])=>group.min<group.max&&<DurationPicker key={key} label={group.methods.map(id=>paymentMethod(id)?.name??id).join(" · ")}
+              hint={group.methods.includes("swift")?swift?.route:undefined}
               presets={[group.default]} min={group.min} max={group.max} step={3600} value={paymentSeconds.get(group.methods[0])!}
               onChange={seconds=>setSecondsByMethod(old=>({...old,...Object.fromEntries(group.methods.map(id=>[id,seconds]))}))}/>)}
-            <Field label="Contract description (optional)"
-              hint={<>Tell the taker what they need to do for this trade. These instructions are public. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
+            </details>}
+            <details className="offer-adjustment" open={!!description||editDescription.current||undefined}>
+              <summary>Instructions for the taker (optional)</summary>
+            <Field label="Public instructions"
+              hint={<>Public on your offer. Leave out private payment details. <span>{descriptionLength.toLocaleString("en-US")} / {CONTRACT_DESCRIPTION_LIMIT.toLocaleString("en-US")}</span></>}>
               <textarea ref={descriptionInput} rows={3} value={description}
                 aria-invalid={!descriptionValid||undefined}
                 onChange={event=>{setDescription(event.target.value);setValidation("");}} />
             </Field>
-            {policyError&&<Notice tone="caution">Could not load payment options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
+            </details>
           </>
         )}
+        {(step===TIMING||step===PAYMENT)&&policyError&&<Notice tone="caution">Could not load timing options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
         {step===REVIEW&&terms&&(
           <>
             <section className="offer-review-group" aria-labelledby={`${formID}-review-payment`}>
               <header className="offer-review-heading">
                 <h4 id={`${formID}-review-payment`}>Payment</h4>
-                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit payment and amount" title="Edit payment and amount" onClick={()=>edit(PAYMENT)}>
+                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit payment and amount" title="Edit payment and amount" onClick={()=>edit(AMOUNT)}>
                   <Pencil aria-hidden="true"/>
                 </Button>}
               </header>
@@ -401,22 +425,25 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             </section>
             {terms.contractDescription&&<section className="offer-review-group contract-description" aria-labelledby={`${formID}-review-description`}>
               <header className="offer-review-heading">
-                <h4 id={`${formID}-review-description`}>Contract description</h4>
-                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit contract description" title="Edit contract description"
-                  onClick={()=>{editDescription.current=true;edit(DETAILS);}}>
+                <h4 id={`${formID}-review-description`}>Your instructions</h4>
+                {!revision&&<Button variant="quiet" className="icon-button" aria-label="Edit your instructions" title="Edit your instructions"
+                  onClick={()=>{editDescription.current=true;edit(PAYMENT);}}>
                   <Pencil aria-hidden="true"/>
                 </Button>}
               </header>
               <p className="contract-description-text">{terms.contractDescription}</p>
             </section>}
             <section className="offer-review-group" aria-label="Timing settings">
-              <details open={revision && !revision.review || undefined}><summary>Timing settings</summary>
-            <Field label="Maker funding window" hint={fundingHelp}><select value={fundingWindow} onChange={e=>setFundingWindow(Number(e.target.value))}>{fundingPolicy?.choices.map(seconds=><option key={seconds} value={seconds}>{formatWindow(seconds)}</option>)}</select></Field>
-              </details>
-              <dl className="offer-review-timing">
-                <div><dt>Public listing window</dt><dd>{formatWindow(publicDuration)}</dd></div>
-                {terms.window&&<div><dt>Payment window <HelpTip label="chat timer">{timerHelp}</HelpTip></dt><dd>{paymentOptions.map(o=>`${paymentMethod(o.method)?.name} · ${formatWindow(o.seconds)} to pay and confirm`).join(" · ")}{swift&&` · ${swift.route}`}</dd></div>}
-              </dl>
+              <header className="offer-review-heading">
+                <h4>Timing</h4>
+                <Button variant="quiet" className="icon-button" aria-label="Edit timing" title="Edit timing" onClick={()=>edit(TIMING)}><Pencil aria-hidden="true"/></Button>
+              </header>
+              {listingSummary}
+              <header className="offer-review-heading">
+                <h4>Time to pay and confirm</h4>
+                <Button variant="quiet" className="icon-button" aria-label="Edit payment windows" onClick={()=>edit(PAYMENT)}><Pencil aria-hidden="true"/></Button>
+              </header>
+              {paymentSummary}
             </section>
           </>
         )}
@@ -438,7 +465,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       </Notice>}
     </form>
     {open&&!revision&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
-      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(PAYMENT):undefined}/>}
+      methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(AMOUNT):undefined}/>}
   </Dialog>
  );
 }

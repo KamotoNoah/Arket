@@ -1,4 +1,5 @@
 import {test,expect,type BrowserContext} from "@playwright/test";
+import {prepareOfferReview,confirmOffer} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 import {LAB_SCENES} from "../src/dev/trade-scenes";
 
@@ -24,6 +25,28 @@ async function isolate(context:BrowserContext) {
   context.on("page",page=>page.on("pageerror",error=>errors.push(error.message)));
   return {effects,errors};
 }
+
+for(const surface of ["market","offers"])test(`create and publish a custom lab offer from ${surface}`,async({browser,baseURL})=>{
+ const context=await browser.newContext({baseURL}),check=await isolate(context),page=await context.newPage();
+ try{
+  await page.goto(`/__dev/trade-lab?frame=1&surface=${surface}&count=0&scenario=empty`);
+  await page.getByRole("button",{name:"Create offer",exact:true}).first().click();
+  await prepareOfferReview(page,{role:"seller",minimum:"80",maximum:"125",method:"Wise",contractDescription:"Use the agreed reference."});
+  await confirmOffer(page);
+  const room=page.locator("[data-trade-state]");
+  await expect(room).toHaveAttribute("data-trade-state","draft");
+  await expect(page.getByRole("complementary",{name:"Trade room"})).toContainText("Use the agreed reference.");
+  await room.getByRole("button",{name:"Lock 6,250 sats and publish offer"}).click();
+  await page.getByRole("button",{name:"Lock 6,250 sats to escrow"}).click();
+  await expect(room).toHaveAttribute("data-trade-state","listed");
+  await expect(page.getByRole("complementary",{name:"Trade room"})).toContainText("Wise");
+  await expect(page.getByRole("complementary",{name:"Trade room"})).toContainText("Use the agreed reference.");
+  await page.getByRole("button",{name:"Back to your trades"}).click();
+  await expect(page.locator("[data-owned-offer]")).toHaveCount(1);
+  expect(await page.evaluate(()=>(window as any).labEffects)).toEqual([]);
+  expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
+ }finally{await context.close();}
+});
 
 for(const width of [1440,390])test(`compact trade confirmation, empty chat and participant ruling at ${width}px`,async({browser,baseURL})=>{
  const context=await browser.newContext({baseURL,viewport:{width,height:900},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();

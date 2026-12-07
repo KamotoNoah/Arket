@@ -135,10 +135,12 @@ test("foreground retry with the exact signed take only looks up its receipt",asy
  }finally{session.close();}
 });
 
-test("background and foreground resume the original Take through financial admission",async()=>{
+test("background and foreground resume the original Take through financial admission",async(t)=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
  const keys=deriveKeys(newPhrase());
  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});
  let release!:()=>void,admitted!:()=>void,finished!:()=>void;
+ let retried!:()=>void;const retry=new Promise<void>(resolve=>{retried=resolve;});
  const foreground=new Promise<void>(resolve=>{release=resolve;});
  const queued=new Promise<void>(resolve=>{admitted=resolve;});
  const checked=new Promise<void>(resolve=>{finished=resolve;});
@@ -148,6 +150,7 @@ test("background and foreground resume the original Take through financial admis
   keys,connection:{wallet:{}},standing:{},progress:()=>{},
   journal:{operations:new Map(),async saved(operation:string){
    reads.push(operation);
+   if(reads.length===4)retried();
    if(operation==="01".repeat(32))throw new Error("Unreadable submit phase.");
    finished();
   }},
@@ -178,6 +181,7 @@ test("background and foreground resume the original Take through financial admis
     details:JSON.stringify({directFunding:{fundingWindow:3600}})} as Trade;
   await assert.rejects(session.action(trade,"match"),/Recover the exact take submission/);
   assert.deepEqual(reads,["01".repeat(32),"02".repeat(32),"02".repeat(32)]);
+  t.mock.timers.tick(60000);await retry;assert.equal(reads[3],"01".repeat(32));
  }finally{release();await earlier;session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
 });
 
@@ -1297,4 +1301,33 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   walletNetwork.feeAddress=prior.fee;
   f.close();
  }
+});
+
+test("an attempted take with an idle writer resumes the saved operation",async()=>{
+ const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),{actor}=tradeIdentity(keys,id);
+ const generation=crypto.randomUUID(),device=crypto.getRandomValues(new Uint8Array(32));
+ const trade={id,revision:"1",state:"listed",details:JSON.stringify({generation,directFunding:{fundingWindow:3600}})} as Trade;
+ const {Transaction}=await import("@arkade-os/sdk");
+ const tx=new Transaction();
+ tx.addInput({txid:"01".repeat(32),index:0});
+ tx.addOutput({script:Uint8Array.of(0x6a),amount:0n});
+ const operation=tx.id;
+ const command:TradeCommand={command_id:crypto.randomUUID(),expected_revision:"1",actor,trade_id:id,action:"match",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({take:{},operation})};
+ await writeCommand({id:command.command_id,status:"pending",signed:{command,signature:""}},()=>{});
+ const submit={stage:"submit",request:{signedArkTx:psbtString(tx)},funding:{trade:{action:"take",member:{id,actor},snapshot:trade}}};
+ const channel=serviceUnit(async(op,options)=>{
+  if(op==="receipt")return Response.json({}, {status:404});
+  assert.equal(op,"writer");
+  const claimed=JSON.parse(options.body as string).command.action==="claim";
+  return Response.json({device:claimed?hex(ed25519.getPublicKey(device)):"",fence:claimed?"2":"1",active_operation:"",expires_at:new Date(claimed?Date.now()+120000:0).toISOString()});
+ });
+ channel.grant=async()=>{};
+ const resumed:string[]=[];
+ const session=tradeSession({keys,device,standing:{},connection:{wallet:{},resume:async(id:string)=>{resumed.push(id);}},
+  journal:{invalidateFinalize(){},operations:new Map(),saved:async()=>submit,phase:async()=>({record:{dispatch:{state:"attempted"}}}),observe:async()=>false},
+  reservationsKnown:()=>true,progress(){},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
+ try{
+  await assert.rejects(session.action(trade,"match"),/Checking your saved contribution/);
+  assert.deepEqual(resumed,[operation]);
+ }finally{session.close();}
 });

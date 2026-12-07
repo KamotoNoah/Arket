@@ -435,13 +435,11 @@ export class PinnedArkProvider extends RestArkProvider {
         }
         const [contract]=await collectContracts(this.wallet.contractRepository, {script:outputScript});
         if(contract && ownedContractHandler(contract.type,contract.params)){
-          // The SDK sends change to its active offchain script. Its baseline
-          // contract uses the wallet identity and may omit descriptor metadata.
-          const savedDescriptor=contract.metadata?.signingDescriptor;
-          const descriptor=typeof savedDescriptor==="string"?savedDescriptor:
-            outputScript===this.wallet.defaultContractScript?await identityDescriptor(this.wallet.identity):undefined;
-          if(descriptor===undefined||hex(deriveDescriptorLeafPubKey(descriptor))!==ownedContractKey(contract.type,contract.params))
-            throw new Error("Financial funding change needs its public SDK signing descriptor.");
+          // SDK contracts for the identity key can omit the descriptor, including
+          // its executor renewal contract. Bind the signer to the actual owner key.
+          const descriptor=contract.metadata?.signingDescriptor??await identityDescriptor(this.wallet.identity);
+          if(typeof descriptor!=="string"||hex(deriveDescriptorLeafPubKey(descriptor))!==ownedContractKey(contract.type,contract.params))
+            throw new WalletRefusal("Your wallet couldn’t verify where your change would return. Funding stopped before submission.");
           owned.push(i);contracts.push({vout:i,type:contract.type as OwnedContractType,descriptor,params:contract.params});
         }
       }
@@ -645,7 +643,9 @@ export class PinnedArkProvider extends RestArkProvider {
         if(action==="publish")throw walletUnavailable();
         throw new WalletRefusal("Arket couldn’t refresh available Bitcoin from the wallet provider. Check the wallet connection and try again.");
       });
-      let fresh=await readFunding();
+      const [info,inputs]=await Promise.all([wallet.getOperatorInfo().catch(()=>{throw walletUnavailable();}),readFunding()]);
+      const minimumChange=Number(info.vtxoMinAmount);
+      let fresh=inputs;
       this.checkSession();
       const amount=targets.reduce((sum,t)=>sum+t.value,0);
       const terms=details(snapshot);
@@ -653,7 +653,7 @@ export class PinnedArkProvider extends RestArkProvider {
       let allowRenewal=!!this.maintenance;
       let coins:typeof fresh;
       for(;;){
-        const decision=assess(fresh,Date.now(),allowRenewal);
+        const decision=assess(fresh,Date.now(),allowRenewal,minimumChange);
         if("coins" in decision){
           coins=decision.coins;
           break;
@@ -706,7 +706,7 @@ export class PinnedArkProvider extends RestArkProvider {
       const retry=retryTag?takeRetryPacket(retryTag):undefined;
       const recipients=targets.map(target=>({address:escrowAddress(snapshot,target.binding.role),amount:target.value,
         tapTree:escrowContract(target.binding).encode(),...(retry&&target.vout===0?{extensions:[retry]}:{})}));
-      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients:recipients as [typeof recipients[number],...typeof recipients[number][]],selectedVtxos:coins})).catch(error=>{
+      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients:recipients as [typeof recipients[number],...typeof recipients[number][]],selectedVtxos:coins,maxChangeFee:0})).catch(error=>{
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
         if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
         if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");

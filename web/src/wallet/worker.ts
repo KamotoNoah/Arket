@@ -1273,7 +1273,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(command.action==="review"){
         const contracts=sdkContracts(owner.accountID);
         try {
-          const inputs = await knownBoardingInputs(await collectContracts(contracts, {type:"boarding"}), owner.bitcoin, provider, feeWallet.network);
+          const inputs = await knownBoardingInputs(await collectContracts(contracts, {type:["boarding","executor"]}), owner.bitcoin, provider, feeWallet.network);
           requireCurrent();
           knownBoarding = inputs;
         }

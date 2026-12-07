@@ -299,7 +299,7 @@ export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtend
 // spend-status assertion: only the complete combined graph is verified/saved.
 export async function prepareSavedOwnedExit(wallet:Wallet,coin:Pick<VirtualCoin,"txid"|"vout"|"script"|"value">,
   transactions:Map<string,Transaction>,availableRoots:Record<string,string>,destination:string,
-  claim?:{identity:Identity;params:Record<string,string>;type?:"boarding";feeRate?:number}):Promise<ExitMaterial> {
+  claim?:{identity:Identity;params:Record<string,string>;type?:"boarding"|"executor";feeRate?:number}):Promise<ExitMaterial> {
   const {roots,steps}=signedExitAncestors(coin.txid,coin.vout,transactions,availableRoots);
   const reader:OnchainProvider={...wallet.onchainProvider,getCoins:async()=>[]};
   const indexer={async getVtxos(){return {vtxos:[{...coin,createdAt:new Date(),isUnrolled:false,isSpent:false,

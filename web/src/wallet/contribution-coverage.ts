@@ -17,7 +17,7 @@ export function contributionCoverage(
   if(!options||options.length!==methods.length)throw new Error("The signed payment options are missing.");
   const chatCoverage=coverageWindow(options,terms.reserve);
   const publicSeconds=action==="publish"?terms.publicDuration:0;
-  return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean):
+  return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean, minimumChange=0):
     {coins:T[]} | {points:Set<string>; threshold:number} {
     let shortfall=amount;
     for(const coin of fresh){
@@ -79,6 +79,20 @@ export function contributionCoverage(
       const last=coins.findIndex(coin=>(total+=coin.value)>=amount);
       if(last<0)throw new TradeFundsUnavailable("This contribution needs too many wallet inputs. Renew your Ark funds in Wallet and try again.");
       coins=coins.slice(0,last+1);
+    }
+    const change=coins.reduce((sum,coin)=>sum+coin.value,0)-amount;
+    if(change>0&&change<minimumChange){
+      const eligible=fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=now+(window+publicSeconds)*1000);
+      const exact=eligible.find(coin=>coin.value===amount);
+      if(exact)return {coins:[exact]};
+      const largest=eligible.sort((a,b)=>b.value-a.value).slice(0,MAX_ARK_INPUTS);
+      let total=0;
+      const last=largest.findIndex(coin=>{
+        total+=coin.value;
+        return total===amount||total>=amount+minimumChange;
+      });
+      if(last<0)throw new TradeFundsUnavailable("These wallet inputs would leave too little change. Add funds or choose a different trade amount.");
+      coins=largest.slice(0,last+1);
     }
     return {coins};
   };

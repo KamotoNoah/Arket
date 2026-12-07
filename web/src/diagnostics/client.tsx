@@ -1,3 +1,4 @@
+import {diagnosticTap} from "./tap";
 import {createRoot} from 'react-dom/client';
 import {useEffect,useState} from 'react';
 import {observeWalletWorker} from '../wallet/client';
@@ -74,13 +75,13 @@ export function installDiagnostics() {
     if(!Number.isFinite(seconds)||seconds<1||seconds>1800)throw new Error('Choose between 1 and 1800 seconds.');
     started=performance.now();startedUTC=new Date().toISOString();deadline=started+seconds*1000;token=crypto.randomUUID();
     workers=[];events=[];droppedEvents=0;droppedWorkers=0;running=true;
-    recording=record(seconds);event(document.hidden?'background':'foreground');event(navigator.onLine?'online':'offline');
+    recording=record(seconds);diagnosticTap.stage=recording.stage;event(document.hidden?'background':'foreground');event(navigator.onLine?'online':'offline');
     detach=observeWalletWorker(attachWorker);
     timer=setTimeout(()=>void stop().then(download),seconds*1000);notify();
   }
   async function stop() {
     if(!running)return snapshot();
-    running=false;stopping=true;clearTimeout(timer);deadline=performance.now();recording?.stop();
+    running=false;stopping=true;clearTimeout(timer);deadline=performance.now();diagnosticTap.stage=undefined;recording?.stop();
     sendControl?.('stop');
     // Diagnostics never enter or await the wallet's financial queue. A lost
     // worker response is visible as stale coverage, not a hanging export.

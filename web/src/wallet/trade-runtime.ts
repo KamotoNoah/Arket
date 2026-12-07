@@ -528,7 +528,7 @@ export function tradeSession(s:Session){
     }
     return writer;
   }
-  async function authority(trade:Trade,operation?:string){
+  async function authority(trade:Trade,operation?:string,newTake=false){
     guard();
     // SDK's pending flag can belong to this exact retained trade attempt.
     // New ordinary-input funding checks it in fundTrade; it cannot prohibit
@@ -537,6 +537,17 @@ export function tradeSession(s:Session){
     const writer=writerFor(trade);
     await writer.waitReconcile();guard();
     if(writer.freshDispatchFence(operation))return true;
+    // A newly prepared take normally has no writer row yet. The coordinator
+    // atomically checks fence zero and claims it, or reports an existing fence.
+    if(newTake){
+      try{
+        await writer.command("claim","0");guard();
+        return !!writer.dispatchFence(operation);
+      }catch(error){
+        if((error as {code?:string}).code!=="writer_stale")throw error;
+      }
+      guard();
+    }
     let status=await writer.status();guard();
     if(status.active_operation){
       const id=status.active_operation;
@@ -900,7 +911,7 @@ export function tradeSession(s:Session){
       try{receipt=await call("take",{phase:"prepare",signed:exact.signed});}
       catch(error){throw fundingRefusal(error,"take_admission");}
       verifyCoordinatorReceipt(exact.signed.recovery!,receipt.signature);
-      if(!await authority(candidate,id))throw new Error("Continue the exact take on its active device.");
+      if(!await authority(candidate,id,created))throw new Error("Continue the exact take on its active device.");
       guard();onTakePrepared?.(exact,created);return candidate;
     }
     const tradeID=saved.funding.trade.member.id,actor=saved.funding.trade.member.actor;
@@ -996,10 +1007,11 @@ export function tradeSession(s:Session){
       const {member,snapshot}=funding;
       const trade=observedTrade??snapshot;
       if(trade.id!==command.trade_id)throw new Error("Recover the exact take submission before continuing.");
+      const createdAndObserved=createdHere&&journal.operations.get(operation)?.status==="observed";
+      if(createdAndObserved)emitProgress(trade.id,"Confirming the match…",true);
       await grant(trade.id);
       let receipt:Receipt|null|undefined,releaseIdleWriter:(()=>Promise<unknown>)|undefined;
       try{
-        const createdAndObserved=createdHere&&journal.operations.get(operation)?.status==="observed";
         // A known winner or saved batch already explains why this wallet is
         // checking the return. Replaying the funding phase could stall a
         // restored payer whose local finalize reply was lost.
@@ -1013,15 +1025,15 @@ export function tradeSession(s:Session){
           let status=(fresh?writer.takeReconciled(operation):undefined)??
             (local?.record?.dispatch?.state==="prepared"?undefined:await writer.status());guard();
           if(!fresh&&!await journal.observe(operation,observeArkFinalization,undefined,guard)){
-            if(status&&(status.active_operation!==operation||!await authority(snapshot,operation)))
-              throw new Error("Waiting for the exact take contribution.");
+            if(status&&(status.active_operation&&status.active_operation!==operation||!await authority(snapshot,operation)))
+              throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
             try{await connection.resume(operation,{funding:fundingReady});}catch(error){
               if(await retireRefusedTake(saved,operation))return false;
               throw error;
             }
             guard();
             if(!await journal.observe(operation,observeArkFinalization,undefined,guard))
-              throw new Error("Waiting for the exact take contribution.");
+              throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
             status=await writer.status();guard();
           }
           status??=await writer.status();guard();
@@ -1033,7 +1045,7 @@ export function tradeSession(s:Session){
             const fence=status.fence;
             releaseIdleWriter=()=>writer.command("release",fence);
           }
-          emitProgress(trade.id,"Confirming the match…",true);
+          if(!createdAndObserved)emitProgress(trade.id,"Confirming the match…",true);
           return true;
         });
         if(receipt===null)return trade;
@@ -1042,9 +1054,9 @@ export function tradeSession(s:Session){
       }
       if(receipt){
         verifyTerms(receipt.trade);
-        await s.standing.settle({trade:trade.id,role:"taker"}).catch(()=>{});
         s.capture(receipt.trade,member);
         emitProgress(trade.id,"Offer accepted",false,false,receipt.trade);
+        void s.standing.settle({trade:trade.id,role:"taker"}).catch(()=>{});
         // Match does not need an idle lease to expire. Start release only
         // after a verified win; a losing take can reuse its owned lease for
         // the exact return. The server rechecks the fence and idle state.
@@ -1062,8 +1074,16 @@ export function tradeSession(s:Session){
           if(!await journal.observe(returnID,observeArkFinalization,undefined,guard))throw new Error("Waiting for the exact Ark return.");
         }
         const retained=await journal.saved(returnID,"submit");guard();
-        if(retained)await ordinaryReturn();
-        else{
+        let needApproval=!retained||!!saved.takeRefresh;
+        if(!needApproval){
+          try{await ordinaryReturn();}
+          catch(error){
+            const coins=await observedLocks(settlementPlan(snapshot,{locks:contributionLocks(operation,submit,submit.funding!),outcome:"early_refund",executor:roleOf(snapshot,member.actor)}),true);
+            if(!coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()})))throw error;
+            needApproval=true;
+          }
+        }
+        if(needApproval){
           type ReturnReply=Payout|{returned:string;commitment:string};
           const requestReturn=()=>call<ReturnReply>("take",{phase:"return",signed:saved.signed,...(saved.takeRefresh?{refresh:saved.takeRefresh}:{})});
           let approval:ReturnReply;
@@ -1115,11 +1135,12 @@ export function tradeSession(s:Session){
   let scanTakeRecovery=false;
   let takeRecoveryPass:Promise<void>|undefined;
   let takeRecoveryWake=false;
+  const delayedTakes=new Map<string,ReturnType<typeof setTimeout>>();
   function queueSavedTake(saved:SavedCommand){
     const command=saved.signed.command;
     if(!savedMatchPayload(command)?.take)return;
     try{
-      if(command.actor===tradeActor(keys,command.trade_id))pendingTakeRecovery.add(saved.id);
+      if(!delayedTakes.has(saved.id)&&command.actor===tradeActor(keys,command.trade_id))pendingTakeRecovery.add(saved.id);
     }catch{/* An unreadable identity cannot admit a take. */}
   }
   function recoverTakes(local?:SavedCommand[]){
@@ -1142,15 +1163,21 @@ export function tradeSession(s:Session){
         }
         for(const id of pendingTakeRecovery){
           const admitted=await s.enqueueTakeRecovery(async()=>{
+            let saved:SavedCommand|undefined;
             guard();
             try{
-              const saved=await read<SavedCommand>("commands",id);
+              saved=await read<SavedCommand>("commands",id);
               guard();
               if(saved?.status!=="pending")return;
               const command=saved.signed.command;
               if(accepting.has(command.trade_id)||command.actor!==tradeActor(keys,command.trade_id))return;
               await finishTake(saved);
-            }catch{/* Unreadable or unfinished attempts retain their original records. */}
+            }catch{
+              if(!closed&&saved)emitProgress(saved.signed.command.trade_id,saved.takeRefresh?"Checking your refund…":"Checking your saved contribution…",true);
+              if(!closed&&!delayedTakes.has(id))delayedTakes.set(id,setTimeout(()=>{
+                delayedTakes.delete(id);pendingTakeRecovery.add(id);wakeTakeRecovery();
+              },60_000));
+            }
           });
           if(!admitted||closed)return;
           pendingTakeRecovery.delete(id);
@@ -1507,7 +1534,7 @@ export function tradeSession(s:Session){
   async function fundTake(trade:Trade,prospect:Trade,member:TradeMember){
     const standing=await admitStanding({trade:trade.id,role:"taker"});
     const targets=fundingTargets(prospect,member.actor);
-    emitProgress(trade.id,contributionProgress(targets.map(target=>target.binding.role)),true,true,trade);
+    emitProgress(trade.id,"Locking your funds…",true,true,trade);
     let id:string,prepared:{command:SavedCommand;created:boolean}|undefined;
     try{id=await connection.fundTrade(member,prospect,targets.map((target,vout)=>({...target,vout})),"take",standing,{funding:(id,record)=>fundingReady(id,record,undefined,(command,created)=>{prepared={command,created};})});}
     catch(error){
@@ -1529,7 +1556,7 @@ export function tradeSession(s:Session){
     if(retiredTradeHeld(trade))throw new FinancialPending("This saved trade is read-only. Its original records are retained.");
     let member:TradeMember;
     if(action==="match"){
-      emitProgress(trade.id,"Checking offer and wallet",true);
+      emitProgress(trade.id,"Locking your funds…",true);
       const d=details(trade);
       if(!d.directFunding)throw new FinancialPending("This offer lacks signed funding terms. Its original records are retained.");
       const actor=tradeActor(keys,trade.id);
@@ -1872,5 +1899,5 @@ export function tradeSession(s:Session){
   }
   return {review:async(trade?:Trade)=>{await reviewMember(trade);},start,action,sponsoredRenewal,followTrade,recoverRecipient,recoverTakes,wakeTakeRecovery,chat,sendChat,resumeChat,evidence,retryStanding,writer:writerFor,reconcile,reconcileStanding,
     claim:claimStanding,
-    close:()=>{closed=true;pendingTakeRecovery.clear();for(const delivery of chatDelivery.values())clearTimeout(delivery.timer);chatDelivery.clear();reviewing=undefined;for(const writer of writers.values())writer.close();writers.clear();}};
+    close:()=>{closed=true;pendingTakeRecovery.clear();for(const timer of delayedTakes.values())clearTimeout(timer);delayedTakes.clear();for(const delivery of chatDelivery.values())clearTimeout(delivery.timer);chatDelivery.clear();reviewing=undefined;for(const writer of writers.values())writer.close();writers.clear();}};
 }

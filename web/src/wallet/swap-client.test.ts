@@ -401,3 +401,28 @@ test("ordinary balance reads do not enumerate 1000 completed signed swaps",async
  assert.equal(fullPages,0);assert.equal(reservationPages,2);assert.equal(records,0);
  t.diagnostic(JSON.stringify({fixture:"balance reservation work with 1001 SDK swaps",fullPages,reservationPages,records,localJSONBytes:bytes,elapsedMs:performance.now()-start,live:false}));
 });
+
+test("Lightning funding retains parked 100-sat change through a lost finalize reply",async t=>{
+ const f=await swapClientFixture(t,"lost finalize");
+ const {ArkAddress,Transaction}=await import("@arkade-os/sdk"),{hex}=await import("../protocol");
+ const address=ArkAddress.decode(await f.wallet.getAddress()),script=hex(address.pkScript);
+ f.setCoins([{...f.coins[0],txid:"dd".repeat(32),value:1200,script,contractScript:script}]);
+ await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+ await f.start();
+ const {fixtureInvoice}=await import("../../test/lightning-fixture");
+ const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});
+ await assert.rejects(f.client.accept(quote),/fixture lost finalize/);
+ const saved=(await f.record(quote.id)).attempts![0].transaction;
+ const change=Transaction.fromPSBT(Buffer.from(saved.signedArkTx,"base64")).getOutput(1);
+ assert.equal(change.amount,100n);
+ assert.equal(hex(change.script!),hex(address.subdustPkScript));
+ const read=f.indexer.getVtxos.bind(f.indexer);
+ t.mock.method(f.indexer,"getVtxos",async(options:Parameters<typeof read>[0])=>{
+  const result=await read(options);
+  return {...result,vtxos:result.vtxos.filter(coin=>coin.script!==hex(address.subdustPkScript))};
+ });
+ f.setIndexed();await f.reopen();await f.poll();
+ assert.equal(f.sdk.calls.submit.length,1);
+ assert.equal(f.sdk.calls.finalize.length,1);
+ assert.equal((await f.record(quote.id)).attempts![0].transaction.phase,"observed");
+});

@@ -3948,10 +3948,10 @@ index c64ff9a..6f3cf60 100644
      readonly state: RfqSwapState;
 diff --git a/packages/swap/src/durableRfq.ts b/packages/swap/src/durableRfq.ts
 new file mode 100644
-index 0000000..5c9d29d
+index 0000000..95ce0a9
 --- /dev/null
 +++ b/packages/swap/src/durableRfq.ts
-@@ -0,0 +1,1102 @@
+@@ -0,0 +1,1115 @@
 +import { sha256 } from "@noble/hashes/sha2.js";
 +import { base64, hex } from "@scure/base";
 +import {
@@ -4014,6 +4014,14 @@ index 0000000..5c9d29d
 +    contract is {type: WalletContractType; params: Record<string, string>} {
 +    return Object.hasOwn(walletContractHandlers, contract.type) &&
 +        (contract.type !== "executor" || contract.params.template === "renewal");
++}
++
++// Parked change commits to the same Taproot key as the ordinary receive script.
++function fundingChangeScript(output: ReturnType<Transaction["getOutput"]>, dust: bigint): string {
++    const script = hex.encode(output.script!);
++    return output.amount! > 0n && output.amount! < dust && /^6a20[0-9a-f]{64}$/.test(script)
++        ? "5120" + script.slice(4)
++        : script;
 +}
 +
 +/** Public input/plan plus exact signed work. Stored in the existing RFQ row. */
@@ -4258,7 +4266,7 @@ index 0000000..5c9d29d
 +                for (let i = 1; i < tx.outputsLength; i++) {
 +                    const output = tx.getOutput(i);
 +                    if (!output.amount) continue;
-+                    const script = hex.encode(output.script!);
++                    const script = fundingChangeScript(output, wallet.dustAmount);
 +                    if (inputContracts.some((c) => c.script === script)) continue;
 +                    const [contract] = await collectContracts(wallet.contractRepository, {
 +                        script,
@@ -4470,7 +4478,7 @@ index 0000000..5c9d29d
 +            const output = tx.getOutput(i);
 +            if (output.amount === 0n) continue;
 +            const [contract] = await collectContracts(this.execution.wallet.contractRepository, {
-+                script: hex.encode(output.script!),
++                script: fundingChangeScript(output, this.execution.wallet.dustAmount),
 +            });
 +            if (!contract || !isWalletContract(contract))
 +                throw new RfqRecoveryError("record_changed");
@@ -4757,7 +4765,12 @@ index 0000000..5c9d29d
 +    const outputs = Array.from({ length: tx.outputsLength }, (_, vout) => ({
 +        txid: tx.id,
 +        vout,
-+    })).filter(({ vout }) => Number(tx.getOutput(vout).amount) > 0);
++    })).filter(({ vout }) => {
++        const output = tx.getOutput(vout);
++        // Parked change is authenticated with the funding request. Only spendable
++        // outputs appear as ordinary VTXOs when reconciling the operator reply.
++        return Number(output.amount) > 0 && !/^6a20[0-9a-f]{64}$/.test(hex.encode(output.script!));
++    });
 +    const { vtxos, page } = await indexer.getVtxos({ outpoints: [...inputs, ...outputs] });
 +    if (page && page.current < page.total)
 +        throw new Error("Original attempt observation is incomplete.");

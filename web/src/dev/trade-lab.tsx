@@ -12,12 +12,13 @@ import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,default
 import {RulingReview} from "../trade/RulingReview";
 import {DisputeAllocation,allocationDraft,allocationFromDraft} from "../trade/DisputeAllocation";
 import {returnContributions,allocateContributions} from "../trade/terms";
+import {OfferWizard} from "../trade/OfferWizard";
 import {OfferPresets} from "../trade/OfferPresets";
 import type {OfferPreset} from "../trade/presets";
 import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
 import type {BackupStatus} from "../wallet/backup-status";
 import {ActivityRow,ActivityReceipt} from "../wallet/ActivityView";
-import {marketDataset,labMove,labTrades} from "./market-scenes";
+import {marketDataset,labMove,labTrades,labDraft,labOfferPolicy} from "./market-scenes";
 import "../ui/app.css";
 import {Brand} from "../ui/Brand";
 import {TradeUpdates} from "../trade/TradeUpdates";
@@ -45,6 +46,7 @@ const samplePresetDraft:Omit<OfferPreset,"id"|"name">={
 function TradePreview() {
   const fixture=useMemo(()=>labFixture(initial),[]),dataset=useMemo(()=>marketDataset(initial),[]);
   const [trades,setTrades]=useState(dataset.trades),[trade,setTrade]=useState<Trade|undefined>(initial.surface==="room"?fixture.trade:undefined);
+  const [creating,setCreating]=useState(false),[actors,setActors]=useState(dataset.actors);
   const [clock,setClock]=useState(LAB_TIME);
   const [surface,setSurface]=useState(initial.surface),[note,setNote]=useState(""),[closeReview,setCloseReview]=useState<string>();
   const [limits,setLimits]=useState<Record<string,number>>({}),[receipt,setReceipt]=useState<string>();
@@ -62,14 +64,14 @@ function TradePreview() {
   let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
   const [preferredMethod,setPreferredMethod]=useState<string>();
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
-  const actorFor=(current:Trade)=>dataset.actors[current.id]??fixture.actor;
+  const actorFor=(current:Trade)=>actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
   const onTrade=(current:Trade)=>{
     setTrades(old=>old.some(value=>value.id===current.id)?old.map(value=>value.id===current.id?current:value):[...old,current]);
     setTrade(old=>old?.id===current.id?current:old);
   };
   const actions:TradeRoomActions={
-    tradeIdentity:async id=>({actor:dataset.actors[id]??fixture.actor,chatPublicKey:dataset.actors[id]??fixture.actor}),
+    tradeIdentity:async id=>({actor:actors[id]??fixture.actor,chatPublicKey:actors[id]??fixture.actor}),
     prepareMarketplace:async()=>{},prepareTrade:async()=>{},
     escrowRenewal:async()=>({}),
     bitcoinDisputeDelivery:async()=>{throw new Error("Financial files cannot be imported in the visual lab.");},
@@ -131,11 +133,11 @@ function TradePreview() {
   const availability=useOfferAvailability(actions,onTrade,fixture.actor);
   function pause(){return new Promise<void>(resolve=>setTimeout(resolve,400));}
   const readRate=useMemo(()=>async(currency:string)=>labRate(currency,LAB_TIME),[]);
-  const all=labTrades(trades,surface,dataset.actors),limit=limits[surface]??25;
+  const all=labTrades(trades,surface,actors),limit=limits[surface]??25;
   const loading=initial.scenario==="loading",page={loaded:!loading,loading,next:all.length>limit?String(limit):undefined,error:""};
   const more=()=>setLimits(old=>({...old,[surface]:limit+25}));
   const open=(current:Trade,method?:string)=>{setPreferredMethod(method);setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
-  const create=()=>open(labFixture({...initial,scene:"draft",viewer:initial.maker}).trade);
+  const create=()=>setCreating(true);
   const nav=(next:typeof surface)=>{setTrade(undefined);setSurface(next);setReceipt(undefined);};
   if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
   const roomTerms=trade&&details(trade);
@@ -171,7 +173,7 @@ function TradePreview() {
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
       setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
     }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
-      onCreate={()=>{const sample=labFixture({...initial,scene:"draft",viewer:initial.maker}).trade;open(sample);}} onOwnOffers={()=>nav("offers")}/>:
+      onCreate={create} onOwnOffers={()=>nav("offers")}/>:
     surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more}
       onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}}/>:
     surface==="arbitration"?<section aria-label="Sample ruling review" className="form-stack"><Button onClick={()=>setAllocation(allocationDraft(returnContributions(initial.maker)))}>Return contributions</Button>
@@ -189,6 +191,14 @@ function TradePreview() {
       {dataset.activity.length>limit&&<Button onClick={more}>More wallet activity</Button>}
     </section>:<TradeList trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more} history={surface==="history"}/>
     }
+    {creating&&<OfferWizard open account={fixture.actor} creating={false} error="" presetStore={presetStore}
+      readPolicy={labOfferPolicy} readRate={readRate} onClose={()=>setCreating(false)}
+      onCreate={async terms=>{
+        const draft=labDraft(terms,clock);
+        setActors(old=>({...old,[draft.id]:draft.maker}));
+        onTrade(draft);setPreferredMethod(undefined);setCloseReview(undefined);
+        setTrade(draft);setSurface("offers");setCreating(false);
+      }}/>}
     {note&&<p className="lab-frame-note" role="status">{note}</p>}
   </main>;
 }

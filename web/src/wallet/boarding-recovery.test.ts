@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,Intent,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
+import {ExecutorContractHandler,DefaultVtxo,HDDescriptorProvider,InMemoryWalletRepository,DescriptorIdentity,OnchainWallet,SingleKey,Transaction,Intent,identityDescriptor,timelockToSequence,type Contract,type OnchainProvider} from "@arkade-os/sdk";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly} from "./ark";
 import {boardingRecoveryInputs,knownBoardingInputs,prepareBoardingRecovery} from "./boarding-recovery";
@@ -18,10 +18,11 @@ await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
 const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
 const go=new runtime.Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 
-async function fixture(baseline=false){
+async function fixture(baseline=false,executor=false){
  const phrase=newPhrase(),keys=deriveKeys(phrase),descriptors=await HDDescriptorProvider.create(keys.bitcoin,new InMemoryWalletRepository());
  const descriptor=baseline?await identityDescriptor(keys.bitcoin):descriptors.materializeDescriptorAt(7),identity=new DescriptorIdentity({descriptor,signer:descriptors,base:keys.bitcoin});
- const script=new DefaultVtxo.Script({pubKey:await identity.xOnlyPublicKey(),serverPubKey:await SingleKey.fromRandomBytes().xOnlyPublicKey(),csvTimelock:{type:"seconds",value:4096n}});
+ const executorParams=executor?ExecutorContractHandler.serializeParams({template:"boarding",owner:Uint8Array.from([2,...await identity.xOnlyPublicKey()]),operatorPubKey:await SingleKey.fromRandomBytes().compressedPublicKey(),batchCosignerPubKey:await SingleKey.fromRandomBytes().compressedPublicKey(),maxFee:1000,renewalWindow:1800,exitDelay:4194312,boardingExitDelay:4194312}):undefined;
+ const script=executorParams?ExecutorContractHandler.createScript(executorParams):new DefaultVtxo.Script({pubKey:await identity.xOnlyPublicKey(),serverPubKey:await SingleKey.fromRandomBytes().xOnlyPublicKey(),csvTimelock:{type:"seconds",value:4096n}});
  const root=new Transaction({version:2});root.addInput({txid:"01".repeat(32),index:0});root.addOutput({script:script.pkScript,amount:42000n});
  const raw=new Map([[root.id,root]]),spent=new Map<string,string>(),broadcasts:string[]=[];
  let lose=false,time=8192;
@@ -35,7 +36,7 @@ async function fixture(baseline=false){
  };
  const feeWallet=await OnchainWallet.create(keys.bitcoin,"mutinynet",provider);
  const input={txid:root.id,vout:0,value:42000,script:hex(script.pkScript),tapTree:hex(script.encode()),signingDescriptor:descriptor};
- return {phrase,keys,feeWallet,input,provider,script,signer:identity,spent,broadcasts,lose:()=>{lose=true;},time:(value:number)=>{time=value;},
+ return {phrase,keys,feeWallet,executorParams,input,provider,script,signer:identity,spent,broadcasts,lose:()=>{lose=true;},time:(value:number)=>{time=value;},
   prepare:()=>prepareBoardingRecovery(input,keys.bitcoin,feeWallet,provider,2),close:()=>{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}};
 }
 
@@ -166,4 +167,20 @@ test("backed-up boarding sweep resumes exact bytes after phrase restore and lost
   assert.equal(f.broadcasts[0],readExitPackage(material).steps[0].kind==="sweep"?(readExitPackage(material).steps[0] as {hex:string}).hex:"");
   restored.recovery.fill(0);restored.coordination.fill(0);restored.lifecycles.fill(0);
  }finally{f.close();replicas.close();await a.close();await b.close();}
+});
+
+test("executor boarding deposit is discovered and its exact owner sweep verifies",async()=>{
+ const f=await fixture(false,true);
+ try{
+  const address=f.script.onchainAddress(f.feeWallet.network);
+  const contract={...contractFor(f.script,f.input.signingDescriptor),type:"executor",params:f.executorParams!};
+  const [found]=await knownBoardingInputs([contract],f.keys.bitcoin,{async getCoins(value){
+   assert.equal(value,address);
+   return [{txid:f.input.txid,vout:0,value:f.input.value,status:{confirmed:true}}];
+  }},f.feeWallet.network);
+  assert.equal(found.script,f.input.script);
+  const sweep=await prepareBoardingRecovery(found,f.keys.bitcoin,f.feeWallet,f.provider,2);
+  assert.equal((await verifyExitGraph(sweep)).sweepAddress,f.feeWallet.address);
+  assert.equal(f.broadcasts.length,0);
+ }finally{f.close();}
 });

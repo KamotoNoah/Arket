@@ -44,17 +44,23 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
     await offer.click();
     const amount=makerRole==="buyer"?"105,000":"5,000";
     const held=new Promise<void>(resolve=>{resumeMatch=resolve;});
+    const writerActions:string[]=[];
     const unhook=timeout?undefined:f.serviceHook(async(request,phase)=>{
+      if(phase==="request"&&request.operation==="writer"){
+        const {command}=JSON.parse(request.payload);
+        if(command.scope?.trade_id===id)writerActions.push(command.action);
+      }
       if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="match")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
     });
     await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
     if(!timeout){
       const status=taker.locator("#trade-next-action");
-      await expect(status).toContainText("Your contribution is locked");
+      await expect(status).toContainText("Funds locked");
       await expect(status).toContainText("Confirming the match…");
       await expect(status).not.toContainText("Offer accepted");
       const animation=await status.locator(".trade-status-transition").evaluate(node=>getComputedStyle(node).animationName);
       expect(animation).toBe(makerRole==="buyer"?"none":"trade-status-arrive");
+      expect(writerActions[0]).toBe("claim");
       resumeMatch();unhook?.();
     }
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");

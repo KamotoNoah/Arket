@@ -2,7 +2,7 @@ import {sha256} from "@noble/hashes/sha2.js";
 import type {Trade} from "../protocol";
 import {hex,unhex} from "../protocol";
 import {details,binding,payouts,type Participant} from "../trade/model";
-import {paymentMethods,fiatForSats,currencyMinor} from "../trade/catalog";
+import {paymentMethods,fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
 import {closedTrade} from "../trade/view";
 import {labCommand,labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
 import type {WalletActivity} from "../wallet/activity";
@@ -11,6 +11,37 @@ import {activityOrder} from "../wallet/activity-presentation";
 import {ArkAddress,Transaction} from "@arkade-os/sdk";
 import {escrowContract} from "../wallet/contracts";
 import {financialPSBT} from "../wallet/psbt";
+
+import {depositSats} from "../trade/terms";
+import {ESCROW_RESERVE} from "../trade/payment-timing";
+import type {OfferTimingPolicy} from "../trade/client";
+
+export async function labOfferPolicy():Promise<OfferTimingPolicy>{
+  return {
+    escrowReserve:ESCROW_RESERVE,
+    swiftProfiles:[{currency:"EUR",route:"EUR wire",hours:72}],
+    fundingWindows:{instant:{choices:[7200,9000,10800],default:9000},other:{choices:[7200,10800,14400,18000,21600,25200,28800],default:10800}},
+    paymentWindows:paymentMethods.map(method=>{
+      const speed=method.class==="instant"?"instant":method.class==="slow"?"slow":"regular";
+      const [min,normal,max]=speed==="instant"?[4,6,24]:speed==="slow"?[48,72,168]:method.id==="sepa"?[48,48,48]:[24,24,48];
+      return {method:method.id,class:speed,min:min*3600,default:normal*3600,ceil:max*3600};
+    }),
+  };
+}
+
+export function labDraft(terms:OfferTerms,at:number):Trade{
+  const {trade}=labFixture({scene:"draft",maker:terms.role,viewer:terms.role},at,terms.rate);
+  const d=details(trade),amount=BigInt(terms.principal),bond=depositSats(amount).toString();
+  const id="lab-only-"+crypto.randomUUID();
+  return {...trade,id,principal_sats:terms.principal,minimum_sats:terms.minimum,maximum_sats:terms.principal,
+    fiat_minor:terms.fiat,maximum_fiat_minor:terms.fiat,fiat_currency:terms.currency,trade_window:terms.window,
+    maker_bond_sats:bond,taker_bond_sats:bond,maker_fee_sats:String((amount+199n)/200n),taker_fee_sats:String((amount+99n)/100n),
+    details:JSON.stringify({...d,maker:{...d.maker,appearance:terms.appearance},generation:id+"-draft",
+      minimumFiat:terms.minimumFiat,premiumBps:terms.premiumBps,contractDescription:terms.contractDescription,
+      paymentMethod:terms.paymentMethod,paymentMethods:terms.paymentMethods,paymentOptions:terms.paymentOptions,swift:terms.swift,reserve:terms.reserve,
+      window:terms.window,publicDuration:terms.publicDuration,latestMatchAt:d.draftExpiresAt!+terms.publicDuration,
+      directFunding:{...d.directFunding,fundingWindow:terms.fundingWindow}})};
+}
 
 const bytes=(value:string)=>sha256(new TextEncoder().encode(value));
 const person=(seed:string):Participant=>({actor:hex(bytes(seed+":actor")),key:hex(bytes(seed+":key")),chat:hex(bytes(seed+":chat")),address:"lab-not-a-payment-address",appearance:hex(bytes(seed+":portrait"))});
@@ -83,7 +114,7 @@ export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
   if(scene==="paused"||scene==="listed"&&trade.state==="paused")return {...trade,state:scene,revision:String(BigInt(trade.revision)+1n)};
   const previous=details(trade),projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role},at).trade,d=details(projected);
   const unmatched=["draft","listed","paused","withdrawing","withdrawn"].includes(projected.state);
-  Object.assign(d,{maker:previous.maker,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentOptions:previous.paymentOptions,swift:previous.swift,directFunding:previous.directFunding,latestMatchAt:previous.latestMatchAt,paymentMethods:previous.paymentMethods,publicDuration:previous.publicDuration,publicUntil:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,window:previous.window,
+  Object.assign(d,{maker:previous.maker,contractDescription:previous.contractDescription,reserve:previous.reserve,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentOptions:previous.paymentOptions,swift:previous.swift,directFunding:previous.directFunding,latestMatchAt:previous.latestMatchAt,paymentMethods:previous.paymentMethods,publicDuration:previous.publicDuration,publicUntil:scene==="listed"&&trade.state==="draft"?Math.floor(at/1000)+previous.publicDuration:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,window:previous.window,
     ...(!unmatched?{taker:previous.taker??person(trade.id+":matched-peer"),...(previous.matchedAt?{matchedAt:previous.matchedAt}:{}),...(previous.deadline?{deadline:previous.deadline}:{})}:{}),
     ...(previous.acceptedRate?{acceptedRate:previous.acceptedRate}:{})});
   if(!unmatched){

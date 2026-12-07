@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
+import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
 import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
@@ -14,7 +14,7 @@ import {verifySubmissionResponse} from "./psbt";
 import {FinancialPending,PublishRefusal,ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
 
 for(const action of ["publish","take","lock"] as const)
-for(const type of ["default","delegate"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
+for(const type of ["default","delegate","executor"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
   const sdk=await offchainFixture(undefined,false,true),input=sdk.script as DelegateVtxo.Script;
   const {trade:sample,actor}=labFixture(action==="publish"?{scene:"draft",maker:"buyer",viewer:"buyer"}:
     {scene:"buyer-funded",maker:"seller",viewer:action==="take"?"buyer":"seller"},Date.now());
@@ -33,6 +33,7 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
     validateFunding(request,funding);
     assert.equal(funding.trade?.action,action);
     assert.deepEqual(funding.owned,[changeIndex]);
+    assert.equal(funding.contracts?.[0]?.type,type);
     assert.equal(funding.contracts?.[0]?.descriptor,baseline);
     throw stop;
   }} as unknown as FinancialJournal;
@@ -40,7 +41,14 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
   } as never);
   const otherKey=await sdk.operatorIdentity.xOnlyPublicKey();
+  const operatorPubKey=await sdk.operatorIdentity.compressedPublicKey();
+  const batchCosignerPubKey=Uint8Array.from([2,...input.options.delegatePubKey]);
   const scripts=[input.options.pubKey,otherKey].map(pubKey=>{
+    if(type==="executor"){
+      const params=ExecutorContractHandler.serializeParams({template:"renewal",owner:Uint8Array.from([2,...pubKey]),
+        exitDelay:4194308,renewalWindow:1800,maxFee:1000,operatorPubKey,batchCosignerPubKey});
+      return {params,script:ExecutorContractHandler.createScript(params)};
+    }
     const options={...input.options,pubKey};
     return type==="delegate"
       ? {script:new DelegateVtxo.Script(options),params:DelegateContractHandler.serializeParams(options)}
@@ -56,16 +64,21 @@ for(const type of ["default","delegate"] as const)test(`${action} journals basel
       {script:change.pkScript,amount:BigInt(sdk.inputs[0].value-targets[0].value)},
     ],sdk.serverUnrollScript);
     const tx=encodePSBT(await sdk.identity.sign(built.arkTx));
+    const primary=type==="executor"?input:change;
     provider.wallet={
-      identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:change,operatorPubkey:sdk.operatorKey,
-      defaultContractScript:hex(change.pkScript),
+      identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:primary,operatorPubkey:sdk.operatorKey,
+      defaultContractScript:hex(primary.pkScript),
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
       contractRepository:{getContractsPage:async({script}: {script:string[]})=>({items:rows.filter(row=>script.includes(row.script))})},
+      getOperatorInfo:async()=>({vtxoMinAmount:330n}),
       getSpendableVtxos:async()=>[{value:sdk.inputs[0].value,expiresAt:new Date(Date.now()+7*86400000)}],
-      send:()=>provider.submitTx(tx,built.checkpoints.map(encodePSBT)),
+      send:({maxChangeFee}:{maxChangeFee:number})=>{
+        assert.equal(maxChangeFee,0);
+        return provider.submitTx(tx,built.checkpoints.map(encodePSBT));
+      },
     } as unknown as Wallet;
     await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,action,action==="take"?{new:true}:undefined),
-      index===0?error=>error===stop:/funding change needs its public SDK signing descriptor/);
+      index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
 });
@@ -130,6 +143,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
     } as never);
     provider.wallet={
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+      getOperatorInfo:async()=>({vtxoMinAmount:330n}),
       getSpendableVtxos:async()=>{
         if(scenario==="missing expiry")return [{...short,expiresAt:undefined}];
         return [scenario==="covered"||(renewed && scenario!=="renewed too short")?long:short,unrelated];
@@ -178,6 +192,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
     const paymentAndListing=scenario==="listing"?7*day+1319*60:7*day-3600;
     provider.wallet={
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+      getOperatorInfo:async()=>({vtxoMinAmount:330n}),
       getSpendableVtxos:async()=>{
         if(scenario==="wallet")throw new Error("Provider unavailable");
         return [{txid:"short",vout:0,value:scenario==="balance"?3000:150_000,
@@ -204,3 +219,16 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
     assert.equal(renewals,scenario==="balance"||scenario==="wallet"?0:1);
   });
 }
+
+test("trade funding requires exact or returnable change from eligible inputs",async()=>{
+  const {contributionCoverage}=await import("./contribution-coverage");
+  const now=Date.now(),{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
+  const assess=contributionCoverage(details(trade),trade.trade_window!,"publish",5000,[]);
+  const coin=(value:number,days:number)=>({txid:String(value),vout:0,value,expiresAt:new Date(now+days*86400000)});
+  const first=coin(5100,30),extra=coin(400,20),exact=coin(5000,10);
+  const select=(coins:typeof first[],minimum=330)=>assess(coins,now,false,minimum);
+  assert.deepEqual(select([first,extra]),{coins:[first,extra]});
+  assert.deepEqual(select([first,exact]),{coins:[exact]});
+  assert.deepEqual(select([first],1),{coins:[first]});
+  assert.throws(()=>select([first,coin(400,0)]),/too little change/);
+});
