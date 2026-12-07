@@ -205,7 +205,7 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
   expect(beforeMatch.filter(c=>c.takePhase==='observe')).toHaveLength(0);
   expect(readCounts.has('observe')).toBe(false);
   expect(readCounts.get('match')).toBe(1);
-  expect(writerBeforeMatch).toEqual(['status','claim','reconcile']);
+  expect(writerBeforeMatch).toEqual(['claim','reconcile']);
   if(held){
    await releaseEntered;
    await expect(taker.locator('[data-trade-state]')).not.toHaveAttribute('data-trade-state','listed');
