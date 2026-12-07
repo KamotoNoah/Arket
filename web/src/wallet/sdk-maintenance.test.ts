@@ -32,3 +32,19 @@ test("explicit renewal does not overwrite a newer pause or publish into a replac
  await Promise.resolve();reading=false;
  await assert.rejects(second,/Wallet session changed/);
 });
+
+test("manual renewal explains SDK fee and output limits before settlement",async t=>{
+ const {VtxoManager}=await import("@arkade-os/sdk");
+ const {sdkMaintenance}=await import("./sdk-maintenance");
+ t.mock.method(VtxoManager.prototype,"getRecoverableBalance",async()=>({recoverable:0n}));
+ let reason="";
+ t.mock.method(VtxoManager.prototype,"renewVtxos",async()=>{throw new Error(reason);});
+ const owner=sdkMaintenance({settle(){assert.fail("unexpected settlement");},onchainProvider:{}} as never,{} as never,{} as never,
+   {current:()=>true,allowed:()=>true,receiving:()=>false,operations:()=>[],changed:()=>{},refresh:async()=>{},exclusive:action=>action(),chainTip:async()=>{throw new Error("unexpected chain read");}});
+ try{
+  reason="No VTXOs available to renew: every expiring VTXO is worth less than its own intent fee";
+  assert.deepEqual(await owner.renew(),{stage:"Renewal would use all eligible funds in fees. Nothing was submitted."});
+  reason="No VTXOs available to renew within the per-output limit 800";
+  assert.deepEqual(await owner.renew(),{stage:"Each eligible coin exceeds the provider’s renewal limit of 800 sats per output. Nothing was submitted."});
+ }finally{await owner.close();}
+});

@@ -156,7 +156,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
   });
 }
 
-for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending"] as const){
+for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal unavailable", "pending"] as const){
   test(`publishing reports the verified next action · ${scenario}`,async t=>{
     const {trade:sample}=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"});
     const now=Date.now(),day=86400,fundingWindow=5400;
@@ -189,6 +189,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending
     provider.maintenance={prepareTradeFunds:async()=>{
       renewals++;
       if(scenario==="pending")throw pending;
+      if(scenario==="renewal unavailable")throw new Error("provider-specific details");
       throw new RenewalPaused("fee","Renewal requires a fee.");
     }} as unknown as NonNullable<typeof provider.maintenance>;
     const target={value:5000} as ReturnType<typeof fundingTargets>[number];
@@ -196,7 +197,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "pending
       if(scenario==="pending")return error===pending;
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
-        scenario==="wallet"?{kind:"wallet"}:scenario==="listing"?{kind:"timing",suggestion:{publicDuration:21*3600}}:
+        scenario==="wallet"||scenario==="renewal unavailable"?{kind:"wallet"}:scenario==="listing"?{kind:"timing",suggestion:{publicDuration:21*3600}}:
         scenario==="chat"?{kind:"timing",suggestion:{publicDuration:day,paymentOptions:[{method:"cash",class:"slow",seconds:143*3600}]}}:{kind:"timing"});
       return true;
     });

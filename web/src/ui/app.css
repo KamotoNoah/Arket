@@ -1605,15 +1605,10 @@ body:has(dialog[open]) {
 .method-choices input { width: auto; }
 .duration-picker { border: 0; border-bottom: 1px solid var(--border); padding: 0 0 var(--s2); margin: 0; min-width: 0; }
 .duration-picker:last-of-type { border-bottom: 0; }
+.offer-duration-row { display: flex; align-items: center; gap: var(--s3); }
+.offer-duration-row output { min-width: 5ch; text-align: end; font-variant-numeric: tabular-nums; }
 .duration-picker legend { padding: 0; font-size: var(--type-size-label); font-weight: var(--type-weight-semibold); }
-.duration-track { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto 44px; gap: var(--s1); }
-.duration-value { display: flex; align-items: center; justify-content: space-between; }
-.duration-value output { min-width: 48px; text-align: center; font-size: var(--type-size-body); font-weight: var(--type-weight-semibold); font-variant-numeric: var(--type-figures-data); }
-.duration-value .button { min-width: 38px; padding-inline: 0; font-size: var(--type-size-reading); }
 .duration-picker input[type="range"] { width: 100%; min-width: 0; min-height: 40px; margin: 0; padding: 0; background: transparent; border: 0; accent-color: var(--text); cursor: pointer; }
-.duration-presets { display: flex; gap: var(--s1); flex-wrap: wrap; }
-.duration-presets .button { flex: 1 0 auto; min-height: 36px; padding-inline: var(--s1); font-size: var(--type-size-meta); white-space: nowrap; }
-.duration-presets .button[aria-pressed="true"] { background: var(--raised); color: var(--text); }
 .offer-step[aria-label="Offer timer"] { gap: var(--s2); }
 .offer-step[aria-label="Offer timer"] > h3 { margin-bottom: var(--s1); }
 .settings-nav { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s5); border-bottom: 1px solid var(--border); }

@@ -358,6 +358,9 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         const fees=info.fees?.intentFee;
         if(!fees || !params.inputs.every(isVirtualCoin))
           throw new RenewalPaused("provider","The provider could not quote this renewal.");
+        // A full-value self-renewal must fit one valid output. If it cannot,
+        // funding rechecks the original coins and their remaining coverage.
+        if(outputValue<info.dust||info.vtxoMaxAmount>=0n&&outputValue>info.vtxoMaxAmount)return "";
         const estimator=new Estimator(fees);
         const inputs=params.inputs.map(coin=>({amount:BigInt(coin.value),type:coin.isSwept?"recoverable" as const:"vtxo" as const,
           weight:0,birth:coin.createdAt,expiry:coin.expiresAt}));
@@ -552,21 +555,19 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         if(["waiting_to_submit","waiting_for_batch","batch_in_progress"].includes(intent.state))
           throw new FinancialPending("Arket is still checking a saved wallet batch.");
       }
-      const scoped=new Proxy(view,{
-        get(target,key){
-          if(key==="settle")return (...[params,callback,hooks]:Parameters<Wallet["settle"]>)=>{
-            if(!params || params.inputs.length!==points.size || params.inputs.some(coin=>!points.has(`${coin.txid}:${coin.vout}`)))
-              throw new FinancialPending("The selected funds changed before renewal.");
-            return maintain(params,callback,undefined,undefined,hooks,scope);
-          };
-          if(key==="getSpendableVtxos")return async(...args:Parameters<Wallet["getSpendableVtxos"]>)=>
-            (await target.getSpendableVtxos(...args)).filter(coin=>points.has(`${coin.txid}:${coin.vout}`));
-          return Reflect.get(target,key);
-        }
-      });
-      const selected=new VtxoManager(scoped,false);
-      try{return await selected.renewVtxos(undefined,{thresholdSeconds});}
-      finally{await selected.dispose();}
+      // Scheduled renewal defers executor-watched coins until close to expiry.
+      // A confirmed trade needs coverage now. Settle only its still-spendable
+      // short inputs, back to the SDK's renewal address, through the same
+      // zero-fee check and durable intent owner as ordinary maintenance.
+      const fresh=await wallet.getSpendableVtxos({genericallySpendableOnly:true,requireSynced:true,maxSyncAgeMs:0,withRecoverable:false});
+      guard();
+      const until=Date.now()+thresholdSeconds*1000;
+      const inputs=fresh.filter(coin=>points.has(`${coin.txid}:${coin.vout}`)&&!coin.assets?.length&&
+        coin.expiresAt&&coin.expiresAt.getTime()<until);
+      if(!inputs.length||inputs.length!==points.size)return;
+      const amount=inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n);
+      const address=await wallet.renewalAddress(amount,inputs.map(coin=>coin.script));
+      return maintain({inputs,outputs:[{address,amount}]},undefined,undefined,undefined,undefined,scope);
     },
     async renew(){
       guard();if(work)return work;
@@ -584,6 +585,10 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         if(!(error instanceof Error))throw error;
         const minimum=/^Total amount (\d+) is below dust threshold (\d+)$/.exec(error.message);
         if(minimum)return {stage:`This renewal would return ${sats(minimum[1])} sats. The minimum is ${sats(minimum[2])} sats.`};
+        if(error.message==="No VTXOs available to renew: every expiring VTXO is worth less than its own intent fee")
+          return {stage:"Renewal would use all eligible funds in fees. Nothing was submitted."};
+        const limit=/^No VTXOs available to renew within the per-output limit (\d+)$/.exec(error.message);
+        if(limit)return {stage:`Each eligible coin exceeds the provider’s renewal limit of ${sats(limit[1])} sats per output. Nothing was submitted.`};
         if(error.message==="No VTXOs available to renew"||error.message==="No recoverable VTXOs found")
           return {stage:"No Ark funds are ready to renew yet."};
         throw error;

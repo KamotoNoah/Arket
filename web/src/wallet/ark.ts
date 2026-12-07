@@ -686,7 +686,14 @@ export class PinnedArkProvider extends RestArkProvider {
             throw new WalletRefusal("Arket couldn’t check whether these funds can be renewed. Try again.");
           }
           if(action==="publish"&&error instanceof BatchConnectionUnavailable)throw walletUnavailable();
-          if(!(error instanceof RenewalPaused) || error.reason!=="fee")throw error;
+          if(!(error instanceof RenewalPaused) || error.reason!=="fee"){
+            // The maintenance owner reports uncertain submissions as FinancialPending.
+            // Keep those records actionable and give other provider failures a safe message.
+            if(walletErrorMessage(error))throw error;
+            const message="Your wallet couldn’t renew the funds for this deposit. Check your wallet connection and try again.";
+            if(action==="publish")throw new PublishRefusal({kind:"wallet"},message);
+            throw new WalletRefusal(message);
+          }
           if(action!=="publish")
             throw new TradeFundsUnavailable("Your wallet couldn’t confirm a free renewal for this trade. No fee was approved.");
           // A shorter listing can still use the original inputs. Recheck its

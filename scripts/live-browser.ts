@@ -52,6 +52,7 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
   await minimum.fill(fiatForSats("100000",{currency,rate}));
  }
  if(options.maximum)await dialog.getByLabel(`Maximum amount (${currency})`,{exact:true}).fill(options.maximum);
+ await dialog.getByRole("button",{name:"Continue",exact:true}).click();
  if(options.contractDescription!==undefined)
   await dialog.getByLabel("Contract description (optional)",{exact:true}).fill(options.contractDescription);
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();

@@ -77,7 +77,7 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
  }
 });
 
-for(const interruption of ["none","trade preparation","trade fee changed","trade fee unavailable","RFQ reserved","RFQ missing bindings","RFQ disjoint","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
+for(const interruption of ["none","trade preparation","executor trade preparation","trade fee changed","trade fee unavailable","RFQ reserved","RFQ missing bindings","RFQ disjoint","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
 test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${interruption}`,{timeout:45000},async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const raw=new RestArkProvider(endpoint),indexer=new RestIndexerProvider(endpoint),stored=new InMemoryIntentRepository();
@@ -107,16 +107,23 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
    validating=true;validationQueries=0;return action();
   })});
  try{
+  if(interruption==="executor trade preparation"){
+    await restoreExecutorFunds(wallet,{getInfo:async()=>executorFixtureInfo(f.info.signerPubkey)},()=>true);
+    const manager=await wallet.getContractManager(),key=Buffer.from(await wallet.identity.xOnlyPublicKey()).toString("hex");
+    const watch=(await manager.getContracts({type:["executor"]})).find(c=>c.params.template==="renewal"&&c.params.owner.slice(2)===key)!;
+    await manager.updateContract(watch.script,{metadata:{...watch.metadata,delegationStatus:"active"}});
+    assert.equal(await wallet.getAddress(),watch.address);
+  }
   const address=await wallet.getAddress(),id=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
-  f.coins.find(c=>c.outpoint.txid===id)!.expiresAt=String(Math.floor(Date.now()/1000)+120);
+  f.coins.find(c=>c.outpoint.txid===id)!.expiresAt=String(Math.floor(Date.now()/1000)+(interruption==="executor trade preparation"?12*3600:120));
   await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
   let reserved:string|undefined;
-  if(interruption==="trade preparation"||interruption==="trade fee changed"||interruption==="trade fee unavailable"){
+  if(interruption==="trade preparation"||interruption==="executor trade preparation"||interruption==="trade fee changed"||interruption==="trade fee unavailable"){
     const other=await f.fundVirtual(ArkAddress.decode(address).pkScript,6000);
     f.coins.find(c=>c.outpoint.txid===other)!.expiresAt=String(Math.floor(Date.now()/1000)+120);
     await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});
     const points=new Set([id+":0"]),scope="fixture-trade:take:4";
-    if(interruption!=="trade preparation"){
+    if(interruption==="trade fee changed"||interruption==="trade fee unavailable"){
       const getInfo=raw.getInfo.bind(raw);
       t.mock.method(raw,"getInfo",async()=>{
         if(validating&&interruption==="trade fee unavailable")throw new Error("Fixture fee service unavailable");

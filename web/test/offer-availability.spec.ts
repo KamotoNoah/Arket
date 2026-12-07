@@ -1,6 +1,7 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
+import {routeExecutor} from "./executor-fixture";
 import {receiveArkAddress, createWallet,unlockWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,restoreWallet,openDisclosure,openSavedTrade} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {deriveKeys} from "../src/wallet/keys";
@@ -138,8 +139,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person",contractDescription:"Bring the reference number."});
   const wizard=page.getByRole("dialog");
   await wizard.getByRole("button",{name:"Back",exact:true}).click();
-  await wizard.locator("summary").filter({hasText:/Cash in person.*Change/}).click();
-  await wizard.getByRole("slider",{name:"Cash in person payment window"}).press("End");
+  await wizard.getByRole("slider",{name:"Slow payment window"}).press("End");
   await wizard.getByRole("button",{name:"Continue",exact:true}).click();
   await confirmOffer(page);
   const room=page.locator("[data-trade-state]"),original=(await room.getAttribute("data-trade-id"))!;
@@ -151,7 +151,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await page.getByRole("button",{name:"Edit timing",exact:true}).click();
   const editor=page.getByRole("dialog");
   await editor.getByRole("button",{name:"Review changes",exact:true}).click();
-  await expect(editor.getByRole("slider",{name:"Public timer",exact:true})).toHaveValue("86400");
+  await expect(editor.locator(".offer-review-timing")).toContainText("24h");
   await expect(editor).toContainText("168h");
   await page.keyboard.press("Escape");
   expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();
@@ -224,8 +224,7 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
   await prepareOfferReview(page,{role:"buyer",method:"Cash in person"});
   const dialog=page.getByRole("dialog");
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
-  await dialog.locator("summary").filter({hasText:/Cash in person.*Change/}).click();
-  await dialog.getByRole("slider",{name:"Cash in person payment window"}).press("End");
+  await dialog.getByRole("slider",{name:"Slow payment window"}).press("End");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("168h");
   await expect(dialog).not.toContainText("requires a free renewal");
@@ -239,5 +238,33 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
     expect(f.calls.submitArk).toBe(1);
     expect(f.calls.register).toBe(days===batchDays?0:1);
   }
+ }finally{await context.close();await f.close();}
+});
+
+test("a Wise offer renews an executor-managed deposit and publishes once",async({browser})=>{
+ const f=await boardingFixture({executor:true}),context=await browser.newContext();
+ try{
+  const executor=await routeExecutor(context,f.url+"/executor",f.info.signerPubkey);
+  const page=await context.newPage();
+  await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  await expect.poll(()=>executor.attempts.length).toBeGreaterThan(0);
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const code=page.locator("[data-receive-code]").first();
+  await expect(code).toContainText(executor.attempts.at(-1)!.address);
+  const address=receiveArkAddress((await code.textContent())!);
+  await page.keyboard.press("Escape");
+  f.quietHints(true);
+  const id=await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
+  f.coins.find(c=>c.outpoint.txid===id)!.expiresAt=String(Math.floor(Date.now()/1000)+84*3600);
+  f.setNextBatchExpiry(7*86400);f.quietHints(false);f.hint();
+  await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+  await navigate(page,"Market");
+  await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+  await prepareOfferReview(page,{role:"buyer",method:"Wise"});
+  await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
+  await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:20000});
+  expect(f.calls.register).toBe(1);
+  expect(f.calls.submitArk).toBe(1);
+  expect(f.calls.finalizeArk).toBe(1);
  }finally{await context.close();await f.close();}
 });

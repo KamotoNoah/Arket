@@ -1,3 +1,4 @@
+import {ownedContractHandler} from "./owned-contract";
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {validContractDescription,type OfferTerms,type ExchangeRate} from "../trade/catalog";
 import {verifyRate} from "../trade/rates";
@@ -649,7 +650,7 @@ export function tradeSession(s:Session){
       if(coin.assets?.length||reserved.has(`${coin.txid}:${coin.vout}`))continue;
       const script=hex(VtxoScript.decode(coin.tapTree).pkScript);
       const [contract]=await collectContracts(wallet.contractRepository,{script:[script]});guard();
-      if(!contract||contract.type!=="default"&&contract.type!=="delegate")continue;
+      if(!contract||!ownedContractHandler(contract.type,contract.params))continue;
       let fee=base;
       for(let i=0;i<4;i++){
         const change=coin.value-fee;
@@ -660,7 +661,11 @@ export function tradeSession(s:Session){
         if(priced===fee){
           const descriptor=typeof contract.metadata?.signingDescriptor==="string"?contract.metadata.signingDescriptor:await identityDescriptor(wallet.identity);
           guard();
-          return {trade:trade.id,revision:trade.revision,fee,change,sponsor:{coin,script,feeSats:fee} satisfies EscrowRenewalSponsor,descriptor};
+          const manager=await wallet.getContractManager();
+          const [input]=contract.type==="executor"&&manager.withOperatorKeyTweaks?
+            await manager.withOperatorKeyTweaks([coin]):[coin];
+          guard();
+          return {trade:trade.id,revision:trade.revision,fee,change,sponsor:{coin:input,script,feeSats:fee} satisfies EscrowRenewalSponsor,descriptor};
         }
         fee=priced;
       }

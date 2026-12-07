@@ -3,7 +3,7 @@ import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
   ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey,
-  Intent,
+  Intent, OperatorKeyTweak, setArkPsbtField,
   MultisigTapscript,
   P2A,
   Transaction,
@@ -865,6 +865,7 @@ export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:Tra
     const tx=new Transaction({version:3,lockTime:0});
     tx.addInput({txid:coin.txid,index:coin.vout,sequence:0xffffffff,witnessUtxo:{amount:BigInt(coin.value),script:pkScript},
       sighashType:0x81,tapLeafScript:[coin.forfeitTapLeafScript]});
+    if(coin.operatorKeyTweaks?.length)setArkPsbtField(tx,0,OperatorKeyTweak,coin.operatorKeyTweaks);
     tx.addOutput({script:forfeitOutputScript,amount:BigInt(coin.value)+dust});
     tx.addOutput(P2A);
     forfeits.push(tx);
