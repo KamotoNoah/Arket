@@ -429,7 +429,7 @@ func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]st
 }
 
 func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
-	f := fundedCancellationFixture(t, "buyer", "matched", "seller", "maker_bond", "taker_bond", "principal")
+	f := fundedCancellationFixture(t, "buyer", "matched", "seller", false, "maker_bond", "taker_bond", "principal")
 	f.reader.filterPoints = true
 	d, _ := market.ReadDetails(f.trade)
 	payout := earlyProposal(t, f, f.trade, f.buyer.actor)

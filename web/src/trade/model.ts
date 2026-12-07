@@ -128,10 +128,15 @@ export function currentEscrowRenewal(d: TradeDetails): boolean {
   const {locks} = JSON.parse(d.renewal.command.payload);
   return sameEscrowLocks(locks, d.locks);
 }
-export function needsDisputeRenewal(trade:Trade,parsed?:TradeDetails):boolean{
-  if(trade.state!=="disputed"||!trade.details)return false;
+export function quietPaymentEscrow(trade:Trade,d:TradeDetails){
+  return !!d.paymentReadyAt&&!!d.readinessRenewal&&!d.outcome&&!d.dispute&&["funded","payment_sent","cancelling"].includes(trade.state);
+}
+export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
+  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return false;
   const d=parsed??details(trade);
-  return !!d.dispute&&!!d.refreshProof&&!d.executor&&!currentEscrowRenewal(d);
+  if(currentEscrowRenewal(d))return false;
+  if(trade.state==="disputed")return !!d.dispute&&!!d.refreshProof&&!d.executor;
+  return !!d.readinessProof&&quietPaymentEscrow(trade,d);
 }
 export const details=(value:TradeInput):TradeDetails=>{
   if(isSettlementPlan(value))return value.details;
@@ -949,7 +954,7 @@ export function originalDisputeLocks(value:TradeInput,parsed?:TradeDetails):Lock
   for(const record of [...(d.renewalHistory??[])].reverse()){
     locks=verifyQuietRenewal(trade,d,locks,record.consent,record.proof,"renew_escrow");
   }
-  return verifyQuietRenewal(trade,d,locks,d.readinessRenewal,d.readinessProof,"payout");
+  return verifyQuietRenewal(trade,d,locks,d.readinessRenewal,d.readinessProof,d.readinessRenewal?.command.action==="renew_escrow"?"renew_escrow":"payout");
 }
 
 function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],consent:SignedTradeCommand|undefined,proof:DisputeRefreshProof,action:"payout"|"renew_escrow"){
@@ -958,7 +963,7 @@ function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],cons
     (!roleOf(trade,c.actor)||action==="payout"&&roleOf(trade,c.actor)!=="buyer")||!ed25519.verify(consentBytes(consent.signature),tradeCommandBytes(c),consentBytes(c.actor)))
     throw new Error("The renewed escrow is missing its signed participant authorization.");
   const p=JSON.parse(c.payload);
-  if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==3||!p.refresh||p.refresh.feeSats||
+  if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==3||!p.refresh||
     JSON.stringify(proof.locks)!==JSON.stringify(locks)||locks.length!==3||
     locks.some((l,i)=>l.role!==p.locks[i].role||l.value!==p.locks[i].value||l.script!==p.locks[i].script||
       l.vout!==i||l.txid!==locks[0].txid||p.locks.some((old:LockedOutput)=>old.txid===l.txid)))
@@ -966,7 +971,21 @@ function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],cons
   const message=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,POLICY,trade.id,d.generation,c.command_id,rulingDigest(consent),proof.commitmentTxid,proof.refreshedAt,proof.locks]);
   if(!schnorr.verify(consentBytes(proof.signature),sha256(new TextEncoder().encode(message)),consentBytes(d.arbiter)))
     throw new Error("The renewed escrow has an invalid coordinator signature.");
-  validateDisputeRefresh(trade,{...d,outcome:undefined},p.locks,c.actor,p.refresh);
+  if(p.refresh.feeSats){
+    // Replay the signed intent against the observed replacements. The sponsor
+    // was verified separately at admission. Only its input may pay the fee.
+    const tx=financialPSBT(p.refresh.proof),fee=p.refresh.feeSats;
+    const input=tx.getInput(4),change=tx.getOutput(3);
+    if(action!=="renew_escrow"||!Number.isSafeInteger(fee)||fee<=0||tx.inputsLength!==5||tx.outputsLength!==4||
+      !input.witnessUtxo||!change.script||hex(change.script)!==hex(input.witnessUtxo.script)||change.amount!==input.witnessUtxo.amount-BigInt(fee))
+      throw new Error("Invalid sponsored escrow renewal.");
+    for(const [i,lock] of (p.locks as LockedOutput[]).entries()){
+      const source=tx.getInput(i+1),out=tx.getOutput(i);
+      if(!source.txid||hex(source.txid)!==lock.txid||source.index!==lock.vout||!out.script||hex(out.script)!==lock.script||out.amount!==BigInt(lock.value))
+        throw new Error("Sponsored renewal changed an escrow contribution.");
+      verifyTapscriptSignatures(tx,i+1,[participant(trade,roleOf(trade,c.actor)!,d).key],[],[1]);
+    }
+  }else validateDisputeRefresh(trade,{...d,outcome:undefined},p.locks,c.actor,p.refresh);
   return p.locks;
 }
 

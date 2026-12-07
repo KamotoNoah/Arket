@@ -1,5 +1,5 @@
 import type {Trade} from "../protocol";
-import {needsDisputeRenewal,type TradeDetails} from "./model";
+import {needsEscrowRenewal,type TradeDetails} from "./model";
 import {hasPayoutPreparation} from "./lifecycle";
 import {closedTrade,mergeTrades} from "./view";
 
@@ -53,7 +53,7 @@ export function marketCompleteness(options:{
       const wasMatched=progress.matched;
       progress.revision=revision;
       progress.matched=trade.state==="matched";
-      progress.recoverable=progress.matched||wasMatched||needsDisputeRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
+      progress.recoverable=trade.state==="releasing"||progress.matched||wasMatched||needsEscrowRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
       loadedDetails.set(trade.id,progress);
       options.opened?.(trade.id);
     }

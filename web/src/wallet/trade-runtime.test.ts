@@ -14,7 +14,7 @@ import {
   type SignedTradeCommand,
   type TradeCommand,
   type TradeMember,
-  currentEscrowRenewal,
+  currentEscrowRenewal,needsEscrowRenewal,
   details,
   rulingDigest,
   tradeCommandBytes,
@@ -265,6 +265,11 @@ test("current escrow renewal matches ordered lock fields across serialization", 
       ...d.dispute!,
       command: {...d.dispute!.command, action: "renew_escrow" as const, payload: JSON.stringify({locks})},
     };
+    const quiet={...d,dispute:undefined,outcome:undefined,paymentReadyAt:1,readinessRenewal:d.dispute,readinessProof:{locks:d.locks,signature:"",refreshedAt:1,commitmentTxid:""}};
+    const funded={...f.trade,state:"funded" as const};
+    assert.equal(needsEscrowRenewal(funded,quiet),true);
+    assert.equal(needsEscrowRenewal(funded,{...quiet,renewal}),false);
+    assert.equal(needsEscrowRenewal(funded,{...quiet,readinessProof:undefined}),false);
     assert.equal(currentEscrowRenewal({...d, renewal}), true);
     assert.equal(currentEscrowRenewal({...d, renewal, locks: [...d.locks].reverse()}), false);
     const moved = d.locks.map((lock, index) => index === 0 ? {...lock, vout: lock.vout + 1} : lock);

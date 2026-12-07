@@ -27,7 +27,8 @@ import {sha256} from "@noble/hashes/sha2.js";
 import {hex,NETWORK,COORDINATOR} from "../protocol";
 import {validatePayment} from "./payment";
 import {signTrade,tradeKeys} from "./keys";
-import {SingleKey} from "@arkade-os/sdk";
+import {CHAIN} from "../deployment";
+import {DefaultVtxo,SingleKey} from "@arkade-os/sdk";
 import {encrypt,getConversationKey} from "nostr-tools/nip44";
 import {encryptTradeMessage} from "./trade";
 
@@ -289,7 +290,7 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
  }finally{f.close();}
 });
 
-test("restored seller can approve an arbitration payout after two quiet renewals",async()=>{
+for(const paid of [false,true])test(`restored seller can approve an arbitration payout after two quiet renewals (paid fallback: ${paid})`,async()=>{
  const f=await disputeCryptoFixture("buyer","seller");
  try{
   const original=structuredClone(f.data.locks);
@@ -305,7 +306,10 @@ test("restored seller can approve an arbitration payout after two quiet renewals
   proof.signature=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(message))));
   f.data.readinessProof=proof;
   f.trade.details=JSON.stringify(f.data);
-  const secondCommand:TradeCommand={...opening,command_id:crypto.randomUUID(),actor:f.sellerMember.actor,action:"renew_escrow",payload:JSON.stringify({locks:f.data.locks,generation:f.data.generation,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade)})};
+  const signer=SingleKey.fromRandomBytes();
+  const contract=new DefaultVtxo.Script({pubKey:await signer.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}});
+  const sponsor={signer,script:hex(contract.pkScript),feeSats:17,coin:{script:hex(contract.pkScript),txid:"db".repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true},isUnrolled:false,createdAt:new Date(),virtualStatus:{state:"settled" as const}}};
+  const secondCommand:TradeCommand={...opening,command_id:crypto.randomUUID(),actor:f.sellerMember.actor,action:"renew_escrow",payload:JSON.stringify({locks:f.data.locks,generation:f.data.generation,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade,paid?sponsor:undefined)})};
   const secondConsent={command:secondCommand,signature:signTrade(tradeCommandBytes(secondCommand),f.seller,f.trade.id)};
   const secondLeaf=hex(crypto.getRandomValues(new Uint8Array(32)));
   f.data.locks=f.data.locks.map(lock=>({...lock,txid:secondLeaf}));

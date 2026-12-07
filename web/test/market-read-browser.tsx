@@ -309,6 +309,7 @@ export async function chatReadProbe(){
  const {trade,state,actor}=labFixture({scene:"funded",maker:"buyer",viewer:"seller"});
  const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,tradeObserved:wallet.tradeObserved,authorizeTrade:wallet.authorizeTrade};
  let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void,status!:(error?:Error)=>void;
+ let renewed=false;
  let reads=0;const messages=[{id:"first",actor:trade.maker,text:"First message",pending:false}];
  let hold:Promise<void>|undefined;
  let resume=()=>{};
@@ -320,13 +321,16 @@ export async function chatReadProbe(){
  };
  const actions:TradeRoomActions={
   ...wallet,tradeAction:async()=>({}),
-  tradeChat:async()=>{
-   reads++;const snapshot=[...messages];await hold;return {messages:snapshot};
+  tradeChat:async(_trade,after)=>{
+   if(reads>0&&!after)throw new Error("Expected an incremental chat read");
+   reads++;const snapshot=messages.slice(after?messages.findIndex(m=>m.id===after)+1:0);await hold;return {messages:snapshot};
   },
  };
  function Screen({visible}:{visible:boolean}){
   market=useMarket(actor,undefined,visible);
-  return market.selected&&<div hidden={!visible}><TradeRoom trade={market.selected} ownActor={actor} state={state}
+  const selected=market.selected;
+  const current=selected&&renewed?{...selected,details:JSON.stringify({...JSON.parse(selected.details!),locks:JSON.parse(selected.details!).locks.map((lock:{txid:string})=>({...lock,txid:"ab".repeat(32)}))})}:selected;
+  return current&&<div hidden={!visible}><TradeRoom trade={current} ownActor={actor} state={state}
    wallet={actions} readRate={async()=>labRate()} onTrade={market.upsert} onActor={()=>{}} onWallet={()=>{}}
    chatRevision={market.chatRevision} visible={visible} receivedAt={0} at={LAB_TIME}
    availability={{state:()=>undefined,change:async()=>{}}}/></div>;
@@ -356,6 +360,11 @@ export async function chatReadProbe(){
   await event(trade.id);await event(trade.id);
   const whileHeld=reads-before;
   hold=undefined;resume();await until(()=>host.textContent!.includes("Arrived during the held read"));await flush();
-  return {unrelated,hidden,reopened,gap,whileHeld,afterHeld:reads-before};
+  const afterHeld=reads-before;
+  hold=new Promise(resolve=>{resume=resolve;});
+  renewed=true;await screen(true);await flush();
+  const keptHistory=host.textContent!.includes("First message")&&host.textContent!.includes("Arrived during the held read");
+  hold=undefined;resume();await flush();
+  return {unrelated,hidden,reopened,gap,whileHeld,afterHeld,keptHistory};
  }finally{resume();await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
 }

@@ -170,6 +170,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 		case "listing", "trade", "chat":
 			var p struct {
 				wire.TradeDetailRequest
+				After         string                         `json:"after"`
 				All           bool                           `json:"all"`
 				StandingActor string                         `json:"standing_actor"`
 				Standing      *market.StandingWindowEnvelope `json:"standing_window"`
@@ -237,15 +238,19 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 						failure = internalError(err)
 					}
 				}
-				if failure == nil && renewal && (v.State == "disputed" || v.State == "adjudicating") {
+				if failure == nil && renewal {
 					d, err := market.ReadDetails(v)
-					if err == nil && d.Dispute != nil {
+					quiet := market.QuietEscrow(v, d)
+					if err == nil && (d.Dispute != nil || quiet) {
 						consent := d.Dispute
+						if quiet {
+							consent = d.ReadinessRenewal
+						}
 						if d.Renewal != nil {
 							consent = d.Renewal
 						}
 						if _, ok := market.CurrentEscrowRenewal(d); ok && slices.Contains(session.Actors, consent.Command.Actor) &&
-							(v.State == "disputed" && d.Executor == "" || market.AcceptedRulingRenewal(v, d, consent.Command.Actor)) {
+							(quiet || v.State == "disputed" && d.Executor == "" || market.AcceptedRulingRenewal(v, d, consent.Command.Actor)) {
 							v, _, err = a.reviewEscrowFunding(ctx, v, d)
 						}
 					}
@@ -269,7 +274,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 					}
 				}
 			case "chat":
-				v, e := a.tradeChatCall(ctx, session, p.Id, p.All)
+				v, e := a.tradeChatCall(ctx, session, p.Id, p.All, p.After)
 				failure = e
 				if e == nil {
 					respond(v)

@@ -8,7 +8,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProp
 import type { WalletState } from "../wallet/types";
 import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
-  details,retiredTradeHeld,currentEscrowRenewal,
+  details,retiredTradeHeld,quietPaymentEscrow,
   contributionTotal,
   fundingContributions,
   canCancelEarly,
@@ -140,7 +140,8 @@ function ReadyTradeRoom({
   const now=at??clock;
   // The chat deadline leaves an authenticated payment report and release available.
   const agreedTimeElapsed=["funded","payment_sent"].includes(trade.state)&&agreedTimePassed(trade,now,d);
-  const chatScope = `${state.sessionActor}:${trade.id}:${d.generation}:${d.locks.map(l=>`${l.txid}:${l.vout}`).join(",")}`;
+  const conversationScope=JSON.stringify([state.sessionActor,ownActor,trade.id,d.generation,trade.maker,trade.taker]);
+  const chatScope = `${conversationScope}:${trade.state}:${d.locks.map(l=>`${l.txid}:${l.vout}`).join(",")}`;
   const actor = ownActor ?? "";
   const evidenceSubmitted = !!d.evidence?.[actor];
   const [renewalFeeReview,setRenewalFeeReview]=useState<{id:string;fee:number;change:number;trade:string;revision:string;session?:string}>();
@@ -193,6 +194,7 @@ function ReadyTradeRoom({
     [chatDisclosure, setChatDisclosure] = useState<"all" | "none">("all"),
     [candidateAppearance, setCandidateAppearance] = useState(freshPersonaAppearance);
   const [chatEpoch, setChatEpoch] = useState<string>();
+  const history=useMemo(()=>({cursor:undefined as string|undefined,loaded:false}),[conversationScope]);
   const chatReady = chatEpoch === chatScope;
   const recovery = useRef(state);
   recovery.current = state;
@@ -212,6 +214,7 @@ function ReadyTradeRoom({
   }
   const clickStart = useRef(0),
     [feedbackMs, setFeedbackMs] = useState(0);
+  const journey=useRef<{id:string;take?:number;matched?:number;release?:number}>({id:trade.id});
   const actionArea = useRef<HTMLDivElement>(null);
   const observedAfterClick = useRef<Record<string, number>>({}),
     phaseAt = useRef<Record<string, number>>({});
@@ -309,7 +312,7 @@ function ReadyTradeRoom({
   // transition cannot invalidate the reply or bypass a failed check's backoff.
   const foregroundAction=!!working||!!progress?.pending&&!syncing.current;
   useEffect(() => {
-    if (readOnly || !actor || !role || foregroundAction || closed || trade.state === "matched") return;
+    if (readOnly || !actor || !role || foregroundAction || closed || trade.state === "matched" || trade.state==="releasing"&&role==="seller") return;
     const syncRev = state.tradeSync?.id === trade.id ? BigInt(state.tradeSync.revision) : -1n;
     const currentRev = BigInt(trade.revision) > syncRev ? BigInt(trade.revision) : syncRev;
     if (syncing.current) {
@@ -373,13 +376,21 @@ function ReadyTradeRoom({
     clearTimeout(chatWork.timer);chatWork.timer=undefined;
     chatWork.running=true;chatWork.again=false;
     void wallet
-      .tradeChat(trade)
+      .tradeChat(trade,d.dispute?undefined:history.cursor)
       .then((reply) => {
         if(!working())return;
         chatWork.attempt=0;
         if(!showing())return;
         const rows=reply.messages??[],confirmed=new Set(rows.map(row=>row.id));
-        setTranscript(rows);
+        const append=history.loaded&&!d.dispute;
+        history.loaded=true;
+        if(rows.length)history.cursor=rows[rows.length-1].id;
+        setTranscript(old=>{
+          if(!append)return rows;
+          if(!rows.length)return old;
+          const seen=new Set(old.map(row=>row.id));
+          return [...old,...rows.filter(row=>!seen.has(row.id))];
+        });
         updateDraft(old=>old.pending?.some(message=>confirmed.has(message.id))
           ? {...old,pending:old.pending.filter(message=>!confirmed.has(message.id))}
           : old);
@@ -395,7 +406,7 @@ function ReadyTradeRoom({
         chatWork.running=false;
         if(working()&&chatWork.again&&chatWork.timer===undefined)setChatTick(n=>n+1);
       });
-  },[chatView,chatRevision,chatTick,chatWork]);
+  },[chatView,chatRevision,chatTick,chatWork,state.connected]);
   async function run(
     action:
       | "publish"
@@ -419,7 +430,8 @@ function ReadyTradeRoom({
   ) {
     clickStart.current = performance.now();
     observedAfterClick.current = {};
-    if(action==="match")diagnosticStage("trade.takeConfirm",clickStart.current);
+    if(action==="match"){journey.current={id:trade.id,take:clickStart.current};diagnosticStage("trade.takeConfirm",clickStart.current);}
+    if(action==="release")journey.current={id:trade.id,release:clickStart.current};
     setWorking({
       publish:"Preparing your deposit…",match:"Locking your funds…",lock:"Locking your trade funds...",
       paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
@@ -736,7 +748,7 @@ function ReadyTradeRoom({
                               : trade.state === "resolved"
                                 ? "The dispute payment is complete."
                                 : trade.state === "releasing"
-                                  ? role==="seller"?"Releasing Bitcoin. This page will show when it arrives.":"Waiting for confirmation of your Bitcoin payment."
+                                  ? role==="seller"?"Release authorized. Sending Bitcoin…":"Waiting for confirmation of your Bitcoin payment."
                                   : "Your trade is complete.";
   const waitingOnMaker=waitingForMakerPairing&&actor===trade.taker&&!fundingWindowClosed;
   const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.released;
@@ -767,17 +779,18 @@ function ReadyTradeRoom({
   );
   const securityStatus = advancingContribution ? actionStatus
     : verificationIssue || (verifyingSecurity ? "Securing trade funds…" : waiting);
+  const quietRenewalDue=quietPaymentEscrow(trade,d)&&!!d.escrowExpiresAt&&d.escrowExpiresAt*1000<=Date.now()+48*3600000;
   const checkedRenewal=useRef("");
   useEffect(()=>{
     if(visible===false){checkedRenewal.current="";return;}
-    if(at!==undefined||readOnly||busy||renewalFeedback?.trade===trade.id||!role||!state.connected||!d.dispute||
+    if(at!==undefined||readOnly||busy||renewalFeedback?.trade===trade.id||!role||!state.connected||!quietRenewalDue&&(!d.dispute||
       !(trade.state==="disputed"&&!d.ruling&&!d.executor||
-        trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d)))return;
+        trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d))))return;
     const scope=JSON.stringify([state.sessionActor,trade.id,trade.revision]);
     if(checkedRenewal.current===scope)return;
     checkedRenewal.current=scope;
     void paidRenewal();
-  },[visible,at,readOnly,busy,renewalFeedback,role,actor,state.connected,state.sessionActor,trade.id,trade.revision,trade.state]);
+  },[visible,at,readOnly,busy,quietRenewalDue,renewalFeedback,role,actor,state.connected,state.sessionActor,trade.id,trade.revision,trade.state]);
   const headerWaiting = !closed && !busy && !failure && !!role && !agreedTimeElapsed && (
     trade.state === "payment_sent" && role === "buyer" ||
     trade.state === "cancelling" && cancellationRequester ||
@@ -814,11 +827,29 @@ function ReadyTradeRoom({
     </>
   );
 
-  const conversation = !closed && (trade.state==="matched" && !!role || canChat && chatReady);
+  const conversation = !closed && !!role && (trade.state==="matched" || canChat);
   const takerChatVisible=visible&&conversation&&actor===trade.taker;
   useLayoutEffect(()=>{
     if(takerChatVisible)diagnosticStage("trade.takerChatRendered",performance.now());
   },[takerChatVisible,trade.id]);
+  useLayoutEffect(()=>{
+    const sample=journey.current;
+    const record=(name:string,start:number)=>{
+      diagnosticStage("trade."+name,start);
+      if(actionArea.current)actionArea.current.dataset[name+"Ms"]=String(Math.round(performance.now()-start));
+    };
+    if(sample.id!==trade.id)return;
+    if(sample.take!==undefined&&actor===trade.taker&&d.takerConsent){
+      record("acceptToMatch",sample.take);
+      delete sample.take;sample.matched=performance.now();
+    }
+    if(sample.matched!==undefined&&chatReady&&canChat){
+      record("matchToChat",sample.matched);delete sample.matched;
+    }
+    if(sample.release!==undefined&&trade.state==="completed"){
+      record("releaseToReceipt",sample.release);delete sample.release;
+    }
+  },[trade,actor,chatReady,canChat]);
   const awaitingPrincipal=trade.state==="matched"&&!d.locks.some(lock=>lock.role==="principal");
   const chatReadOnly = agreedTimePassed(trade, now, d);
   const showAmounts = !conversation && !d.dispute && !closed;
@@ -933,7 +964,7 @@ function ReadyTradeRoom({
           >
             {awaitingPrincipal && role==="buyer" && <p role="status">The seller still has to fund the escrow. Do not send any payment yet. You can write in chat in the meantime.</p>}
             {!messages.length && trade.state!=="matched" && <p className="caption">{!canChat?"No messages were exchanged.":role === "buyer" ? "Agree with seller on where to send the payment" : "Agree with buyer on where to send the payment"}</p>}
-            {chatReady && messages.map((message) => (
+            {(chatReady||history.loaded) && messages.map((message) => (
               <div
                 className={`chat-message ${message.actor === actor ? "is-own" : ""}`}
                 key={message.id}
@@ -1131,7 +1162,9 @@ function ReadyTradeRoom({
             I've sent {sentAmount} {trade.fiat_currency}
           </Button>
         )}
-        {d.readinessProof && role && !currentEscrowRenewal(d) && !d.dispute && ["funded","payment_sent","cancelling"].includes(trade.state) && d.escrowExpiresAt && d.escrowExpiresAt*1000<=Date.now()+48*3600000 && <Button disabled={busy||!state.connected} onClick={()=>void run("renew_escrow")}>Approve one free escrow renewal</Button>}
+        {quietRenewalDue&&role&&renewalFeeReview?.trade===trade.id&&renewalFeeReview.session===state.sessionActor&&renewalFeeReview.revision===trade.revision&&
+          <Button disabled={busy||!state.connected} onClick={()=>setShowRenewalReview(true)}>Review escrow renewal fee</Button>}
+        {!d.dispute&&renewalFeedback?.trade===trade.id&&<Notice tone="caution" role="status">{renewalFeedback.message} <Button disabled={busy} onClick={()=>void paidRenewal()}>Retry renewal</Button></Notice>}
         {role==="buyer"&&d.readinessProof&&!d.payout&&["funded","payment_sent"].includes(trade.state)&&<Button disabled={busy||!state.connected} onClick={()=>void run("sync")}>Approve payout from renewed escrow</Button>}
         {trade.state==="payment_sent"&&role==="seller"&&d.readinessProof&&!d.payout&&<p>The buyer can approve the payout from the renewed escrow. If they are unavailable, open a dispute to request settlement.</p>}
         {trade.state === "payment_sent" && role === "seller" && (!d.readinessProof||d.payout) && (
@@ -1473,8 +1506,7 @@ function ReadyTradeRoom({
 
             {roleOf(financialReview.trade,financialReview.actor)==="buyer"&&<p>When payment opens, your wallet authorizes one free renewal to keep the Bitcoin and both deposits in escrow while you’re offline.</p>}
             {financialReview.action==="match"&&<div>
-              <p>Maker funding window · {formatWindow(financialReview.terms.directFunding!.fundingWindow)}</p>
-                <p>Payment window · {formatWindow(financialReview.terms.paymentOptions?.find(o=>o.method===financialReview.choice.method)?.seconds??0)}. Once escrow is ready, the buyer must send payment and the seller must confirm receipt within this window.</p>
+                <p>Payment window · {formatWindow(financialReview.terms.paymentOptions?.find(o=>o.method===financialReview.choice.method)?.seconds??0)}<br/>Once escrow is ready, the buyer must send payment and the seller must confirm receipt within this time frame.</p>
             </div>}
             <Disclosure title="Trade terms">
               {financialReview.trade.state==="draft"&&<p>{fiat(financialReview.terms.minimumFiat,financialReview.trade.fiat_currency)}{financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`–${fiat(financialReview.trade.maximum_fiat_minor!,financialReview.trade.fiat_currency)}`:""} {financialReview.trade.fiat_currency} · {paymentMethod(financialReview.terms.paymentMethod)?.name}</p>}

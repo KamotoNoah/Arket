@@ -1,5 +1,5 @@
 import {CHAIN,DEPLOYMENT} from "../deployment";
-import {rulingUsesBitcoin, rulingDigest, rulingConsent, details, binding, roleOf, type TradeMember} from "../trade/model";
+import {needsEscrowRenewal,rulingUsesBitcoin, rulingDigest, rulingConsent, details, binding, roleOf, type TradeMember} from "../trade/model";
 import {coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
@@ -1045,12 +1045,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
       if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
       if(command.method==="tradeChat")return command.text===undefined
-        ? {messages:await trades().chat(command.trade)}
+        ? {messages:await trades().chat(command.trade,false,command.after)}
         : {chatSaved:await trades().sendChat(command.trade,command.text)};
       if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
       const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure,command.acceptedDescription);
       if(keys===owner){
-        tradeQueue?.update(trade);
+        if(owner&&command.action==="release"&&trade.state==="releasing")tradeFollowUpFor(owner,state.sessionActor).observe(trade);
+        else tradeQueue?.update(trade);
         if(state.tradeFeedback?.[trade.id]?.error)
           recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,trade});
       }
@@ -1901,7 +1902,7 @@ self.onmessage = (
       }
       const trade=command.trade;
       const retained=observeTrade(trade);
-      if(trade.state==="matched"||trade.state==="disputed"||tradeQueue){
+      if(trade.state==="matched"||trade.state==="disputed"||trade.state==="releasing"||tradeQueue||needsEscrowRenewal(trade)){
         const persona=tradeActor(owner,trade.id);
         if(persona===trade.maker||persona===trade.taker){
           tradeFollowUpFor(owner,session).observe(trade);

@@ -456,21 +456,21 @@ type cancellationFixture struct {
 	db *store.Store
 	// The fixture's own coordinator authority, so a test can sign an honest
 	// readiness clock (for example one whose agreed time has already passed).
-	authority       *market.Authority
-	trade           wire.Trade
-	release, refund market.Submission
-	refresh         *market.DisputeRefresh
-	reader          *tradeIndexer
-	buyer, seller   *browser
-	current         func() wire.Trade
+	authority            *market.Authority
+	trade                wire.Trade
+	release, refund      market.Submission
+	refresh, nextRefresh *market.DisputeRefresh
+	reader               *tradeIndexer
+	buyer, seller        *browser
+	current              func() wire.Trade
 }
 
 func fundedCancellation(t *testing.T, role string, state wire.TradeState, roles ...string) cancellationFixture {
 	t.Helper()
-	return fundedCancellationFixture(t, role, state, "", roles...)
+	return fundedCancellationFixture(t, role, state, "", false, roles...)
 }
 
-func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState, batchOwner string, roles ...string) cancellationFixture {
+func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState, batchOwner string, nextRenewal bool, roles ...string) cancellationFixture {
 	t.Helper()
 	db, _ := setup(t)
 	authority, err := market.NewAuthority("")
@@ -479,17 +479,17 @@ func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState,
 	}
 	// Public SDK templates share exact input scripts and the coordinator's arbiter.
 	selected, _ := json.Marshal(roles)
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {payoutTemplate,settlementPlan} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);try{const roles=JSON.parse(process.argv[3])??[];if(roles.length){f.data.locks=f.data.locks.filter(l=>roles.includes(l.role));delete f.data.payout;delete f.data.releaseConsent;f.trade.state='matched';f.trade.details=JSON.stringify(f.data);}const normal=structuredClone(f.trade);f.data.outcome='refund';f.trade.details=JSON.stringify(f.data);const x=payoutTemplate(f.wallet,f.trade);process.stdout.write(JSON.stringify({trade:normal,refresh:process.argv[4]?await signDisputeRefresh(f[process.argv[4]],f[process.argv[4]+"Member"],settlementPlan(normal,{outcome:"early_refund",actor:f[process.argv[4]+"Member"].actor})):f.data.makerBondPaired&&f.data.locks.length===3?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined,release:f.early,refund:await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade),checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey, string(selected), batchOwner)
+	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {payoutTemplate,settlementPlan} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);try{const roles=JSON.parse(process.argv[3])??[];if(roles.length){f.data.locks=f.data.locks.filter(l=>roles.includes(l.role));delete f.data.payout;delete f.data.releaseConsent;f.trade.state='matched';f.trade.details=JSON.stringify(f.data);}const normal=structuredClone(f.trade);f.data.outcome='refund';f.trade.details=JSON.stringify(f.data);const x=payoutTemplate(f.wallet,f.trade);process.stdout.write(JSON.stringify({trade:normal,nextRefresh:process.argv[5]==="true"?await signDisputeRefresh(f.seller,f.sellerMember,{...normal,details:JSON.stringify({...JSON.parse(normal.details),locks:f.data.locks.map((l,vout)=>({...l,txid:"e2".repeat(32),vout}))})}):undefined,refresh:process.argv[4]?await signDisputeRefresh(f[process.argv[4]],f[process.argv[4]+"Member"],settlementPlan(normal,{outcome:"early_refund",actor:f[process.argv[4]+"Member"].actor})):f.data.makerBondPaired&&f.data.locks.length===3?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined,release:f.early,refund:await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade),checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey, string(selected), batchOwner, strconv.FormatBool(nextRenewal))
 	cmd.Dir = "../../.."
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("SDK fixture failed")
 	}
 	var f struct {
-		Trade           wire.Trade
-		Release, Refund market.Submission
-		Refresh         *market.DisputeRefresh
-		Checkpoint      string
+		Trade                wire.Trade
+		Release, Refund      market.Submission
+		Refresh, NextRefresh *market.DisputeRefresh
+		Checkpoint           string
 	}
 	if json.Unmarshal(raw, &f) != nil {
 		t.Fatal("fixture decode")
@@ -563,7 +563,7 @@ func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState,
 		}
 		return trade
 	}
-	return cancellationFixture{db, authority, f.Trade, f.Release, f.Refund, f.Refresh, reader, buyer, seller, current}
+	return cancellationFixture{db, authority, f.Trade, f.Release, f.Refund, f.Refresh, f.NextRefresh, reader, buyer, seller, current}
 }
 
 func TestRetiredTradeRailsRefuseSignedCommandsWithoutChangingTrade(t *testing.T) {
@@ -994,6 +994,12 @@ func TestDisputeFreezesWholeChatAndAcceptsOneStatementPerParticipant(t *testing.
 	second := tradeSigned(f.seller, f.trade, "chat", market.TradePayload{Cipher: strings.Repeat("b", 100), Commitment: strings.Repeat("22", 32)})
 	f.buyer.call(t, "command", first, 200, nil)
 	f.seller.call(t, "command", second, 200, nil)
+
+	var suffix []wire.SignedTradeCommand
+	f.buyer.call(t, "chat", map[string]any{"id": f.trade.Id, "after": first.Command.CommandId}, 200, &suffix)
+	if len(suffix) != 1 || suffix[0].Command.CommandId != second.Command.CommandId {
+		t.Fatal("chat cursor did not return exactly the unseen message")
+	}
 
 	d, _ := market.ReadDetails(f.trade)
 	opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{
@@ -1555,6 +1561,7 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				f.buyer.api.WalletNetwork.Signer = "02" + d.Operator
 				d.Maker.Actor = f.buyer.actor
 				d.Taker.Actor = f.seller.actor
+				d.FundingDeadline = time.Now().Add(-time.Minute).Unix()
 				if d.MatchProof == nil {
 					mp, _ := f.authority.SignMatch(context.Background(), fixture.Trade.Id, d)
 					d.MatchProof = &mp

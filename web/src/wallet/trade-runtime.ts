@@ -19,7 +19,7 @@ import {
   details,
   retiredTradeHeld,
   currentEscrowRenewal,
-  needsDisputeRenewal,
+  needsEscrowRenewal, quietPaymentEscrow,
   sameEscrowLocks,
   fundingTargets,
   originalDisputeLocks,
@@ -641,9 +641,10 @@ export function tradeSession(s:Session){
   }
   async function planSponsoredRenewal(trade:Trade,member:TradeMember){
     const d=details(trade),role=roleOf(trade,member.actor);
-    if(retiredTradeHeld(trade)||!s.reservationsKnown()||!d.dispute||!role||!(trade.state==="disputed"&&!d.executor||
-      trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d)))
+    if(retiredTradeHeld(trade)||!s.reservationsKnown()||!role||!(quietPaymentEscrow(trade,d)||d.dispute&&(trade.state==="disputed"&&!d.executor||
+      trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d))))
       throw new Error("Financial This trade cannot renew escrow from your wallet right now.");
+    if(d.readinessProof&&!d.dispute)originalDisputeLocks(trade,d);
     const locks=await observedLocks(trade,true);guard();
     if(!renewalDue(locks))
       return null;
@@ -686,7 +687,7 @@ export function tradeSession(s:Session){
   async function sponsoredRenewal(trade:Trade,reviewID?:string){
     const requested=renewalReview;
     if(!reviewID)renewalReview=undefined;
-    trade=await call<Trade>("trade",{id:trade.id});guard();verifyTerms(trade);verifyDispute(trade);
+    trade=await call<Trade>("trade",{id:trade.id});guard();verifyTerms(trade);if(details(trade).dispute)verifyDispute(trade);
     const member=await memberFor(trade);guard();
     // A tab can close between retaining the sponsor and creating the local
     // command slot. Recover the same signed command before reviewing another.
@@ -722,7 +723,7 @@ export function tradeSession(s:Session){
           if(id!==reviewID)throw new Error("Financial The escrow changed. Review renewal again.");
         }else if(reviewID)throw new Error("Financial The Ark fee changed. Review renewal again.");
         const refresh=await signDisputeRefresh(keys,member,trade);guard();
-        trade=await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute!.command.command_id,locks:d.locks,refresh});guard();
+        trade=await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});guard();
       }
       else if(reviewID)throw new Error("Financial The Ark fee changed. Review renewal again.");
       return {trade:await checkSponsoredRenewalProgress(trade)};
@@ -742,7 +743,7 @@ export function tradeSession(s:Session){
       throw new Error("Financial The wallet fee input is now reserved. Review renewal again.");
     s.beforeFunding();
     renewalReview=undefined;
-    const approved=await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute!.command.command_id,locks:d.locks,refresh});guard();
+    const approved=await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});guard();
     return {trade:await checkSponsoredRenewalProgress(approved)};
   }
   async function checkSponsoredRenewalProgress(trade:Trade){
@@ -1267,7 +1268,8 @@ export function tradeSession(s:Session){
   }
 
   async function followTrade(trade:Trade){
-    if(trade.state==="matched"||needsDisputeRenewal(trade))return action(trade,"sync");
+    if(trade.state==="matched"||trade.state==="releasing"&&roleOf(trade,tradeActor(keys,trade.id))==="seller")return action(trade,"sync");
+    if(needsEscrowRenewal(trade))return action(trade,"renew_escrow");
     // A verified update can reach the worker before an in-flight command's
     // reply. Recover receipts after the trade advances without sending a
     // matched-state command against a later state.
@@ -1636,15 +1638,16 @@ export function tradeSession(s:Session){
       // The dispute receipt remains sufficient even if the optional progress read fails.
       try{return await checkSponsoredRenewalProgress(opened);}catch{guard();return opened;}
     }
-    if(action==="renew_escrow"||action==="sync"&&needsDisputeRenewal(trade)){
+    if(action==="renew_escrow"||action==="sync"&&needsEscrowRenewal(trade)){
       trade=await call<Trade>("trade",{id:trade.id});verifyTerms(trade);if(details(trade).dispute)verifyDispute(trade);
-      if(action==="sync"&&!needsDisputeRenewal(trade))return trade;
+      if(action==="sync"&&!needsEscrowRenewal(trade))return trade;
       const retained=await resumeBatchApproval(trade,"renew_escrow");
       if(retained){verifyTerms(retained);return retained;}
       const d=details(trade);
       const accepted=trade.state==="adjudicating"&&d.executor===roleOf(trade,member.actor)&&!!d.released&&
         !d.bitcoin&&!d.preparation&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d);
-      const quiet=!d.dispute&&!!d.readinessProof&&["funded","payment_sent","cancelling"].includes(trade.state);
+      const quiet=quietPaymentEscrow(trade,d)&&!!d.readinessProof;
+      if(quiet)originalDisputeLocks(trade,d);
       if(!quiet&&(!(trade.state==="disputed"&&!d.executor||accepted)||(!d.refreshProof&&!d.ruling)))
         throw new Error("Financial trade cannot authorize another escrow renewal right now.");
       if(currentEscrowRenewal(d))return trade;
@@ -1653,9 +1656,9 @@ export function tradeSession(s:Session){
       try{
         return await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});
       }catch(error){
-        if(action!=="sync"||(error as {code?:string}).code!=="revision_changed")throw error;
+        if((error as {code?:string}).code!=="revision_changed")throw error;
         const latest=await call<Trade>("trade",{id:trade.id});verifyTerms(latest);
-        if(needsDisputeRenewal(latest))throw error;
+        if(needsEscrowRenewal(latest))throw error;
         return latest;
       }
     }
@@ -1794,10 +1797,10 @@ export function tradeSession(s:Session){
     resumeChat(saved);
     return {id:saved.signed.command.command_id};
   }
-  async function chat(trade:Trade,withProof=false){
+  async function chat(trade:Trade,withProof=false,after?:string){
     const member=await memberFor(trade);
     const frozen=["disputed","adjudicating"].includes(trade.state);
-    const [,messages]=await Promise.all([admit(trade),call<SignedTradeCommand[]>("chat",{id:trade.id,all:withProof||frozen})]);
+    const [,messages]=await Promise.all([admit(trade),call<SignedTradeCommand[]>("chat",{id:trade.id,all:withProof||frozen,after:withProof||frozen?undefined:after})]);
     if(!withProof)for await(const saved of pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor,action:"chat"}))resumeChat(saved);
     return readTradeChat(keys,trade,member.actor,messages,withProof);
   }

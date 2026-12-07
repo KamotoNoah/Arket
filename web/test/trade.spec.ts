@@ -144,7 +144,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     await expect(room).toHaveAttribute("data-trade-state","draft");
     const id=(await room.getAttribute("data-trade-id"))!;
     await maker.getByRole("button",{name:"About trade deposit",exact:true}).click();
-    await expect(maker.getByRole("tooltip")).toContainText("The platform can divide the trade amount and both deposits differently");
+    await expect(maker.getByRole("tooltip")).toContainText("you get your deposit back minus your platform fee");
     await snapshots("deposit-help");await maker.keyboard.press("Escape");
     await snapshots("deposit-review");
     const started=performance.now();
@@ -159,6 +159,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     await maker.reload();await unlockWallet(maker);await openSavedTrade(maker,id);
     await expect(room).toHaveAttribute("data-trade-state","listed");
     expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
+    if(profile&&process.env.ARKET_PROFILE_REOPEN==="1"){await taker.reload();await unlockWallet(taker);await navigate(taker,"Market");}
     await taker.locator(`[data-offer-id="${id}"]`).click();
     await expect(taker.locator(".trade-estimate-note")).toHaveText("Fixed when someone accepts.");
     let selectedName:string|undefined;
@@ -518,6 +519,8 @@ IDBObjectStore.prototype.put=function(value,...args){
       }finally{await buyer.context().setOffline(false);}
     }
     await expect(room).toHaveAttribute("data-trade-state",outcome==="release"?"completed":outcome==="refund"?"refunded":"resolved",{timeout:30000});
+    const handoff=profile?await taker.locator("[data-trade-state]").evaluate(el=>({acceptToMatchMs:el.getAttribute("data-accept-to-match-ms"),matchToChatMs:el.getAttribute("data-match-to-chat-ms")})):undefined;
+    const releaseToReceiptMs=profile?await seller.locator("[data-trade-state]").getAttribute("data-release-to-receipt-ms"):undefined;
     const releaseObservedMs=performance.now()-releaseStarted;
     if(!restoredContext)await snapshots(`${outcome}-observed`);
     if(makerRole==="buyer"&&outcome==="release"){
@@ -561,7 +564,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     expect(graphReads).toBeGreaterThan(0);
     console.info(JSON.stringify({fixture:"current marketplace dispute and settlement",readableBackups:!!backups,makerRole,outcome,profile:profile??"baseline",samples:1,
       observedJourneyMs:Math.round(performance.now()-started),submit:f.calls.submitArk,finalize:f.calls.finalizeArk,
-      releaseObservedMs:Math.round(releaseObservedMs),feedbackDOMCommitMs:Number(await seller.locator("[data-feedback-ms]").getAttribute("data-feedback-ms")),
+      ...handoff,releaseToReceiptMs,reopenedTaker:process.env.ARKET_PROFILE_REOPEN==="1",releaseObservedMs:Math.round(releaseObservedMs),feedbackDOMCommitMs:Number(await seller.locator("[data-feedback-ms]").getAttribute("data-feedback-ms")),
       maintenanceEnabled:maintenance,bitcoinReadRepliesHeld:!maintenance,heldBitcoinReads,backgroundBitcoin,archiveReads:a.reads.length+b.reads.length-initial.reads,
       coordinatorRecoveryRequestBytes:recoveryRequests.reduce((sum,r)=>sum+Buffer.byteLength(r.payload),0),
       coordinatorRecoveryRequests:recoveryRequests.length,journeyCoordinatorRequests:coordinatorRequests-initial.coordinatorRequests,liveNetwork:false}));

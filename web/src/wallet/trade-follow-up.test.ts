@@ -38,6 +38,19 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
   }finally{session.close();}
 });
 
+test("release receipt starts wallet follow-up without a mounted trade room",async()=>{
+  const queue:(()=>Promise<void>)[]=[], calls:string[]=[];
+  const approved:Trade={...trade("sale","4"),state:"releasing"};
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+    sync:async value=>{calls.push(value.id);return {...value,revision:"5",state:"completed"};}});
+  try{
+    session.observe(approved);session.observe(approved);
+    await queue.shift()!();
+    assert.deepEqual(calls,["sale"]);
+    assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
 test("an unlocked wallet follows refreshed disputes once per uncovered set of locks",async()=>{
   const queue:(()=>Promise<void>)[]=[], revisions:string[]=[];
   const locks=[{txid:"a",vout:0,role:"maker_bond",value:10,script:"ab"}];

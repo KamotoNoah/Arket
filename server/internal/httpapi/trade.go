@@ -523,16 +523,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		d.Dispute = &signed
 		t.State = "disputed"
 	case "renew_escrow":
-		if market.QuietEscrow(t, d) && d.ReadinessProof != nil && p.Dispute == "" && p.Generation == d.Generation && slices.Equal(p.Locks, d.Locks) && p.Refresh != nil && p.Refresh.FeeSats == 0 {
-			_, needed, err := a.checkDisputeLocks(ctx, t, d)
-			_, already := market.CurrentEscrowRenewal(d)
-			if already || err != nil || !needed || market.ValidateDisputeRefresh(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
-				reject("The current escrow cannot accept this renewal approval.")
-				return
-			}
-			d.Renewal = &signed
-			break
-		}
+		quiet := market.QuietEscrow(t, d) && p.Dispute == ""
 		sponsored := p.Refresh != nil && p.Refresh.FeeSats > 0
 		validate := market.ValidateDisputeRefresh
 		if sponsored {
@@ -554,8 +545,9 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 				return a.savedTradeResult(ctx, signedWithRecovery(signed, privateRecovery), saved)
 			}
 		}
-		if (!unselected && !market.AcceptedRulingRenewal(t, d, c.Actor)) || d.Dispute == nil || (!sponsored && !stopped && d.RefreshProof == nil && d.Ruling == nil) ||
-			p.Generation != d.Generation || p.Dispute != d.Dispute.Command.CommandId ||
+		disputed := d.Dispute != nil && p.Dispute == d.Dispute.Command.CommandId && (unselected || market.AcceptedRulingRenewal(t, d, c.Actor))
+		if (!quiet && !disputed) || (disputed && !sponsored && !stopped && d.RefreshProof == nil && d.Ruling == nil) ||
+			p.Generation != d.Generation ||
 			!slices.Equal(p.Locks, d.Locks) || p.Refresh == nil ||
 			validate(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
 			reject("renewal must preserve the three current escrow contributions.")
@@ -566,7 +558,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			return
 		}
 		coins, needed, err := a.checkDisputeLocks(ctx, t, d)
-		advanceFreeApproval := unselected && !sponsored && d.RefreshProof != nil
+		advanceFreeApproval := !sponsored && (unselected && d.RefreshProof != nil || quiet && d.ReadinessProof != nil)
 		if err != nil || !needed && !advanceFreeApproval {
 			reject("renewal is available when the exact escrow needs more Ark lifetime.")
 			return
@@ -1061,7 +1053,7 @@ func (a *API) standingAdmission(p *market.StandingPresentation) (tier, refusal s
 	}
 	return market.StandingTier(p.Count), ""
 }
-func (a *API) tradeChatCall(ctx context.Context, session authSession, id string, all bool) ([]wire.SignedTradeCommand, *applicationError) {
+func (a *API) tradeChatCall(ctx context.Context, session authSession, id string, all bool, after string) ([]wire.SignedTradeCommand, *applicationError) {
 	t, err := a.Store.Trade(ctx, session.Actors, id, false)
 	if err != nil {
 		return nil, &applicationError{404, "trade_missing", "Trade not found."}
@@ -1072,6 +1064,8 @@ func (a *API) tradeChatCall(ctx context.Context, session authSession, id string,
 	var out []wire.SignedTradeCommand
 	if all && (t.State == "disputed" || t.State == "adjudicating") {
 		out, err = a.Store.ChatAll(ctx, id)
+	} else if after != "" {
+		out, err = a.Store.ChatAfter(ctx, id, after)
 	} else {
 		out, err = a.Store.Chat(ctx, id)
 	}

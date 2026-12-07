@@ -384,7 +384,7 @@ func TestEscrowFollowUpSurvivesRetry(t *testing.T) {
 }
 
 func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
-	f := fundedCancellation(t, "buyer", "matched")
+	f := fundedCancellationFixture(t, "buyer", "matched", "", true)
 	d, _ := market.ReadDetails(f.trade)
 	var ready wire.Receipt
 	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh}), 200, &ready)
@@ -420,6 +420,15 @@ func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
 	after, _ := market.ReadDetails(got)
 	if batch.calls != 1 || after.ReadinessProof == nil || after.Payout != nil || got.State != "payment_sent" || after.Deadline != before.Deadline || after.Locks[0].Txid != batch.leafTxid {
 		t.Fatalf("quiet renewal did not preserve payment state: calls %d, state %s, renewed %v", batch.calls, got.State, after.ReadinessProof != nil)
+	}
+	var saved wire.Receipt
+	f.seller.call(t, "command", tradeSigned(f.seller, got, "renew_escrow", market.TradePayload{Generation: after.Generation, Locks: after.Locks, Refresh: f.nextRefresh}), 200, &saved)
+	next, _ := market.ReadDetails(saved.Trade)
+	if _, ok := market.CurrentEscrowRenewal(next); !ok {
+		t.Fatal("missing advance approval from returning seller")
+	}
+	if _, _, err := api.reviewEscrowFunding(t.Context(), saved.Trade, next); err != nil || batch.calls != 1 {
+		t.Fatalf("advance approval started an early renewal: calls %d, err %v", batch.calls, err)
 	}
 }
 

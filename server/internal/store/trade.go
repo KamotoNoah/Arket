@@ -100,10 +100,11 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 		}
 		lockedAt := time.Now().Unix()
 		var chatBytes, incomingBytes int
+		var chatTime time.Time
 		if chat != nil {
 			encoded, _ := json.Marshal(chat)
 			incomingBytes = len(encoded)
-			if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(message::text)),0) FROM arket_v1.trade_chat WHERE trade_id=$1`, c.TradeId).Scan(&chatBytes); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(octet_length(message::text)),0), greatest(clock_timestamp(),max(created_at)+interval '1 microsecond') FROM arket_v1.trade_chat WHERE trade_id=$1`, c.TradeId).Scan(&chatBytes, &chatTime); err != nil {
 				return Result{}, err
 			}
 		}
@@ -163,6 +164,19 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return Result{}, err
 				}
 				approval, approvedRenewal := market.CurrentEscrowRenewal(currentDetails)
+				// A paid approval reserves a wallet input. Keep its receipt reachable
+				// if settlement or a dispute races registration.
+				if market.QuietEscrow(current, currentDetails) && approvedRenewal && approval.Refresh.FeeSats > 0 && !pending {
+					nextDetails, err := market.ReadDetails(next)
+					if err != nil {
+						return Result{}, err
+					}
+					if !market.QuietEscrow(next, nextDetails) {
+						if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=410)`, currentDetails.Arbiter, escrowRenewalID(current, currentDetails)).Scan(&pending); err != nil {
+							return Result{}, err
+						}
+					}
+				}
 				if pending || c.Action == "accept_ruling" && currentDetails.Renewal != nil && approvedRenewal && approval.Refresh.FeeSats > 0 {
 					return result(409, wire.Failure{Code: "refresh_pending", Message: "Escrow renewal is awaiting confirmation."}), nil
 				}
@@ -221,7 +235,7 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			}
 			if chat != nil {
 				encoded, _ := json.Marshal(chat)
-				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded)
+				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.trade_chat(trade_id,command_id,message,created_at) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, c.TradeId, c.CommandId, encoded, chatTime)
 				next = current
 			} else if c.Action != "draft" {
 				if currentDetails.FollowUpFlaggedAt > 0 {
@@ -539,6 +553,15 @@ func (s *Store) RejectRenewalFee(ctx context.Context, c wire.TradeCommand) (Resu
 func (s *Store) Chat(ctx context.Context, id string) ([]wire.SignedTradeCommand, error) {
 	rows, e := s.Pool.Query(ctx, `SELECT message FROM (SELECT message,created_at,command_id FROM arket_v1.trade_chat WHERE trade_id=$1 ORDER BY created_at DESC,command_id DESC LIMIT 100) recent ORDER BY created_at,command_id`, id)
 	return chatRows(rows, e)
+}
+
+// ChatAfter reads a committed suffix. The trade row serializes inserts.
+func (s *Store) ChatAfter(ctx context.Context, id, after string) ([]wire.SignedTradeCommand, error) {
+	rows, err := s.Pool.Query(ctx, `WITH anchor AS (SELECT created_at, command_id FROM arket_v1.trade_chat WHERE trade_id=$1 AND command_id=$2)
+        SELECT message FROM arket_v1.trade_chat
+        WHERE trade_id=$1 AND (NOT EXISTS (SELECT 1 FROM anchor) OR (created_at,command_id) > (SELECT created_at,command_id FROM anchor))
+        ORDER BY created_at,command_id`, id, after)
+	return chatRows(rows, err)
 }
 func (s *Store) ChatAll(ctx context.Context, id string) ([]wire.SignedTradeCommand, error) {
 	rows, e := s.Pool.Query(ctx, `SELECT message FROM arket_v1.trade_chat WHERE trade_id=$1 ORDER BY created_at,command_id`, id)
@@ -969,6 +992,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		}
 		if d.ReadinessProof == nil {
 			d.ReadinessProof = proof
+			d.ReadinessRenewal = consent
 		} else {
 			d.RenewalHistory = append(d.RenewalHistory, market.EscrowRenewalRecord{Consent: *consent, Proof: *proof})
 		}

@@ -76,11 +76,11 @@ function TradePreview() {
     escrowRenewal:async()=>({}),
     bitcoinDisputeDelivery:async()=>{throw new Error("Financial files cannot be imported in the visual lab.");},
     bitcoinDisputeState:async()=>({status:"none"}),bitcoinDispute:async()=>({}),
-    tradeChat:async current=>{
+    tradeChat:async (current,after)=>{
       if(initial.scenario==="failed"&&initial.scene==="payment_sent")throw new Error("Sample conversation could not be authenticated.");
       if(initial.scene==="verifying")return new Promise<WalletReply>(()=>{});
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
-      return {messages:[...rows]};
+      return {messages:after?rows.slice(rows.findIndex(row=>row.id===after)+1):[...rows]};
     },
     sendTradeChat:async(current,text,notify)=>{
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));

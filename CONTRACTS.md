@@ -530,6 +530,8 @@ registration reply can leave a batch pending indefinitely. [Review and renewal](
 
 Payment readiness requires a buyer-signed, zero-fee renewal permission bound to the three current contributions. Renewal replaces their outpoints and invalidates the original buyer payout. A replacement buyer payout must spend the observed renewed outputs under the original terms and keeps the original payment report and deadline. Each subsequent quiet-trade renewal retains the participant’s signed authorization and the coordinator’s proof for its replacement outputs, so a restored wallet can trace them back to the original contributions. A returning seller can request arbitration on the renewed locks. A stale registration with an unknown outcome retains its reservation. The signed registration does not authorize deleting an Ark intent.
 
+After a quiet renewal, an unlocked participant wallet verifies the replacement outputs during trade follow-up and signs one free renewal for those outputs. A payment-ready trade that needs a positive fee uses the same exact-fee review as a dispute. Either participant can sponsor it from a separate wallet input. The coordinator rechecks zero-fee eligibility before registration.
+
 The coordinator monitor advances eligible disputed and payment-ready escrows inside the 48-hour renewal window, including when neither wallet is online.
 
 The maker chooses fixed windows in whole hours within the advertised range. Operator configuration can change the advertised policy; accepted

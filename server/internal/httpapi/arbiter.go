@@ -220,7 +220,7 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			// An accepted payout retired for renewal must still finish that renewal.
 			var ok bool
 			authorization, ok = market.CurrentEscrowRenewal(d)
-			if attempt == nil && !needed && !(d.Renewal != nil && ok && (t.State != "disputed" || authorization.Refresh.FeeSats > 0)) {
+			if attempt == nil && !needed && !(d.Renewal != nil && ok && (t.State == "adjudicating" || authorization.Refresh.FeeSats > 0)) {
 				return t, "", nil
 			}
 			if !ok {

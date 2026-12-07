@@ -75,6 +75,6 @@ test("only the visible conversation catches up, including a hint during a held r
   await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
   const result=await page.evaluate(async()=>{const {chatReadProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return chatReadProbe();});
   console.info(JSON.stringify({fixture:"visible conversation",...result}));
-  expect(result).toEqual({unrelated:0,hidden:0,reopened:{reads:1,latest:true},gap:{reads:1,latest:true},whileHeld:1,afterHeld:2});
+  expect(result).toEqual({unrelated:0,hidden:0,reopened:{reads:1,latest:true},gap:{reads:1,latest:true},whileHeld:1,afterHeld:2,keptHistory:true});
  }finally{await server.close();}
 });
