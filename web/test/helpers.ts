@@ -95,27 +95,23 @@ export async function openMarket(page:Page,connected=true){
   await navigate(page,"Market");
   if(connected)await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
 }
-// Settings keeps its controls in tabs, so a reader selects the section whose
-// controls they are about to use; a hidden tab is not in the accessibility tree.
-const settingsLabels={wallet:"Wallet",recovery:"Recovery & access",preferences:"Preferences"} as const;
+const settingsLabels={advanced:"Advanced tools",wallet:"Wallet settings",recovery:"Backup & recovery",lock:"Wallet lock"} as const;
 export async function openSettingsSection(page:Page,section:keyof typeof settingsLabels){
   await openSettingsTab(page,settingsLabels[section]);
 }
-// Saved-operation access sits in Recovery & access, while the Bitcoin recovery
-// work it unlocks continues on the Wallet section, so this leaves the reader there.
 export async function enableSpending(page:Page){
-  await openSettingsSection(page,"recovery");
+  await openSettingsSection(page,"advanced");
   const enable=page.getByRole("button",{name:"Enable saved-operation access",exact:true});
   if(await enable.isVisible())await enable.click();
   else await expect(page.getByRole("button",{name:"Disable saved-operation access",exact:true})).toBeVisible();
-  await openSettingsSection(page,"wallet");
+  await openSettingsSection(page,"advanced");
 }
 export async function connectWallet(page:Page){
   await reconnectWallet(page);
 }
 export async function reconnectWallet(page:Page){
   await navigate(page,"Settings");
-  await openSettingsSection(page,"wallet");
+  await openSettingsSection(page,"advanced");
   const action=page.getByRole("button",{name:"Reconnect wallet",exact:true});
   await action.click();await expect(action).toBeEnabled();
   await navigate(page,"Home");
@@ -140,7 +136,7 @@ export async function configureRecovery(page:Page,relays:string[]){
   // Wait for this explicit action to finish before measuring routine navigation.
   await expect(page.getByRole("button",{name:"Check recovery backups",exact:true})).toBeEnabled({timeout:30000});
   await uiCapture(page,"settings","recovery-ready");
-  await openSettingsSection(page,"wallet");
+  await openSettingsSection(page,"advanced");
   await openDisclosure(page,"Payment recovery details");
 }
 export async function restoreWallet(page: Page, phrase: string,ordinaryOnly=false) {

@@ -4,7 +4,7 @@ Before switching devices, save your twelve recovery words and the original backu
 
 ## What should I keep?
 
-Keep the twelve recovery words in order, offline and private. To view them again, open **Settings → Recovery & access → View recovery phrase** and enter your wallet password.
+Keep the twelve recovery words in order, offline and private. To view them again, open **Settings → Backup & recovery → View recovery phrase** and enter your wallet password.
 
 In that same settings section, open **Advanced recovery service addresses**. Copy the addresses exactly as shown and keep them with your backup.
 

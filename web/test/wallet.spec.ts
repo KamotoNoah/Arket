@@ -21,7 +21,7 @@ test("a saved session reopens a closed tab until its idle deadline, which remove
     const page=await context.newPage();
     await page.goto("/");
     await createWallet(page);
-    await openSettingsSection(page,"preferences");
+    await openSettingsSection(page,"lock");
     const timing=page.getByLabel("Lock after",{exact:true});
     await expect(timing.locator("option")).toHaveText(["5 minutes","15 minutes","30 minutes","1 hour","4 hours","12 hours","24 hours","Only when I lock it"]);
     await timing.selectOption("60");
@@ -373,7 +373,7 @@ test("wallet lock timing persists and reload does not restart its idle deadline"
     const page=await context.newPage();
     await page.goto("/");
     await createWallet(page);
-    await openSettingsSection(page,"preferences");
+    await openSettingsSection(page,"lock");
     const timing=page.getByLabel("Lock after",{exact:true});
     await timing.selectOption("5");
     await page.evaluate(()=>sessionStorage.setItem("fixture-clock-offset",String(4*60_000)));
@@ -386,7 +386,7 @@ test("wallet lock timing persists and reload does not restart its idle deadline"
     });
     await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
     await unlockWallet(page);
-    await openSettingsSection(page,"preferences");
+    await openSettingsSection(page,"lock");
     await expect(timing).toHaveValue("5");
     await timing.selectOption("0");
     await page.evaluate(()=>{

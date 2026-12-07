@@ -146,7 +146,7 @@ export type WalletState = {
   timings?:typeof import("./timings").timings;
   payment?: { id:string;address:string;amount:string;observed:boolean;backupPending:boolean };
   financialRecovery?: { unresolved: number; exitTargets: number; backupPending: number; observed: number;
-    pending?:{id:string;kind:"withdrawal"|"renewal"|"boarding"|"payment"|"trade"} };
+    pending?:{id:string;tradeID?:string;kind:"withdrawal"|"renewal"|"boarding"|"payment"|"trade"} };
   writer?: {
     owned: boolean;
     fence: string;

@@ -29,20 +29,20 @@ test("keyboard navigation restores route scroll and retains recovery configurati
  await openDisclosure(page,"Advanced recovery service addresses");
  const relay=page.getByLabel("Backup service address 1",{exact:true});
  await relay.focus();await relay.fill("wss://draft.example");
- await openSettingsSection(page,"wallet");
+ await openSettingsSection(page,"advanced");
  await page.evaluate(()=>window.scrollTo(0,400));const scroll=await page.evaluate(()=>window.scrollY);
  expect(scroll).toBeGreaterThan(0);
  await navigate(page,"Market");await expect(page.getByRole("main",{name:"Market",exact:true})).toBeFocused();
  await navigate(page,"Settings");await expect(page.getByRole("main",{name:"Settings",exact:true})).toBeFocused();
- await expect(page.getByRole("navigation",{name:"Settings sections"}).getByRole("button",{name:"Wallet",exact:true})).toHaveAttribute("aria-pressed","true");
- expect(await page.evaluate(()=>window.scrollY)).toBe(scroll);
+ await expect(page.getByRole("navigation",{name:"Settings sections"}).getByRole("button",{name:"Wallet settings",exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>window.scrollY)).toBe(0);
  await openSettingsSection(page,"recovery");await expect(relay).toHaveValue("wss://draft.example");
 });
 
 test("320px wallet configuration fits and explains invalid replicas beside the form",async({page})=>{
  await page.setViewportSize({width:320,height:740});await page.goto("/");await createWallet(page);
  await navigate(page,"Settings");
- const form=page.getByRole("region",{name:"Recovery backups",exact:true});
+ const form=page.getByRole("region",{name:"Trade & payment backups",exact:true});
  await openDisclosure(page,"Advanced recovery service addresses");
     await form.getByLabel("Backup service address 1",{exact:true}).fill("file:///unavailable");
  await form.getByLabel("Backup service address 2",{exact:true}).fill("file:///another");

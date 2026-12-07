@@ -638,8 +638,11 @@ function publishFinancialRecovery() {
     const display=financialDisplay(operation);
     if(operation.status==="uncertain"){
       summary.unresolved++;
-      if(!summary.pending||state.writer?.operationID===operation.id)
-        summary.pending={id:operation.id,kind:display.kind};
+      if(!summary.pending||state.writer?.operationID===operation.id){
+        const submit=operation.stages.get("submit");
+        const tradeID=submit?.stage==="submit"?(submit.funding?.trade??submit.payment?.trade)?.member.id:undefined;
+        summary.pending={id:operation.id,kind:display.kind,tradeID};
+      }
     }
     if(operation.backupPending)summary.backupPending++;
     if(display.observed)summary.observed++;

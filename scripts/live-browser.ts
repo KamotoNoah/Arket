@@ -100,18 +100,20 @@ export async function openSavedTrade(page:Page,id:string,history=false){
   await open.click();
 }
 
-// Settings keeps its controls in tabs, so a disclosure opens in the section
-// that actually owns it; clicking behind a hidden tab is not a user path.
-const disclosureSections:Record<string,"Wallet"|"Recovery & access"|"Preferences">={
-  "How offline renewal works":"Wallet",
-  "Payment recovery details":"Wallet","Escrow-preserving packages":"Wallet",
-  "Advanced recovery service addresses":"Recovery & access","Previous recovery locations":"Recovery & access",
-  "Device and saved-operation details":"Recovery & access",
+type SettingsPage = "Wallet settings"|"Backup & recovery"|"Wallet lock"|"Advanced tools";
+const disclosureSections:Record<string,SettingsPage>={
+  "How offline renewal works":"Wallet settings",
+  "Payment recovery details":"Advanced tools","Escrow-preserving packages":"Advanced tools",
+  "Advanced recovery service addresses":"Backup & recovery","Previous recovery locations":"Backup & recovery",
+  "Device and saved-operation details":"Advanced tools",
 };
-export async function openSettingsSection(page:Page,section:"Wallet"|"Recovery & access"|"Preferences"){
-  const tab=page.getByRole("navigation",{name:"Settings sections"}).getByRole("button",{name:section,exact:true});
-  if(await tab.getAttribute("aria-pressed")!=="true")await tab.click();
-  await expect(tab).toHaveAttribute("aria-pressed","true");
+export async function openSettingsSection(page:Page,section:SettingsPage){
+  const heading=page.getByRole("heading",{level:1,name:section,exact:true});
+  if(await heading.isVisible())return;
+  const menu=page.getByRole("navigation",{name:"Settings sections"});
+  if(!await menu.isVisible())await walletScreen(page,"Settings");
+  await menu.getByRole("button",{name:section,exact:true}).click();
+  await expect(heading).toBeVisible();
 }
 export async function openDisclosure(page:Page,title:string|RegExp){
   const section=typeof title==="string"?disclosureSections[title]:undefined;
@@ -143,7 +145,7 @@ export async function walletPayment(page:Page,rail:"ark"|"bitcoin"|"lightning"){
 // does not acquire or release the account-wide authority.
 export async function releaseWriter(page:Page){
   await walletScreen(page,"Settings");
-  await openSettingsSection(page,"Recovery & access");
+  await openSettingsSection(page,"Advanced tools");
   // Observe the normal UI command's worker reply, including its fresh writer
   // projection. No hidden financial command or transport-specific interception.
   const watch=async(action:string)=>{

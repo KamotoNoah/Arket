@@ -29,7 +29,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     }};
   });
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
-  await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const unpublished=mode.startsWith("unpublished root");
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,unpublished);
@@ -81,7 +81,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     await navigate(page,"Settings");
     await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
-   }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"recovery");await restored.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
+   }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"advanced");await restored.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
   }
   if(mode!=="stale writer"){
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
@@ -162,7 +162,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
  try{
   await routes(first);
   let page=await first.newPage();await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
-  await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
+  await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();await connectWallet(page);
   await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:false}).click();const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
   const root=await f.fundVirtual(ArkAddress.decode(address).pkScript,42000,0,true,true);
   await waitForExitCoverage(page,1);
@@ -196,7 +196,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
     // Independent execution below remains provider-root independent.
     restoreRoot();
     await configureRecovery(peer!,[a.url,b.url]);
-    await openSettingsSection(peer!,"recovery");
+    await openSettingsSection(peer!,"advanced");
     await writerAction(peer!,"Check device status");
     await peer!.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     f.unpublishBitcoin(root);
@@ -205,7 +205,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
     await first.close();page=restored;await navigate(page,"Settings");
     await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
-    await openSettingsSection(page,"wallet");
+    await openSettingsSection(page,"advanced");
     recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
     await expect(recovery.locator('[aria-label="Saved fee sponsorships"] code').first()).toHaveText(child);
     await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");

@@ -142,7 +142,7 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("You need 5,000 more sats for this deposit.");
     await uiCapture(page,"onboarding","insufficient-trade-funds");
     const peer=await restored.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase);await configureRecovery(peer,[a.url,b.url]);
-    await openSettingsSection(peer,"recovery");
+    await openSettingsSection(peer,"advanced");
     await peer.getByRole("button",{name:"Check again",exact:true}).click();
     await expect(peer.getByText("Another device may control these saved operations. Check before enabling this device.",{exact:true})).toBeVisible();
     await expect(peer.getByRole("button",{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
@@ -243,7 +243,7 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
       await expect(send).not.toBeVisible();
 
       await navigate(page, "Settings");
-      await openSettingsSection(page,"recovery");
+      await openSettingsSection(page,"advanced");
       const disclosure = page.locator("summary").filter({hasText:"Device and saved-operation details"}).locator("..");
       const summary = disclosure.locator("summary");
       const content = disclosure.locator(".disclosure-content");

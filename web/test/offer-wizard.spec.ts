@@ -94,10 +94,10 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true})).toHaveCount(0);
   await navigate(page,"Market");await expect(page.getByRole("button",{name:"Your offers",exact:true})).toHaveCount(0);
   expect(f.calls.submitArk).toBe(0);expect(errors).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
-  await navigate(page,"Settings");await openSettingsSection(page,"preferences");
-  await expect(page.getByRole("checkbox",{name:"Play quiet action sounds"})).toBeVisible();await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeHidden();
+  await navigate(page,"Settings");await openSettingsSection(page,"lock");
+  await expect(page.getByRole("button",{name:"Lock now",exact:true})).toBeVisible();await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeHidden();
   await openSettingsSection(page,"recovery");await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeVisible();
-  await page.getByRole("navigation",{name:"Settings sections"}).getByRole("button",{name:"Recovery & access",exact:true}).click();await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeVisible();
+  await navigate(page,"Settings");await openSettingsSection(page,"recovery");await expect(page.getByRole("button",{name:"View recovery phrase",exact:true})).toBeVisible();
   await uiCapture(page,`offer-controls/${width}`,"settings",true);
  }finally{await context.close();await f.close();}
 });

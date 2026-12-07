@@ -1,13 +1,11 @@
-import {useSyncExternalStore} from "react";
-
 export type FeedbackCue="selection"|"commit"|"success"|"reject";
 export type FeedbackSettings={sound:boolean;haptics:boolean};
-const key="arket.feedback.v1",listeners=new Set<()=>void>();
+const key="arket.feedback.v1";
 let audio:AudioContext|undefined;
 const defaults:FeedbackSettings={sound:true,haptics:true};
 let snapshot:FeedbackSettings|undefined;
 
-export function feedbackSettings():FeedbackSettings{
+function feedbackSettings():FeedbackSettings{
   if(snapshot)return snapshot;
   try{
     const saved=JSON.parse(localStorage.getItem(key)??"null");
@@ -15,15 +13,6 @@ export function feedbackSettings():FeedbackSettings{
   }catch{snapshot=defaults;}
   return snapshot;
 }
-export function setFeedbackSettings(next:FeedbackSettings){
-  snapshot=next;
-  try{localStorage.setItem(key,JSON.stringify(next));}catch{}
-  for(const listener of listeners)listener();
-}
-export function useFeedbackSettings(){
-  return useSyncExternalStore(listener=>{listeners.add(listener);return()=>listeners.delete(listener);},feedbackSettings,()=>defaults);
-}
-
 const tones:Record<FeedbackCue,readonly [number,number,number?][]>={
   selection:[[420,0.025]],
   commit:[[330,0.035],[440,0.045]],

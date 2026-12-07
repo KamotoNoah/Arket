@@ -23,7 +23,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     const capture=fixture.holdRoots();
     try{await configureRecovery(page,[a.url,b.url]);b.rejectWrites=true;}
     finally{capture.release();}
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     const discoveryStarted=performance.now();
     await navigate(page,"Settings");await page.getByRole("button",{name:"Discover existing funds"}).click();
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeVisible({timeout:30000});
@@ -69,7 +69,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect(fixture.calls.roots).toBe(reads);
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
     expect(fixture.calls.effects).toBe(0);
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
     await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toBeEnabled();
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     const peer=await restored.newPage();await peer.goto("/");await restoreWallet(peer,phrase,true);
@@ -81,7 +81,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     // Make every raw-root read unavailable to prove the replicas supply bytes.
     const fresh=await arkFixture(restored,phrase,3,delegated,{rawRootsUnavailable:true});
     await configureRecovery(peer,[a.url,b.url]);
-    await navigate(peer,"Settings");await openSettingsSection(peer,"recovery");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     await navigate(peer,"Settings");await peer.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
     await expect(peer.getByRole("button",{name:"Check wallet discovery"})).toBeEnabled({timeout:30000});
     const restoredProbes=fresh.calls.boardingProbes;

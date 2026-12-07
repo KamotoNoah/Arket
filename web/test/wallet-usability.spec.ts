@@ -58,8 +58,9 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     });
     const page=await context.newPage();await page.goto(f.url);await createWallet(page);
     await configureRecovery(page,[a.url,b.url]);
-    await openSettingsSection(page,"recovery");
+    await openSettingsSection(page,"advanced");
     await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await openSettingsSection(page,"recovery");
     await page.locator("summary").filter({hasText:"Advanced recovery service addresses",visible:true}).click();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
     await expect(page.getByLabel("Backup service address 1",{exact:true})).not.toBeVisible();

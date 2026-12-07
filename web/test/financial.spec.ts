@@ -174,7 +174,7 @@ test("browser resumption blocks missing exact input exits without Bitcoin scans 
       if(request.operation==="execute"){executionCalls++;return false;}
       if(request.operation==="writer"){const command=JSON.parse(request.payload).command;await ark.fulfillService(request,200,{fence:command.action==="resume"?"2":"1",device:command.device,expires_at:new Date(Date.now()+120000).toISOString(),active_operation:sdk.built.arkTx.id});return false;}
     });
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await writerAction(page,"Check device status");
+    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await writerAction(page,"Check device status");
     const before={bitcoin:ark.calls.bitcoin,archives:a.reads.filter(filter=>!filter.ids && !filter.since).length};
     await writerAction(page,"Resume on this browser");
     await expect(page.getByRole("alert")).toContainText("Recovery exit coverage is missing");

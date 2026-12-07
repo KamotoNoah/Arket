@@ -10,7 +10,7 @@ test('live cleanup checks coordinator authority instead of stale idle UI',async(
   try{
     await page.context().route('https://**',route=>route.abort());
     await page.goto(f.url);await createWallet(page);await configureRecovery(page,[one.url,two.url]);
-    await openSettingsSection(page,"recovery");
+    await openSettingsSection(page,"advanced");
     await page.getByRole('button',{name:"Enable saved-operation access",exact:true}).click();
     await expect(page.getByText("This device can continue saved operations and Bitcoin recovery.",{exact:true})).toBeVisible();
     let releases=0;
@@ -53,7 +53,7 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
       if(phase==="request")claims.push(request.payload);
       if(phase==="reply"&&lose){lose=false;return false;}
     });
-    await openSettingsSection(a,"recovery");
+    await openSettingsSection(a,"advanced");
     await a.getByRole("button", { name: "Enable saved-operation access" }).click();
     await expect(
       a.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
@@ -63,7 +63,7 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     let peerClaims=0;
     const stopClaims=f.serviceHook(async(request,phase)=>{if(phase==='request'&&request.operation==='writer'&&JSON.parse(request.payload).command.action==='claim')peerClaims++;});
     await configureRecovery(b,[one.url,two.url]);
-    await openSettingsSection(b,"recovery");
+    await openSettingsSection(b,"advanced");
     await expect(b.getByRole('button',{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
     await b.getByRole('button',{name:'Check again',exact:true}).click();
     expect(peerClaims).toBe(0); // Checking an active peer never takes control.
@@ -77,7 +77,7 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     await expect(
       b.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
     ).toBeVisible();
-    await openSettingsSection(a,"recovery");
+    await openSettingsSection(a,"advanced");
     await writerAction(a,"Check device status");
     await expect(
       a.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),

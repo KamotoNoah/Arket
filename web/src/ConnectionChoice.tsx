@@ -74,7 +74,7 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
   return <>
     {!onDone&&<header>
       <h1>{running?"Connection settings":"How should Arket connect?"}</h1>
-      <p>{directOnly?"Tor is unavailable on this installation. Arket will not connect directly without your choice.":`This choice applies only to this installation. You can change it in ${mobileShell?"Settings → Preferences":"Settings → Connection"}.`}</p>
+      <p>{directOnly?"Tor is unavailable on this installation. Arket will not connect directly without your choice.":`This choice applies only to this installation. You can change it in Settings → Connection.`}</p>
     </header>}
     <form className="connection-options" onSubmit={event=>{event.preventDefault();submit();}}>
       <fieldset disabled={!connection||busy}>

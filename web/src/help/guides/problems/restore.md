@@ -14,7 +14,7 @@ On a new device, your recovery words bring back your keys. If you’ve used the 
 
    ![Recovering home](../../../../public/assets/help/screens/account-restore-recovering-home.webp)
 
-3. If a check pauses, open **Settings → Recovery & access**. Check the backup service addresses against the ones you saved and retry the unfinished check.
+3. If a check pauses, open **Settings → Backup & recovery**. Check the backup service addresses against the ones you saved and retry the unfinished check.
 
    ![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
 

@@ -695,7 +695,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   for(const p of [maker,page]){
    await p.goto(f.url);await createWallet(p);
    if(p===page&&competing==="Bitcoin exit"){
-    await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"recovery");await p.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await configureRecovery(p,[f.a.url,f.b.url]);await openSettingsSection(p,"advanced");await p.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     await navigate(p,"Home");await p.getByRole("button",{name:"Receive",exact:true}).click();
     const own=receiveArkAddress((await p.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(own).pkScript,42000);
     await p.keyboard.press("Escape");await waitForExitCoverage(p,1);

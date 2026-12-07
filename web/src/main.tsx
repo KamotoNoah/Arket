@@ -12,7 +12,7 @@ import {
 import { useMarket } from "./trade/useMarket";
 import { TradeUpdates } from "./trade/TradeUpdates";
 import { useWallet, wallet } from "./wallet/client";
-import { WalletPanel } from "./wallet/WalletPanel";
+import { WalletPanel, type SettingsSection } from "./wallet/WalletPanel";
 const WalletActivity = lazy(() => import("./wallet/WalletActivity").then(module=>({default:module.WalletActivity})));
 import { Persona, PersonaHallmark, freshPersonaAppearance } from "./ui/Persona";
 import { sats, type Trade } from "./protocol";
@@ -65,7 +65,7 @@ const browserOnline = () => navigator.onLine;
 function App() {
   const online = useSyncExternalStore(watchNetwork, browserOnline);
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
-  const [settingsSection,setSettingsSection]=useState<"wallet"|"recovery"|"preferences">("wallet");
+  const [settingsSection,setSettingsSection]=useState<SettingsSection>("menu");
   const [reputationChecking,setReputationChecking]=useState(false);
   const [reputationError,setReputationError]=useState("");
   const identity = useWallet();
@@ -124,7 +124,9 @@ function App() {
   }
   // The sidebar and header open Settings on its default section; a prompt that
   // needs a specific control passes that section, so it is never left off-screen.
-  function openSettingsScreen(section: "wallet" | "recovery" | "preferences" = "wallet") {
+  function openSettingsScreen(section: SettingsSection = "menu") {
+    scrolls.current.Settings=0;
+    focusContent.current=true;
     setSettingsSection(section);
     setPage("Settings");
   }
@@ -271,7 +273,7 @@ function App() {
       focusContent.current = false;
     }
     window.scrollTo(0, scrolls.current[route]);
-  }, [page, route, unlocked]);
+  }, [page, route, unlocked, settingsSection]);
   // The Trades page owns live contracts; Activity keeps only their history.
   const tradesRoute = route === "Trades";
   const tradeView = tradesRoute ? "active" : "history";
@@ -433,13 +435,14 @@ function App() {
             publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
             actorFor={market.ownActor}
             onOpenTrade={openTrade}
+            pendingTrade={market.activityTrades.find(trade=>trade.id===identity.financialRecovery?.pending?.tradeID)}
             onAllTrades={() => setPage("Trades",null)}
           />
         </div>
         <div hidden={route !== "Market" && route !== "Trades" && route !== "Activity" && !(unlocked&&route==="Home")}>
-          <header className="page-title" hidden={route!=="Market"}>
+          <header className="page-title" hidden={route!=="Market"&&!(tradesRoute&&!showTrade)}>
             <div>
-              <h1>Buy &amp; sell Bitcoin</h1>
+              <h1>{tradesRoute?"Your trades":"Buy & sell Bitcoin"}</h1>
               {/* One mandatory reputation path: every participant's current
                   standing is visible, and a first participant is an explicit
                   New, never a silent absence. */}
@@ -451,8 +454,9 @@ function App() {
                 void wallet.retryReputation().catch(()=>setReputationError("Could not check reputation. Your saved update is unchanged.")).finally(()=>setReputationChecking(false));
               }}>{reputationChecking?"Checking reputation…":"Retry reputation"}</Button>}
               {identity.standing?.pendingTrade&&reputationError&&<p role="status">{reputationError}</p>}
+
             </div>
-            {route === "Market" && (
+            {(route === "Market"||tradesRoute&&!showTrade) && (
               <Button
                 variant="primary"
                 onClick={openOffer}
@@ -489,7 +493,7 @@ function App() {
             visible={unlocked&&(walletView||route==="Home")}
             list={walletView}
             openWallet={() => setPage("Home")}
-            onSettings={openSettingsScreen}
+            onSettings={()=>openSettingsScreen("recovery")}
           /></Suspense>}
           <div
             className="trade-workspace"
@@ -500,10 +504,7 @@ function App() {
                 onMore={()=>void market.more("market")} onCreate={openOffer}
                 onOwnOffers={ownedOffers.length||activePage.next?()=>setPage("Trades",null):undefined}/>:
                 tradesRoute?<div className="trades-sections">
-                  <header className="page-title">
-                    <h1>Your trades</h1>
-                    <Button variant="secondary" onClick={openOffer}>Create offer</Button>
-                  </header>
+
                   {!restoringTrades && tradesInProgress.length > 0 &&
                     <TradeList trades={tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}

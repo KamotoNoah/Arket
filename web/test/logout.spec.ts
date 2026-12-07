@@ -23,8 +23,9 @@ test('logout checks phrase backup, stops the session and preserves exact contrib
   await page.goto(f.url);const phrase=await createWallet(page);await navigate(page,'Home');
   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);await page.keyboard.press('Escape');await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(page.locator('[data-wallet-balance]')).toContainText('300,000');
   await page.locator('.splash-layer').waitFor({state:'hidden'});await navigate(page,'Settings');
-  const logout=page.getByRole('region',{name:'Wallet session'}).getByRole('button',{name:'Log out',exact:true});
-  await logout.click();const dialog=page.getByRole('dialog',{name:'Log out',exact:true}),confirm=dialog.getByRole('button',{name:'Log out',exact:true}),backup=dialog.getByRole('checkbox',{name:'My recovery phrase is safely backed up.'});
+  await page.getByRole('navigation',{name:'Settings sections'}).getByRole('button',{name:'Wallet lock'}).click();
+  const logout=page.getByRole('region',{name:'Wallet session'}).getByRole('button',{name:'Remove saved sign-in',exact:true});
+  await logout.click();const dialog=page.getByRole('dialog',{name:'Remove saved sign-in',exact:true}),confirm=dialog.getByRole('button',{name:'Remove saved sign-in',exact:true}),backup=dialog.getByRole('checkbox',{name:'My recovery phrase is safely backed up.'});
   await expect(confirm).toBeDisabled();await backup.check();await page.keyboard.press('Escape');await expect(logout).toBeFocused();
   await logout.click();await expect(backup).not.toBeChecked();await expect(confirm).toBeDisabled();await uiCapture(page,'logout','confirmation',true);
   await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await expect(logout).toBeFocused();
@@ -32,7 +33,7 @@ test('logout checks phrase backup, stops the session and preserves exact contrib
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);const id=(await page.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
   const stop=f.serviceHook(async(request,phase)=>{if(request.operation==='command'&&JSON.parse(request.payload).command.action==='funding'&&phase==='reply'){lost=true;return false;}});
   await confirmTradeAction(page,'Lock 5,000 sats and publish offer');await expect.poll(()=>lost).toBe(true);expect(f.calls.submitArk).toBe(0);
-  await navigate(page,'Settings');const before=await retained(page);expect(before.heads.length).toBeGreaterThan(0);
+  await navigate(page,'Settings');await page.getByRole('button',{name:'Wallet lock',exact:true}).click();const before=await retained(page);expect(before.heads.length).toBeGreaterThan(0);
   await logout.click();await backup.check();await confirm.click();await expect(page.getByRole('heading',{name:'Set up your wallet.',exact:true})).toBeVisible();
   const after=await retained(page);expect(after.account).toBeUndefined();expect(after.device).toBe(before.device);expect(after.heads).toEqual(before.heads);expect(f.calls.submitArk).toBe(0);stop();
   await page.reload();await expect(page.getByRole('heading',{name:'Set up your wallet.',exact:true})).toBeVisible();

@@ -12,6 +12,8 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ArrowLeft,
+  ChevronRight,
   ArrowDownLeft,
   ArrowUpRight,
   Check,
@@ -47,12 +49,6 @@ import {RecipientField} from "./RecipientField";
 import { freshPersonaAppearance, Persona } from "../ui/Persona";
 import { PhraseGrid } from "../ui/PhraseGrid";
 import { TradeListRow } from "../trade/TradeLists";
-import {
-  feedbackCue,
-  setFeedbackSettings,
-  useFeedbackSettings,
-} from "../ui/feedback";
-
 type Scope =
   | "delegation"
   | "setup"
@@ -68,32 +64,43 @@ type Rail = "ark" | "bitcoin" | "lightning";
 // The welcome faces are decoration. Draw a fresh set for each step on every
 // visit so the screen shows a crowd instead of one fixed trio.
 const welcomeFaces = () => Array.from({ length: 3 }, freshPersonaAppearance);
+export const settingsLabels = {
+  recovery: "Backup & recovery", lock: "Wallet lock", wallet: "Wallet settings",
+  connection: "Connection", advanced: "Advanced tools",
+} as const;
+export type SettingsSection = "menu" | keyof typeof settingsLabels;
+const settingsGroups = [
+  {title:"Security",items:["recovery","lock"]},
+  {title:"General",items:["wallet","connection","advanced"]},
+] as const;
+
 export function WalletPanel({
   state,
   view,
   onSettings,
-  settingsSection: settingsTab = "wallet",
+  settingsSection: settingsTab = "menu",
   onMarket,
   onCreateOffer,
   liveTrades = [],
   publicOffers = [],
   actorFor,
+  pendingTrade,
   onOpenTrade,
   onAllTrades,
 }: {
   state: WalletState;
   view: "wallet" | "settings" | undefined;
-  onSettings: (section?:"wallet"|"recovery"|"preferences") => void;
-  settingsSection?: "wallet"|"recovery"|"preferences";
+  onSettings: (section?:SettingsSection) => void;
+  settingsSection?: SettingsSection;
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
   liveTrades?: Trade[];
   publicOffers?: Trade[];
   actorFor?: (trade: Trade) => string | undefined;
+  pendingTrade?: Trade;
   onOpenTrade?: (trade: Trade) => void;
   onAllTrades?: () => void;
 }) {
-  const feedbackPreferences = useFeedbackSettings();
   const [mode, setMode] = useState<"choose" | "create" | "restore">("choose");
   const [welcomePersonas] = useState(() => ({
     choose: welcomeFaces(), create: welcomeFaces(), restore: welcomeFaces(),
@@ -135,7 +142,7 @@ export function WalletPanel({
   // Android: one enrollment step after setup, one automatic unlock prompt per launch.
   const [enrollment,setEnrollment]=useState<{password:string;noneEnrolled?:true}>(),[usePassword,setUsePassword]=useState(false);
   const prompted=useRef(false);
-  const showDeviceAccess=androidShell&&(state.status==="locked"||view==="settings"&&settingsTab==="preferences");
+  const showDeviceAccess=androidShell&&(state.status==="locked"||view==="settings"&&settingsTab==="lock");
   useEffect(()=>{
     let current=true;
     setDeviceAccess(undefined);
@@ -402,7 +409,7 @@ export function WalletPanel({
   function savedOperationAction(){
     if(pendingKind==="withdrawal"&&state.withdrawal?.id)return <Button onClick={()=>openSend("bitcoin")}>Review saved withdrawal</Button>;
     const operation=state.writer?.operationID;
-    if(!operation)return <Button onClick={()=>onSettings()}>View details</Button>;
+    if(!operation)return <Button onClick={()=>onSettings("advanced")}>View details</Button>;
     const resume=!retainedBatch&&!otherDeviceActive&&!!state.recoveryVerified;
     return <Button disabled={!!pending.device} onClick={()=>void run("device",resume?"Continuing the saved action…":"Checking the saved action…",
       ()=>wallet.writer(resume?"resume":state.recoveryVerified?"reconcile":"status",operation))}>
@@ -850,16 +857,16 @@ export function WalletPanel({
             {state.conversion!.phase==="completed"?"View saved conversions":state.conversion!.phase==="needs_review"||state.conversion!.phase==="review"?"Review conversion":"View conversion details"}
           </Button>}
           {state.preparation?.phase!=="paused"&&!conversionActive&&state.renewal?.phase==="paused"&&!savedPaymentPending&&
-            (state.renewal.reason==="outcome"?<Button variant="quiet" onClick={()=>onSettings()}>View details</Button>:
+            (state.renewal.reason==="outcome"?<Button variant="quiet" onClick={()=>onSettings("advanced")}>View details</Button>:
               <Button variant="quiet" disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking renewal…",()=>wallet.renew())}>Retry renewal</Button>)}
         </div>}
         {state.inputBindingsKnown===false&&<Notice tone="caution" title="An unfinished payment needs its original records">
           <p>Arket cannot identify which funds this unfinished payment used. Keep this browser's records. Sending is paused. You can still receive Bitcoin and view your balance.</p>
-          <Button onClick={()=>onSettings()}>View details</Button>
+          <Button onClick={()=>onSettings("advanced")}>View details</Button>
         </Notice>}
         {state.ordinaryCheckNeeded&&state.inputBindingsKnown!==false&&<Notice tone="caution" title={state.ordinaryOutcomeUnknown?"Waiting for payment confirmation":"Payment needs checking"}>
           <p>{state.ordinaryOutcomeUnknown?"The wallet cannot identify which funds the earlier payment used. Spending is paused until the provider confirms its outcome.":"Check whether the previous payment completed before sending a replacement."}</p>
-          {state.ordinaryOutcomeUnknown?<Button onClick={()=>onSettings()}>View details</Button>:
+          {state.ordinaryOutcomeUnknown?<Button onClick={()=>onSettings("advanced")}>View details</Button>:
             <Button disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking pending wallet payments…",()=>wallet.recoverOrdinary())}>Check pending payments</Button>}
         </Notice>}
         {savedWalletPaymentPending && (
@@ -907,7 +914,7 @@ export function WalletPanel({
             onOpen={() => setReceiptID(previous=>previous===state.lightningSend!.id?undefined:state.lightningSend!.id)}
           >
           {view==="wallet"&&receiptID===state.lightningSend.id&&<LightningReceipt id={receiptID!} state={state}
-            onClose={()=>setReceiptID(undefined)} onSettings={()=>{setReceiptID(undefined);onSettings();}}/>}
+            onClose={()=>setReceiptID(undefined)} onSettings={()=>{setReceiptID(undefined);onSettings("recovery");}}/>}
           </PaymentSummary>
         )}
         </div>
@@ -961,28 +968,20 @@ export function WalletPanel({
         )}
       </div>
       <div hidden={view !== "settings"} className="settings-page">
-        <header className="page-title">
-          <div>
-            <p className="context-label">This wallet, on this device</p>
-            <h1>Settings</h1>
-          </div>
-        </header>
-        <nav className="settings-nav" aria-label="Settings sections">{([["wallet","Wallet"],["recovery","Recovery & access"],["preferences","Preferences"]] as const).map(([id,label])=><Button key={id} variant="quiet" aria-pressed={settingsTab===id} onClick={()=>onSettings(id)}>{label}</Button>)}</nav>
+        {settingsTab!=="menu"&&<Button variant="quiet" onClick={()=>onSettings("menu")}><ArrowLeft aria-hidden="true"/> Settings</Button>}
+        <header className="page-title"><h1>{settingsTab==="menu"?"Settings":settingsLabels[settingsTab]}</h1></header>
+        {settingsTab==="menu"&&<nav aria-label="Settings sections">
+          {settingsGroups.map(({title,items})=><section className="settings-menu" key={title}>
+            <h2>{title}</h2>
+            {items.filter(id=>id!=="connection"||mobileShell).map(id=><button key={id} type="button" aria-label={settingsLabels[id]} onClick={()=>onSettings(id)}>
+              <span>{settingsLabels[id]}</span>
+              {id==="lock"&&<small>{formatLockMinutes(lockMinutes)}</small>}
+              <ChevronRight aria-hidden="true"/>
+            </button>)}
+          </section>)}
+        </nav>}
         <div className="settings-content">
-        <section hidden={settingsTab!=="wallet"} className="settings-group" aria-labelledby="wallet-health-group">
-          {state.standing && (
-            <section className="settings-section" aria-label="Your reputation">
-              <header><div><h2>Your reputation</h2></div>
-              <p>Everyone who trades follows the same reputation rules. Wallet payments do not use reputation.</p></header>
-              <div className="section-fields">
-                <p className="standing-tier" data-standing-tier={state.standing.tier} data-standing-count={state.standing.count}>
-                  <strong>{state.standing.tier}</strong>
-                  <small>{state.standing.count} completed {state.standing.count===1?"trade":"trades"}</small>
-                </p>
-              </div>
-            </section>
-          )}
-          <h2 className="sr-only" id="wallet-health-group">Wallet health</h2>
+        {settingsTab==="wallet"&&<>
         <Section title="Offline renewal" description="Allow Arkade to renew eligible funds while your wallet is closed."
           help="Arkade can renew these funds only back to your wallet. It does not receive your keys. Funds reserved for trades or unfinished payments are excluded.">
           <label className="checkbox-field">
@@ -1004,6 +1003,8 @@ export function WalletPanel({
             {state.receivingEnabled?"Pause automatic conversion":"Resume automatic conversion"}
           </Button>{feedback("receive")}
         </Section>}
+        </>}
+        {settingsTab==="advanced"&&<>
         <Section
           title="Payment recovery"
           description="Check unfinished payments before sending a replacement."
@@ -1012,7 +1013,7 @@ export function WalletPanel({
           {feedback("wallet")}
           {pendingKind==="trade"&&<div className="wallet-security-line" role="status">
             <span>A saved trade still has reserved funds.</span>
-            {onAllTrades&&<Button variant="quiet" onClick={onAllTrades}>View trades</Button>}
+            {pendingTrade&&onOpenTrade?<Button variant="quiet" onClick={()=>onOpenTrade(pendingTrade)}>Open trade</Button>:onAllTrades&&<Button variant="quiet" onClick={onAllTrades}>View trades</Button>}
           </div>}
           {(savedWalletPaymentPending || state.ordinaryOutcomeUnknown)&&<Notice tone="caution" title={savedWalletPaymentPending?pendingTitle:"Provider confirmation needed"}>
             {savedWalletPaymentPending&&<p>{pendingExplanation}</p>}
@@ -1152,13 +1153,67 @@ export function WalletPanel({
         </Section>
         {feedback("financial")}
         <BitcoinRecovery state={state} relays={selectedRelays} />
-        </section>
-        <section hidden={settingsTab!=="recovery"} className="settings-group" aria-labelledby="recovery-and-access-group">
-          <h2 className="sr-only" id="recovery-and-access-group">Recovery & access</h2>
         <Section
-          title="Recovery backups"
+          title="Device access for saved operations"
+          help="This setting controls which device can continue saved operations and Bitcoin recovery. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."
+        >
+          <p role="status">
+            {state.writer?.activeOperation
+              ? `Your saved ${pendingName} must be resolved before switching devices.`
+              : state.writer?.leaseExpired && state.writer.owned
+                ? "This device's access to saved operations expired. Enable it to continue those operations."
+                : state.writer?.owned
+                  ? "This device can continue saved operations and Bitcoin recovery."
+                  : state.writer
+                    ? "Another device may control these saved operations. Check before enabling this device."
+                    : "This access applies to saved operations and Bitcoin recovery. Ordinary wallet payments do not need it."}
+          </p>
+          {!state.writer?.activeOperation&&<div className="action-row">
+            {captureClaim?<Button disabled={!!pending.device} onClick={()=>void run("device","Disabling saved-operation access…",()=>wallet.writer("release"))}>Disable saved-operation access</Button>:
+              <Button disabled={!!pending.device||!state.recoveryVerified} onClick={()=>void run("device",otherDeviceActive?"Checking saved-operation access…":"Enabling this device…",()=>wallet.writer(otherDeviceActive?"status":"claim"))}>
+                {otherDeviceActive?"Check again":"Enable saved-operation access"}
+              </Button>}
+          </div>}
+          {state.writer?.activeOperation && state.withdrawal?.id && (
+            <Notice tone="caution">
+              <p>{state.withdrawal.stage}</p>
+              <Button variant="quiet" onClick={() => openSend("bitcoin")}>
+                Review saved withdrawal
+              </Button>
+            </Notice>
+          )}
+          {state.writer?.activeOperation&&!state.withdrawal?.id&&!retainedBatch&&<Button variant="primary" disabled={!!pending.device||!state.recoveryVerified}
+            onClick={()=>void run("device","Continuing the saved action…",()=>wallet.writer("resume"))}>Resume on this browser</Button>}
+          <Disclosure title="Device and saved-operation details">
+            <p className="caption">Wallet {state.accountID?.slice(0,12)} · Platform {globalThis.location.origin}</p>
+            {state.financialRecovery?.pending&&<p className="caption">Saved operation {state.financialRecovery.pending.id.slice(0,12)}</p>}
+            <Button disabled={!!pending.device} onClick={()=>void run("device","Checking device status…",()=>wallet.writer("status"))}>Check device status</Button>
+            {state.writer?.activeOperation&&<div className="action-row">
+              <Button disabled={!!pending.device} onClick={()=>void run("device","Checking the completed transfer…",()=>wallet.writer("reconcile"))}>Check completion</Button>
+              {!retainedBatch&&<Button variant="quiet" disabled={!!pending.device} onClick={()=>void run("device","Checking unused authorization…",()=>wallet.writer("cancel"))}>Cancel unused authorization</Button>}
+            </div>}
+          <p className="caption">
+            Saved-operation access expires after two idle minutes. Reserved funds stay reserved until the outcome is confirmed. Set the wallet lock timer in Preferences.
+          </p>
+          </Disclosure>
+        </Section>
+        {feedback("device")}
+        <Section title="Diagnostics"><a href="?diagnostics=1">Start a performance recording</a></Section>
+        </>}
+        {settingsTab==="recovery"&&<>
+        <Section
+          title="Recovery phrase"
+          description="Your password is required to reveal the words saved in this browser."
+        >
+          <Button disabled={!!pending.phrase} onClick={() => setReveal(true)}>
+            <KeyRound aria-hidden="true" />
+            View recovery phrase
+          </Button>
+        </Section>
+        <Section
+          title="Trade & payment backups"
           help="Arket saves encrypted copies with independent backup services. Trades also save recovery records with the trade service. Checking a backup does not mean that a full account restore has finished."
-          label="Recovery backups"
+          label="Trade & payment backups"
         >
           <BackupDetails status={state.backupSync} admitted={!state.marketRecoveryRequired} onRetry={()=>{void wallet.retryBackups().catch(()=>{});}}/>
           <p className="caption" data-backup-audit={state.recoveryVerified?"complete":"unchecked"}>{state.recoveryVerified?"Backup archive check complete. Account admission is checked separately.":"Backup archive not checked in this session."}</p>
@@ -1212,76 +1267,13 @@ export function WalletPanel({
           </Disclosure>}
           {feedback("services")}
         </Section>
-        <Section
-          title="Recovery phrase"
-          description="Your password is required to reveal the words saved in this browser."
-        >
-          <Button disabled={!!pending.phrase} onClick={() => setReveal(true)}>
-            <KeyRound aria-hidden="true" />
-            View recovery phrase
-          </Button>
-        </Section>
-        <Section
-          title="Device access for saved operations"
-          help="This setting controls which device can continue saved operations and Bitcoin recovery. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."
-        >
-          <p role="status">
-            {state.writer?.activeOperation
-              ? `Your saved ${pendingName} must be resolved before switching devices.`
-              : state.writer?.leaseExpired && state.writer.owned
-                ? "This device's access to saved operations expired. Enable it to continue those operations."
-                : state.writer?.owned
-                  ? "This device can continue saved operations and Bitcoin recovery."
-                  : state.writer
-                    ? "Another device may control these saved operations. Check before enabling this device."
-                    : "This access applies to saved operations and Bitcoin recovery. Ordinary wallet payments do not need it."}
-          </p>
-          {!state.writer?.activeOperation&&<div className="action-row">
-            {captureClaim?<Button disabled={!!pending.device} onClick={()=>void run("device","Disabling saved-operation access…",()=>wallet.writer("release"))}>Disable saved-operation access</Button>:
-              <Button disabled={!!pending.device||!state.recoveryVerified} onClick={()=>void run("device",otherDeviceActive?"Checking saved-operation access…":"Enabling this device…",()=>wallet.writer(otherDeviceActive?"status":"claim"))}>
-                {otherDeviceActive?"Check again":"Enable saved-operation access"}
-              </Button>}
-          </div>}
-          {state.writer?.activeOperation && state.withdrawal?.id && (
-            <Notice tone="caution">
-              <p>{state.withdrawal.stage}</p>
-              <Button variant="quiet" onClick={() => openSend("bitcoin")}>
-                Review saved withdrawal
-              </Button>
-            </Notice>
-          )}
-          {state.writer?.activeOperation&&!state.withdrawal?.id&&!retainedBatch&&<Button variant="primary" disabled={!!pending.device||!state.recoveryVerified}
-            onClick={()=>void run("device","Continuing the saved action…",()=>wallet.writer("resume"))}>Resume on this browser</Button>}
-          <Disclosure title="Device and saved-operation details">
-            <p className="caption">Wallet {state.accountID?.slice(0,12)} · Platform {globalThis.location.origin}</p>
-            {state.financialRecovery?.pending&&<p className="caption">Saved operation {state.financialRecovery.pending.id.slice(0,12)}</p>}
-            <Button disabled={!!pending.device} onClick={()=>void run("device","Checking device status…",()=>wallet.writer("status"))}>Check device status</Button>
-            {state.writer?.activeOperation&&<div className="action-row">
-              <Button disabled={!!pending.device} onClick={()=>void run("device","Checking the completed transfer…",()=>wallet.writer("reconcile"))}>Check completion</Button>
-              {!retainedBatch&&<Button variant="quiet" disabled={!!pending.device} onClick={()=>void run("device","Checking unused authorization…",()=>wallet.writer("cancel"))}>Cancel unused authorization</Button>}
-            </div>}
-          <p className="caption">
-            Saved-operation access expires after two idle minutes. Reserved funds stay reserved until the outcome is confirmed. Set the wallet lock timer in Preferences.
-          </p>
-          </Disclosure>
-        </Section>
-        {feedback("device")}
-        </section>
-        <section hidden={settingsTab!=="preferences"} className="settings-group" aria-labelledby="preferences-group">
-          <h2 className="sr-only" id="preferences-group">Preferences</h2>
+        </>}
+        {settingsTab==="connection"&&<>
         <Section title="Connection">
           {mobileShell&&<ConnectionSettings/>}
         </Section>
-        {deviceAccess&&(deviceAccess.available||deviceAccess.enabled)&&(
-          <Section title="Biometric unlock" description="Unlock the saved wallet with this device’s biometrics. This does not approve payments. Your wallet password still works.">
-            {deviceAccess.enabled&&<Button variant="quiet" disabled={!!pending.biometric} onClick={()=>void run("biometric","Removing biometric access…",async()=>{
-              await wallet.disableDeviceVault(); setDeviceAccess(await wallet.deviceVaultStatus());
-            })}>Remove biometric unlock</Button>}
-            {deviceAccess.noneEnrolled&&!deviceAccess.enabled&&<Button variant="quiet" onClick={()=>void wallet.enrollDeviceVault()}>Set up device biometrics</Button>}
-            {!deviceAccess.enabled&&<p className="caption">{deviceAccess.available?"Biometric unlock is offered when you create or restore a wallet, and on the lock screen.":deviceAccess.noneEnrolled?"Add a strong fingerprint or face in Android settings, then lock the wallet to use it.":"This device has no strong biometric hardware."}</p>}
-            {errors.biometric&&<Notice tone="caution">{errors.biometric.message}</Notice>}
-          </Section>
-        )}
+        </>}
+        {settingsTab==="lock"&&<>
         <Section title="Wallet lock" description="Choose how long this browser can stay idle before it locks the wallet.">
           <Field label="Lock after">
             <select value={lockMinutes} onChange={event=>{
@@ -1294,48 +1286,24 @@ export function WalletPanel({
           </Field>
           <p className="caption">Reopening or reloading within this time continues your unlocked session until you lock it.</p>
           {lockSettingsError&&<Notice tone="caution">{lockSettingsError}</Notice>}
+          <Button onClick={()=>wallet.lock()}>Lock now</Button>
         </Section>
-        <Section
-          title="Interaction feedback"
-          help="Sounds and vibration respond to taps and completed payments. Read the payment status to check whether a payment completed."
-        >
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={feedbackPreferences.sound}
-              onChange={(event) => {
-                const next = {
-                  ...feedbackPreferences,
-                  sound: event.target.checked,
-                };
-                setFeedbackSettings(next);
-                if (next.sound) feedbackCue("selection");
-              }}
-            />
-            Play quiet action sounds
-          </label>
-          <label className="checkbox-field">
-            <input
-              type="checkbox"
-              checked={feedbackPreferences.haptics}
-              onChange={(event) => {
-                const next = {
-                  ...feedbackPreferences,
-                  haptics: event.target.checked,
-                };
-                setFeedbackSettings(next);
-                if (next.haptics) feedbackCue("selection");
-              }}
-            />
-            Use haptics when this browser supports them
-          </label>
-        </Section>
-        </section>
+        {deviceAccess&&(deviceAccess.available||deviceAccess.enabled)&&(
+          <Section title="Biometric unlock" description="Unlock the saved wallet with this device’s biometrics. This does not approve payments. Your wallet password still works.">
+            {deviceAccess.enabled&&<Button variant="quiet" disabled={!!pending.biometric} onClick={()=>void run("biometric","Removing biometric access…",async()=>{
+              await wallet.disableDeviceVault(); setDeviceAccess(await wallet.deviceVaultStatus());
+            })}>Remove biometric unlock</Button>}
+            {deviceAccess.noneEnrolled&&!deviceAccess.enabled&&<Button variant="quiet" onClick={()=>void wallet.enrollDeviceVault()}>Set up device biometrics</Button>}
+            {!deviceAccess.enabled&&<p className="caption">{deviceAccess.available?"Biometric unlock is offered when you create or restore a wallet, and on the lock screen.":deviceAccess.noneEnrolled?"Add a strong fingerprint or face in Android settings, then lock the wallet to use it.":"This device has no strong biometric hardware."}</p>}
+            {errors.biometric&&<Notice tone="caution">{errors.biometric.message}</Notice>}
+          </Section>
+        )}
         <section className="settings-group" aria-label="Wallet session">
           <Button onClick={()=>{setLogoutBackedUp(false);setLogoutOpen(true);}}>
-            <LogOut aria-hidden="true"/> Log out
+            <LogOut aria-hidden="true"/> Remove saved sign-in
           </Button>
         </section>
+        </>}
         </div>
       </div>
       <Dialog open={!!enrollment&&state.status==="unlocked"} key={enrollment?.noneEnrolled?"none":"offer"} onClose={()=>setEnrollment(undefined)} title="Unlock with your fingerprint?"
@@ -1347,11 +1315,11 @@ export function WalletPanel({
         {enrollment?.noneEnrolled&&<Button variant="quiet" onClick={()=>void wallet.enrollDeviceVault()}>Set up device biometrics</Button>}
         <Button variant="quiet" disabled={!!pending.biometric} onClick={()=>setEnrollment(undefined)}>Not now</Button>
       </Dialog>
-      <Dialog open={logoutOpen&&view==="settings"} onClose={closeLogout} title="Log out"
+      <Dialog open={logoutOpen&&view==="settings"} onClose={closeLogout} title="Remove saved sign-in"
         description="Make sure you have a private copy of your recovery phrase."
         footer={<div className="action-row">
           <Button onClick={closeLogout}>Cancel</Button>
-          <Button variant="primary" disabled={!logoutBackedUp} onClick={()=>{void wallet.logout().catch(()=>{});}}>Log out</Button>
+          <Button variant="primary" disabled={!logoutBackedUp} onClick={()=>{void wallet.logout().catch(()=>{});}}>Remove saved sign-in</Button>
         </div>}>
         <p>This removes your saved sign-in from this browser. You'll need your recovery phrase to sign in again.</p>
         <p className="caption">Saved payment and trade recovery records stay in this browser.</p>
@@ -1447,7 +1415,7 @@ export function WalletPanel({
           {receiveRail === "lightning" && (
             receiveInvoice ? <LightningReceiveDetails value={receiveInvoice} pending={!!pending.receive}
               onContinue={id=>void run("receive","Continuing your saved invoice…",()=>wallet.receiveLightning(undefined,id))}
-              onRecovery={()=>{resetReceiveInvoice();setReceive(false);onSettings();}}/>
+              onRecovery={()=>{resetReceiveInvoice();setReceive(false);onSettings("recovery");}}/>
             : newLightning && <details className="receive-amount"><summary>{lightningAmount ? "Invoice amount" : "Set an amount"}</summary><form
               className="form-stack"
               onSubmit={event=>{
@@ -1669,7 +1637,7 @@ export function WalletPanel({
           {(newLightning||savedLightningReceipt)&&selectedLightningReceipt&&<LightningSendDetails account={state.accountID} value={selectedLightningReceipt} pending={!!pending.send}
             canPay={!!canSend&&destinationCurrent&&destinations.find(choice=>choice.rail==="lightning")?.address===(destination?.lnurl?selectedLightningReceipt.target:selectedLightningReceipt.invoice)}
             onSubmit={id=>void run("send","Continuing your saved Lightning payment…",()=>wallet.payLightning(id))}
-            onRecovery={()=>{setSend(false);onSettings();}} onDone={()=>setSend(false)}/>}
+            onRecovery={()=>{setSend(false);onSettings("recovery");}} onDone={()=>setSend(false)}/>}
           {newLightning&&!destination?.lnurl&&selectedLightningReceipt?.phase==="paused"&&!selectedLightningReceipt.id&&!selectedLightningReceipt.funding&&!selectedLightningReceipt.attemptStatus&&<div className="action-row">
             <Button disabled={!!pending.send||!canSend||!destinationCurrent||!destinations.some(choice=>choice.rail==="lightning")} onClick={()=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(selectedLightningReceipt.invoice!,selectedLightningReceipt.target))}>Try again</Button>
             <Button variant="quiet" disabled={!!pending.send} onClick={()=>sendEntry.current?.querySelector<HTMLInputElement>("input")?.focus()}>Edit payment</Button>

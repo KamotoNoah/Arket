@@ -1014,7 +1014,7 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 }
 /* Wallet overview, setup and small current facts. */
 .settings-page {
-  max-width: 1040px;
+  max-width: 620px;
   margin-inline: auto;
 }
 .wallet-overview {
@@ -1189,8 +1189,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   margin-left: auto;
 }
 /* Settings are rows and disclosures with one exact operation per control. */
-/* Settings are grouped by consequence: what keeps funds usable, what can
-   reach them, and only then what the screen sounds like. */
 .settings-group {
   padding-bottom: var(--s4);
 }
@@ -1614,12 +1612,13 @@ body:has(dialog[open]) {
 .duration-picker input[type="range"] { width: 100%; min-width: 0; min-height: 40px; margin: 0; padding: 0; background: transparent; border: 0; accent-color: var(--text); cursor: pointer; }
 .offer-step[aria-label="Offer timer"] { gap: var(--s2); }
 .offer-step[aria-label="Offer timer"] > h3 { margin-bottom: var(--s1); }
-.settings-nav { display: flex; flex-wrap: wrap; gap: var(--s2); padding-bottom: var(--s5); border-bottom: 1px solid var(--border); }
-.settings-nav .button[aria-pressed="true"] { background: var(--raised); color: var(--text); }
-@media (max-width: 680px) {
- .settings-nav { flex-wrap: nowrap; overflow-x: auto; }
- .settings-nav .button { white-space: nowrap; }
-}
+.settings-menu { margin-block: var(--s6); }
+.settings-menu h2 { color: var(--muted); font-size: var(--type-size-label); margin-bottom: var(--s2); }
+.settings-menu button { display: flex; align-items: center; gap: var(--s3); width: 100%; min-height: 48px; padding: var(--s3) var(--s2); border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
+.settings-menu button:hover { background: var(--raised); }
+.settings-menu button span { flex: 1; }
+.settings-menu button small, .settings-menu button svg { color: var(--muted); }
+.settings-menu button svg { width: 16px; }
 .offer-person {
   display: flex;
   justify-content: space-between;

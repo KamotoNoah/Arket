@@ -22,4 +22,4 @@ Set up your wallet somewhere you can write down twelve recovery words in private
 
 Your password unlocks the wallet saved on this device. To restore on another device, enter your recovery words and choose a new password.
 
-Use **Lock wallet** when you step away. **Settings → Preferences** lets you choose when Arket locks after inactivity. For the backup service addresses you’ll also need, see [Back up your wallet and trades](../wallet/backups.md).
+Use **Lock wallet** when you step away. **Settings → Wallet lock** lets you choose when Arket locks after inactivity. For the backup service addresses you’ll also need, see [Back up your wallet and trades](../wallet/backups.md).

@@ -59,7 +59,7 @@ test("Settings offers trade navigation alongside the wallet confirmation notice"
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   const state:WalletState={status:"unlocked",connected:true,ordinaryCheckNeeded:true,ordinaryOutcomeUnknown:true,
     financialRecovery:{unresolved:1,exitTargets:0,backupPending:0,observed:0,pending:{id:"operation",kind:"trade"}}};
-  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",onSettings(){},onMarket(){},onAllTrades(){}}));
+  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){},onAllTrades(){}}));
   const recovery=html.split('aria-label="Payment recovery"')[1].split("</section>")[0];
   assert.equal(recovery.match(/feedback-caution/g)?.length,1);
   assert.match(recovery,/A saved trade still has reserved funds/);
@@ -93,7 +93,7 @@ test("ordinary renewal retry does not require recovery replicas or an account wr
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   const state:WalletState={status:"unlocked",connected:true,recoveryVerified:false,
     availableSats:"42000",writer:{owned:false,fence:"0",expiresAt:"",activeOperation:false,leaseExpired:true}};
-  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",onSettings(){},onMarket(){}}));
+  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){}}));
   const renew=[...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
     .find(button=>button[2].replace(/<[^>]*>/g,"").trim()==="Renew expiring Ark funds");
   assert.ok(renew);
@@ -127,7 +127,21 @@ test("retained batches retain inspection and completion checks without obsolete 
  for(const kind of ["boarding","renewal","withdrawal"] as const){
   const state:WalletState={status:"unlocked",connected:true,recoveryVerified:true,financialRecovery:{unresolved:1,exitTargets:1,backupPending:0,observed:0,pending:{id:"retained",kind}},
    writer:{owned:true,fence:"1",expiresAt:"",activeOperation:true,operationID:"retained",leaseExpired:false}};
-  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",onSettings(){},onMarket(){}}));
+  const html=renderToStaticMarkup(React.createElement(WalletPanel,{state,view:"settings",settingsSection:"advanced",onSettings(){},onMarket(){}}));
   assert.match(html,/Check completion/);assert.match(html,/Waiting for (conversion|renewal|withdrawal) confirmation/);assert.match(html,/Check progress/);assert.match(html,/Device and saved-operation details/);assert.doesNotMatch(html,/Resume on this browser|Cancel unused authorization/);
  }
+});
+
+test("web Settings opens on a short menu and keeps recovery and lock actions on their own pages",()=>{
+  Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
+  const state:WalletState={status:"unlocked",connected:true};
+  const settings=(settingsSection:"menu"|"lock"|"recovery")=>renderToStaticMarkup(
+    React.createElement(WalletPanel,{state,view:"settings",settingsSection,onSettings(){},onMarket(){}})
+  ).split('class="settings-page"')[1].split('</nav>')[0];
+  const menu=settings("menu");
+  assert.match(menu,/Backup &amp; recovery/);
+  assert.match(menu,/Advanced tools/);
+  assert.doesNotMatch(menu,/aria-label="Connection"|Remove saved sign-in|View recovery phrase/);
+  assert.match(settings("lock"),/Remove saved sign-in/);
+  assert.match(settings("recovery"),/View recovery phrase/);
 });

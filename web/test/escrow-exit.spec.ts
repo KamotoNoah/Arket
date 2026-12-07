@@ -23,7 +23,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     child.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);
     const ark=await arkFixture(context,phrase,100),routes=await escrowExitRoutes(context,fixture);
     await configureRecovery(page,[a.url,b.url]);
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     await openDisclosure(page,"Escrow-preserving packages");
     const upload=page.getByLabel("Prepare escrow recovery from saved trade terms",{exact:true});
     const file=(request=fixture.request)=>({name:"escrow.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(request))});
@@ -56,7 +56,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     await upload.setInputFiles(file());
     await expect(upload).toBeEnabled();
     expect([a.writes.length,b.writes.length]).toEqual(unchanged);expect(routes.calls).toEqual(before);
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     const peer=await restored.newPage();await peer.goto("/");await restoreWallet(peer,phrase,true);
     const fresh=await escrowExitRoutes(restored,fixture);
@@ -66,7 +66,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     fresh.setOffline(true);
     let arkRequests=0;
     await restored.route("https://mutinynet.arkade.sh/**",async route=>{arkRequests++;await route.abort();});
-    await navigate(peer,"Settings");await openSettingsSection(peer,"recovery");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     // Saved material needs no SDK session, even after a fresh phrase restore.
     await openDisclosure(peer,"Escrow-preserving packages");
     await peer.getByLabel("Prepare escrow recovery from saved trade terms",{exact:true}).setInputFiles(file());
@@ -75,7 +75,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     let verifierLoads=0;
     await restored.route(/\/(?:exit-verify\.wasm|wasm_exec\.js)$/,async route=>{verifierLoads++;await route.abort();});
     b.disconnectOnRead=true;
-    await openSettingsSection(peer,"recovery");
+    await openSettingsSection(peer,"advanced");
     const download=peer.waitForEvent("download");
     await peer.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await (await download).createReadStream(),chunks:Buffer[]=[];
@@ -128,7 +128,7 @@ test("phrase recovery verifies and independently downloads the escrow saved insi
     // post-finalization graph, re-verify scripts or need either participant.
     b.disconnectOnRead=true;
     await context.route("https://mempool.mutinynet.arkade.sh/**",async()=>{throw new Error("download must stay independent");});
-    await openSettingsSection(page,"recovery");
+    await openSettingsSection(page,"advanced");
     const download=page.waitForEvent("download");
     await page.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await(await download).createReadStream(),chunks:Buffer[]=[];

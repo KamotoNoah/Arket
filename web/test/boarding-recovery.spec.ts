@@ -46,8 +46,8 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
     await target.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await target.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
   };
   if(mode==="history required")await configure(page);else await configureRecovery(page,[a.url,b.url]);
-  if(mode!=="history required"&&mode!=="uncertain without locator"){await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
-  await openSettingsSection(page,"wallet");
+  if(mode!=="history required"&&mode!=="uncertain without locator"){await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
+  await openSettingsSection(page,"advanced");
   const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Independent Bitcoin recovery"});
   if(mode==="provider interruption")f.bitcoinOutage(true);
   const before=f.calls.boardingProbes,started=performance.now();
@@ -81,7 +81,7 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   }
   if(mode==="stale writer"){
    await f.expireWriter(owner.coordinationPublicKey);other=await browser.newContext();await routes(other);const peer=await other.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase,true);
-   await configureRecovery(peer,[a.url,b.url]);await navigate(peer,"Settings");await openSettingsSection(peer,"recovery");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+   await configureRecovery(peer,[a.url,b.url]);await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
    await expect(peer.getByText("This device can continue saved operations and Bitcoin recovery.",{exact:true})).toBeVisible();
   }
   if(mode==="backup restore")b.rejectWrites=true;
@@ -97,7 +97,7 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await expect(page.getByRole("button",{name:"Check wallet discovery",includeHidden:true})).toBeEnabled();
    restoreDiscoveryProbes=f.calls.boardingProbes-prepareProbes;
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await other.route(f.url+"/ark/**",route=>route.abort());
-   await openSettingsSection(page,"wallet");
+   await openSettingsSection(page,"advanced");
    const beforeKnownReview=f.calls.boardingProbes;
    await recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();await expect(recovery().getByLabel("Saved Bitcoin output")).toBeVisible();
    restoredKnownProbes=f.calls.boardingProbes-beforeKnownReview;
