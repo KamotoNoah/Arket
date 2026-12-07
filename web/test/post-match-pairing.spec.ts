@@ -2,7 +2,7 @@ import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
+import {receiveArkAddress, spendRestoredBalance, confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
 
 for(const makerRole of ["buyer","seller"] as const)
 for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout"] as const:["pair","timeout"] as const)
@@ -15,7 +15,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
   let resumeMatch:()=>void=()=>{};
   try{
     const maker=await makerContext.newPage(),taker=await takerContext.newPage();
-    let takerPhrase="";
+    let takerPhrase="", makerAddress="";
     for(const page of [maker,taker]){
       await page.goto(f.url);
       const phrase=await createWallet(page);
@@ -23,6 +23,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+      if(page===maker)makerAddress=address;
       await page.keyboard.press("Escape");
       await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("300,000",{timeout:30000});
@@ -103,6 +104,7 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
           await expect(restored.locator("[data-wallet-balance]")).toContainText("300,000",{timeout:30000});
           expect(f.calls.submitArk).toBe(submits+1);
           expect(f.calls.finalizeArk).toBe(finalizations+1);
+          await spendRestoredBalance(restored,f,makerAddress,300000);
         }finally{await fresh.close();}
       }
       return;

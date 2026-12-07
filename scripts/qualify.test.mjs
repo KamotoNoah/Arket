@@ -1,0 +1,48 @@
+// Exercise promotion and failure handling with a disposable Git history and a
+// tiny deterministic package. The full suite provides the financial evidence.
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+
+test('release qualification uses committed input, publishes hashes, and revokes a failed rerun', t => {
+  const tmp=mkdtempSync(join(tmpdir(),'arket-qualify-'));
+  t.after(()=>rmSync(tmp,{recursive:true,force:true}));
+  const cwd=join(tmp,'repo'), artifacts=join(tmp,'artifacts');
+  mkdirSync(join(cwd,'scripts'),{recursive:true});
+  mkdirSync(artifacts);
+  const env={...process.env, ARKET_ARTIFACTS:artifacts, ARKET_ARTIFACT_MOUNT:''};
+  const run=(command,args)=>execFileSync(command,args,{cwd,env,encoding:'utf8',stdio:'pipe'});
+  const git=(...args)=>run('git',args).trim();
+  for (const name of ['artifact-root.mjs','qualify.sh']) {
+    copyFileSync(new URL(name,import.meta.url),join(cwd,'scripts',name));
+  }
+  writeFileSync(join(cwd,'scripts/prepare-regtest.sh'),'echo /unused\n');
+  writeFileSync(join(cwd,'package.json'),'{"name":"fixture","version":"1.0.0"}');
+  run('npm',['install','--package-lock-only','--ignore-scripts','--no-audit','--no-fund']);
+  writeFileSync(join(cwd,'scripts/check.sh'),`#!/usr/bin/env bash
+set -eu
+test ! -e "$ARKET_ARTIFACTS/inject-failure"
+mkdir -p .local
+cp payload .local/arket-fixture.tar.gz
+(cd .local && sha256sum arket-fixture.tar.gz > arket-fixture.tar.gz.sha256)
+`,{mode:0o755});
+  writeFileSync(join(cwd,'payload'),'committed');
+  git('init','-q');
+  git('add','.');
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');
+  const commit=git('rev-parse','HEAD');
+  writeFileSync(join(cwd,'payload'),'working copy');
+  run('bash',['scripts/qualify.sh',commit]);
+  const published=join(artifacts,'qualification',commit);
+  assert.equal(readFileSync(join(published,'COMMIT'),'utf8').trim(),commit);
+  assert.equal(readFileSync(join(published,'arket-fixture.tar.gz'),'utf8'),'committed');
+  execFileSync('sha256sum',['--check','SHA256SUMS'],{cwd:published});
+  writeFileSync(join(artifacts,'inject-failure'),'1');
+  assert.throws(()=>run('bash',['scripts/qualify.sh',commit]));
+  assert.equal(existsSync(published),false);
+  assert.equal(readFileSync(join(cwd,'payload'),'utf8'),'working copy');
+  assert.equal(git('worktree','list','--porcelain').split('\n').filter(line=>line.startsWith('worktree ')).length,1);
+});

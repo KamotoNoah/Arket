@@ -1,4 +1,6 @@
-import {walletScreen as navigate,openDisclosure,openSettingsSection as openSettingsTab} from "../../scripts/live-browser";
+import {ArkAddress} from "@arkade-os/sdk";
+import type {boardingFixture} from "./boarding-fixture";
+import {walletPayment, walletScreen as navigate,openDisclosure,openSettingsSection as openSettingsTab} from "../../scripts/live-browser";
 export {navigate,openDisclosure};
 export {prepareOfferReview,confirmOffer} from "../../scripts/live-browser";
 export {confirmTradeAction,takeOffer,reviewFundedTake,confirmFundedTake} from "../../scripts/live-browser";
@@ -116,7 +118,22 @@ export async function reconnectWallet(page:Page){
   await action.click();await expect(action).toBeEnabled();
   await navigate(page,"Home");
 }
-export {walletPayment as openPayment} from "../../scripts/live-browser";
+export {walletPayment as openPayment};
+
+// Spend the entire restored balance so unrelated wallet change cannot mask
+// an unspendable trade output. Check the new recipient output on the ledger.
+export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType<typeof boardingFixture>>, address:string, amount:number) {
+  const start=fixture.coins.length, finalizations=fixture.calls.finalizeArk;
+  await walletPayment(page,"ark");
+  await page.getByLabel("Recipient").fill(address);
+  await page.getByLabel("Amount in sats").fill(String(amount));
+  await page.getByRole("button",{name:"Review payment",exact:true}).click();
+  await page.getByRole("button",{name:`Send ${amount} sats`,exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Bitcoin sent",exact:true})).toBeVisible();
+  const script=Buffer.from(ArkAddress.decode(address).pkScript).toString("hex");
+  expect(fixture.coins.slice(start).filter(coin=>coin.script===script && !coin.isSpent && coin.amount===String(amount))).toHaveLength(1);
+  expect(fixture.calls.finalizeArk).toBe(finalizations+1);
+}
 export async function waitForExitCoverage(page:Page,count:number){
   await openSettings(page);
   await openDisclosure(page,"Payment recovery details");

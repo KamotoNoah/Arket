@@ -148,11 +148,12 @@ deployment's public `/service.json`, both native descriptors, and the existing
 private Android signing file to the coordinated build:
 
 ```sh
+npm run qualify
 bash scripts/build-coordinated.sh web-service.json linux-service.json android-service.json /path/to/private-signing.p12
 ```
 
-The script takes one checkout snapshot, including uncommitted source, and checks
-that its three descriptors name the same Mutinynet coordinator. Both native
+The build verifies the tested web package for the current commit, takes the native
+sources from that commit, and checks that its three descriptors name the same Mutinynet coordinator. Both native
 descriptors need Direct and Tor routes. Android Direct needs non-loopback WSS.
 The build uses the existing Linux and Android tools and prompts for the Android
 signing password on stdin. It writes the completed set under `ARKET_ARTIFACTS`.

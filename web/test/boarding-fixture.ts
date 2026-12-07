@@ -17,11 +17,11 @@ import {hex} from "../src/protocol";
 import type {BatchRequest} from "../src/wallet/boarding";
 import {arkFixtureInfo} from "./ark-fixture";
 
-const binary=new URL("../../.local/boarding-fixture",import.meta.url).pathname;
+const binary=process.env.ARKET_BOARDING_FIXTURE ?? new URL("../../.local/boarding-fixture",import.meta.url).pathname;
 const root=new URL("../../",import.meta.url).pathname;
 // Prepare the isolated Go helper before timed SDK/browser journeys. Publish
 // atomically: parallel test processes must never execute a half-written inode.
-await promisify(execFile)("go",["build","-o",`${binary}.${process.pid}`,"./test/boarding-fixture"],{cwd:root+"server"})
+if(!process.env.ARKET_BOARDING_FIXTURE)await promisify(execFile)("go",["build","-o",`${binary}.${process.pid}`,"./test/boarding-fixture"],{cwd:root+"server"})
   .then(()=>rename(`${binary}.${process.pid}`,binary));
 type TreeNode={Txid:string;Tx:string;Children:Record<string,string>};
 type Reply={result?:Record<string,any>;trade?:import("../src/protocol").Trade;error?:string;url?:string;commitment?:string;tree?:TreeNode[];connectors?:TreeNode[];

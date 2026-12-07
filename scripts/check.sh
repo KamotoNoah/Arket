@@ -19,7 +19,8 @@ relay_pid=""
 relay_db="$tmp_root/check-relay-$$"
 relay_ready="$tmp_root/check-relay-$$.ready"
 relay_log="$tmp_root/check-relay-$$.log"
-cleanup() { if [[ -n "$relay_pid" ]]; then kill "$relay_pid" >/dev/null 2>&1 || true; wait "$relay_pid" 2>/dev/null || true; fi; rm -rf "$relay_db" "$relay_ready" "$relay_log"; docker rm -f "$container" >/dev/null 2>&1 || true; }
+export ARKET_BOARDING_FIXTURE="$tmp_root/check-fixture-$$"
+cleanup() { if [[ -n "$relay_pid" ]]; then kill "$relay_pid" >/dev/null 2>&1 || true; wait "$relay_pid" 2>/dev/null || true; fi; rm -rf "$relay_db" "$relay_ready" "$relay_log" "$ARKET_BOARDING_FIXTURE"; docker rm -f "$container" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 docker run --detach --rm --name "$container" --publish 127.0.0.1::5432 \
   --tmpfs /var/lib/postgresql/data \
@@ -38,11 +39,14 @@ relay_pid=$!
 limit=$((SECONDS + 20))
 until [[ -s "$relay_ready" ]]; do if (( SECONDS>=limit )); then cat "$relay_log"; exit 1; fi; sleep 0.1; done
 export ARKET_SERVICE_RELAYS=$(cat "$relay_ready")
+node --test scripts/qualify.test.mjs
 npm run generate
+(cd server && go build -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
 npm test
 npm run package
 # Go's cache does not track the TypeScript fixtures launched by Go tests.
 (cd server && go test -race -count=1 ./...)
+(cd server && go test -count=1 -tags arket_mainnet -run "^TestWalletCoordinatorFundingBoundaries$" ./internal/market)
 (cd server && go test -race -count=1 -run 'TestSubscriptionCloseDuringDispatch|TestSubscriptionRealEose|TestSubscriptionTimeoutDoesNotComplete' fiatjaf.com/nostr)
 # Public SDK SSE needs Node's EventSource. Cover native maintenance durability,
 # retained batch dispatch races, the strict graph-before-disclosure counterexample,

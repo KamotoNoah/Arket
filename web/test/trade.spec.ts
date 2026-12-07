@@ -1,7 +1,7 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewRuling} from "../../scripts/live-browser";
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
+import {receiveArkAddress, spendRestoredBalance, reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, Transaction } from "@arkade-os/sdk";
@@ -68,7 +68,7 @@ IDBObjectStore.prototype.put=function(value,...args){
   }
   const trace=outcome==="dispute"?await observeMarketMessages(makerRole==="buyer"?makerContext:takerContext):undefined;
   const maker=await makerContext.newPage(),taker=await takerContext.newPage();
-  let buyerPhrase="";
+  let buyerPhrase="", sellerAddress="";
   let restoredContext:typeof takerContext|undefined;
   const buyer=makerRole==="buyer"?maker:taker,seller=makerRole==="seller"?maker:taker;
   let sequence=0;
@@ -121,6 +121,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
+      if(page===seller)sellerAddress=address;
       await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
       if(maintenance){
@@ -569,6 +570,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       coordinatorRecoveryRequestBytes:recoveryRequests.reduce((sum,r)=>sum+Buffer.byteLength(r.payload),0),
       coordinatorRecoveryRequests:recoveryRequests.length,journeyCoordinatorRequests:coordinatorRequests-initial.coordinatorRequests,liveNetwork:false}));
     console.info(JSON.stringify({fixture:"marketplace service reads",makerRole,outcome,...readCounts,live:false}));
+    if(restoredContext)await spendRestoredBalance(restoredContext.pages()[0],f,sellerAddress,354996);
   }finally{releaseGraphs();await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();await a.close();await b.close();await transport.close();if(receiptProbe)await rm(receiptFile,{force:true});}
 });
 

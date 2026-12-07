@@ -15,7 +15,7 @@ prepare_native_web() {
   export TMPDIR="$artifacts/tmp" GOTMPDIR="$artifacts/tmp" GOCACHE="$artifacts/go-build-cache" GOMODCACHE="$artifacts/go-mod-cache"
   export npm_config_cache="$artifacts/npm-cache" CARGO_HOME="$artifacts/native-cargo" CARGO_TARGET_DIR="$artifacts/native-target"
   copy_build_source "$repo" "$source_dir"
-  ln -sfn "$artifacts/node_modules" "$source_dir/node_modules"
+  ln -sfn "${ARKET_NATIVE_NODE_MODULES:-$artifacts/node_modules}" "$source_dir/node_modules"
   cd "$source_dir"
   node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
   bash scripts/build-exit.sh

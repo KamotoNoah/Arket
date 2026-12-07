@@ -413,6 +413,18 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
           assert.equal(lookups,1);
         }finally{indexReads.mock.restore();}
       }
+      async function spendReturnedContribution(returnTxid:string) {
+        // This fresh profile began with exactly the contribution it lost.
+        // Spending all of it also exercises the recovered signing descriptor.
+        await (await restored.wallet.getContractManager()).refreshVtxos({after:0,includeInactive:true});
+        const destination=await maker.wallet.getAddress();
+        const spend=await restored.wallet.send({recipients:[{address:destination,amount:loser.amount}],maxChangeFee:0});
+        const input=f.coins.find(coin=>coin.outpoint.txid===returnTxid && coin.outpoint.vout===0);
+        assert.equal(input?.arkTxid,spend);
+        const output=f.coins.find(coin=>coin.outpoint.txid===spend && coin.outpoint.vout===0);
+        assert.equal(output?.amount,String(loser.amount));
+        assert.equal(output.script,hex(ArkAddress.decode(destination).pkScript));
+      }
       if(swept){
         assert.ok((await returnCall<Payout>(exact)).signedArkTx);
         for(const lock of loser.locks){
@@ -439,6 +451,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         assert.equal(output?.amount,String(loser.amount));
         assert.equal(output.script,hex(ArkAddress.decode(recoveredOwner.address).pkScript));
         for(const lock of [...win.locks,makerBond])assert.equal(f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)?.isSpent,false);
+        await spendReturnedContribution(receipt.returned);
         return;
       }
       const payout=await returnCall<Payout>(exact);
@@ -479,6 +492,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.deepEqual(await returnCall(exact),payout);
       assert.equal(f.calls.submitArk,3);
       assert.equal(f.calls.finalizeArk,3);
+      await spendReturnedContribution(approved.id);
     }finally{writer.close();}
 
   } finally {

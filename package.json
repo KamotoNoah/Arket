@@ -9,6 +9,7 @@
     "preview": "vite preview --config web/vite.config.ts",
     "build": "node scripts/build-admin-case.mjs && npm run check:boundaries && bash scripts/build-exit.sh && tsc --noEmit -p web/tsconfig.json && vite build --config web/vite.config.ts && node scripts/compress-web.mjs",
     "package": "bash scripts/package.sh",
+    "qualify": "bash scripts/qualify.sh",
     "generate": "openapi-typescript api/openapi.yaml -o web/src/api.gen.ts && cd server && go generate ./internal/httpapi",
     "test": "npm run check:boundaries && bash scripts/build-exit.sh && tsx --test --test-concurrency=2 web/src/**/*.test.ts",
     "test:fast": "node --test scripts/native-bootstrap.test.mjs && tsx --test --test-concurrency=2 web/src/trade/market-reads.test.ts web/src/wallet/ark-funding.test.ts web/src/wallet/client.test.ts web/src/wallet/command-admission.test.ts web/src/wallet/trade-follow-up.test.ts web/src/wallet/trade-recovery.test.ts web/src/wallet/trade-runtime.test.ts",

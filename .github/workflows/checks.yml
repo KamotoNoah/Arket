@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,7 @@ permissions:
 jobs:
   acceptance:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -42,4 +43,13 @@ jobs:
           GOBIN="$RUNNER_TEMP/arket-tools" go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           "$RUNNER_TEMP/arket-tools/govulncheck" ./...
       - name: Run isolated acceptance
-        run: ./scripts/check.sh
+        run: npm run qualify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qualification-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            ${{ env.ARKET_ARTIFACTS }}/qualification/${{ github.sha }}/COMMIT
+            ${{ env.ARKET_ARTIFACTS }}/qualification/${{ github.sha }}/SHA256SUMS
+            ${{ env.ARKET_ARTIFACTS }}/qualification/${{ github.sha }}/check.log
+            ${{ env.ARKET_ARTIFACTS }}/qualification/${{ github.sha }}/*.tar.gz
