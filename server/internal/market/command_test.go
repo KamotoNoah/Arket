@@ -44,6 +44,7 @@ func TestSharedVector(t *testing.T) {
 		UTF8         string
 		SHA256       string
 		Signature    string
+		CommandText  struct{ Payload, SHA256 string }                        `json:"command_text"`
 		SessionActor struct{ Nonce, Session, Actor, UTF8, Signature string } `json:"session_actor"`
 		Writer       struct {
 			Command               wire.WriterCommand
@@ -58,6 +59,11 @@ func TestSharedVector(t *testing.T) {
 	}
 	if err = json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
+	}
+	textCommand := v.Command
+	textCommand.Payload = v.CommandText.Payload
+	if TradeDigest(textCommand) != v.CommandText.SHA256 {
+		t.Fatal("command text encoding differs")
 	}
 	if string(v.Command.Network) != Network {
 		if ValidateTradeCommand(v.Command) || ValidateWriter(v.Writer.Command) == nil {

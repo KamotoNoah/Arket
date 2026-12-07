@@ -12,6 +12,7 @@
   "utf8": "[\"arket.trade-command.v1\",\"mutinynet\",\"arket-local-v1\",\"match\",\"10000000-0000-4000-8000-000000000001\",\"9db9591f2b4d4f607353a83b6f8314144191a3e7c540b08f37be175a7d029c35\",\"00000000-0000-4000-8000-000000000001\",\"1\",\"{\\\"generation\\\":\\\"10000000-0000-4000-8000-000000000002\\\"}\"]",
   "sha256": "25e1c11258b11fefc59c81b2ae26e6f636e022044ea629d4c8509598832ccf05",
   "signature": "678faf62f6a805fcfb687b9333379b3cd4fe6fde364e4e20fbdcc2257ab3d53139a160d113c682eeb9ac8c525d9e1e4b5595c91862a13f37c52f74533e95d200",
+  "command_text": {"payload": "{\"contractDescription\":\"Wise & Revolut <reference>\u2028line\u2029\u65e5\u672c\u8a9e, literal \\\\u0026\"}", "sha256": "1b3fb10b1aaaf7dffe84fa0bf20e14ac398bfbd616216672f1921b46682916b3"},
   "contract": {
     "keys": [
       "1e17bdf8e4389bd826e75628999e0e9eaa8df4980fdf35e6691101592806b363",

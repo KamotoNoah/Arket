@@ -11,6 +11,8 @@ test("shared command bytes, digest and Ed25519 signature", () => {
   const bytes = tradeCommandBytes(vector.command);
   assert.equal(new TextDecoder().decode(bytes), vector.utf8);
   assert.equal(createHash("sha256").update(bytes).digest("hex"), vector.sha256);
+  const textBytes = tradeCommandBytes({...vector.command,payload:vector.command_text.payload});
+  assert.equal(createHash("sha256").update(textBytes).digest("hex"),vector.command_text.sha256);
   const key = createPublicKey({
     key: Buffer.concat([
       Buffer.from("302a300506032b6570032100", "hex"),

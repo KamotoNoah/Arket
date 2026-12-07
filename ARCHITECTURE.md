@@ -606,7 +606,7 @@ The coordinator includes maker funding-window choices and defaults in the existi
 
 An unpaired maker deposit has a third spending path requiring the arbitrator and Ark operator after `latestMatchAt + fundingWindow`. The maker signs the latest allowed match time before funding. Publication and resume respect that bound. A taker’s signed timeout claim races pairing under the trade lock. A successful claim reserves the original publication outpoint and commits the exact penalty transaction alongside the independent taker return. The background worker can recover an operator reply by the exact transaction ID and saves the verified final checkpoint before dispatch. Both legs must be observed before the trade becomes refunded.
 
-The applicable penalty is the deposit on the accepted principal. The platform receives half rounded down, the taker receives the remainder, and the maker receives unused collateral. Admission rejects an amount that exceeds the posted collateral or produces unspendable change. A paired seller default applies the same allocation using the existing paired script.
+The maker risks the posted deposit at the full fiat amount. On a partial fill, the penalty is the posted deposit scaled by the accepted fraction of the maximum fiat amount, rounded down. The split requires at least 660 sats of penalty and 330 sats of maker change. The platform receives half rounded down, the taker receives the remainder, and the maker receives unused collateral. Voluntary maker cancellation uses the same penalty. A paired seller default applies the same allocation using the existing paired script.
 
 ### Payment and confirmation window
 

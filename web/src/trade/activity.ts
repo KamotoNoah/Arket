@@ -1,4 +1,4 @@
-import {details,roleOf,binding,participant,rulingBundle,rulingUsesBitcoin} from "./model";
+import {makerPenalty,details,roleOf,binding,participant,rulingBundle,rulingUsesBitcoin} from "./model";
 import {hex,type Trade} from "../protocol";
 import {ArkAddress} from "@arkade-os/sdk";
 import type {Payout} from "./model";
@@ -71,7 +71,7 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
     txid??=id;
     if(!evidence.has(id)){unresolved=true;continue;}
     payout+=amount;observedAny=true;txid=id;
-    if(owner===actor){spent=contributed;locked=0;const cancelled=d.earlyCancellation.consent.command.actor===actor;returned=cancelled?0:deposit;penalty=cancelled?deposit:0;}
+    if(owner===actor){spent=contributed;locked=0;const cancelled=d.earlyCancellation.consent.command.actor===actor;penalty=cancelled&&!d.earlyCancellation.makerTimeout&&!d.earlyCancellation.sellerDefault?(actor===trade.maker?Number(makerPenalty(trade)):deposit):0;returned=deposit-penalty;}
    }
    complete=observedAny&&!unresolved&&locked===0;
   }else{

@@ -4,7 +4,7 @@ import type {Trade} from "../protocol";
 import {fiat,sats} from "../protocol";
 import {Button,Dialog,Empty,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
-import {currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
+import {quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {ListingClock} from "./TradeNavigation";
 import {MethodAsset} from "./PaymentMethod";
@@ -129,6 +129,7 @@ export function MarketOffers({
   page,
   onMore,
   onCreate,
+  readRate,
   onOwnOffers,
   filter,
   onFilter,
@@ -139,6 +140,7 @@ export function MarketOffers({
   onOpen: (trade: Trade, method?:string) => void;
   page: ListPage;
   onMore: () => void;
+  readRate?:(currency:string,signal:AbortSignal)=>Promise<ExchangeRate>;
   onCreate?: () => void;
   onOwnOffers?: () => void;
   filter: MarketFilter;
@@ -150,6 +152,19 @@ export function MarketOffers({
   const now = at ?? clock;
   const ceiling = premium === "" ? Infinity : Math.round(Number(premium) * 100);
   const filtered = direction !== "all" || !!currency || !!method || premium !== "";
+  const currencySet=[...new Set(trades.map(t=>t.fiat_currency))].sort().join(",");
+  const [rates,setRates]=useState<Record<string,ExchangeRate>>({});
+  const quotePeriod=Math.floor(now/300000);
+  useEffect(()=>{
+    if(!readRate||!currencySet)return;
+    const abort=new AbortController();
+    for(const currency of currencySet.split(",")){
+      void readRate(currency,abort.signal).then(rate=>{
+        if(!abort.signal.aborted)setRates(old=>({...old,[currency]:rate}));
+      }).catch(()=>{});
+    }
+    return ()=>abort.abort();
+  },[readRate,currencySet,quotePeriod]);
   const shown = trades.flatMap(trade => {
     const view = offerDisplay(trade);
     const actor = actorFor(trade);
@@ -158,7 +173,11 @@ export function MarketOffers({
     if ((direction !== "all" && side !== direction) || (currency && trade.fiat_currency !== currency) ||
         expiredOffer(trade, now, view) || (method && !view.methods.includes(method)) ||
         (view.premiumBps ?? 0) > ceiling) return [];
-    return [{trade, view, side, own:actor === trade.maker}];
+    const rate=rates[trade.fiat_currency];
+    const priced=rate&&now-Date.parse(rate.as_of)<900000&&view.minimumFiat&&trade.maximum_fiat_minor;
+    const range=priced?quotedOfferRange(view.minimumFiat!,trade.maximum_fiat_minor!,rate,view.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller"):undefined;
+    if(priced&&!range&&actor!==trade.maker)return [];
+    return [{trade, view, side, range, own:actor === trade.maker}];
   });
   if (sort === "expiry") shown.sort((a,b) => (a.view.publicUntil ?? Infinity) - (b.view.publicUntil ?? Infinity));
   if (sort === "premiumLow" || sort === "premiumHigh") {
@@ -221,9 +240,9 @@ export function MarketOffers({
         <div className="market-columns" aria-hidden="true">
           <span>Side</span><span>Fiat amount</span><span>Payment method</span><span>Premium</span><span>Listing time</span>
         </div>
-        {shown.map(({trade,view,side,own}) => {
+        {shown.map(({trade,view,side,range,own}) => {
           const DirectionIcon = side === "buy" ? ArrowDownLeft : side === "sell" ? ArrowUpRight : Settings2;
-          const amount = `${offerFiat(trade)} ${trade.fiat_currency}`;
+          const amount = `${range?(range.minimum===range.maximum?fiat(range.maximum,trade.fiat_currency):fiat(range.minimum,trade.fiat_currency)+"–"+fiat(range.maximum,trade.fiat_currency)):offerFiat(trade)} ${trade.fiat_currency}`;
           const methods = method && view.methods.includes(method) ? [method, ...view.methods.filter(id => id !== method)] : view.methods;
           return <article key={trade.id} data-offer-id={trade.id}>
             <button type="button" className="market-row" data-side={side} onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>

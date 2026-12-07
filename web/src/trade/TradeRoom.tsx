@@ -1,9 +1,9 @@
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft} from "../ui/time";
-import {currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {quotedOfferRange,currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {fetchRate} from "./client";
-import {verifyRate} from "./rates";
+import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProps,type ReactNode} from "react";
 import type { WalletState } from "../wallet/types";
 import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
@@ -12,7 +12,7 @@ import {
   contributionTotal,
   fundingContributions,
   canCancelEarly,
-  makerTimeoutSplit,disputeWindowOpen,fundingClosurePlan,earlyReturnSummary,postMatchPairing,sellerPrincipalApproved,
+  makerPenalty,makerTimeoutSplit,disputeWindowOpen,fundingClosurePlan,earlyReturnSummary,postMatchPairing,sellerPrincipalApproved,
   roleOf,
   rulingSigner,
   requiredRulingExecutor,
@@ -178,15 +178,25 @@ function ReadyTradeRoom({
   const [defaultReview,setDefaultReview]=useState<{consent:TradeReview;makerTimeout:boolean}>();
   const currentActor=useRef(actor);
   currentActor.current=actor;
-  const [selectedAmount,setSelectedAmount]=useState(minorText(d.minimumFiat,trade.fiat_currency));
-  useEffect(()=>setSelectedAmount(minorText(d.minimumFiat,trade.fiat_currency)),[trade.id]);
+  const [selectedAmount,setSelectedAmount]=useState<string>();
+  useEffect(()=>setSelectedAmount(undefined),[trade.id]);
   useEffect(()=>{if(offerAvailable&&confirmation?.action==="match")void wallet.prepareTrade(trade).catch(()=>{});},[offerAvailable,confirmation?.action,trade.id,d.generation,state.sessionActor]);
   const [marketRate,setMarketRate]=useState<ExchangeRate>(),[rateError,setRateError]=useState(""),[rateLoading,setRateLoading]=useState(false),[rateTick,setRateTick]=useState(0);
+  function refreshMatchPrice(){
+    setMarketRate(undefined);
+    setRateTick(n=>n+1);
+  }
+  const agingQuote=!!marketRate&&!takeRateUsable(marketRate,at);
+  useEffect(()=>{
+    if(agingQuote&&visible&&offerAvailable&&!busy)refreshMatchPrice();
+  },[agingQuote,visible,offerAvailable,busy]);
   const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
   useEffect(()=>{
     if(!offerAvailable||isParticipant)return;
     const abort=new AbortController();setRateLoading(true);setRateError("");
-    readRate(trade.fiat_currency,abort.signal).then(value=>{if(abort.signal.aborted)return;verifyRate(value,d.arbiter,true,at);setMarketRate(value);}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setRateLoading(false);});
+    readRate(trade.fiat_currency,abort.signal).then(value=>{if(abort.signal.aborted)return;verifyRate(value,d.arbiter,true,at);
+      if(!takeRateUsable(value,at))throw new Error("Waiting for a newer exchange rate. Try again shortly.");
+      setMarketRate(value);}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setRateLoading(false);});
     return ()=>abort.abort();
   },[trade.id,offerAvailable,trade.fiat_currency,isParticipant,state.sessionActor,rateTick,at]);
   const [evidenceError, setEvidenceError] = useState("");
@@ -450,6 +460,11 @@ function ReadyTradeRoom({
       if(review&&(!tradeReviewIsCurrent(review,current.current,currentActor.current,recovery.current.sessionActor)||review.action==="match"&&!currentOfferAvailability.current)){
         throw new Error("This trade changed. Review the updated terms before trying again.");
       }
+      if(review?.action==="match"&&!takeRateUsable(review.terms.acceptedRate,at)){
+        setConfirmation(review);
+        refreshMatchPrice();
+        return;
+      }
       const reply = review?.action==="match"
         ? await wallet.tradeAction(current.current,action,review.choice.appearance,before.fiat_minor,review.terms.acceptedRate,review.choice.method,undefined,
           acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined)
@@ -608,13 +623,15 @@ function ReadyTradeRoom({
   const {own:ownPerson,peer:peerPerson}=tradePeople(trade,actor,d);
   const shownPeer = role ? peerPerson : d.maker;
   const taking=!role&&offerAvailable;
+  const rangeOffer=d.minimumFiat!==trade.maximum_fiat_minor;
+  const liveRange=taking&&marketRate?.currency===trade.fiat_currency?quotedOfferRange(d.minimumFiat,trade.maximum_fiat_minor!,marketRate,d.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller"):undefined;
+  const enteredAmount=selectedAmount??minorText(liveRange?.minimum??d.minimumFiat,trade.fiat_currency);
   let quote:Trade|undefined=taking?undefined:trade,selectedFiat:string|undefined,selectionError="";
   if(taking)try{
-    selectedFiat=currencyMinor(selectedAmount,trade.fiat_currency);
+    selectedFiat=rangeOffer?currencyMinor(enteredAmount,trade.fiat_currency):d.minimumFiat;
     if(!marketRate)throw new Error(rateError||"Getting the current exchange rate…");
     quote=selectTradeAmount(trade,selectedFiat,marketRate,d);
   }catch(e){selectionError=e instanceof Error?e.message:"Check the selected amount.";}
-  const rangeOffer=d.minimumFiat!==trade.maximum_fiat_minor;
   const awarded=d.allocation?allocateContributions(d.locks,d.allocation):undefined;
   const disputeOpener = d.dispute?.command.actor;
   const disputeOpenerRole = disputeOpener
@@ -654,7 +671,8 @@ function ReadyTradeRoom({
   const earlyReturn=earlyReturnSummary(trade,actor,d);
   const peerCompensation=earlyReturn?.compensation??0n,penaltyFee=earlyReturn?.platformFee??0n;
   const cancelBond=peerCompensation+penaltyFee;
-  const depositReturn = (makerTimeout || sellerDefault) && actor===trade.maker ? lockedDeposit-cancelBond : cancelledByMe && !makerTimeout && !sellerDefault ? 0n : terminalOutcome ? lockedDeposit : deposit - myFee;
+  const paysPenalty=makerTimeout||sellerDefault?actor===trade.maker:cancelledByMe;
+  const depositReturn=paysPenalty?lockedDeposit-cancelBond:terminalOutcome?lockedDeposit:deposit-myFee;
   const refundToMe = d.locks
     .filter(
       (lock) =>
@@ -671,6 +689,7 @@ function ReadyTradeRoom({
   const takeAmount=taking&&quote?contributionTotal(fundingContributions(quote,actor,undefined,true)):undefined;
   const ask=(action:TradeReview["action"])=>{
     if(action==="match"&&(!taking||!quote))return;
+    if(action==="match"&&!takeRateUsable(marketRate,at)){refreshMatchPrice();return;}
     feedbackCue("selection");
     setConfirmation(action==="match"&&quote
       ? captureTradeReview(quote,actor,state.sessionActor,{action,choice:{appearance:candidateAppearance,method:selectedMethod}})
@@ -686,6 +705,8 @@ function ReadyTradeRoom({
   const reviewedRole=confirmation&&roleOf(confirmation.trade,confirmation.actor);
   const reviewedCompensation=reviewedEarlyReturn&&reviewedRole?reviewedEarlyReturn[reviewedRole==="buyer"?"seller":"buyer"]:0n;
   const reviewChanged=confirmation&&!tradeReviewIsCurrent(confirmation,trade,actor,state.sessionActor);
+  const priceChanged=confirmation?.action==="match"&&(!takeRateUsable(confirmation.terms.acceptedRate,at??Date.now())||
+    confirmation.terms.acceptedRate?.signature!==marketRate?.signature);
   const instructionsReview=confirmation?.action==="match"&&confirmation.terms.contractDescription?confirmation:undefined;
   const instructionsAccepted=!instructionsReview||!reviewChanged&&acceptedReview===instructionsReview;
   const cancellationRequester = d.cancellation?.command.actor === actor;
@@ -810,6 +831,7 @@ function ReadyTradeRoom({
           </dt>
           <dd>{taking&&!quote?"—":`${sats(String(terminalOutcome ? lockedDeposit : deposit))} sats`}</dd>
         </div>
+        {rangeOffer&&role&&trade.taker&&!terminalOutcome&&<div><dt>Maker deposit at risk</dt><dd>{sats(String(makerPenalty(trade)))} sats</dd></div>}
         <div>
           <dt>{d.dispute?"Platform dispute fee from the pool":rangeOffer&&["draft","listed","paused"].includes(trade.state)&&role?"Platform fee at the maximum amount":"Platform fee"}</dt>
           <dd>{taking&&!quote?"—":d.dispute?(awarded?`${awarded.arbiter.toLocaleString()} sats`:"Set by the ruling"):`${["draft","listed","paused"].includes(trade.state)?"≈ ":""}${sats(String(myFee))} sats`}</dd>
@@ -926,7 +948,7 @@ function ReadyTradeRoom({
         ?<Button variant="quiet" disabled={busy||!state.connected} onClick={reviewFundingClosure}>Review funding closure</Button>
         :<Button variant="quiet" disabled={busy||!state.connected||!canCancelEarly(trade,actor,d)} onClick={()=>ask("cancel_early")}>Cancel trade</Button>}
       {disputeAction}
-      {!makerTimeoutAvailable&&<HelpTip label="early cancellation">Before payment is ready, you can cancel once your deposit is confirmed. You lose that deposit. Half goes to the other trader and half to the platform. Any sale amount you locked is returned. A pending deposit or move must finish first.</HelpTip>}
+      {!makerTimeoutAvailable&&<HelpTip label="early cancellation">Before payment is ready, you can cancel once your deposit is confirmed. The confirmation shows your penalty. Half goes to the other trader and half to the platform. Any sale amount you locked is returned. A pending deposit or move must finish first.</HelpTip>}
     </div>
   ) : role && ["funded","payment_sent","cancelling"].includes(trade.state) &&
     (trade.state !== "cancelling" || d.locks.length === 3) && (
@@ -1026,7 +1048,7 @@ function ReadyTradeRoom({
     return <section className="trade-actions"><div className="receipt">
       <h3>The funding window ended</h3>
       <p>You missed the deadline to secure the trade.</p>
-      <dl className="value-list"><div><dt>{settled?"Deposit forfeited":"Deposit subject to penalty"}</dt><dd>{sats(trade.taker_bond_sats)} sats</dd></div></dl>
+      <dl className="value-list"><div><dt>{settled?"Deposit forfeited":"Deposit subject to penalty"}</dt><dd>{sats(String(makerPenalty(trade)))} sats</dd></div></dl>
       <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
     </div></section>;
   }
@@ -1107,15 +1129,16 @@ function ReadyTradeRoom({
           <>
           <MethodChoices methods={d.paymentMethods} selected={selectedMethod} onSelect={setSelectedMethod} disabled={busy}
             timing={id=>formatWindow(d.paymentOptions?.find(o=>o.method===id)?.seconds??d.window??0)}/>
-          {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`} help="The person who accepts this offer chooses one amount within this range." hint={`Choose ${fiat(d.minimumFiat,trade.fiat_currency)}–${fiat(trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}><input inputMode="decimal" value={selectedAmount} onChange={event=>setSelectedAmount(event.target.value)} disabled={busy} /></Field>}
+          {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`} help="The person who accepts this offer chooses one amount within this range." hint={`Choose ${fiat(liveRange?.minimum??d.minimumFiat,trade.fiat_currency)}–${fiat(liveRange?.maximum??trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}><input inputMode="decimal" value={enteredAmount} onChange={event=>setSelectedAmount(event.target.value)} disabled={busy} /></Field>}
           <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>1 BTC = {Number(adjustedRate(marketRate,d.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {trade.fiat_currency}</strong><small>{premiumLabel(d.premiumBps)} · rate set when you accept</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
+          {taking&&rangeOffer&&quote&&<p className="caption">Maker deposit at risk: {sats(String(makerPenalty(quote)))} sats</p>}
           {selectionError&&!rateLoading&&<Notice tone="caution">{selectionError}</Notice>}
           <Button
             variant="primary"
             disabled={busy || rateLoading || !!rateError || !actor || !selectedMethod || !!selectionError}
             onClick={() => ask("match")}
           >
-            {takeAmount===undefined?"Choose a valid amount":`Lock ${sats(String(takeAmount))} sats and accept offer`}
+            {takeAmount===undefined?"Accept offer":`Lock ${sats(String(takeAmount))} sats and accept offer`}
           </Button>
           </>
         )}
@@ -1474,17 +1497,25 @@ function ReadyTradeRoom({
           confirmation?.action==="paid"?"Confirm you sent the payment?":confirmation?.action==="cancel_early"?"Cancel and forfeit your deposit?":confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
           confirmation?.action==="accept_ruling"?"Approve dispute payment?":confirmation?.action==="release"?"Release Bitcoin?":confirmation?.action==="dispute"?"Open a dispute?":"Close this offer?"}
         footer={<div className="signing-review-actions">
-          <Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||confirmation?.action==="match"&&!offerAvailable||!!financialReview&&(!state.connected||reviewedAmount>BigInt(state.availableSats??"0"))}
+          {priceChanged?<Button variant="primary" disabled={busy||rateLoading||reviewChanged||!offerAvailable}
+            onClick={()=>{if(!marketRate||rateError)refreshMatchPrice();else if(quote)ask("match");else setConfirmation(undefined);}}>
+            {rateLoading?"Updating price…":rateError?"Retry price update":"Review current price"}
+          </Button>:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||confirmation?.action==="match"&&!offerAvailable||!!financialReview&&(!state.connected||reviewedAmount>BigInt(state.availableSats??"0"))}
             onClick={()=>{
               if(!confirmation||!instructionsAccepted||confirmation.action==="match"&&!offerAvailable||!tradeReviewIsCurrent(confirmation,current.current,currentActor.current,recovery.current.sessionActor))return;
+              if(confirmation.action==="match"&&!takeRateUsable(confirmation.terms.acceptedRate,at)){
+                refreshMatchPrice();
+                return;
+              }
               setConfirmation(undefined);
               void run(confirmation.action,confirmation);
             }}>
-            {reviewedSecure?"Confirm and secure trade":financialReview?`Lock ${sats(String(reviewedAmount))} sats to escrow`:confirmation?.action==="cancel_early"?`Cancel and pay ${sats(String(confirmation.lockedDeposit))} sats`:confirmation?.action==="return_cancelled"?"Return my funds":confirmation?.action==="cancel"?"Ask to cancel":confirmation?.action==="paid"?"Confirm payment sent":confirmation?.action==="accept_ruling"?"Confirm dispute payment":confirmation?.action==="release"?"Confirm payment and release":confirmation?.action==="dispute"?"Open dispute":confirmation?.action==="withdraw"?"Close offer":"Agree and return funds"}
-          </Button>
+            {reviewedSecure?"Confirm and secure trade":financialReview?`Lock ${sats(String(reviewedAmount))} sats to escrow`:confirmation?.action==="cancel_early"?`Cancel and pay ${sats(String(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)))} sats`:confirmation?.action==="return_cancelled"?"Return my funds":confirmation?.action==="cancel"?"Ask to cancel":confirmation?.action==="paid"?"Confirm payment sent":confirmation?.action==="accept_ruling"?"Confirm dispute payment":confirmation?.action==="release"?"Confirm payment and release":confirmation?.action==="dispute"?"Open dispute":confirmation?.action==="withdraw"?"Close offer":"Agree and return funds"}
+          </Button>}
           <Button variant="quiet" onClick={()=>setConfirmation(undefined)}>Back to trade</Button>
         </div>}>
         <div className="form-stack trade-signing-review">
+          {priceChanged&&<p role="status">{rateError||"This price has expired. Review the current amount before locking funds."}</p>}
           {reviewChanged&&<p role="status">This trade changed. Return to the trade to review the updated terms.</p>}
           {confirmation?.action==="paid"&&<p>Confirm that you sent {fiat(confirmation.trade.fiat_minor,confirmation.trade.fiat_currency)} {confirmation.trade.fiat_currency} to the seller.</p>}
           {confirmation&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
@@ -1533,7 +1564,7 @@ function ReadyTradeRoom({
               </label>
             </section>}
           </>:confirmation?.action==="cancel_early"?<>
-            <p>Cancel before payment is ready and forfeit your {sats(String(confirmation.lockedDeposit))}-sat deposit. This cannot be undone.</p>
+            <p>Cancel before payment is ready and pay a {sats(String(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)))}-sat penalty. This cannot be undone.</p>
             <p>The other trader receives {sats(String(reviewedCompensation))} sats and the platform receives {sats(String(reviewedEarlyReturn?.coordinator??0n))} sats.</p>
           </>:confirmation?.action==="return_cancelled"?<>
             <p>Return your contribution without a fee. The other trader's compensation payment is separate.</p>

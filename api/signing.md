@@ -11,7 +11,8 @@ except `0`. Current trade commands use this separate domain:
 ```
 
 Every entry is a string. `payload` is the exact serialized command body, including
-its field order. The command digest is SHA-256 of these UTF-8 bytes. Signatures
+its field order. Encode the outer array as compact JSON using Go `encoding/json` escaping
+(lowercase `\u` escapes for `<`, `>`, `&`, U+2028 and U+2029). The command digest is SHA-256 of these UTF-8 bytes. Signatures
 bind the current terms, revision and action; funding and settlement add their
 independent amount, input, signature and observation checks. The nonfinancial
 sample-reservation protocol has no executor or recovery importer.

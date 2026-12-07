@@ -4,10 +4,10 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
-import {currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
-import {rateBytes,verifyRate} from "./rates";
+import {quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
+import {rateBytes,takeRateUsable,verifyRate} from "./rates";
 import {hex,fiat} from "../protocol";
-import {selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
+import {makerPenalty,selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
 import {NETWORK,COORDINATOR,POLICY} from "../protocol";
 import {signTrade} from "../wallet/keys";
 import {tradeCryptoFixture} from "../../test/trade-fixture";
@@ -80,7 +80,10 @@ test("a coordinator-signed rate binds currency, source and age, without expiring
  for(const changed of [{currency:"EUR"},{rate:"80000"},{source:"Other"},{signature:"00".repeat(64)}])assert.throws(()=>verifyRate({...quote,...changed},authority));
  const old={...quote,as_of:"2020-01-01T00:00:00Z"};old.signature=hex(await key.signMessage(sha256(rateBytes(old))));
  assert.throws(()=>verifyRate(old,authority,true));verifyRate(old,authority);
- verifyRate(old,authority,true,Date.parse(old.as_of));
+ const observed=Date.parse(old.as_of);
+ assert.ok(takeRateUsable(old,observed+14*60_000-1));
+ assert.equal(takeRateUsable(old,observed+14*60_000),false);
+ verifyRate(old,authority,true,observed+14*60_000);
  assert.throws(()=>verifyRate(old,authority,true,Date.parse(old.as_of)+15*60_000+1));
 });
 test("acceptance fixes currency-priced sats at the reviewed rate while retaining the original maker bond",async()=>{
@@ -101,8 +104,8 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
   const trade={...f.trade,maker_role:"seller" as const,fiat_minor:"2200",maximum_fiat_minor:"2200",
    principal_sats:"22000",minimum_sats:"22000",maximum_sats:"22000",maker_bond_sats:"1100",
    taker_bond_sats:"1100",maker_fee_sats:"110",taker_fee_sats:"220",details:JSON.stringify(d)};
-  assert.throws(()=>selectTradeAmount(trade,"2200",rate("USD","13750")),/maker’s deposit/);
-  assert.throws(()=>selectTradeAmount({...trade,maker_role:"buyer"},"2200",rate("USD","13750")),/maker’s deposit/);
+  assert.throws(()=>selectTradeAmount(trade,"2200",rate("USD","13750")),/below 330/);
+  assert.equal(selectTradeAmount({...trade,maker_role:"buyer"},"2200",rate("USD","13750")).principal_sats,"160000");
  }finally{f.close();}
 });
 
@@ -211,4 +214,25 @@ test("public timer uses enough eligible sats and rounds down to supported minute
  assert.equal(escrowCoverage([early,lateSmall],5000,window,now,600).coversWindow,true);
  assert.equal(escrowCoverage([early,lateSmall],5000,window,now+1,600).coversWindow,false);
  assert.equal(escrowCoverage([lateSmall,{value:10000}],5000,window,now,600).coversWindow,false);
+});
+
+test("a fixed $50 trade reprices without resizing the posted collateral",async()=>{
+ const f=await tradeCryptoFixture("buyer");
+ try{
+   const listingRate=rate("USD","47380"),accepted=rate("USD","46949.82");
+   const principal=satsForFiat("5000",listingRate);
+   const posted=(BigInt(principal)+19n)/20n;
+   const trade={...f.trade,fiat_minor:"5000",maximum_fiat_minor:"5000",minimum_sats:principal,maximum_sats:principal,principal_sats:principal,
+     maker_bond_sats:String(posted),taker_bond_sats:String(posted),maker_fee_sats:String((BigInt(principal)+199n)/200n),taker_fee_sats:String((BigInt(principal)+99n)/100n),
+     details:JSON.stringify({...details(f.trade),minimumFiat:"5000",rate:listingRate,acceptedRate:undefined,premiumBps:0})};
+   const selected=selectTradeAmount(trade,"5000",accepted);
+   assert.equal(selected.principal_sats,"106497");
+   assert.equal(makerPenalty(selected),posted);
+   assert.equal(makerPenalty({...selected,fiat_minor:"4999"}),posted-330n);
+ }finally{f.close();}
+});
+test("market shows only the executable fiat interval at the quoted rate",()=>{
+ assert.deepEqual(quotedOfferRange("1000","2500",rate(),0,"1250",false),{minimum:"2200",maximum:"2500"});
+ assert.equal(quotedOfferRange("2199","2199",rate(),0,"1100",false),undefined);
+ assert.deepEqual(quotedOfferRange("500000","500001",rate(),0,"250000",true),{minimum:"500000",maximum:"500000"});
 });

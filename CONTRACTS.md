@@ -97,7 +97,7 @@ cannot change the original script by editing the trade in its database.
 
 Pairing matters for disputes. After it completes, either designated trader can
 settle with the arbitrator and provider, including when the other trader is
-absent. Before pairing, the delayed branch lets the arbitrator and provider settle an admitted maker no-show claim while the maker is offline. The script enforces the time and signers. The coordinator checks the accepted match and missed funding deadline, returns the taker’s contribution separately, and splits the matched maker deposit between taker and platform. Excess maker collateral returns to the maker. An unmatched listing never qualifies for a claim.
+absent. Before pairing, the delayed branch lets the arbitrator and provider settle an admitted maker no-show claim while the maker is offline. The script enforces the time and signers. The coordinator checks the accepted match and missed funding deadline, returns the taker’s contribution separately, and splits the matched maker deposit between taker and platform. At the maximum fiat amount the full posted maker deposit is at risk. For a partial fill, the penalty follows the accepted fiat fraction of that deposit, rounded down, with a 660-sat minimum penalty and at least 330 sats returned to the maker. Voluntary early cancellation by the maker uses the same amount. An unmatched listing never qualifies for a claim.
 Arket does not admit the trade to fiat payment until pairing and the other
 required funding are observed.
 

@@ -23,7 +23,24 @@ type Allocation []AllocationRow
 
 func Deposit(sats int64) int64 { return (sats + 19) / 20 }
 
-// The posted bond covers the maximum offer. Only the matched deposit is at risk.
+// Scale the posted collateral by the accepted share of the fiat offer. If a
+// partial fill would leave dust, reduce the penalty so the maker gets 330 sats.
+func makerPenalty(t wire.Trade) int64 {
+	posted := Bond(t, "maker_bond")
+	if t.MaximumFiatMinor == nil {
+		return 0
+	}
+	selected, e := Decimal(t.FiatMinor)
+	maximum, me := Decimal(*t.MaximumFiatMinor)
+	if e != nil || me != nil || maximum <= 0 || selected <= 0 || selected > maximum || maximum > 1_000_000_000 || posted < 1100 || posted > 250000 {
+		return 0
+	}
+	if selected == maximum {
+		return posted
+	}
+	return min(posted-330, max(int64(660), posted*selected/maximum))
+}
+
 func makerPenaltyAmounts(posted, matched int64) (taker, platform, change int64, err error) {
 	change = posted - matched
 	if matched < 660 || change < 0 || change > 0 && change < 330 {
@@ -52,9 +69,6 @@ func SelectAmount(t wire.Trade, value string) (wire.Trade, error) {
 	if se != nil || pe != nil || principal < MinPrincipal || principal > 5000000 {
 		return t, errors.New("current rate puts this amount outside the 22,000–5,000,000-sat beta range")
 	}
-	if _, _, _, err := makerPenaltyAmounts(Bond(t, "maker_bond"), Deposit(principal)); err != nil {
-		return t, err
-	}
 	t.PrincipalSats = sats
 	t.FiatMinor = value
 	mf, tf, _ := Fees(principal)
@@ -62,7 +76,8 @@ func SelectAmount(t wire.Trade, value string) (wire.Trade, error) {
 	t.TakerFeeSats = strconv.FormatInt(tf, 10)
 	t.MakerBondSats = strconv.FormatInt(Bond(t, "maker_bond"), 10)
 	t.TakerBondSats = strconv.FormatInt(Bond(t, "taker_bond"), 10)
-	return t, nil
+	_, err = SettlementAmounts(t)
+	return t, err
 }
 func Bond(t wire.Trade, role string) int64 {
 	if role == "maker_bond" {
@@ -86,6 +101,9 @@ func SettlementAmounts(t wire.Trade) ([3]int64, error) {
 	makerFee, takerFee, err := Fees(principal)
 	if err != nil {
 		return amounts, err
+	}
+	if makerFee > Bond(t, "maker_bond") {
+		return amounts, errors.New("maker deposit cannot cover the settlement fee")
 	}
 	buyerNet := Bond(t, "maker_bond") - makerFee
 	sellerNet := Bond(t, "taker_bond") - takerFee

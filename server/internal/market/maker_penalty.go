@@ -47,7 +47,7 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 	if err != nil || bond == nil || bond.Value != Bond(t, "maker_bond") || hex.EncodeToString(pk) != bond.Script {
 		return nil, errors.New("maker bond differs from the signed offer")
 	}
-	compensation, platform, change, err := makerPenaltyAmounts(bond.Value, Bond(t, "taker_bond"))
+	compensation, platform, change, err := makerPenaltyAmounts(bond.Value, makerPenalty(t))
 	if err != nil {
 		return nil, err
 	}

@@ -40,7 +40,8 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 	}
 	arb.CheckpointScript = hex.EncodeToString(unroll)
 	max := "200000"
-	trade := wire.Trade{Id: "trade", State: "refunding", Maker: maker.Actor, MakerRole: "seller", Taker: &taker.Actor, MaximumSats: &max, PrincipalSats: "100001"}
+	fiatMax := "10000"
+	trade := wire.Trade{Id: "trade", State: "refunding", Maker: maker.Actor, MakerRole: "seller", Taker: &taker.Actor, MaximumSats: &max, MaximumFiatMinor: &fiatMax, FiatMinor: "5001", PrincipalSats: "100001"}
 	d := TradeDetails{Arbiter: arb.PublicKey, Operator: operator.PublicKey, FeeAddress: platform.Address, Delay: 512, Maker: maker, Taker: &taker, Window: 86400, MatchedAt: 1800000000, LatestMatchAt: 1800000600, Outcome: "early_refund", DirectFunding: &wire.DirectFundingTerms{FundingWindow: 7200}, EarlyCancellation: &EarlyCancellation{MakerTimeout: true}}
 	d.EarlyCancellation.Consent.Command.Actor = taker.Actor
 	match, err := arb.SignMatch(ctx, trade.Id, d)

@@ -20,7 +20,7 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(p.locator("[data-wallet-balance]")).toContainText("300,000");
   }
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
-  await prepareOfferReview(page,{role,minimum:"150.00"});
+  await prepareOfferReview(page,{role,minimum:"150.00",contractDescription:role==="buyer"?"Use Wise & include <reference>.":undefined});
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
   await dialog.getByRole("button",{name:"Edit payment and amount",exact:true}).click();
   await expect(dialog.getByRole("button",{name:"Update rate",exact:true})).toBeEnabled();
@@ -54,6 +54,21 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   await reviewFundedTake(other);
   const review=other.getByRole("dialog");await expect(review).toContainText(label);
   await uiCapture(other,`premium/${role}`,"acceptance",true);
+  if(role==="buyer"){
+   const acceptInstructions=review.getByRole("checkbox",{name:"I’ve read and accept the maker’s instructions."});
+   await acceptInstructions.check();
+   const takes=f.serviceCalls.filter(call=>call.operation==="take").length;
+   // Let the open review age while the coordinator continues serving real signed prices.
+   await other.clock.setFixedTime(new Date(Date.now()+14*60_000+5000));
+   await confirmFundedTake(other);
+   await expect(review.getByRole("button",{name:"Retry price update"})).toBeVisible();
+   expect(f.serviceCalls.filter(call=>call.operation==="take")).toHaveLength(takes);
+   await other.clock.setFixedTime(new Date());
+   await review.getByRole("button",{name:"Retry price update"}).click();
+   await review.getByRole("button",{name:"Review current price"}).click();
+   await expect(acceptInstructions).not.toBeChecked();
+   await acceptInstructions.check();
+  }
   await confirmFundedTake(other);
   await expect.poll(async()=>(await f.trade(id)).taker).toBeTruthy();
   const accepted=await f.trade(id),d=details(accepted),restored=checkpointTrade(accepted);

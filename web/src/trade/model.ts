@@ -487,12 +487,11 @@ export function selectTradeAmount(trade:Trade,value:string,rate?:ExchangeRate,pa
   if(activeRate.currency!==trade.fiat_currency)throw new Error("The exchange-rate currency changed.");
   const amount=BigInt(satsForFiat(value,activeRate,d.premiumBps));
   if(amount<MIN_PRINCIPAL||amount>5000000n)throw new Error("The current rate puts this amount outside the 22,000–5,000,000-sat beta range.");
-  const change=BigInt(trade.maker_bond_sats)-depositSats(amount);
-  if(change<0n||(change>0n&&change<330n))throw new Error("Choose an amount that the maker’s deposit can cover with spendable change.");
   const nextDetails:TradeDetails={...d,acceptedRate:activeRate};
   const selected={...trade,principal_sats:amount.toString(),fiat_minor:value,details:JSON.stringify(nextDetails),
     taker_bond_sats:depositSats(amount).toString(),maker_fee_sats:((amount*50n+9999n)/10000n).toString(),taker_fee_sats:((amount*100n+9999n)/10000n).toString()};
   validateTradePolicy(selected,nextDetails);
+  if(BigInt(selected.maker_fee_sats)>BigInt(selected.maker_bond_sats))throw new Error("The maker deposit cannot cover the fee at this rate.");
   if(settlementValues(selected).some(output=>output.amount<330n))
     throw new Error("The current rate leaves a settlement output below 330 sats.");
   return selected;
@@ -544,7 +543,7 @@ function payoutValues(trade:Trade,d:TradeDetails):{amount:bigint;owner:"buyer"|"
     for(const lock of d.locks)amounts[contributionOwner(lock.role,trade.maker_role)]+=BigInt(lock.value);
     if(d.outcome==="early_refund"){
       if(d.sellerDefault||d.earlyCancellation?.sellerDefault){
-        const penalty=depositSats(BigInt(trade.principal_sats));
+        const penalty=makerPenalty(trade);
         amounts.coordinator=penalty/2n;
         amounts.seller-=penalty;
         if(amounts.seller<0n||(amounts.seller>0n&&amounts.seller<330n))throw new Error("Maker bond cannot cover the agreed penalty and change.");
@@ -553,7 +552,7 @@ function payoutValues(trade:Trade,d:TradeDetails):{amount:bigint;owner:"buyer"|"
         const role=d.executor!;
         const canceller=d.earlyCancellation?.consent.command.actor??participant(trade,role,d).actor;
         if(roleOf(trade,canceller)===role){
-          const bond=d.locks.filter(lock=>lock.role!=="principal").reduce((sum,lock)=>sum+BigInt(lock.value),0n);
+          const bond=role===trade.maker_role?makerPenalty(trade):d.locks.filter(lock=>lock.role!=="principal").reduce((sum,lock)=>sum+BigInt(lock.value),0n);
           amounts[role]-=bond;
           amounts.coordinator=bond/2n;
           amounts[role==="buyer"?"seller":"buyer"]=bond-amounts.coordinator;
@@ -641,9 +640,10 @@ export const escrowAddress=(value:TradeInput,role:EscrowBinding["role"],parsed?:
   const trade=tradeOf(value),d=parsed??details(value);
   return new ArkAddress(unhex(d.operator),escrowContract(binding(trade,role,d)).pkScript.slice(2),CHAIN.hrp).encode();
 };
+// Match Go encoding/json's escaping on the signed outer array only.
 export const tradeCommandBytes=(c:TradeCommand)=>new TextEncoder().encode(JSON.stringify([
   "arket.trade-command.v1",c.network,c.coordinator,c.action,c.command_id,c.actor,c.trade_id,c.expected_revision,c.payload,
-]));
+]).replace(/[<>&\u2028\u2029]/g,char=>"\\u"+char.charCodeAt(0).toString(16).padStart(4,"0")));
 
 export const payoutExecutor=(value:TradeInput,parsed?:TradeDetails):"buyer"|"seller"=>{
  const trade=tradeOf(value),d=parsed??details(value);if(d.outcome==="pairing")return trade.maker_role;
@@ -696,8 +696,15 @@ export function earlyReturnAmounts(plan:SettlementPlan){
  return amounts;
 }
 
+export function makerPenalty(trade:Trade){
+  const posted=BigInt(trade.maker_bond_sats), selected=BigInt(trade.fiat_minor), maximum=BigInt(trade.maximum_fiat_minor!);
+  if(selected===maximum)return posted;
+  const proportional=posted*selected/maximum;
+  if(proportional>posted-330n)return posted-330n;
+  return proportional<660n?660n:proportional;
+}
 export function makerTimeoutSplit(trade:Trade){
- const matchedDeposit=BigInt(trade.taker_bond_sats),platformFee=matchedDeposit/2n;
+ const matchedDeposit=makerPenalty(trade),platformFee=matchedDeposit/2n;
  return {compensation:matchedDeposit-platformFee,platformFee};
 }
 
@@ -719,7 +726,7 @@ export function earlyReturnSummary(trade:Trade,actor:string,d=details(trade)){
  const ownReturn=actor===opener?opening[role]:early.sellerDefault||!independent?0n:
   earlyReturnAmounts(settlementPlan(trade,{outcome:"early_refund",actor,parsed:d}))[role];
  const openingObserved=!!early.returns[opener]?.observed;
- const compensation=early.sellerDefault?depositSats(BigInt(trade.principal_sats))-opening.coordinator:opening[otherRole];
+ const compensation=early.sellerDefault?makerPenalty(trade)-opening.coordinator:opening[otherRole];
  const observedAmount=(early.returns[actor]?.observed?ownReturn:0n)+
   (actor!==opener&&openingObserved?opening[otherRole]:0n);
  return {ownReturn,observedAmount,openingObserved,compensation,platformFee:opening.coordinator};
@@ -754,7 +761,7 @@ export function verifyEarlyCancellation(value:TradeInput,parsed?:TradeDetails){
      throw new Error("The maker penalty differs from the signed funding deadline.");
    const tx=financialPSBT(claim.arkTx),cp=financialPSBT(claim.checkpoint);
    const inputs=selectedInputs({signedArkTx:claim.arkTx,checkpointTxs:[claim.checkpoint]});
-   const amount=depositSats(BigInt(trade.principal_sats));
+   const amount=makerPenalty(trade);
    const outputs=([[d.taker.address,amount-amount/2n],[d.feeAddress,amount/2n],[d.maker.address,BigInt(bond.value)-amount]] as const).filter(([,value])=>value!==0n);
    if(tx.id!==claim.operation||tx.lockTime!==claim.at||cp.lockTime!==claim.at||inputs.length!==1||
      inputs[0].txid!==bond.txid||inputs[0].vout!==bond.vout||inputs[0].script!==bond.script||inputs[0].value!==BigInt(bond.value)||

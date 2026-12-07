@@ -174,25 +174,28 @@ test("one Ark-only observation separates usable, swept and expired funds without
   const expired = {...ordinary, vout: 2, value: 10000, expiresAt: new Date(Date.now() - 60000)};
   const spent = {...swept, vout: 3, value: 50000, isSpent: true};
   const smallChange = {...swept, vout: 4, value: 277};
+  const assetCoin={...ordinary,vout:5,value:1000,assets:[{assetId:"fixture",amount:1n}]};
   let reads = 0;
   let balanceReads=0;
   const wallet = {
     dustAmount: 300n,
     getAddress: async () => "fixture",
-    getSpendableVtxos: async (filter: unknown) => {
+    async getSpendableVtxos(this:Wallet,filter: unknown) {
       assert.deepEqual(filter, {withRecoverable: true, maxSyncAgeMs: 30000, requireSynced: true});
       reads++;
-      return [ordinary, swept, expired, spent, smallChange];
+      return (await (await this.getContractManager()).getContractsWithVtxos())[0].vtxos;
     },
     getBoardingUtxos:async()=>{throw new Error("Bitcoin reader must stay blocked");},
     async getContractManager(){return {async getContractsWithVtxos(filter:unknown,pageSize:unknown,options:unknown){
       assert.equal(reads,0,"one public snapshot precedes both SDK projections");
       assert.deepEqual(filter,{type:["default","delegate","executor"]});
       assert.equal(pageSize,undefined);assert.deepEqual(options,{unspentOnly:true,maxSyncAgeMs:30000,requireSynced:true});
-      balanceReads++;return [];
+      balanceReads++;return [{vtxos:[ordinary,swept,expired,spent,smallChange,assetCoin]}];
     }};},
     async getBalance(this:Wallet){
-      await this.getBoardingUtxos();await (await this.getContractManager()).getContractsWithVtxos();
+      await this.getBoardingUtxos();
+      const [row]=await (await this.getContractManager()).getContractsWithVtxos();
+      assert.ok(row.vtxos.every(coin=>!coin.assets?.length));
       return {...emptyArkBalance(),total:39241,recoverable:38294};
     },
   } as unknown as Wallet;

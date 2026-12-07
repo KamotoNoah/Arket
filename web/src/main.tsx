@@ -500,7 +500,7 @@ function App() {
             hidden={walletView||route==="Home"}
           >
             <div className="trade-index-host" hidden={showTrade}>
-              {route==="Market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
+              {route==="Market"?<MarketOffers readRate={fetchRate} filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
                 onMore={()=>void market.more("market")} onCreate={openOffer}
                 onOwnOffers={ownedOffers.length||activePage.next?()=>setPage("Trades",null):undefined}/>:
                 tradesRoute?<div className="trades-sections">

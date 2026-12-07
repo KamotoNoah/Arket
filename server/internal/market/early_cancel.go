@@ -129,7 +129,7 @@ func earlyReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) 
 		if !d.MakerBondPaired || t.MakerRole != "seller" || d.Executor != "buyer" || !roles["maker_bond"] || !roles["taker_bond"] {
 			return nil, errors.New("seller default needs the exact paired deposits")
 		}
-		compensation, platform, change, err := makerPenaltyAmounts(Bond(t, "maker_bond"), Bond(t, "taker_bond"))
+		compensation, platform, change, err := makerPenaltyAmounts(Bond(t, "maker_bond"), makerPenalty(t))
 		if err != nil {
 			return nil, err
 		}
@@ -139,6 +139,12 @@ func earlyReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) 
 	} else if !d.EarlyCancellation.MakerTimeout && Role(t, d.EarlyCancellation.Consent.Command.Actor) == d.Executor {
 		if bond == 0 {
 			return nil, errors.New("cancelling trader's confirmed deposit is missing")
+		}
+		if d.Executor == string(t.MakerRole) {
+			bond = makerPenalty(t)
+			if bond < 660 {
+				return nil, errors.New("invalid matched maker penalty")
+			}
 		}
 		amounts[d.Executor] -= bond
 		peer := "buyer"

@@ -75,6 +75,23 @@ export function satsForFiat(minor:string,quote:ExchangeRate,premiumBps=0):string
  return ((numerator+denominator-1n)/denominator).toString();
 }
 
+// The live quote is monotone in fiat minor units. Restrict the advertised
+// interval to amounts with a legal principal and a spendable normal payout.
+export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premium:number,makerBond:string,sellerMaker:boolean){
+ const minimum=Number(low),maximum=Number(high);
+ const feeRoom=BigInt(makerBond)-(sellerMaker?330n:0n);
+ const ceiling=feeRoom*200n<5000000n?feeRoom*200n:5000000n;
+ const principal=(minor:number)=>BigInt(satsForFiat(String(minor),rate,premium));
+ function firstAtLeast(target:bigint){
+   let a=minimum,b=maximum+1;
+   while(a<b){const mid=Math.floor((a+b)/2);if(principal(mid)<target)a=mid+1;else b=mid;}
+   return a;
+ }
+ const first=principal(minimum)>=22000n?minimum:firstAtLeast(22000n);
+ const last=principal(maximum)<=ceiling?maximum:firstAtLeast(ceiling+1n)-1;
+ return first<=last?{minimum:String(first),maximum:String(last)}:undefined;
+}
+
 export function validPaymentMethods(values:unknown,maximum=4):values is string[]{
  return Array.isArray(values)&&values.length>0&&values.length<=maximum&&new Set(values).size===values.length&&values.every(id=>typeof id==="string"&&!!paymentMethod(id));
 }

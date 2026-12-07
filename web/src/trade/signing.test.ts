@@ -23,7 +23,7 @@ function assertEscrowPairs(node:SigningNode,trade:Trade,role:EscrowBinding["role
   const {absoluteTimelock,pubkeys}=CLTVMultisigTapscript.decode(scripts[scripts.length-1]).params;
   assert.equal(absoluteTimelock,BigInt(policy.penaltyAt));
   assert.deepEqual(pubkeys.map(hex),[d.arbiter,d.operator]);
-  assert.match(node.spendApproval.help,/without your wallet/);
+  assert.match(node.spendApproval.help,/timelock.*no-show claim/);
  }
  assert.deepEqual(scripts.slice(0,pairs.length).map(script=>keys(MultisigTapscript.decode(script).params.pubkeys.map(hex))).sort(),
   pairs.map(pair=>keys([...pair,d.operator])).sort());

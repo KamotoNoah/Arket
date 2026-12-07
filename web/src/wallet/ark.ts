@@ -1,5 +1,6 @@
 import {ownedContractHandler,ownedContractKey,ownedContractTypes,type OwnedContractType} from "./owned-contract";
 import {CHAIN,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
+import {takeRateDeadline,takeRateUsable} from "../trade/rates";
 import {contributionCoverage} from "./contribution-coverage";
 import {configuredRecoveryRelays} from "./recovery";
 import {coordinator,defaultCoordinatorRelay} from "../service";
@@ -685,6 +686,11 @@ export class PinnedArkProvider extends RestArkProvider {
         fresh=await readFunding();
         this.checkSession();
       }
+      // Renewal and wallet sync can outlast the review. Only a new take gets a
+      // deadline; saved funding and its exact return must still reconcile.
+      const rate=terms.acceptedRate;
+      if(action==="take"&&!takeRateUsable(rate))throw new WalletRefusal("The price needs updating. Review the current rate before locking funds.");
+      const validUntil=action==="take"&&rate?takeRateDeadline(rate):undefined;
       const needsRetryTag=action==="take"&&[...this.journal()?.operations.values()??[]].some(operation=>{
         const stage=operation.stages.get("submit");
         return operation.status==="refused"&&stage?.stage==="submit"&&stage.funding?.trade?.member.id===member.id;
@@ -706,10 +712,11 @@ export class PinnedArkProvider extends RestArkProvider {
       const retry=retryTag?takeRetryPacket(retryTag):undefined;
       const recipients=targets.map(target=>({address:escrowAddress(snapshot,target.binding.role),amount:target.value,
         tapTree:escrowContract(target.binding).encode(),...(retry&&target.vout===0?{extensions:[retry]}:{})}));
-      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients:recipients as [typeof recipients[number],...typeof recipients[number][]],selectedVtxos:coins,maxChangeFee:0})).catch(error=>{
+      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients:recipients as [typeof recipients[number],...typeof recipients[number][]],selectedVtxos:coins,maxChangeFee:0,validUntil})).catch(error=>{
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
         if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
         if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");
+        if(validUntil&&Date.now()>=validUntil*1000)throw new WalletRefusal("The price needs updating. Review the current rate before locking funds.");
         if(error instanceof Error&&error.message.startsWith("Cannot sign input for "))
           throw new WalletRefusal("Arket couldn’t sign with the selected wallet inputs. Their signing details are missing. Your trade approval is saved.");
         throw new WalletRefusal("Arket couldn’t prepare the signed contribution in this wallet. The trade service hasn’t reserved it.");
@@ -1021,16 +1028,13 @@ async function readArkSnapshot(wallet: ArkReads,inputBindingsKnown:boolean,local
   const manager=await wallet.getContractManager(),filter={type:ownedContractTypes};
   const contracts=local?await manager.getStoredContractsWithVtxos(filter,{unspentOnly:true}):
     await manager.getContractsWithVtxos(filter,undefined,{unspentOnly:true,maxSyncAgeMs:DISPLAY_SYNC_MAX_AGE_MS,requireSynced:inputBindingsKnown});
-  const reporting=arkBalanceView(wallet,contracts);
+  const reporting=arkBalanceView(wallet,contracts.map(row=>row.vtxos.some(coin=>coin.assets?.length)
+    ? {...row,vtxos:row.vtxos.filter(coin=>!coin.assets?.length)} : row));
   const [address, eligible] = await Promise.all([
     wallet.getAddress(),
     inputBindingsKnown?reporting.getSpendableVtxos({ withRecoverable: true, maxSyncAgeMs: DISPLAY_SYNC_MAX_AGE_MS, requireSynced: !local }):[],
   ]);
   const balance=await reporting.getBalance();
-  if (eligible.some((c) => (c.assets?.length ?? 0) > 0))
-    throw new Error(
-      "Asset-bearing balances are not supported by this Bitcoin wallet yet.",
-    );
   const now = { timestamp: new Date() };
   const coins: Awaited<ReturnType<ArkReads["getSpendableVtxos"]>> = [];
   let available = 0n, recoverable = 0n, subdust = 0n;

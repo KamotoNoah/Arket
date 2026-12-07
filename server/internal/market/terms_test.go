@@ -109,3 +109,14 @@ func TestRepricedSellerMakerSettlementDust(t *testing.T) {
 		t.Fatalf("a buyer's bond and principal share an output: %v", err)
 	}
 }
+
+func TestPostedMakerPenalty(t *testing.T) {
+	maximum, fiat := "105531", "5000"
+	trade := wire.Trade{MaximumSats: &maximum, MaximumFiatMinor: &fiat, PrincipalSats: "106497"}
+	for amount, want := range map[string]int64{"5000": 5277, "4999": 4947, "2500": 2638} {
+		trade.FiatMinor = amount
+		if got := makerPenalty(trade); got != want {
+			t.Fatalf("fiat %s: got %d, want %d", amount, got, want)
+		}
+	}
+}
