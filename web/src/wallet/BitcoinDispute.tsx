@@ -145,7 +145,21 @@ export function BitcoinDisputeImport({trade,deliver,relay,probe,execution}:{trad
   {summary&&<><Notice tone="positive">Your wallet verified and saved the recovery file.</Notice><Fee value={summary}/></>}
   {duplicate&&!summary&&<Notice tone="positive">This exact package is already saved. Its signatures and reservations are preserved.</Notice>}
   {error&&<Notice tone="danger">{error}</Notice>}
- </div></Disclosure>{execution&&<BitcoinDisputeExecution trade={trade} {...execution}/>}</>;
+ </div></Disclosure>{execution?<BitcoinDisputeExecution trade={trade} {...execution}/>:details(trade).bitcoin?.handoff&&<HandoffStatus trade={trade}/>}</>;
+}
+
+function HandoffStatus({trade}:{trade:Trade}){
+ const progress=details(trade).bitcoin?.progress;
+ const messages:Record<string,string>={
+  checking:"Rechecking earlier Bitcoin transactions.",
+  conflict:"A different Bitcoin transaction spent an input. The coordinator paused this payout.",
+  unknown_spender:"Bitcoin reports an input spent. The coordinator is checking which transaction spent it.",
+  fee:"Current fees exceed the approved rate. The coordinator will retry when fees fall.",
+  delay:"Waiting for Bitcoin’s required delay.",
+ };
+ return <><p>The coordinator has your approved payout. You can close Arket.</p>
+  {progress&&<p role="status">{messages[progress.stage]??`Waiting for Bitcoin confirmation · Step ${progress.step} of ${progress.total}.`} {progress.txid&&<a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+progress.txid} target="_blank" rel="noreferrer">View transaction</a>}</p>}
+ </>;
 }
 
 // The existing dialog/values/status system answers one question: which exact
@@ -162,26 +176,24 @@ function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state
    const result=await action(trade,kind,kind==="approve"?review?.id:current?.packageID);
    if(version!==selection.current)return;
    if(result.trade)onTrade(result.trade);
-   if(result.bitcoinPackage)download(result.bitcoinPackage,"buyer");
+   if(result.bitcoinPackage&&executor)download(result.bitcoinPackage,executor);
    if(kind==="review")setOpen(result.state?.bitcoinDispute?.phase==="review");
    if(kind==="approve")setOpen(false);
   }catch(reason){if(version===selection.current)setError(reason instanceof Error?reason.message:"This Bitcoin action could not finish. Your exact saved work is retained.");}
   finally{if(version===selection.current)setBusy(false);}
  }
- const running=current?.phase==="running"||current?.phase==="waiting";
+ const accepted=!!details(trade).bitcoin?.handoff;
  return <Disclosure title="Onchain dispute settlement"><div className="form-stack">
-  <p>Choosing Bitcoin selects you to carry out the ruling. You’ll review the fees before signing. After broadcast, Bitcoin confirmations and required delays can take time. Keep this wallet open to continue automatically.</p>
-  {!current?.packageID&&<Button disabled={busy||running} onClick={()=>void run("review")}>{busy?"Preparing exact fees…":"Choose Bitcoin and review fees"}</Button>}
-  {current?.stage&&<p role="status" className={running?"loading-status":undefined}>{current.stage}</p>}
-  {current?.txid&&<a href={CHAIN.bitcoinURL.replace(/\/api$/, "")+"/tx/"+current.txid} target="_blank" rel="noreferrer">View transaction on Bitcoin</a>}
+  {accepted?<HandoffStatus trade={trade}/>:<p>Review the payout and fees before approving. Bitcoin requires several confirmations and a waiting period.</p>}
+  {!accepted&&!current?.packageID&&<Button disabled={busy} onClick={()=>void run("review")}>{busy?"Preparing exact fees…":"Choose Bitcoin and review fees"}</Button>}
+  {!accepted&&current?.stage&&<p role="status">{current.stage}</p>}
   {current?.packageID&&<div className="action-row">
-   {!running&&current.phase!=="done"&&<Button variant="primary" disabled={busy} onClick={()=>void run("execute")}>{current.phase==="paused"?"Resume saved Bitcoin payment":"Broadcast approved payment"}</Button>}
-   {running&&<Button onClick={()=>void run("stop")}>Pause recovery</Button>}
+   {!accepted&&<Button variant="primary" disabled={busy} onClick={()=>void run("handoff")}>Check handoff</Button>}
    <Button disabled={busy} onClick={()=>void run("export")}>Download signed payment</Button>
   </div>}
-  {(error||current?.error)&&<Notice tone="danger">{error||current?.error}</Notice>}
- </div><Dialog open={open} title="Review Bitcoin settlement" onClose={()=>{if(!busy)setOpen(false);}}
-  footer={<div className="action-row"><Button disabled={busy} onClick={()=>setOpen(false)}>Back</Button><Button variant="primary" disabled={busy||!review} onClick={()=>void run("approve")}>{busy?"Saving exact approval…":"Approve these awards and fees"}</Button></div>}>
+  {error&&<Notice tone="danger">{error}</Notice>}
+ </div><Dialog open={open&&!!review&&!accepted} title="Review Bitcoin settlement" onClose={()=>{if(!busy)setOpen(false);}}
+  footer={<div className="action-row"><Button disabled={busy} onClick={()=>setOpen(false)}>Back</Button><Button variant="primary" disabled={busy||!review} onClick={()=>void run("approve")}>{busy?"Sending approved payout…":"Approve and send to coordinator"}</Button></div>}>
   {review&&<div className="form-stack">
    {executor&&<TradeSigningReview trade={trade} action="bitcoin_ruling" actor={participant(trade,executor).actor}/>}
    <dl className="value-list">
@@ -189,7 +201,7 @@ function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state
    <div><dt>Payout network fee</dt><dd>{review.feeSats.toLocaleString()} sats</dd></div>
    <div><dt>Escrow unrolling network fees</dt><dd>{review.ancestorFeeSats.toLocaleString()} sats</dd></div>
    <div><dt>Total separate Bitcoin fee</dt><dd>{review.totalFeeSats.toLocaleString()} sats</dd></div>
-  </dl><p>Network fees come from your separate Bitcoin fee inputs. The awards stay unchanged. Signing saves this exact payment; broadcasting is a separate step.</p>
+  </dl><p>Network fees come from your separate Bitcoin fee inputs. The awards stay unchanged. Keep Arket open until the coordinator confirms receipt.</p>
   {review.awards.filter(award=>award.sats>0&&(award.owner==="buyer"||award.owner==="seller")).map(award=>{
    const role=award.owner as "buyer"|"seller",address=participant(trade,role).bitcoinAddress;
    return address&&<div key={role}><p>{role==="buyer"?"Buyer":"Seller"} Bitcoin payout address</p><code>{address}</code></div>;

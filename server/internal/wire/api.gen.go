@@ -126,6 +126,7 @@ const (
 	TradeCommandActionDraft           TradeCommandAction = "draft"
 	TradeCommandActionEvidence        TradeCommandAction = "evidence"
 	TradeCommandActionFunding         TradeCommandAction = "funding"
+	TradeCommandActionHandoffBitcoin  TradeCommandAction = "handoff_bitcoin"
 	TradeCommandActionLock            TradeCommandAction = "lock"
 	TradeCommandActionMatch           TradeCommandAction = "match"
 	TradeCommandActionPaid            TradeCommandAction = "paid"

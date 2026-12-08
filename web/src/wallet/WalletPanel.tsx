@@ -378,7 +378,7 @@ export function WalletPanel({
       {paused&&<>
         {state.preparation?.issue?.service&&<Disclosure title="Service details"><p>Service: {state.preparation.issue.service}</p></Disclosure>}
         <Button variant="primary" onClick={()=>{
-          void wallet.prepare();
+          void wallet.prepare(true);
         }}>Retry account recovery</Button>
         {recoveryNeedsRecords&&<Button variant="quiet" onClick={()=>{setReceive(false);setSend(false);onSettings("recovery");}}>Recovery options</Button>}
       </>}
@@ -858,7 +858,7 @@ export function WalletPanel({
           {state.preparation?.phase==="paused" ? state.preparation.message : state.conversion&&state.conversion.phase!=="completed"?"Bitcoin conversion · "+(state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Your fee approval is needed":state.conversion.phase==="running"?"In progress":"Paused"):state.renewal?.stage}
           {state.preparation?.issue?.service&&<Disclosure title="Service details"><p>Service: {state.preparation.issue.service}</p></Disclosure>}
           </div>
-          {state.preparation?.phase==="paused"&&<Button variant="quiet" onClick={()=>void wallet.prepare()}>
+          {state.preparation?.phase==="paused"&&<Button variant="quiet" onClick={()=>void wallet.prepare(true)}>
             {state.discoveryRequired?"Retry discovery":"Retry connection"}
           </Button>}
           {state.preparation?.phase!=="paused"&&conversionActive&&<Button variant="quiet" onClick={()=>state.conversion!.phase==="completed"?openSavedConversion(state.conversion!.pending![0].id):openConversion()}>

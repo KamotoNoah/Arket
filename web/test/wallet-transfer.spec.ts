@@ -1,7 +1,8 @@
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, createWallet,navigate,openPayment} from "./helpers";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
+import {createWallet,navigate,openPayment} from "./helpers";
 
 for(const delayed of [false,true])test(`everyday SDK transfer reaches both browsers; delayed output observation ${delayed}`,async({browser})=>{
   const f=await boardingFixture(),sender=await browser.newContext(),receiver=await browser.newContext();
@@ -20,9 +21,10 @@ for(const delayed of [false,true])test(`everyday SDK transfer reaches both brows
   });
   try{
     async function open(context:typeof sender){
+      await observeWallet(context);
       const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
-      await page.getByRole("button",{name:"Receive",exact:true}).click();
-      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
+      await expect.poll(async()=>(await walletState(page))?.address).toBeTruthy();
+      const address=(await walletState(page)).address!;
       return {page,address};
     }
     const source=await open(sender),target=await open(receiver);

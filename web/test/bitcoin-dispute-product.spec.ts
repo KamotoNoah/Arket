@@ -15,8 +15,8 @@ import {arkOnly} from "../src/wallet/ark";
 import {hex} from "../src/protocol";
 import {psbtString} from "../src/wallet/psbt";
 import {restoreWallet,configureRecovery,openSavedTrade,openDisclosure} from "./helpers";
-import {uiCapture,uiReflow} from "./ui-review";
-import {runBitcoinDisputeJourney} from "../../scripts/live-trade";
+import {uiCapture} from "./ui-review";
+
 import {observeWallet} from "../../scripts/live-lightning";
 
 await import(new URL("../public/wasm_exec.js",import.meta.url).href);
@@ -27,15 +27,16 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
  test.setTimeout(240000);
  const node=await bitcoinCoreFixture();test.skip(!node,"Pinned isolated Core is not configured.");if(!node)return;
  const relays=[await relayFixture(),await relayFixture()],replicas=new RecoveryReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
- const known=new Map<string,Transaction>(),broadcasts:string[][]=[];let outage=false,lose=false,feeRate=1;
+ const known=new Map<string,Transaction>(),broadcasts:string[][]=[];let feeRate=1;
  const read=async(id:string)=>{try{return await node.rpc("getrawtransaction",id,true);}catch(error){if(/No such mempool/.test(String(error)))return;throw error;}};
  const block=async(hash:string)=>{const b=await node.rpc("getblockheader",hash);return {id:hash,height:b.height,previousblockhash:b.previousblockhash,mediantime:b.mediantime,timestamp:b.time};};
  const status=async(id:string)=>{const tx=await read(id);if(!tx)return;return tx.confirmations?{confirmed:true,block_hash:tx.blockhash,block_height:(await block(tx.blockhash)).height,block_time:(await block(tx.blockhash)).timestamp}:{confirmed:false};};
  const network=await boardingFixture({operator,bitcoinDisputes:true,recoveryRelays:relays.map(relay=>relay.url),bitcoinHandler:async(request,response)=>{
   const url=new URL(request.url!,"http://fixture.invalid"),path=url.pathname;
   const json=(value:unknown)=>{response.setHeader("Content-Type","application/json");response.end(JSON.stringify(value));return true;};
-  if(outage){response.statusCode=503;response.end("isolated provider unavailable");return true;}
   if(path==="/api/fee-estimates")return json({"1":feeRate});
+  if(path==="/api/blocks/tip/hash"){response.end((await node.rpc("getblockchaininfo")).bestblockhash);return true;}
+  if(path.startsWith("/api/block-height/")){response.end(await node.rpc("getblockhash",Number(path.split("/").at(-1))));return true;}
   if(path==="/api/blocks")return json([await block((await node.rpc("getblockchaininfo")).bestblockhash)]);
   if(path.startsWith("/api/block/"))return json(await block(path.split("/").at(-1)!));
   if(request.method==="POST"){
@@ -43,7 +44,6 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
    const result=raws.length===2?await node.rpc("submitpackage",raws):await node.rpc("sendrawtransaction",raws[0]);
    if(raws.length===2&&result.package_msg!=="success")throw new Error("Core rejected the exact fixture package");
    for(const raw of raws){const tx=Transaction.fromRaw(bytes(raw));known.set(tx.id,tx);}broadcasts.push(raws);
-   if(lose){lose=false;response.destroy();return true;}
    return raws.length===2?json(result):(response.end(Transaction.fromRaw(bytes(raws[0])).id),true);
   }
   const address=/^\/api\/address\/([^/]+)\/utxo$/.exec(path);
@@ -120,8 +120,10 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
    await admin.goto(network.url+"/#arbiter");await loginFixtureAdmin(admin,network.arbiterKey);
    await admin.getByLabel("Trade ID",{exact:true}).fill(f.trade.id);
    await admin.getByRole("button",{name:"Review submissions",exact:true}).click();
+   const response=admin.waitForResponse(r=>r.url().endsWith("/open-bitcoin"));
    await admin.getByRole("button",{name:"Open onchain recovery",exact:true}).click();
-   await expect.poll(async()=>details(await network.trade(f!.trade.id)).bitcoinRecoveryRuling).toBe(f.data.ruling!.command.command_id);
+   const opened=await response;expect(opened.ok(),opened.ok()?"":await opened.text()).toBe(true);
+   await expect.poll(async()=>details(await network.trade(f!.trade.id)).bitcoinRecoveryRuling,{timeout:30000}).toBe(f.data.ruling!.command.command_id);
   }finally{await admin.close();}
   await page.getByRole("button",{name:"Review onchain payout"}).click({timeout:30000});
   await openDisclosure(page,"Onchain dispute settlement");
@@ -132,7 +134,7 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   await expect(diagram.getByRole("button",{name:/^Copy VTXO outpoint /})).toHaveCount(3);
   await expect(review.getByText("Escrow unrolling network fees",{exact:true})).toBeVisible();expect(broadcasts).toHaveLength(0);
   await uiCapture(page,`bitcoin-dispute-product/${executor}`,"exact-fee-review",true);
-  const approval=review.getByRole("button",{name:"Approve these awards and fees",exact:true});
+  const approval=review.getByRole("button",{name:"Approve and send to coordinator",exact:true});
   feeRate=2;await approval.click();await expect(review.getByText(/Bitcoin fees changed/)).toBeVisible();expect(broadcasts).toHaveLength(0);feeRate=1;
   relays[1].rejectWrites=true;await approval.click();await expect(review.getByRole("alert")).toBeVisible({timeout:15000});
   expect(details(await network.trade(f.trade.id)).bitcoin).toBeUndefined();expect(broadcasts).toHaveLength(0);relays[1].rejectWrites=false;
@@ -141,67 +143,25 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
    await approval.click();await expect.poll(async()=>!!details(await network.trade(f!.trade.id)).bitcoin,{timeout:30000}).toBe(true);
    await context.close();stop();context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});page=await context.newPage();await routePublic();await open(page,f.phrases[executor]);
    await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
-   await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve these awards and fees",exact:true}).click();
+   await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
   }else await approval.click();
-  await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
-  const signedTrade=await network.trade(f.trade.id);expect(details(signedTrade).bitcoin?.consent.command.action).toBe("bitcoin");expect(signedTrade.state).toBe("adjudicating");
-  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"signed-and-saved",true);
-  outage=true;
-  for(let attempt=0;attempt<2;attempt++)await expect(runBitcoinDisputeJourney(page,signedTrade,{bitcoinURL:network.bitcoinURL,timeoutMs:30000},()=>{})).rejects.toThrow(/recovery paused/);
-  await expect(page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true})).toBeVisible({timeout:30000});expect(broadcasts).toHaveLength(0);outage=false;
-  // A new browser profile restores the encrypted preparation, exact signatures,
-  // original membership and fee reservations; no replacement command/signature.
-  await context.close();context=await browser.newContext({viewport:{width:executor==="buyer"?1440:390,height:executor==="buyer"?900:844},reducedMotion:"reduce"});page=await context.newPage();
-  await routePublic();
-  await open(page,f.phrases[executor]);await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
-  await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
-  lose=true;await page.getByRole("button",{name:"Broadcast approved payment",exact:true}).click();
-  await expect.poll(()=>broadcasts.length).toBe(1);await expect(page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true})).toBeVisible({timeout:30000});
-  await node.rpc("generatetoaddress",1,node.miner);await page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true}).click();
-  await expect.poll(()=>broadcasts.length).toBe(2);await node.rpc("generatetoaddress",1,node.miner);
-  await expect(page.getByText(/Waiting for the original Bitcoin maturity/)).toBeVisible({timeout:30000});
-  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"maturity",true);
-  await page.getByRole("button",{name:"Pause recovery",exact:true}).click();
-  await expect(page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true})).toBeVisible();
-  let time=(await node.rpc("getblockchaininfo")).mediantime;for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}
-  // Refuse every completion request until its real transport deadline. Merely
-  // pausing the service can leave a pending request that completes on reconnect,
-  // without ever exercising the user's exact retry.
-  let completionRequests=0;
-  const stopCompletion=network.serviceHook(async(request,phase)=>{
-   if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="complete"){completionRequests++;return false;}
-  });
-  await page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true}).click();
-  await expect.poll(()=>broadcasts.length).toBe(3);expect((await network.trade(f.trade.id)).state).toBe("adjudicating");
-  await node.rpc("generatetoaddress",1,node.miner);
-  await expect(page.getByText("Bitcoin payout confirmed. Recording independent market confirmation…",{exact:true})).toBeVisible({timeout:30000});
-  await expect(page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true})).toBeVisible({timeout:45000});
-  expect(completionRequests).toBeGreaterThan(0);expect((await network.trade(f.trade.id)).state).toBe("adjudicating");expect(broadcasts).toHaveLength(3);
-  const retainedSignatures=await replicas.read(keys.recovery),signedHead=retainedSignatures.get(`bitcoin-preparation:${f.trade.id}:signed`)!.event.id;
-  const signingCalls=network.serviceCalls.filter(call=>call.action==="bitcoin").length;
-  if(executor==="seller"){
-   // Fresh storage must restore the accepted payout before any ancestor work.
-   await context.close();context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});page=await context.newPage();await routePublic();await open(page,f.phrases[executor]);
-   await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
-   await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
-  }
-  expect((await network.trade(f.trade.id)).state).toBe("adjudicating");stopCompletion();
-  // The live driver resumes the same accepted operation; no counterparty tab,
-  // alternate signer or fixture-only execution path is involved.
-  // This context already exists, so install the same read-only observation
-  // on its fresh document, then unlock the retained wallet normally.
-  await page.reload();
-  const {unlockWallet}=await import("./helpers");await unlockWallet(page);
-  await runBitcoinDisputeJourney(page,await network.trade(f.trade.id),{bitcoinURL:network.bitcoinURL,timeoutMs:30000},()=>{});
-  await expect.poll(async()=>(await network.trade(f!.trade.id)).state,{timeout:30000}).toBe("resolved");
-  await expect(page.getByText("Dispute settled on Bitcoin.",{exact:true})).toBeVisible({timeout:30000});
-  const completed=await network.trade(f.trade.id);expect(details(completed).bitcoin?.observed).toHaveLength(2);
+  await expect(page.getByText("The coordinator has your approved payout. You can close Arket.",{exact:true})).toBeVisible({timeout:40000});
+  const accepted=details(await network.trade(f.trade.id)).bitcoin!;
+  expect(accepted.handoff).toBeTruthy();
+  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"handoff",true);
+  await context.close();
+  // The coordinator alone is live. Mine each prerequisite, then move the
+  // median time past forward so Core can admit the original CSV spends.
+  let mined=0,time=(await node.rpc("getblockchaininfo")).mediantime;
+  await expect.poll(async()=>{
+   if(broadcasts.length>mined){await node.rpc("generatetoaddress",1,node.miner);mined=broadcasts.length;}
+   if(mined===2){for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}mined=2.5;}
+   return (await network.trade(f!.trade.id)).state;
+  },{timeout:150000,intervals:[1000]}).toBe("resolved");
+  const completed=details(await network.trade(f.trade.id)).bitcoin!;
+  expect(completed.handoff).toBe(accepted.handoff);expect(completed.observed).toHaveLength(2);
+  for(const tx of completed.observed!)expect((await status(tx.txid))?.confirmed).toBe(true);
   expect(broadcasts).toHaveLength(3);
-  expect(network.serviceCalls.filter(call=>call.action==="bitcoin")).toHaveLength(signingCalls);
-  expect((await replicas.read(keys.recovery)).get(`bitcoin-preparation:${f.trade.id}:signed`)!.event.id).toBe(signedHead);
-  expect(details(completed).bitcoin?.parent).toBe(details(signedTrade).bitcoin?.parent);
-  expect(network.serviceCalls.filter(call=>call.action==="bitcoin").map(call=>call.command).filter((id,i,list)=>list.indexOf(id)===i)).toHaveLength(1);
-  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"confirmed",true);await uiReflow(page,`bitcoin-dispute-product/${executor}`,"confirmed");
   expect(network.calls.submitArk).toBe(0);expect(network.calls.finalizeArk).toBe(0);
  }finally{await context.close();await network.close();replicas.close();for(const relay of relays)await relay.close();f?.close();await node.close();}
 });

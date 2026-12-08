@@ -174,7 +174,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await peer.goto(f.url);await createWallet(peer);await connectWallet(peer);
         await navigate(peer,"Home");
         await peer.getByRole("button",{name:"Receive",exact:true}).click();
-        const peerAddress=(await peer.locator("[data-receive-code]").textContent())!;
+        const peerAddress=receiveArkAddress((await peer.locator("[data-receive-code]").textContent())!);
         await peer.keyboard.press("Escape");
         await f.fundVirtual(ArkAddress.decode(peerAddress).pkScript,300000);
         await expect(peer.locator("[data-wallet-total]")).toContainText("300,000");
@@ -259,7 +259,8 @@ test("Home keeps one action hierarchy and explains the empty wallet once", async
     // The full deposit and dispute terms live in the offer review and lock dialog.
     await expect(home.getByText(/refundable deposit/)).toHaveCount(0);
     await expect(home.locator(".help-trigger")).toHaveCount(0);
-    await expect(home.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    // An empty wallet can still preview a Lightning payment.
+    await expect(home.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
     // No primer lecture: the empty caption alone states the next step.
     await expect(page.getByRole("region", { name: "Three ways money moves here" })).toHaveCount(0);
     await expect(home.getByText("Your wallet is empty. Receive Bitcoin to fund it.")).toBeVisible();

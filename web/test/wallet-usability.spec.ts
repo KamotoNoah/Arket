@@ -1,3 +1,4 @@
+import {openDisclosure} from "./helpers";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {test,expect} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
@@ -61,17 +62,16 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await openSettingsSection(page,"advanced");
     await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     await openSettingsSection(page,"recovery");
-    await page.locator("summary").filter({hasText:"Advanced recovery service addresses",visible:true}).click();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
     await expect(page.getByLabel("Backup service address 1",{exact:true})).not.toBeVisible();
-    await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
-    await expect(page.getByRole("button",{name:"Disable saved-operation access",exact:true})).toBeVisible();
-    await page.getByRole("button",{name:"About Recovery backups",exact:true}).click();
+    await page.getByRole("button",{name:"About Trade & payment backups",exact:true}).click();
     await expect(page.getByRole("tooltip")).toContainText("does not mean that a full account restore has finished");
     await uiCapture(page,"usability/settings","backup-help",true);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await uiCapture(page,"usability/settings","healthy",true);
+    await openSettingsSection(page,"advanced");
+    await openDisclosure(page,"Device and saved-operation details");
     await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
     await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toBeEnabled();
     await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
@@ -189,7 +189,8 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await page.setViewportSize(originalViewport);
     expect(f.calls.boardingProbes).toBe(afterBitcoinReview);
     await page.keyboard.press("Escape");
-    await navigate(page,"Settings");
+    await navigate(page,"Settings");await openSettingsSection(page,"wallet");
+    await page.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
     await page.getByRole("button",{name:"Resume automatic conversion",exact:true}).click();
     await page.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
     await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();

@@ -521,7 +521,7 @@ export function BitcoinRecovery({
       </Disclosure>}
       {recovery?.partialDeposits && !error && <p role="status">Some deposit addresses could not be checked. Saved recovery files are still available. Use Find Bitcoin deposits to retry.</p>}
       {recovery && (!ordinary || choosing || completed) && <Disclosure title="Recovery tools">{toolsPanel}</Disclosure>}
-      {issue && issue!==output?.blocked && !fundingNeeded && <Notice tone="danger">{ordinary && issue === "Failed to fetch"
+      {issue && !output?.blocked && !fundingNeeded && <Notice tone="danger">{ordinary && issue === "Failed to fetch"
         ? "Your wallet couldn’t reach a recovery service. Check your connection and try again with the same saved funds."
         : issue}</Notice>}
     </Section>

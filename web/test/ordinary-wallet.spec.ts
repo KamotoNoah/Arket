@@ -4,12 +4,14 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
 import {createWallet,unlockWallet,restoreWallet,navigate,openPayment,openDisclosure} from "./helpers";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {uiCapture} from "./ui-review";
 
 for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary SDK send without backup/marketplace; lost reply ${interrupted??"none"}`,async({browser})=>{
   const a=await relayFixture(),b=await relayFixture();
   a.rejectWrites=true;b.disconnectOnRead=true;
   const f=await boardingFixture({recoveryRelays:[a.url,b.url]}),context=await browser.newContext();
+  await observeWallet(context);
   let releaseGraphs!:()=>void;
   const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
   await context.route("**/bitcoin/api/tx/*/hex",async route=>{await graphs;await route.continue().catch(()=>{});});
@@ -26,11 +28,11 @@ for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary
     expect(csp).not.toContain("'unsafe-inline'");
     expect(csp).not.toContain("'unsafe-eval'");
     await createWallet(page);await navigate(page,"Home");
-    await page.getByRole("button",{name:"Receive",exact:true}).click();
-    const receive=page.getByRole("dialog",{name:"Receive Bitcoin",exact:true});
-    const address=receiveArkAddress((await receive.locator("[data-receive-code]").textContent())!);
+    // Fund the Ark address directly. Opening unified Receive also starts the
+    // independent onchain deposit monitor, which would count against this send.
+    await expect.poll(async()=>(await walletState(page))?.address).toBeTruthy();
+    const address=(await walletState(page)).address!;
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
-    await page.keyboard.press("Escape");
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");
     await openPayment(page,"ark");
     await page.getByLabel("Recipient").fill(address);
@@ -66,7 +68,7 @@ for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary
         // Accepted finalization has left the pending set. No terminal receipt
         // exists in the public API, so retain the SDK flag rather than guess.
         expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
-        expect(requests).toEqual([]);expect(f.calls.bitcoin).toBe(0);expect(backupConnections).toBe(0);
+        expect(requests).toEqual([]);expect(f.calls.bitcoin,f.bitcoinRequests.join(", ")).toBe(0);expect(backupConnections).toBe(0);
         await page.setViewportSize({width:390,height:844});
         await page.screenshot({path:".local/ordinary-wallet-unknown-phone.png"});
         return;
@@ -77,7 +79,7 @@ for(const interrupted of [undefined,"submit","finalize"] as const)test(`ordinary
     await expect.poll(async()=>({finalized:f.calls.finalizeArk,errors:f.calls.errors.filter(e=>!e.includes("fixture lost Ark submit reply"))})).toEqual({finalized:1,errors:[]});
     if(!interrupted)await expect(page.getByRole("dialog").getByText(/Bitcoin sent|Payment observed|Payment complete in Ark/).first()).toBeVisible();
     expect(f.calls.submitArk).toBe(1);expect(requests).toEqual([]);
-    expect(f.calls.bitcoin).toBe(0);expect(backupConnections).toBe(0);
+    expect(f.calls.bitcoin,f.bitcoinRequests.join(", ")).toBe(0);expect(backupConnections).toBe(0);
     const observedMs=performance.now()-started;
     await page.screenshot({path:`.local/ordinary-wallet-${interrupted?"recovered":"ready"}.png`});
     await page.setViewportSize({width:390,height:844});
@@ -99,7 +101,7 @@ test("fresh phrase discovery shows funds without opening recovery or writer serv
     const before=await original.newPage();await before.goto(f.url);
     let phrase=await createWallet(before);await navigate(before,"Home");
     await before.getByRole("button",{name:"Receive",exact:true}).click();
-    const address=(await before.locator("[data-receive-code]").textContent())!;
+    const address=receiveArkAddress((await before.locator("[data-receive-code]").textContent())!);
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
     await original.close(); // no original worker, signer or IndexedDB is retained
     const page=await restored.newPage();await page.goto(f.url);await restoreWallet(page,phrase,true);phrase="";

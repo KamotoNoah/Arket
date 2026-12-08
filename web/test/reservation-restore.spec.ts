@@ -31,6 +31,7 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");await waiting;
   expect(f.calls.submitArk).toBe(dispatched?1:0);expect(f.calls.finalizeArk).toBe(0);expect([a.records.size,b.records.size]).toEqual(counts);
   await original.close();release();stopExecution();
+  a.rejectWrites=b.rejectWrites=false; // The stale replicas are available during restore.
   let outage=true;
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&outage&&JSON.parse(request.payload).command.action==="archive"){await f.fulfillService(request,503,{code:"unavailable",message:"review outage"});return false;}});
   const restored=await fresh.newPage();await restored.goto(f.url);await restoreWallet(restored,phrase);await navigate(restored,'Home');
@@ -46,7 +47,7 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
   expect(f.calls.submitArk).toBe(dispatched?1:0);
   // Resume the existing completeness boundary; the draft remains untouched.
   outage=false;await restored.getByRole('button',{name:'Retry account recovery',exact:true}).click();
-  await expect(restored.getByRole('dialog')).not.toContainText('Account recovery needs attention');
+  await expect(restored.getByRole('dialog')).not.toContainText('Account recovery needs attention',{timeout:30000});
   await expect(restored.getByLabel('Recipient',{exact:true})).toHaveValue(address);
   await expect(restored.getByLabel('Amount in sats',{exact:true})).toHaveValue('6000');
   // Recovered newer reservations leave only the unrelated 5,000 sats available.

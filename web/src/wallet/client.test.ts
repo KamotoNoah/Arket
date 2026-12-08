@@ -526,7 +526,15 @@ test("failed reservation admission stops contextual progress while discovery is 
   const archive=active.messages.find(m=>m.command.method==="restoreReservations")!,discovery=active.messages.find(m=>m.command.method==="discover")!;
   active.onmessage?.({data:{id:archive.id,error:"Bad coverage",recoveryIssue:{kind:"invalid"}}});await tick();
   await assert.rejects(wallet.prepareMarketplace(),error=>error instanceof RecoveryFailure&&error.issue.kind==="invalid");
-  active.onmessage?.({data:{id:discovery.id,result:{state:{...view,discoveryRequired:false}}}});await opening;
+  const retry=wallet.prepare(true);await tick();
+  const config=active.messages.filter(m=>m.command.method==="configure").at(-1)!;
+  active.onmessage?.({data:{id:config.id,result:{state:view}}});await tick();
+  const retries=active.messages.filter(m=>m.command.method==="restoreReservations");
+  assert.equal(retries.length,2);
+  assert.equal(active.messages.filter(m=>m.command.method==="discover").length,1);
+  const admitted={...view,marketRecoveryRequired:false};
+  active.onmessage?.({data:{id:retries[1].id,result:{state:admitted}}});await tick();
+  active.onmessage?.({data:{id:discovery.id,result:{state:{...admitted,discoveryRequired:false}}}});await Promise.all([opening,retry]);
  }finally{lockWallet();}
 });
 

@@ -1,3 +1,4 @@
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {receiveArkAddress, confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
 import {openDisclosure} from "./helpers";
@@ -87,6 +88,7 @@ test("optional backup failure preserves wallet navigation and service drafts", a
     await configureRecovery(page,[a.url,b.url]);
     b.disconnectOnRead=true;b.disconnect();
     await openSettingsSection(page,"recovery");
+    await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
     await expect(page.getByText("A recovery service is unavailable",{exact:true}).filter({visible:true})).toBeVisible();
     const draft=page.getByLabel("Backup service address 1",{exact:true});await draft.fill("wss://draft.example");
@@ -95,11 +97,12 @@ test("optional backup failure preserves wallet navigation and service drafts", a
     await expect(page.getByText("A recovery service is unavailable",{exact:true}).filter({visible:true})).toHaveCount(0);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     await expect(page.getByRole("dialog").locator("[data-receive-code]")).toBeVisible();
-    await page.keyboard.press("Escape");await navigate(page,"Settings");await openSettingsSection(page,"recovery");await expect(draft).toHaveValue("wss://draft.example");
+    await page.keyboard.press("Escape");await navigate(page,"Settings");await openSettingsSection(page,"recovery");await openDisclosure(page,"Advanced recovery service addresses");await expect(draft).toHaveValue("wss://draft.example");
     b.disconnectOnRead=false;await draft.fill(a.url);
     await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
-    expect(f.calls.register+f.calls.submitArk+f.calls.bitcoin).toBe(0);
+    expect(f.calls.register+f.calls.submitArk+f.calls.bitcoinBroadcast).toBe(0);
+    for(const request of f.bitcoinRequests)expect(request).toMatch(/^GET \/api\/(blocks|address\/[a-z0-9]+\/utxo)$/);
   } finally {await context.close();await f.close();await a.close();await b.close();}
 });
 
@@ -147,15 +150,14 @@ test("phrase restoration discovers HD funds independently of unavailable replica
 test("Home separates small change, renewal and available sats while exit capture is held", async ({browser}) => {
   const a = await relayFixture(), b = await relayFixture(), f = await boardingFixture({recoveryRelays: [a.url, b.url]});
   const context = await browser.newContext({viewport: {width: 390, height: 844}});
+  await observeWallet(context);
   let releaseGraphs!:()=>void;
   const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
   await context.route("**/bitcoin/api/tx/*/hex",async route=>{await graphs;await route.continue().catch(()=>{});});
   try {
     const page = await context.newPage(); await page.goto(f.url); await createWallet(page); await navigate(page, "Home");
     await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);
-    await page.getByRole("button", {name: "Receive", exact: true}).click();
-    const address = receiveArkAddress((await page.getByRole("dialog").locator("[data-receive-code]").textContent())!);
-    await page.keyboard.press("Escape");
+    const address=(await walletState(page)).address!;
     const script = ArkAddress.decode(address).pkScript;
     await f.fundVirtual(script, 134793);
     const small = await f.fundVirtual(script, 277);

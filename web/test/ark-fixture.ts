@@ -98,6 +98,12 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
   // Reopen the retained fresh fixture vault against its one current service.
   // Hold initial SDK metadata until the caller installs its graph/read barriers.
   for(const page of context.pages()){
+    // A warm session may reconnect immediately on reload and wait for the
+    // metadata gate below. Start the fixture from a locked vault consistently.
+    const lock=page.getByRole("button",{name:"Lock wallet",exact:true});
+    if(await lock.isVisible()){
+      await lock.click();await page.getByLabel("Wallet password",{exact:true}).waitFor();
+    }
     await page.reload();await unlockWallet(page);
   }
   setTimeout(openInfo,0);

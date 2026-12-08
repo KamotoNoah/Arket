@@ -826,6 +826,7 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 
 	api.Bitcoin = &bitcoin.Observer{URL: endpoint + "/api"}
+	go api.MonitorBitcoinHandoffs(ctx)
 	authority.CheckpointScript = checkpointScript
 	go api.Hub.Listen(ctx, fixtureDatabaseURL)
 	mux := http.NewServeMux()

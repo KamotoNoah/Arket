@@ -3,7 +3,7 @@ import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress, createWallet,navigate,unlockWallet} from "./helpers";
+import {openSettingsSection,receiveArkAddress, createWallet,navigate,unlockWallet} from "./helpers";
 import {observeWallet,options,runWalletJourney,walletState} from "../../scripts/live-lightning";
 import {confirmTradeAction} from "../../scripts/live-browser";
 
@@ -102,7 +102,7 @@ test("runner preserves receiving pause and rejects a missing original operation"
     for(const page of [receiver,payer]){await page.goto(f.url);await createWallet(page);}
     await navigate(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
     await chooseReceiveFormat(receiver,"Bitcoin");await receiver.keyboard.press("Escape");
-    await navigate(receiver,"Settings");
+    await navigate(receiver,"Settings");await openSettingsSection(receiver,"wallet");
     await receiver.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
     await expect.poll(async()=>(await walletState(receiver)).receivingEnabled).toBe(false);
     await expect(runWalletJourney(receiver,payer,{rail:"bitcoin",amount:10000},()=>{})).rejects.toThrow("paused");

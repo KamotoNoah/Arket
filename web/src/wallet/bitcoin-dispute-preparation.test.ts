@@ -6,7 +6,7 @@ import {readFile} from "node:fs/promises";
 import {OnchainWallet,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler} from "@arkade-os/sdk";
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {relayFixture} from "../../test/relay-fixture";
-import {prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-dispute-execution";
+import {prepareBitcoinDispute,approveBitcoinDispute,handoffBitcoinDispute} from "./bitcoin-dispute-execution";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
 import {queueRecovery,recoveryRecord,localRecovery,recoveryDigest,saveRecovery} from "./recovery-store";
 import {financialPSBT, psbtString} from "./psbt";
@@ -55,6 +55,18 @@ async function fixture(ancestors=false){
  return {f,a,b,o,transport,known,spends,mempool,broadcasts,accept,get commands(){return commands;},rate(value:number){rate=value;},fail(value:boolean){fail=value;},stale(){current=false;},locked(value:typeof locked){locked=value;},
   async close(){replicas.close();await a.close();await b.close();f.close();}};
 }
+test("dispute fee review explains a reserved payout input and resumes when separate coins confirm",async()=>{
+ const f=await fixture(true),allCoins=f.o.feeWallet.getCoins;
+ try{
+  f.o.feeWallet.getCoins=async()=>[];
+  await assert.rejects(prepareBitcoinDispute(f.o),error=>error instanceof Error&&error.message.startsWith("Bitcoin fee funding for the payout")&&error.message.includes(f.o.feeWallet.address));
+  f.o.feeWallet.getCoins=async()=>(await allCoins()).slice(0,1);
+  await assert.rejects(prepareBitcoinDispute(f.o),error=>error instanceof Error&&error.message.includes("Reserved by saved transactions: 10000 sats")&&error.message.includes(f.o.feeWallet.address));
+  assert.equal(f.broadcasts.length,0);
+  f.o.feeWallet.getCoins=allCoins;
+  assert.ok((await prepareBitcoinDispute(f.o)).ancestorFeeSats>0);
+ }finally{await f.close();}
+});
 test("an accepted Bitcoin payment without its preparation cannot create replacement signatures",async(t)=>{
  const f=await fixture(),previous=indexedDB;
  try{
@@ -139,46 +151,22 @@ test("Bitcoin preparation survives merging its local pending head with the relay
   f.rate(2);await assert.rejects(approveBitcoinDispute({...f.o,id:review.id,commands:f.transport}),/Bitcoin fees changed/);assert.equal(f.commands,0);
  }finally{await f.close();}
 });
-for(const mode of ["confirmed","mempool","missing child","reserved child fee","conflicting escrow","conflicting sponsor","missing payout bytes"] as const)test(`exact payout reconciliation before ancestor recovery: ${mode}`,{timeout:30000},async()=>{
- const f=await fixture();const original=SingleKey.prototype.sign;let signatures=0;
+
+test("handoff contains the exact approved ancestor packages and rejects a reserved fee input",async()=>{
+ const f=await fixture(true);
  try{
   const review=await prepareBitcoinDispute(f.o),approved=await approveBitcoinDispute({...f.o,id:review.id,commands:f.transport});
-  const parent=raw(approved.value.parent),child=raw(approved.value.child);
-  f.accept(approved.value.parent);if(mode!=="missing child"&&mode!=="reserved child fee")f.accept(approved.value.child);
-  if(mode==="reserved child fee"){const input=child.getInput(1);f.locked([{txid:hex(input.txid!),vout:input.index!}]);}
-  if(mode==="mempool"){f.mempool.add(parent.id);f.mempool.add(child.id);}
-  if(mode==="conflicting escrow"){const input=parent.getInput(0);f.spends.set(`${hex(input.txid!)}:${input.index}`,"ff".repeat(32));}
-  if(mode==="conflicting sponsor"){const input=child.getInput(1);f.spends.set(`${hex(input.txid!)}:${input.index}`,"ff".repeat(32));}
-  if(mode==="missing payout bytes"){f.known.delete(parent.id);f.known.delete(child.id);}
-  SingleKey.prototype.sign=async function(...args:Parameters<typeof original>){signatures++;return original.apply(this,args);};
-  const run=executeBitcoinDispute({...f.o,trade:approved.trade,packageID:approved.id,progress:()=>{},ancestors:{feeWallet:f.o.feeWallet,records:f.o.records}});
-  if(mode.startsWith("conflicting"))await assert.rejects(run,/conflicting transaction/);
-  else if(mode==="reserved child fee")await assert.rejects(run,/reserved/);
-  else if(mode==="missing payout bytes")await assert.rejects(run,/exact bytes are unavailable/);
-  else{
-   if(mode==="mempool"){
-    // Observe the accepted transaction through the SDK wait, then confirm it.
-    let observed!:()=>void;const seen=new Promise<void>(resolve=>observed=resolve),status=f.o.provider.getTxStatus;
-    f.o.provider.getTxStatus=async id=>{const result=await status(id);if(id===parent.id&&!result.confirmed)observed();return result;};
-    await seen;assert.equal(f.broadcasts.length,0);f.mempool.clear();
-   }
-   assert.equal((await run).observation.state,"confirmed");
-  }
-  assert.equal(signatures,0);assert.deepEqual(f.broadcasts,mode==="missing child"?[[approved.value.child]]:[]);
- }finally{SingleKey.prototype.sign=original;await f.close();}
-});
-for(const late of [false,true])test(`ancestor fee sponsors use fresh dispatch reservations${late?" after awaited spend reads":""}`,async()=>{
- const f=await fixture(true);try{
-  const review=await prepareBitcoinDispute(f.o),approved=await approveBitcoinDispute({...f.o,id:review.id,commands:f.transport});
-  const points=(await localRecovery(f.f.buyer.accountID)).filter(row=>row.entity.startsWith("bitcoin:")).flatMap(saved=>{
-   const child=raw(decodeRecovery(f.f.buyer.recovery,saved.event,saved.parts).payload.child as string);
-   return Array.from({length:child.inputsLength-1},(_,i)=>{const input=child.getInput(i+1);return {txid:hex(input.txid!),vout:input.index!};});
-  });assert.equal(points.length,2);
-  if(late){
-   const read=f.o.provider.getTxOutspends;
-   f.o.provider.getTxOutspends=async id=>{const result=await read(id);if(points.some(point=>point.txid===id))f.locked(points);return result;};
-  }else f.locked(points);
-  await assert.rejects(executeBitcoinDispute({...f.o,trade:approved.trade,packageID:approved.id,progress:()=>{},ancestors:{feeWallet:f.o.feeWallet,records:f.o.records}}),/reserved/);
+  const trade=approved.trade,value=approved.value,expected=details(trade).bitcoin!.ancestors!.children;
+  const commands={post:async(_trade:Trade,action:string,payload:{bitcoinHandoff:{operation:string;groups:{parent:string;child:string}[]}})=>{
+   assert.equal(action,"handoff_bitcoin");const plan=payload.bitcoinHandoff;
+   assert.equal(plan.operation,raw(value.parent).id);
+   assert.deepEqual(plan.groups.at(-1),{parent:value.parent,child:value.child});
+   assert.deepEqual(plan.groups.slice(0,-1).map(g=>raw(g.child).id),expected);
+   const d=details(trade);d.bitcoin!.handoff="aa".repeat(32);return {...trade,details:JSON.stringify(d)};
+  }} as unknown as typeof f.transport;
+  assert.ok(details(await handoffBitcoinDispute({...f.o,trade,value,commands})).bitcoin?.handoff);
+  const coin=raw(value.child).getInput(1);f.locked([{txid:hex(coin.txid!),vout:coin.index!}]);
+  await assert.rejects(handoffBitcoinDispute({...f.o,trade,value,commands}),/overlap/);
   assert.equal(f.broadcasts.length,0);
  }finally{await f.close();}
 });

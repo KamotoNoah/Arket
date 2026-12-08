@@ -50,6 +50,11 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   await openSettingsSection(page,"advanced");
   await openBitcoinRecovery(page);
   const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Unilateral Exit to Onchain"});
+  const reviewFiles=async()=>{
+   const review=recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true});
+   if(!await review.isVisible())await openDisclosure(page,"Recovery tools");
+   await review.click();
+  };
   if(mode==="provider interruption")f.bitcoinOutage(true);
   const before=f.calls.boardingProbes,started=performance.now();
   await page.getByRole("region",{name:"Bitcoin onchain deposits"}).getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
@@ -74,12 +79,12 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await page.reload();await unlockWallet(page);await configureRecovery(page,[a.url,b.url]);
   }
   await openBitcoinRecovery(page);
-  const knownBefore=f.calls.boardingProbes;await recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+  const knownBefore=f.calls.boardingProbes;await reviewFiles();
   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toBeEnabled();
   expect(f.calls.boardingProbes-knownBefore).toBeLessThanOrEqual(3);
   if(mode!=="known offline"){
    const routine=f.calls.bitcoin;await connectWallet(page);
-   await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);expect(f.calls.bitcoin).toBe(routine);await navigate(page,"Settings");
+   await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);expect(f.calls.bitcoin).toBe(routine);await navigate(page,"Settings");await openBitcoinRecovery(page);
   }
   if(mode==="stale writer"){
    await f.expireWriter(owner.coordinationPublicKey);other=await browser.newContext();await routes(other);const peer=await other.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase,true);
@@ -96,13 +101,15 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await f.expireWriter(owner.coordinationPublicKey);await first.close();other=await browser.newContext();await routes(other);page=await other.newPage();await page.goto(f.url);await restoreWallet(page,phrase,true);await configure(page);
    // Fresh phrase import independently scans public SDK boarding addresses.
    // Measure that explicit discovery apart from retrying the saved package.
-   await expect(page.getByRole("button",{name:"Check wallet discovery",includeHidden:true})).toBeEnabled();
+   await openSettingsSection(page,"advanced");
+   await openDisclosure(page,"Payment recovery details");
+   await expect(page.getByRole("button",{name:/^Check wallet discovery/})).toBeEnabled();
    restoreDiscoveryProbes=f.calls.boardingProbes-prepareProbes;
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await other.route(f.url+"/ark/**",route=>route.abort());
    await openSettingsSection(page,"advanced");
    await openBitcoinRecovery(page);
    const beforeKnownReview=f.calls.boardingProbes;
-   await recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();await expect(recovery().getByLabel("Saved Bitcoin output")).toBeVisible();
+   await reviewFiles();await expect(recovery().getByLabel("Saved Bitcoin output")).toBeVisible();
    restoredKnownProbes=f.calls.boardingProbes-beforeKnownReview;
    expect(restoredKnownProbes).toBeLessThanOrEqual(3);
    await recovery().getByRole("button",{name:"Continue",exact:true}).click();
@@ -113,14 +120,14 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   const prepareMs=performance.now()-prepareStarted,probes=f.calls.boardingProbes;
   expect(probes).toBe(prepareProbes+restoreDiscoveryProbes+restoredKnownProbes);
   if(mode==="lost broadcast reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+610000);
-  const executing=performance.now();await recovery().getByRole("button",{name:mode==="backup restore"?"Resume recovery":"Start Bitcoin recovery",exact:true}).click();
+  const executionRequests=f.bitcoinRequests.length,executing=performance.now();await recovery().getByRole("button",{name:mode==="backup restore"?"Resume recovery":"Start Bitcoin recovery",exact:true}).click();
   await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="lost broadcast reply"){
    await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);await recovery().getByRole("button",{name:"Resume recovery",exact:true}).click();
   await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   await expect(recovery().getByText("Recovery complete. Bitcoin confirmed your payment.",{exact:true})).toBeVisible();
-  expect(f.calls.bitcoinBroadcast).toBe(1);expect(f.calls.boardingProbes).toBe(probes);expect(f.calls.register).toBe(0);expect(f.calls.finalize).toBe(0);expect(f.calls.submitArk).toBe(0);expect(f.calls.unexpected).toEqual([]);
+  expect(f.calls.bitcoinBroadcast).toBe(1);expect(f.calls.boardingProbes,f.bitcoinRequests.slice(executionRequests).join(", ")).toBe(probes);expect(f.calls.register).toBe(0);expect(f.calls.finalize).toBe(0);expect(f.calls.submitArk).toBe(0);expect(f.calls.unexpected).toEqual([]);
   if(exact){expect([...a.records.keys()].sort()).toEqual(exact);expect([...b.records.keys()].sort()).toEqual(exact);}
   for(const id of initial)expect(a.records.has(id)&&b.records.has(id)).toBe(true);
   console.info(JSON.stringify({fixture:"SDK discovered boarding recovery",mode,discoveryMs:+discoveryMs.toFixed(2),discoveryProbes,knownInputProbes:f.calls.boardingProbes-knownBefore,prepareMs:+prepareMs.toFixed(2),executeMs:+(performance.now()-executing).toFixed(2),broadcasts:1,backupBytesPerReplica:[...a.records.values()].reduce((sum,event)=>sum+Buffer.byteLength(JSON.stringify(event)),0),liveNetwork:false}));

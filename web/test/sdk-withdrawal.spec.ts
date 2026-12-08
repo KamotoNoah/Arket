@@ -79,7 +79,7 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   }
   if(mode==="lost registration"||mode==="lost forfeits"){
-   if(mode==="lost registration")await expect(panel.getByText("Bitcoin confirmation could not be checked. Your withdrawal record is saved.",{exact:true})).toBeVisible();
+   if(mode==="lost registration")await expect(panel.getByText("The withdrawal result is not confirmed. Your withdrawal record is saved.",{exact:true})).toBeVisible();
    else {
     // Interrupt at the actual lost reply, even if the SDK is still waiting
     // for its event stream. The receipt must survive this reload too.

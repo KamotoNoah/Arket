@@ -1,7 +1,7 @@
 import {test, expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {routeExecutor} from "./executor-fixture";
-import {createWallet, unlockWallet, navigate, connectWallet} from "./helpers";
+import {createWallet, unlockWallet, navigate, connectWallet, openSettingsSection} from "./helpers";
 
 for (const width of [1440, 390]) test(`offline renewal registers with the executor and respects pause at ${width}px`, async ({browser}) => {
   const fixture = await boardingFixture({executor: true});
@@ -14,6 +14,7 @@ for (const width of [1440, 390]) test(`offline renewal registers with the execut
     await createWallet(page);
     await connectWallet(page);
     await navigate(page, "Settings");
+    await openSettingsSection(page,"wallet");
     const setting = page.getByRole("checkbox", {name: "Allow offline renewal", exact: true});
     await expect(setting).toBeChecked();
     await expect.poll(() => executor.attempts.length).toBeGreaterThan(0);
@@ -24,6 +25,7 @@ for (const width of [1440, 390]) test(`offline renewal registers with the execut
     await unlockWallet(page);
     await connectWallet(page);
     await navigate(page, "Settings");
+    await openSettingsSection(page,"wallet");
     await expect(setting).not.toBeChecked();
     expect(executor.attempts).toHaveLength(before);
     executor.setUnavailable(false);

@@ -79,7 +79,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   await expect.poll(async()=>(await f.trade(id)).state).toBe("listed");
   await page.reload();dropResumedReply=false;
   await unlockWallet(page,false);await navigate(page,"Trades");
-  await expect(own.locator(".offer-state")).toContainText("Open offer");
+  await expect(own.locator(".offer-state")).toContainText("Listed");
   await expect(own.getByRole("button",{name:"Pause offer",exact:true})).toHaveCount(0);
   await own.getByRole("button",{name:"Check saved result",exact:true}).click();
   await expect(own.getByRole("button",{name:"Pause offer",exact:true})).toBeVisible();resumes();
@@ -152,7 +152,7 @@ test("short funded listing stays private through lost publish reply and reload, 
   await page.getByRole("button",{name:"Edit timing",exact:true}).click();
   const editor=page.getByRole("dialog");
   await editor.getByRole("button",{name:"Review changes",exact:true}).click();
-  await expect(editor.locator(".offer-review-timing")).toContainText("24h");
+  await expect(editor.locator(".offer-review-timing").filter({hasText:"24h"})).toBeVisible();
   await expect(editor).toContainText("168h");
   await page.keyboard.press("Escape");
   expect(JSON.parse((await f.trade(original)).details!).discardedAt).toBeFalsy();

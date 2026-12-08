@@ -211,5 +211,8 @@ export async function reviewRuling(page:Page,shares:{buyer:number;seller:number;
  for(const role of ["principal","maker_bond","taker_bond"])for(const [recipient,value]of Object.entries(shares))
   await page.locator(`fieldset[data-contribution="${role}"]`).getByLabel(`${recipient==="buyer"?"Buyer":recipient==="seller"?"Seller":"Platform"} (%)`,{exact:true}).fill(String(value));
  await page.getByLabel("Who may approve",{exact:true}).selectOption(approvers);
- await page.getByRole("checkbox").press("Space");await page.getByRole("button",{name:"Review ruling",exact:true}).click();
+ const acknowledgement=page.getByRole("checkbox",{name:/I reviewed every submitted statement/});
+ if(!await acknowledgement.isChecked()){await acknowledgement.focus();await acknowledgement.press("Space");}
+ await expect(acknowledgement).toBeChecked();
+ await page.getByRole("button",{name:"Review ruling",exact:true}).click();
 }

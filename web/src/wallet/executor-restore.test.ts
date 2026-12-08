@@ -82,7 +82,7 @@ for (const network of ["bitcoin", "mutinynet"] as const) {
       const snapshot = await arkSnapshot(wallet);
       assert.equal(snapshot.availableSats, "75000");
       assert.equal(snapshot.coins.length, 3);
-      assert.equal(await wallet.getAddress(), await wallet.getOwnAddress());
+      assert.deepEqual(ArkAddress.decode(await wallet.getAddress()).pkScript, wallet.offchainTapscript.pkScript);
       for (const {script, coin, descriptor} of outputs) {
         const [row] = await collectContracts(wallet.contractRepository, {script: coin.script});
         const signer = row.metadata?.signingDescriptor ? await wallet.signerForDescriptor(String(row.metadata.signingDescriptor)) : wallet.identity;

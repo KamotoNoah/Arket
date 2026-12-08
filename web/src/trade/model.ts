@@ -76,7 +76,7 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
   paymentMethods:string[];publicDuration:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
   makerStanding?:string;takerStanding?:string;paymentMethod:string;rate:ExchangeRate;acceptedRate?:ExchangeRate;generation:string;maker:Participant;taker?:Participant;arbiter:string;operator:string;
   makerBondPaired?:true;pairingConsent?:SignedTradeCommand;
-  bitcoin?:{operation:string;digest:string;generation:string;ruling:string;preparation:string;wallet:string;parent:string;child:string;feeSats:number;feeRate:number;feeAddress:string;feeRoots:Record<string,string>;consent:SignedTradeCommand;
+  bitcoin?:{handoff?:string;progress?:{stage:string;txid?:string;step:number;total:number};operation:string;digest:string;generation:string;ruling:string;preparation:string;wallet:string;parent:string;child:string;feeSats:number;feeRate:number;feeAddress:string;feeRoots:Record<string,string>;consent:SignedTradeCommand;
     ancestors?:{feeSats:number;children:string[];budget:{id:string;limit:number}};
     observed?:{txid:string;blockHash:string;height:number}[]};
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";

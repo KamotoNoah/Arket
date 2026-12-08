@@ -14,6 +14,7 @@ test("failed recovery audit retains the existing exact backup retry owner",async
   await page.goto(f.url);const phrase=await createWallet(page);await configureRecovery(page,[a.url,b.url]);
   b.disconnectOnRead=true;b.disconnect();
   await openSettingsSection(page,"recovery");
+    await openDisclosure(page,"Advanced recovery service addresses");
   await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
   await expect(page.getByText("A recovery service is unavailable",{exact:true}).filter({visible:true})).toBeVisible();b.disconnectOnRead=false;
   const keys=deriveKeys(phrase),entity="fixture:retry-after-audit",payload={fixture:true};
@@ -75,7 +76,7 @@ test("large archives join stale local heads and restore without accepting a miss
       let previous = recoveryEvent(key, identity);
       a.records.set(previous.id, previous); b.records.set(previous.id, previous);
       await openSettingsSection(page,"recovery");
-      await openDisclosure(page,"Advanced recovery service addresses");
+    await openDisclosure(page,"Advanced recovery service addresses");
       await page.getByRole("button", { name: "Check recovery backups" }).click();
       await expect(page.getByRole("button", { name: "Check recovery backups" })).toBeEnabled();
       for (let revision = 2; revision <= 4; revision++) {
@@ -182,6 +183,7 @@ test("live remote changes invalidate verification without downloading history or
       a.publish(event); b.publish(event);
     } finally { key.fill(0); }
     await openSettingsSection(page,"recovery");
+    await openDisclosure(page,"Advanced recovery service addresses");
     await expect(page.locator('[data-backup-audit="complete"]')).toHaveCount(0);
     expect(archives()).toEqual(before);
     expect([a.writes.length, b.writes.length]).toEqual(publications);
@@ -211,6 +213,7 @@ for(const width of [1440,390])test(`unavailable recovery service replaces throug
     const head=recoveryEvent(keys.recovery,{...decodeRecovery(keys.recovery,root),revision:2,parent:root.id,payload:{fixture:"head"}});keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);
     for(const relay of [a,b]){relay.records.set(root.id,root);relay.records.set(head.id,head);}
     await openSettingsSection(page,"recovery");
+    await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByRole("button",{name:"Check recovery backups",exact:true}).click();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
     b.disconnectOnRead=true;b.disconnect();
@@ -223,6 +226,7 @@ for(const width of [1440,390])test(`unavailable recovery service replaces throug
     // Optional market backup failure does not become an ordinary-wallet blocker.
     await expect(page.getByText("A recovery service is unavailable",{exact:true}).filter({visible:true})).toHaveCount(0);
     await uiCapture(page,`recovery-service/${width}`,"unavailable-home");
+    expect(f.calls.bitcoin).toBe(0);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     await expect(page.getByRole("dialog",{name:"Receive Bitcoin",exact:true}).locator("[data-receive-code]")).toBeVisible();
     await page.keyboard.press("Escape");await navigate(page,"Settings");
@@ -252,7 +256,9 @@ for(const width of [1440,390])test(`unavailable recovery service replaces throug
     await openDisclosure(page,"Previous recovery locations");await expect(page.getByText(b.url+"/",{exact:true})).toBeVisible();
     await uiCapture(page,`recovery-service/${width}`,"replacement-complete");await uiReflow(page,`recovery-service/${width}`,"replacement-complete");
     expect(await page.evaluate(()=>(window as any).cspSources)).toEqual(violations);
-    expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk+f.calls.bitcoin).toBe(0);
+    expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk+f.calls.bitcoinBroadcast).toBe(0);
+    // Unified Receive watches its boarding address while the wallet is open.
+    for(const request of f.bitcoinRequests)expect(request).toMatch(/^GET \/api\/(blocks|address\/[a-z0-9]+\/utxo)$/);
     console.info(JSON.stringify({fixture:"recovery service replacement",width,rejectedUpload:width===1440,interruptedReadbackAndReload:width===390,
       selectedRecordCount:2,publications:[a.writes.length,b.writes.length,c.writes.length],reads:[a.reads.length,b.reads.length,c.reads.length],
       exactBytesPerCopy:[root,head].reduce((sum,event)=>sum+Buffer.byteLength(JSON.stringify(event)),0),routineBitcoinReads:0,effects:0,liveNetwork:false}));

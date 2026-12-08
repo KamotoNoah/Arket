@@ -103,6 +103,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // replacement uses the same read-only check before stopping the running service.
 func (s *Store) CheckSchema(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades LIMIT 0;
+SELECT trade_id,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
 SELECT transport_key FROM arket_v1.sessions LIMIT 0;
 SELECT serial,trade_id,actor,count FROM arket_v1.standing_spent LIMIT 0;
 SELECT trade_id,actor,count FROM arket_v1.standing_issued LIMIT 0;

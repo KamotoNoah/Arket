@@ -116,7 +116,8 @@ test("every trade lab scene renders the product screen without wallet, API or da
   try{
     for(const scene of LAB_SCENES){
       await page.goto(`/__dev/trade-lab?frame=1&state=${scene.id}&maker=buyer&viewer=buyer&viewport=phone`);
-      await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state",scene.state);
+      if(["maker-absent","bond-pending","bond-settled"].includes(scene.id))await expect(page.getByRole("heading",{name:"The funding window ended"})).toBeVisible();
+      else await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state",scene.state);
       await expect(page.getByText("Visual preview · sample funds",{exact:true})).toBeVisible();
       if(scene.id==="listed"){
         await expect(page.locator('.progress-rail [aria-current="step"]')).toContainText("Public");
@@ -157,7 +158,7 @@ test("expanded lab shares bounded lists, availability and receipts without live 
   await expect(row.getByRole("button",{name:"Resume offer",exact:true})).toBeFocused();
   await page.getByRole("navigation",{name:"Sample screens"}).getByRole("button",{name:"Market",exact:true}).click();await expect(page.locator(`[data-offer-id="${id}"]`)).toHaveCount(0);
   await page.getByRole("navigation",{name:"Sample screens"}).getByRole("button",{name:"Your offers",exact:true}).click();
-  const returned=page.locator(`[data-owned-offer="${id}"]`);await returned.getByRole("button",{name:"Resume offer",exact:true}).click();await expect(returned.locator(".offer-state")).toContainText("Open offer");
+  const returned=page.locator(`[data-owned-offer="${id}"]`);await returned.getByRole("button",{name:"Resume offer",exact:true}).click();await expect(returned.locator(".offer-state")).toContainText("Listed");
   await returned.getByRole("button",{name:"Open offer",exact:true}).click();await expect(page.locator("[data-trade-id]")).toHaveAttribute("data-trade-id",id);
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();await expect(returned).toBeVisible();
   await returned.getByRole("button",{name:"Close offer",exact:true}).click();await expect(page.getByRole("dialog")).toBeVisible();
@@ -578,8 +579,8 @@ for(const width of [1440,390])test(`signing infographic keeps exact roles, appro
     await expect(deposit.getByRole("img",{name:"Platform",exact:true})).toBeVisible();
     const spend=deposit.getByRole("button",{name:"About who can spend this output"});
     await spend.focus();
-    await expect(deposit.getByRole("tooltip")).toContainText("You and Arket approve the normal spend.");
-    await expect(deposit.getByRole("tooltip")).toContainText("Arket and the Ark provider can settle a maker no-show claim without your wallet.");
+    await expect(deposit.getByRole("tooltip")).toContainText("Normally, you and Arket both sign (2-of-2).");
+    await expect(deposit.getByRole("tooltip")).toContainText("After the timelock, Arket and the Ark provider can settle a no-show claim.");
     await uiCapture(page,`signing/${width}`,"publication-deposit-help",true);
     await spend.press("Escape");
     await expect(deposit.getByRole("tooltip")).toBeHidden();

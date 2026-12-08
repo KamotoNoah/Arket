@@ -14,9 +14,10 @@ import (
 )
 
 type disputeBitcoinReader struct {
-	values  map[string]bitcoin.TransactionObservation
-	reads   int
-	offline bool
+	values      map[string]bitcoin.TransactionObservation
+	reads       int
+	offline     bool
+	submissions int
 }
 
 func (r *disputeBitcoinReader) Transaction(_ context.Context, id string) (bitcoin.TransactionObservation, error) {
@@ -26,7 +27,7 @@ func (r *disputeBitcoinReader) Transaction(_ context.Context, id string) (bitcoi
 	}
 	value, ok := r.values[id]
 	if !ok {
-		return value, errors.New("fixture missing")
+		return value, bitcoin.ErrAbsent
 	}
 	return value, nil
 }
@@ -49,6 +50,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  import {sha256} from '@noble/hashes/sha2.js';
  const f=await bitcoinDisputeFixture();
  try{
+ f.data.bitcoinRecoveryRuling=f.data.ruling.command.command_id; f.trade.details=JSON.stringify(f.data);
  const secret=escrowKey(f.buyer,f.trade.id,f.data.generation);
  const parent=await SingleKey.fromPrivateKey(secret).sign(bitcoinDisputeTemplate(f.trade));secret.fill(0);
  const proposal={generation:f.data.generation,ruling:f.value.ruling,parent:psbtString(parent),child:f.value.child,feeSats:f.value.feeSats,feeRate:1,feeAddress:f.value.feeAddress,feeRoots:f.value.feeRoots,ancestors:{feeSats:0,children:[],budget:{id:'01'.repeat(32),limit:100000}}};
@@ -61,7 +63,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  const weakSigned=await f.buyer.bitcoin.sign(weak);weakSigned.finalizeIdx(1);
  const saved=await queueRecovery(f.buyer.accountID,f.buyer.recovery,'command:'+command.command_id,{protocol:'arket.market.v1',kind:'trade-command',member:f.buyerMember,signed});
  signed.recovery=coordinatorRecovery(f.buyer,f.data.arbiter,{trade_id:f.trade.id,generation:f.data.generation,operation_id:command.command_id,phase:'bitcoin',request_digest:hex(sha256(tradeCommandBytes(command)))},saved);
- const finish={...command,command_id:crypto.randomUUID(),expected_revision:String(Number(f.trade.revision)+1),action:'complete',payload:JSON.stringify({operation:f.parent.id,bitcoinParent:f.value.parent})};
+ const finish={...command,command_id:crypto.randomUUID(),expected_revision:String(Number(f.trade.revision)+1),action:'handoff_bitcoin',payload:JSON.stringify({bitcoinHandoff:{operation:f.parent.id,groups:[{parent:f.value.parent,child:f.child.hex}]}})};
  process.stdout.write(JSON.stringify({trade:f.trade,signed,weak:weakSigned.hex,finish:{command:finish,signature:signTrade(tradeCommandBytes(finish),f.buyer,f.trade.id)},parent:f.value.parent,secret:hex(f.arbiterSecret),checkpoint:f.checkpointTapscript,roots:{[f.root.id]:f.root.hex,[f.coin.id]:f.coin.hex}}));
  }finally{f.close();}`)
 	command.Dir = "../../.."
@@ -178,17 +180,89 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if reader.reads < 4 {
 		t.Fatal("completion did not use the independent Bitcoin reader")
 	}
-	completion, failure := api.applyTradeCall(context.Background(), session, f.Finish)
-	if failure != nil || completion.Status != 200 {
-		t.Fatalf("market completion failed: status=%d failure=%v", completion.Status, failure)
+	ctx := context.Background()
+	handoff, failure := api.applyTradeCall(ctx, session, f.Finish)
+	if failure != nil || handoff.Status != 200 {
+		t.Fatalf("handoff rejected: %+v %s", failure, handoff.Body)
 	}
-	if json.Unmarshal(completion.Body, &receipt) != nil || receipt.Trade.State != "resolved" {
-		t.Fatal("verified Bitcoin payout did not resolve the market trade")
+	replay, failure := api.applyTradeCall(ctx, session, f.Finish)
+	if failure != nil || string(replay.Body) != string(handoff.Body) {
+		t.Fatal("handoff replay changed receipt")
 	}
-	reads := reader.reads
-	reader.offline = true
-	replay, failure := api.applyTradeCall(context.Background(), session, f.Finish)
-	if failure != nil || string(replay.Body) != string(completion.Body) || reader.reads != reads {
-		t.Fatal("terminal receipt retry repeated observation or changed outcome")
+	var data []byte
+	if err := db.Pool.QueryRow(ctx, "SELECT package FROM arket_v1.bitcoin_handoffs WHERE trade_id=$1", f.Trade.Id).Scan(&data); err != nil {
+		t.Fatal(err)
 	}
+	var plan market.BitcoinHandoff
+	if err := json.Unmarshal(data, &plan); err != nil {
+		t.Fatal(err)
+	}
+	last := plan.Groups[len(plan.Groups)-1]
+	for name, invalid := range map[string]market.BitcoinHandoff{
+		"different operation": {Operation: child.TxHash().String(), Groups: plan.Groups},
+		"missing fee child":   {Operation: plan.Operation, Groups: []market.BitcoinBroadcastGroup{{Parent: last.Parent}}},
+		"repeated payment":    {Operation: plan.Operation, Groups: []market.BitcoinBroadcastGroup{last, last}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if invalid.Validate(ctx, signed.Bitcoin, reader.Transaction) == nil {
+				t.Fatal("altered handoff accepted")
+			}
+		})
+	}
+	delete(reader.values, tx.TxHash().String())
+	delete(reader.values, child.TxHash().String())
+	if err := api.advanceHandoff(ctx, f.Trade.Id, plan, reader); err == nil || reader.submissions != 1 {
+		t.Fatal("expected a lost acknowledgement after one accepted package", err)
+	}
+	restarted := &API{Store: db, Bitcoin: reader}
+	if err := restarted.advanceHandoff(ctx, f.Trade.Id, plan, reader); err != nil || reader.submissions != 1 {
+		t.Fatal("restart did not recognize the submitted package", err)
+	}
+	pending, err := db.PublicTrade(ctx, f.Trade.Id)
+	if err != nil || pending.State != "adjudicating" {
+		t.Fatal("unconfirmed payout completed the trade", err)
+	}
+	for _, id := range []string{tx.TxHash().String(), child.TxHash().String()} {
+		seen := reader.values[id]
+		seen.Confirmed = true
+		seen.Height = 200
+		seen.BlockHash = strings.Repeat("02", 32)
+		reader.values[id] = seen
+	}
+	if err := restarted.advanceHandoff(ctx, f.Trade.Id, plan, reader); err != nil {
+		t.Fatal(err)
+	}
+	final, err := db.PublicTrade(ctx, f.Trade.Id)
+	if err != nil || final.State != "resolved" {
+		t.Fatalf("offline completion failed: %v %s", err, final.State)
+	}
+}
+func (r *disputeBitcoinReader) Status(ctx context.Context, id string) (bitcoin.TransactionObservation, error) {
+	return r.Transaction(ctx, id)
+}
+func (r *disputeBitcoinReader) Mature(context.Context, uint32, int64) (bool, error) { return true, nil }
+func (r *disputeBitcoinReader) Submit(_ context.Context, group []string) error {
+	r.submissions++
+	for _, raw := range group {
+		tx, err := market.BitcoinTransaction(raw)
+		if err != nil {
+			return err
+		}
+		r.values[tx.TxHash().String()] = bitcoin.TransactionObservation{Raw: raw}
+	}
+	return errors.New("lost submit reply")
+}
+
+func (r *disputeBitcoinReader) FeeRate(context.Context) (float64, error) { return 1, nil }
+func (r *disputeBitcoinReader) Outspends(_ context.Context, id string) ([]bitcoin.Outspend, error) {
+	tx, err := market.BitcoinTransaction(r.values[id].Raw)
+	if err != nil {
+		return nil, err
+	}
+	spends := make([]bitcoin.Outspend, len(tx.TxOut))
+	for i := range spends {
+		spent := false
+		spends[i].Spent = &spent
+	}
+	return spends, nil
 }

@@ -963,13 +963,12 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
   if(command.method==="bitcoinDispute"){
     const replicas = recoveryReaders?.active;
     if(!walletNetwork.bitcoinDisputesAcceptance||!keys||!replicas||!state.sessionActor)throw new Error("Bitcoin dispute execution requires a connected recovery wallet and a coordinator that supports onchain settlement.");
-    if(command.action==="stop"){if(bitcoinExitTrade===command.trade.id)bitcoinExit?.abort();return {state};}
     if(bitcoinExit)throw new Error("Financial Bitcoin recovery is already running. Pause it before another recovery action.");
     if(!connection)await handle({method:"connect"});
     const owner=keys,active=connection!,session=state.sessionActor,reader=replicas,abort=new AbortController();
     // Reuse the existing Bitcoin operation/session owner during preparation
     // too. Its waits do not occupy the ordinary financial command queue.
-    bitcoinExit=abort;bitcoinExitTrade=command.trade.id;let detached=false;
+    bitcoinExit=abort;bitcoinExitTrade=command.trade.id;
     try{
     const guard=()=>{abort.signal.throwIfAborted();if(keys!==owner||connection!==active||state.sessionActor!==session)throw new Error("Wallet session changed.");};
     const commands=tradeCommands(owner,session,guard,coordinator),member=await readMarket<TradeMember>("members",command.trade.id);guard();
@@ -1001,13 +1000,15 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       return {bitcoinPackage:decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage};
     }
     const {bitcoinRecoveryProvider} = await import("./bitcoin-recovery");
-    const {approveBitcoinDispute, prepareBitcoinDispute, executeBitcoinDispute} = await import("./bitcoin-dispute-execution");
+    const {approveBitcoinDispute, prepareBitcoinDispute, handoffBitcoinDispute} = await import("./bitcoin-dispute-execution");
     guard();
-    const provider=bitcoinRecoveryProvider(walletNetwork.bitcoinURL,abort),feeWallet=await OnchainWallet.create(owner.bitcoin,CHAIN.sdk,provider);guard();
     if(command.action==="approve"){
+      const provider=bitcoinRecoveryProvider(walletNetwork.bitcoinURL,abort);
       const result=await approveBitcoinDispute({keys:owner,trade,id:command.id??"",replicas:reader,provider,intents:active,current:guard,commands});guard();
-      state={...state,bitcoinDispute:{trade:trade.id,phase:"ready",stage:"Signed payment saved. Review is complete; broadcasting still needs your approval.",packageID:result.id}};
-      return {state,trade:result.trade};
+      state={...state,bitcoinDispute:{trade:trade.id,phase:"ready",stage:"Sending your approved payout. Keep Arket open until the coordinator confirms receipt.",packageID:result.id}};
+      self.postMessage({state});
+      const accepted=await handoffBitcoinDispute({keys:owner,trade:result.trade,value:result.value,commands,current:guard,intents:active});guard();
+      return {state,trade:accepted};
     }
     if(command.action==="review"){
       if(id&&details(trade).bitcoin){
@@ -1039,26 +1040,20 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         available=savedExitMaterials(records);
         materials=targets.map(lock=>available.find(item=>item.kind==="escrow"&&item.outpoint===`${lock.txid}:${lock.vout}`));
       }
+      const provider=bitcoinRecoveryProvider(walletNetwork.bitcoinURL,abort);
+      const feeWallet=await OnchainWallet.create(owner.bitcoin,CHAIN.sdk,provider);guard();
       const review=await prepareBitcoinDispute({keys:owner,trade,materials:materials.filter(value=>value?.kind==="escrow") as import("./escrow-exit").EscrowExitMaterial[],feeWallet,provider,intents:active,current:guard,replicas:reader,records,abort});guard();
       state={...state,bitcoinDispute:{trade:trade.id,phase:"review",stage:"Review the exact Bitcoin awards and separate network fees.",review}};return {state,trade};
     }
     if(!id||command.id!==id)throw new Error("Financial select the exact saved Bitcoin dispute package first.");
-    const update=(phase:NonNullable<WalletState["bitcoinDispute"]>["phase"],stage:string,txid?:string)=>{
-      guard();state={...state,bitcoinDispute:{trade:trade.id,phase,stage,packageID:id,txid:txid??state.bitcoinDispute?.txid}};self.postMessage({state});
-    };
-    update("running","Checking the approved Bitcoin recovery package…");
-    detached=true;
-    void (async()=>{
-      await executeBitcoinDispute({keys:owner,trade,packageID:id,replicas:reader,intents:active,provider,abort,current:guard,ancestors:{feeWallet,records},progress:event=>update(event.status==="waiting_csv"?"waiting":"running",event.status==="waiting_csv"?"Waiting for the original Bitcoin maturity. You can leave and resume this saved payment.":event.status==="broadcast"?"Approved transaction sent. Waiting for Bitcoin confirmation…":"Checking the saved Bitcoin payment…",event.status==="broadcast"||event.status==="confirmed"?event.txid:undefined)});guard();
-      update("running","Bitcoin payout confirmed. Recording independent market confirmation…");
-      const saved=(await recoveryRecord(owner.accountID,`bitcoin-outcome:${trade.id}:${id}`))!,value=decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage;guard();
-      const completed=await commands.post(trade,"complete",{operation:details(trade).bitcoin!.operation,bitcoinParent:value.parent});guard();
-      await retainTradeContext(completed,owner,guard);guard();update("done","Bitcoin dispute payment independently confirmed.");
-    })().catch(error=>{if(keys===owner&&state.sessionActor===session)state={...state,bitcoinDispute:{...state.bitcoinDispute!,phase:"paused",stage:"The saved Bitcoin payment is retained. Retry checks or resume its exact transactions.",error:error instanceof Error?error.message:"Recovery paused."}};})
-      .finally(()=>{if(bitcoinExit===abort){bitcoinExit=undefined;bitcoinExitTrade=undefined;wakeTradeSync();}if(keys===owner&&state.sessionActor===session)self.postMessage({state});});
-    return {state};
+    const saved=await recoveryRecord(owner.accountID,`bitcoin-outcome:${trade.id}:${id}`);
+    if(!saved)throw new Error("Bitcoin signed payment is missing.");
+    const value=decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage;
+    await commands.grant(trade.id);trade=await commands.call<Trade>("trade",{id:trade.id});guard();
+    if(!details(trade).bitcoin?.handoff)trade=await handoffBitcoinDispute({keys:owner,trade,value,commands,current:guard,intents:active});
+    return {state,trade};
     }finally{
-      if(!detached&&bitcoinExit===abort){bitcoinExit=undefined;bitcoinExitTrade=undefined;wakeTradeSync();}
+      if(bitcoinExit===abort){bitcoinExit=undefined;bitcoinExitTrade=undefined;wakeTradeSync();}
     }
   }
   if(command.method==="tradeStart"||command.method==="tradeAction"||command.method==="tradeChat"||command.method==="tradeEvidence"||command.method==="escrowRenewal"){
@@ -1394,10 +1389,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         }
       }
       if(command.action==="quote" && material && state.bitcoinRecovery){
-        const {transactions,...quote}=await quoteExitFees(material,provider,feeRate,fees.records,command.parent,await fees.availableCoinCount());
-        const feeBalance=await fees.balance();
+        const {transactions,feeBalance,...quote}=await quoteExitFees(material,provider,feeRate,fees.records,feeWallet,command.parent);
         requireCurrent();
-        state={...state,bitcoinRecovery:{...state.bitcoinRecovery,feeBalance,feeRate,quote,transactions,outpoint:material.outpoint}};
+        state={...state,bitcoinRecovery:{...state.bitcoinRecovery,feeBalance:feeBalance??state.bitcoinRecovery.feeBalance,feeRate,quote,transactions,outpoint:material.outpoint}};
         return {state};
       }
       await checkExitConflict();

@@ -174,10 +174,10 @@ IDBObjectStore.prototype.put=function(value,...args){
       selectedName=(await choice.locator(".identity-name").textContent())!;
       expect(f.calls.submitArk).toBe(effects);
       await snapshots("taker-persona-review");
-      const request=f.waitCommand("match");
       await maker.goto("about:blank");
       await confirmFundedTake(taker);
-      const payload=JSON.parse(JSON.parse((await request).payload).command.payload);
+      await expect.poll(async()=>!!JSON.parse((await f.trade(id)).details!).takerConsent,{timeout:30000}).toBe(true);
+      const payload=JSON.parse(JSON.parse((await f.trade(id)).details!).takerConsent.command.payload);
       expect((await createPersona(payload.person.appearance)).name).toBe(selectedName);
       expect(JSON.parse((await f.trade(id)).details!).makerBondPaired).toBeFalsy();
       await maker.goto(f.url);await unlockWallet(maker);await openSavedTrade(maker,id);
@@ -288,8 +288,15 @@ IDBObjectStore.prototype.put=function(value,...args){
     await expect(room).toHaveAttribute("data-trade-state","payment_sent");
     if(checkNotice){
       const notice=seller.getByRole("complementary",{name:"New trade update"});
-      await expect(notice).toContainText("The buyer reported payment");
-      await notice.getByRole("button",{name:"Open trade",exact:true}).click();
+      await expect(notice).toBeVisible();
+      const updates=notice.getByRole("button",{name:"View updates",exact:true});
+      if(await updates.isVisible()){
+        await updates.click();
+        await seller.getByRole("dialog",{name:"Trade updates"}).getByRole("button",{name:/The buyer reported payment/}).click();
+      }else{
+        await expect(notice).toContainText("The buyer reported payment");
+        await notice.getByRole("button",{name:"Open trade",exact:true}).click();
+      }
       await expect(seller.getByRole("button",{name:"Release Bitcoin",exact:true})).toBeVisible();
       await expect(draft).toHaveValue("Keep this draft");
     }

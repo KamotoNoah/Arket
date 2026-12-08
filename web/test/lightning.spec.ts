@@ -930,7 +930,7 @@ test(`SDK Lightning ${kind} ${recovery} details explain missing recovery without
   await capture(page,`${kind}-${recovery}-details`);
   if(process.env.ARKET_UI_LIGHTNING)await uiReflow(page,"lightning",`${kind}-${recovery}`);
   await dialog.getByRole("button",{name:"Recovery settings",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Settings",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Backup & recovery",exact:true})).toBeVisible();
   expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);expect(f.quotes()).toBe(kind==="receive"?0:1);
  }finally{await context.close();await f.close();}
 });

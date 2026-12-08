@@ -72,6 +72,7 @@ test("template reads, writes, reopen and accounts keep one current collection",a
   await dialog.getByLabel("Amount (USD)",{exact:true}).fill("100.00");
   await advance.click();
   await advance.click();
+  await advance.click();
   await expect(dialog.getByRole("button",{name:"Save this order as preset",exact:true})).toBeDisabled();
   expect(await page.evaluate(()=>(window as any).review.stats.writes)).toBe(0);
   await dialog.getByRole("button",{name:"Retry templates",exact:true}).click();await expect(dialog.getByLabel("Offer template")).toBeEnabled();

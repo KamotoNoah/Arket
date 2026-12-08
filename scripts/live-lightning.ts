@@ -24,14 +24,8 @@ export const walletState=(page:Page)=>page.evaluate(()=>(window as Observation).
 export async function observeWallet(context:BrowserContext){
   await context.addInitScript({content:`
     window.arketWalletEvents=[];
-    window.arketBitcoinExecutionReply=undefined;
     const NativeWorker=window.Worker;
     window.Worker=class extends NativeWorker{
-      postMessage(message,...transfer){
-        if(message?.command?.method==="bitcoinDispute"&&message.command.action==="execute")
-          window.arketBitcoinExecutionReply={id:message.id,done:false};
-        return super.postMessage(message,...transfer);
-      }
       constructor(...args){super(...args);
         const instance=this;
         window.arketWalletRead=command=>{
@@ -41,8 +35,6 @@ export async function observeWallet(context:BrowserContext){
           });
         };
         this.addEventListener("message",event=>{
-        const execution=window.arketBitcoinExecutionReply;
-        if(execution&&execution.id===event.data.id){execution.done=true;execution.error=!!event.data.error;}
         const s=event.data.state??event.data.result?.state;if(!s)return;
         window.arketWalletState=s;
         for(const [side,value] of [["receive",s.lightning],["send",s.lightningSend]]){
@@ -114,7 +106,9 @@ export async function runWalletJourney(receiver:Page,payer:Page,options:{rail:Ra
     if(!resume){
       await walletScreen(receiver,"Home");await receiver.getByRole("button",{name:"Receive",exact:true}).click();
       await chooseReceiveFormat(receiver,"Lightning");
-      await receiver.getByLabel("Lightning amount in sats",{exact:true}).fill(String(amount));
+      const invoiceAmount=receiver.getByLabel("Lightning amount in sats",{exact:true});
+      if(!await invoiceAmount.isVisible())await receiver.getByText("Set an amount",{exact:true}).click();
+      await invoiceAmount.fill(String(amount));
       await receiver.getByRole("button",{name:/^(Create Lightning invoice|Create another invoice)$/}).click();
       await expect(receiver.getByRole("img",{name:"Receive invoice QR code"})).toBeVisible({timeout:90000});
     }

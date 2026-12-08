@@ -21,7 +21,15 @@ import (
 
 // One authorization in the existing trade row/command receipt, never a second
 // financial journal. Graphs and private recovery stay in encrypted recovery.
+type BitcoinProgress struct {
+	Stage string `json:"stage"`
+	Txid  string `json:"txid,omitempty"`
+	Step  int    `json:"step"`
+	Total int    `json:"total"`
+}
 type BitcoinSettlement struct {
+	Progress    *BitcoinProgress         `json:"progress,omitempty"`
+	Handoff     string                   `json:"handoff,omitempty"`
 	Ancestors   *BitcoinAncestorFees     `json:"ancestors,omitempty"`
 	Wallet      string                   `json:"wallet"`
 	Operation   string                   `json:"operation"`
@@ -117,7 +125,7 @@ func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error)
 // its share. This recomputes the same original CSV leaf and every output.
 func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement) error {
 	invalid := errors.New("Bitcoin settlement differs from the exact ruling, inputs or approved fee")
-	if p.Ancestors == nil || p.Ancestors.FeeSats < 0 || p.Ancestors.FeeSats > 100000 || p.Ancestors.Budget.Limit < 1 || p.Ancestors.Budget.Limit > 100000 || !ValidKey(p.Ancestors.Budget.ID) || len(p.Ancestors.Children) > 128 {
+	if p.Progress != nil || p.Handoff != "" || p.Ancestors == nil || p.Ancestors.FeeSats < 0 || p.Ancestors.FeeSats > 100000 || p.Ancestors.Budget.Limit < 1 || p.Ancestors.Budget.Limit > 100000 || !ValidKey(p.Ancestors.Budget.ID) || len(p.Ancestors.Children) > 128 {
 		return invalid
 	}
 	seenChildren := make(map[string]bool)

@@ -303,6 +303,7 @@ type TradeDetails struct {
 	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
+	BitcoinHandoff   *BitcoinHandoff          `json:"bitcoinHandoff,omitempty"`
 	PaymentOptions   []PaymentOption          `json:"paymentOptions"`
 	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
 	MakerTimeout     bool                     `json:"makerTimeout,omitempty"`
@@ -316,7 +317,6 @@ type TradePayload struct {
 	PublicDuration   int64                    `json:"publicDuration,omitempty"`
 	PremiumBps       int64                    `json:"premiumBps,omitempty"`
 	Bitcoin          *BitcoinSettlement       `json:"bitcoin,omitempty"`
-	BitcoinParent    string                   `json:"bitcoinParent,omitempty"`
 	BitcoinSelection bool                     `json:"bitcoinSelection,omitempty"`
 	MinimumFiat      string                   `json:"minimumFiat,omitempty"`
 	Rate             *RateQuote               `json:"rate,omitempty"`

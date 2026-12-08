@@ -65,6 +65,7 @@ const calls = new Map<
   { resolve: (reply: WalletReply) => void; reject: (error: Error) => void; display?: (reply: WalletReply) => void; resumeTicket?:string }
 >();
 const reads = new Map<string, Promise<WalletReply>>();
+let preparationAttempt=0;
 let preparing: { session: string; work: Promise<void>; admission:Promise<void> } | undefined;
 let loggingOut:Promise<void>|undefined;
 let restarting=false;
@@ -139,13 +140,14 @@ function lockWorker(message:string,next?:WalletState,terminate=false,yielded=fal
   update(next);
 }
 
-function prepare(): Promise<void> {
+function prepare(retryPaused=false): Promise<void> {
   const session=state.sessionActor,instance=worker;
   if(!session||!instance||state.status!=="unlocked"||(nativeTor&&torRoute!=="ready"))return Promise.resolve();
-  if(preparing?.session===session)return preparing.work;
+  if(preparing?.session===session&&!(retryPaused&&state.preparation?.phase==="paused"))return preparing.work;
   if(state.connected&&!state.discoveryRequired&&!state.marketRecoveryRequired&&state.preparation?.phase==="ready")
     return Promise.resolve();
-  const current=()=>worker===instance&&state.sessionActor===session&&state.status==="unlocked";
+  const attempt=++preparationAttempt;
+  const current=()=>attempt===preparationAttempt&&worker===instance&&state.sessionActor===session&&state.status==="unlocked";
   const progress=(phase:NonNullable<WalletState["preparation"]>["phase"],message?:string,issue?:RecoveryIssue)=>{
     if(current())update({...state,preparation:{phase,message,issue}});
   };
@@ -455,7 +457,7 @@ export const wallet = {
   tradeObserved:(trade:import("../protocol").Trade)=>send({method:"tradeObserved",trade}),
   bitcoinDisputeDelivery:(trade:import("../protocol").Trade,delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery)=>send({method:"bitcoinDisputeDelivery",trade,delivery}),
   bitcoinDisputeState:(trade:string)=>rpc({method:"bitcoinDisputeState",trade}).then(reply=>reply.delivery),
-  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"execute"|"export"|"stop",id?:string)=>rpc({method:"bitcoinDispute",trade,action,id}),
+  bitcoinDispute:(trade:import("../protocol").Trade,action:"review"|"approve"|"handoff"|"export",id?:string)=>rpc({method:"bitcoinDispute",trade,action,id}),
   async exportExits(relays: string[]) {
     const { exitExport } = await rpc({ method: "exportExits", relays });
     if(!exitExport)throw new Error("Recovery download is unavailable.");

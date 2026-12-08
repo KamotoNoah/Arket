@@ -8,13 +8,13 @@ import {OnchainWallet,Transaction,SingleKey,CSVMultisigTapscript} from "@arkade-
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {verifyBitcoinDispute,sealBitcoinDispute,openBitcoinDispute,observeBitcoinDispute,retainBitcoinDispute,bitcoinDisputeFeeBytes,bitcoinDisputeTemplate,DisputeDeliveryStorageError} from "./bitcoin-dispute";
 import {deriveKeys,newPhrase,signTrade,escrowKey} from "./keys";
-import {localRecovery,queueRecovery,recoveryRecord,saveRecovery,recoveryDigest} from "./recovery-store";
+import {localRecovery,queueRecovery,recoveryRecord,saveRecovery} from "./recovery-store";
 import {decodeRecovery,recoveryHeads,terminalRecoveryRecord,type RecoveryRecord} from "./recovery";
 import {financialPSBT, withholdCheckpoints} from "./psbt";
 import {localFinancialReservations} from "./financial";
 import {checkpointTrade,ownedPayouts,binding,participant} from "../trade/model";
 import {escrowContract} from "./contracts";
-import {executeBitcoinDispute} from "./bitcoin-dispute-execution";
+
 import {feeChild} from "./bitcoin-recovery";
 import {RecoveryReplicas} from "./recovery";
 import {relayFixture} from "../../test/relay-fixture";
@@ -284,86 +284,5 @@ test("a delivery admitted during SDK fee selection stops conflicting disclosure"
   await assert.rejects(feeChild({account:f.buyer.accountID,key:f.buyer.recovery,replicas,material,feeWallet,provider,abort:new AbortController(),feeRate:1,maxFee:10000,
    authority:async()=>{},progress:()=>{}},step.parentHex),/reserved by another retained transaction/);
   assert.equal((await localRecovery(f.buyer.accountID)).filter(saved=>saved.entity.startsWith("bitcoin:")).length,0,"no conflicting attempt is retained or disclosed");
- }finally{replicas.close();await a.close();await b.close();f.close();}
-});
-
-for(const mode of ["missing record","wrong peer","backup failure","immature","changed fee","changed root","conflicting spend","provider outage","session changed","SDK lock","SDK read failure","overlapping Ark"] as const)
-test(`disabled Bitcoin dispute executor withholds disclosure: ${mode}`,async()=>{
- const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
- let broadcasts=0,current=true;
- const keys=mode==="wrong peer"?f.seller:f.buyer;
- const roots=new Map([[f.root.id,f.root.hex],[f.coin.id,f.coin.hex]]);
- const provider={...arkOnly,
-  async getFeeRate(){if(mode==="session changed")current=false;return mode==="changed fee"?2:1;},
-  async getChainTip(){return {height:1000,time:mode==="immature"?100:1000000,hash:"aa".repeat(32)};},
-  async getTxStatus(id:string){
-   if(mode==="provider outage"&&roots.has(id))throw Error("Bitcoin observation unavailable");
-   if(!roots.has(id))throw Object.assign(Error("missing"),{status:404});
-   return {confirmed:true as const,blockHeight:100,blockTime:1};
-  },
-  async getRawTransaction(id:string){assert.ok(roots.has(id));return Uint8Array.from(Buffer.from(roots.get(id)!+(mode==="changed root"?"00":""),"hex"));},
-  async getTxOutspends(id:string){if(!roots.has(id))throw Object.assign(Error("missing"),{status:404});return Array.from({length:Transaction.fromRaw(Uint8Array.from(Buffer.from(roots.get(id)!,"hex"))).outputsLength},()=>
-   mode==="conflicting spend"?{spent:true,txid:"ff".repeat(32)}:{spent:false});},
-  async broadcastTransaction(){broadcasts++;throw Error("Unexpected disclosure");},
- };
- try{
-  if(mode!=="missing record")await retainBitcoinDispute(f.trade,await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,mode==="wrong peer"?"seller":"buyer"),keys,()=>{});
-  if(mode==="overlapping Ark")await queueRecovery(keys.accountID,keys.recovery,`financial:${financialPSBT(f.approved.signedArkTx).id}:submit`,{stage:"submit",request:f.approved});
-  if(mode==="backup failure")b.rejectWrites=true;
-  const failure={"missing record":/Restore the exact/,"wrong peer":/designated trader/,"backup failure":/replica|relay|backup|unavailable/i,
-   immature:/maturity wait interrupted/,"changed fee":/fresh review/,"changed root":/root differs/,"conflicting spend":/conflicting transaction/,"provider outage":/observation unavailable/,"session changed":/session changed/,
-   "SDK lock":/reserved by another saved SDK or Ark/,"SDK read failure":/SDK reservations unavailable/,"overlapping Ark":/reserved by another saved SDK or Ark/}[mode];
-  const intents={getLockedVtxoOutpoints:async()=>{if(mode==="SDK read failure")throw Error("SDK reservations unavailable");return mode==="SDK lock"?[{txid:f.root.id,vout:0}]:[];}};
-  const abort=new AbortController();
-  await assert.rejects(executeBitcoinDispute({keys,trade:f.trade,packageID:recoveryDigest(f.value),replicas,intents,provider,abort,
-   current:()=>{if(!current)throw Error("Wallet session changed");},progress:event=>{if(mode==="immature"&&event.status==="waiting_csv")abort.abort(Error("maturity wait interrupted"));}}),failure);
-  assert.equal(broadcasts,0);
-  assert.equal((await localRecovery(keys.accountID)).length,mode==="missing record"?0:mode==="overlapping Ark"?2:1,"failed admission preserves the existing records without another journal");
- }finally{replicas.close();await a.close();await b.close();f.close();}
-});
-
-test("a conflicting signed fee learned during an asynchronous read blocks dispute disclosure",async()=>{
- const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);let submissions=0;
- try{
-  await retainBitcoinDispute(f.trade,await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer"),f.buyer,()=>{});
-  const wallet=await OnchainWallet.create(f.buyer.bitcoin,"mutinynet",arkOnly);
-  wallet.getCoins=async()=>[{txid:f.coin.id,vout:0,value:10000,status:{confirmed:true}}];
-  const [,child]=await wallet.bumpAnchor(f.value.parent,2),conflict={...f.value,child,feeRate:2,feeSats:10000-Number(Transaction.fromRaw(Uint8Array.from(Buffer.from(child,"hex"))).getOutput(0).amount),feeConsent:{...f.value.feeConsent}};
-  conflict.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(conflict),f.buyer,f.trade.id);await verifyBitcoinDispute(f.trade,conflict);
-  const roots=new Map([[f.root.id,f.root.hex],[f.coin.id,f.coin.hex]]);
-  const provider={...arkOnly,async getFeeRate(){return 1;},async getChainTip(){return {height:1000,time:1000000,hash:"aa".repeat(32)};},
-   async getTxStatus(id:string){if(!roots.has(id))throw Object.assign(Error("missing"),{status:404});return {confirmed:true as const,blockHeight:100,blockTime:1};},
-   async getRawTransaction(id:string){return Uint8Array.from(Buffer.from(roots.get(id)!,"hex"));},
-   async getTxOutspends(id:string){if(!roots.has(id))throw Object.assign(Error("missing"),{status:404});return Array.from({length:Transaction.fromRaw(Uint8Array.from(Buffer.from(roots.get(id)!,"hex"))).outputsLength},()=>({spent:false}));},async broadcastTransaction(){submissions++;throw Error("Unexpected disclosure");},
-  };
-  const intents={getLockedVtxoOutpoints:async()=>{
-   // A valid conflicting backup arrives during the last SDK reservation read.
-   await queueRecovery(f.buyer.accountID,f.buyer.recovery,`bitcoin-outcome:${f.trade.id}:${recoveryDigest(conflict)}`,{kind:"bitcoin-dispute-delivery",package:conflict},false);return [];
-  }};
-  await assert.rejects(executeBitcoinDispute({keys:f.buyer,trade:f.trade,packageID:recoveryDigest(f.value),replicas,intents,provider,abort:new AbortController(),current:()=>{},progress:()=>{}}),/reserved by another retained transaction/);
-  assert.equal(submissions,0);assert.equal((await localRecovery(f.buyer.accountID)).length,2,"both signed records remain available");
- }finally{replicas.close();await a.close();await b.close();f.close();}
-});
-
-test("a confirmed dispute parent cannot hide its missing fee child; retry observes the exact child",async()=>{
- const f=await bitcoinDisputeFixture(),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
- const known=new Map([[f.root.id,f.root.hex],[f.coin.id,f.coin.hex],[f.parent.id,f.value.parent]]);let submissions=0;
- const provider={...arkOnly,async getFeeRate(){return 1;},async getChainTip(){return {height:1000,time:1000000,hash:"aa".repeat(32)};},
-  async getTxStatus(id:string){if(!known.has(id))throw Object.assign(Error("missing"),{status:404});return {confirmed:true as const,blockHeight:100,blockTime:1};},
-  async getRawTransaction(id:string){assert.ok(known.has(id));return Uint8Array.from(Buffer.from(known.get(id)!,"hex"));},
-  async getTxOutspends(id:string){return Array.from({length:Transaction.fromRaw(Uint8Array.from(Buffer.from(known.get(id)!,"hex"))).outputsLength},(_,index)=>{
-   const txid=id===f.root.id?f.parent.id:known.has(f.child.id)&&(id===f.coin.id||id===f.parent.id&&index===3)?f.child.id:undefined;
-   return txid?{spent:true,txid}:{spent:false};
-  });},
-  async broadcastTransaction(...transactions:string[]){submissions++;assert.deepEqual(transactions,[f.value.child]);known.set(f.child.id,f.value.child);throw Error("fee reply lost");},
- };
- try{
-  await retainBitcoinDispute(f.trade,await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer"),f.buyer,()=>{});
-  const options={keys:f.buyer,trade:f.trade,packageID:recoveryDigest(f.value),replicas,
-   intents:{getLockedVtxoOutpoints:async()=>[{txid:"ee".repeat(32),vout:0}]},provider,abort:new AbortController(),current:()=>{},progress:()=>{}};
-  await assert.rejects(executeBitcoinDispute(options),/fee reply lost/);
-  const result=await executeBitcoinDispute(options);
-  assert.equal(result.observation.state,"confirmed");assert.equal(submissions,1);
-  assert.equal((await localRecovery(f.buyer.accountID)).length,1);
  }finally{replicas.close();await a.close();await b.close();f.close();}
 });

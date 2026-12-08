@@ -165,7 +165,7 @@ async function pagedWallet(browser:Browser,count:number,rows = pending(count)){
     app.activitySettled=async account=>{await Promise.all(pending.get(account)??[]);};
   });
   await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0),roots=sdk.holdRoots();
-  sdk.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="snapshot"&&JSON.parse(request.payload).history){await sdk.fulfillService(request,200,{trades:[offer],cursor:"0"});return false;}});
+  sdk.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="snapshot"&&JSON.parse(request.payload).listed){await sdk.fulfillService(request,200,{trades:[offer],cursor:"0"});return false;}});
   await page.reload();await unlockWallet(page);
   await connectWallet(page);
   // Separate the already scheduled exit capture from receipt inspection. Its

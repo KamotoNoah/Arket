@@ -100,6 +100,8 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
     const page = await adminContext.newPage(), receiver = await recipientContext.newPage();
     for (const target of [page, receiver]) target.on("pageerror", error => errors.push(error.name + ": " + error.message));
     f.trade.state = "adjudicating";
+    const ruled=JSON.parse(f.trade.details!);
+    f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
     await network.installTrade(f.trade, { fundOutputs: false });
     await receiver.goto(network.url);
     await restoreWallet(receiver, f.phrases.seller);
@@ -142,6 +144,7 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
     await receiver.reload();
     await unlockWallet(receiver);
     await openSavedTrade(receiver, f.trade.id);
+    await receiver.getByRole("button",{name:"Review onchain payout",exact:true}).click();
     await openDisclosure(receiver, "Bitcoin recovery package");
     await expect(receiver.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible({ timeout: 30000 });
     await uiCapture(receiver, "relay-delivery/1440", "relay-saved", true);
@@ -190,6 +193,8 @@ test("relay delivery: sender interruption is atomic, lost acknowledgements resen
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
+    const ruled=JSON.parse(f.trade.details!);
+    f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
     await network.installTrade(f.trade, { fundOutputs: false });
     // An interruption INSIDE persistence: a store write fails mid-bundle. The
     // complete bundle commits or nothing does.
@@ -287,7 +292,7 @@ test("relay delivery: ordinary payments and trades work with every relay down", 
     await navigate(maker, "Home");
     await navigate(taker, "Home");
     await taker.getByRole("button", { name: "Receive", exact: true }).click();
-    const takerAddress = (await taker.locator("[data-receive-panel] [data-receive-code]").textContent())!;
+    const takerAddress = receiveArkAddress((await taker.locator("[data-receive-panel] [data-receive-code]").textContent())!);
     await taker.keyboard.press("Escape");
     await maker.getByRole("button", { name: "Send", exact: false }).click();
     await maker.getByLabel("Recipient").fill(takerAddress);
@@ -351,9 +356,10 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
+    const ruled=JSON.parse(f.trade.details!);
+    f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
     await network.installTrade(f.trade, { fundOutputs: false });
-    // An ordinary import starts delivery subscriptions from the session
-    // lifecycle (adopt), independent of market recovery or an archive audit.
+    // Delivery stays idle until the wallet sees the coordinator-opened case.
     // Trade reads stay blocked before unlock, so the ruled trade is never
     // observed and no context exists while the wraps arrive.
     const stopReads=network.serviceHook(async(request,phase)=>{if(phase==="request"&&["trade","snapshot","listing"].includes(request.operation)){await network.fulfillService(request,503,{code:"unavailable",message:"Fixture context unavailable."});return false;}});
@@ -363,7 +369,7 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
     await page.reload();
     await unlockWallet(page);
     await navigate(page, "Home");
-    await expect.poll(() => a.reads.filter(filter => (filter as { kinds?: number[] }).kinds?.[0] === 1059).length, { timeout: 30000 }).toBeGreaterThan(0);
+    expect(a.reads.filter(filter => (filter as { kinds?: number[] }).kinds?.[0] === 1059)).toHaveLength(0);
     const good = await sealBitcoinDispute(f.trade, f.value, arbiterSecret, "seller");
     // A delivery sealed for the buyer's chat key never matches this wallet.
     const buyerChat = tradeIdentity(deriveKeys(f.phrases.buyer), f.trade.id).chatPublicKey;
@@ -375,12 +381,12 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
     for (const tampered of [{ ...good, generation: "other" }, { ...good, digest: "0".repeat(64) }, { ...good, ruling: "1".repeat(64) }])
       for (const wrap of wrapDisputeDelivery(tampered, arbiterSecret, chatKey)) a.publish(wrap);
     // The genuine delivery arrives while its trade context does not exist yet:
-    // it stays buffered and pending in the SAME session, never discarded.
+    // the relay retains it until the wallet receives the opened case.
     for (const wrap of wrapDisputeDelivery(good, arbiterSecret, chatKey)) a.publish(wrap);
     await page.waitForTimeout(2500);
     expect(await canonicalRecords(page)).toEqual([]);
     // Context now arrives WITHOUT a lock/reopen: the market session observes
-    // the ruled trade, retains its context, and the buffered delivery admits.
+    // the ruled trade, retains its context, and the relay subscription catches up.
     stopReads();
     await navigate(page, "Market");
     await retainedContext(page, f.trade.id);
@@ -392,6 +398,7 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
       console.info(JSON.stringify({fixture:"context commit abort",canonicalPackages:1,marketReadsAfterAbort:marketReads-readsAtAbort!,arkSubmissions:network.calls.submitArk,bitcoinBroadcasts:network.calls.bitcoinBroadcast,reload:false}));
     }
     await openSavedTrade(page, f.trade.id);
+    await page.getByRole("button",{name:"Review onchain payout",exact:true}).click();
     await openDisclosure(page, "Bitcoin recovery package");
     await expect(page.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible();
     await uiCapture(page, "relay-delivery/390", "phone-saved", true);
@@ -428,6 +435,8 @@ test("relay delivery: file and relay races admit exactly one canonical record", 
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
+    const ruled=JSON.parse(f.trade.details!);
+    f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
     await network.installTrade(f.trade, { fundOutputs: false });
     await page.goto(network.url);
     await restoreWallet(page, f.phrases.seller);
@@ -443,6 +452,7 @@ test("relay delivery: file and relay races admit exactly one canonical record", 
     const second = await sealBitcoinDispute(f.trade, reversed, arbiterSecret, "seller");
     // The relay delivery of one races the file import of the other.
     for (const wrap of wrapDisputeDelivery(first, arbiterSecret, chatKey)) a.publish(wrap);
+    await page.getByRole("button",{name:"Review onchain payout",exact:true}).click();
     await openDisclosure(page, "Bitcoin recovery package");
     const input = page.getByLabel("Encrypted Bitcoin dispute package", { exact: true });
     await input.setInputFiles({ name: "second.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(second)) });
@@ -483,6 +493,8 @@ test("relay delivery: receiver reconnects after a gap and keeps a live subscript
     const page = await context.newPage();
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
+    const ruled=JSON.parse(f.trade.details!);
+    f.trade.details=JSON.stringify({...ruled,bitcoinRecoveryRuling:ruled.ruling.command.command_id});
     await network.installTrade(f.trade, { fundOutputs: false });
     await page.goto(network.url);
     await restoreWallet(page, f.phrases.seller);

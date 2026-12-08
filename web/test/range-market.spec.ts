@@ -57,7 +57,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await expect(terms).not.toContainText("Deposit return on completion");
     await expect(terms).not.toContainText("{sats(String");
     await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("99.99");
-    await expect(taker.getByRole("button", { name: "Choose a valid amount",exact:true })).toBeDisabled();
+    await expect(taker.getByRole("button", { name: "Accept offer",exact:true })).toBeDisabled();
     await expect(terms.locator(".trade-principal")).toContainText("$99.99");
     await expect(terms.locator(".trade-principal")).not.toContainText("200,000");
     await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("123.46");
@@ -77,7 +77,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await heldFunding!.entered;
       await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
       const action=seller.getByRole("region",{name:"Next trade action"});
-      await expect(action.getByRole("status")).toHaveText("Locking your Bitcoin and deposit");
+      await expect(action.getByRole("status")).toHaveText("Locking your funds…");
       await expect(action.getByRole("progressbar")).toBeVisible();
       heldFunding!.release();
     }

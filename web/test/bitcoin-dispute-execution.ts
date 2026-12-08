@@ -3,7 +3,7 @@ import {IDBFactory} from "fake-indexeddb";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {InMemoryIntentRepository,OnchainWallet,Transaction,SingleKey,VtxoScript,
+import {OnchainWallet,Transaction,SingleKey,VtxoScript,
  MultisigTapscript,CSVMultisigTapscript,buildOffchainTx,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
 import {bitcoinCoreFixture} from "./bitcoin-core-fixture";
 import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
@@ -13,7 +13,7 @@ import {hex} from "../src/protocol";
 import {participant,checkpointTrade} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
 import {sealBitcoinDispute,retainBitcoinDispute} from "../src/wallet/bitcoin-dispute";
-import {executeBitcoinDispute} from "../src/wallet/bitcoin-dispute-execution";
+import {bitcoinDisputeVerification} from "../src/wallet/bitcoin-dispute";
 import {RecoveryReplicas,decodeRecovery,terminalRecoveryRecord} from "../src/wallet/recovery";
 import {queueRecovery,recoveryDigest,recoveryRecord,saveRecovery} from "../src/wallet/recovery-store";
 import {localFinancialReservations} from "../src/wallet/financial";
@@ -25,14 +25,13 @@ await import(new URL("../public/wasm_exec.js",import.meta.url).href);
 const go=new (globalThis as any).Go();
 void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 const bytes=(value:string)=>Uint8Array.from(Buffer.from(value,"hex"));
-const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(done=>resolve=done),resolve:()=>resolve()};};
 
 test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restore and direct onchain spend",{timeout:120000},async t=>{
  const node=await bitcoinCoreFixture();if(!node){t.skip("Set ARKET_BITCOIND to the pinned isolated Bitcoin Core 29.2 binary.");return;}
  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
  const previousDB=indexedDB,previousFetch=fetch;let restored:ReturnType<typeof deriveKeys>|undefined;
- let payoutAbort=new AbortController();
- let intents=new InMemoryIntentRepository();
+
+
  let fixture:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined;
  globalThis.fetch=async()=>{throw new Error("External transport disabled in isolated Bitcoin settlement acceptance.");};
  try{
@@ -52,11 +51,12 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   const saved=(await recoveryRecord(f.buyer.accountID,entity))!,originalPending=(await recoveryRecord(f.buyer.accountID,pending))!;
   const context=await queueRecovery(f.buyer.accountID,f.buyer.recovery,`trade-context:${trade.id}`,{kind:"trade-context",trade:checkpointTrade(trade)},false);
   await replicas.checkpoint(context.event,context.parts);
+  await replicas.checkpoint(saved.event,saved.parts);
   await replicas.checkpoint(originalPending.event,originalPending.parts);
   const before=await localFinancialReservations(f.buyer.accountID,f.buyer.recovery);
   assert.equal(before.length,1);assert.equal(terminalRecoveryRecord(decodeRecovery(f.buyer.recovery,saved.event,saved.parts)),false);
   const candidates=new Set([f.parent.id,f.child.id]),broadcasts:string[][]=[];
-  let loseReply=true,recovering=false;const observedPending=gate();
+  let loseReply=true;
   const read=async(id:string)=>{
    try{return await node.rpc("getrawtransaction",id,true);}
    catch(error){if(/No such mempool or blockchain transaction/.test(String(error)))throw Object.assign(Error("Missing fixture transaction"),{status:404});throw error;}
@@ -64,7 +64,7 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   const provider:OnchainProvider={...arkOnly,async getCoins(){return [];},async getFeeRate(){return 1;},
    async getChainTip(){const tip=await node.rpc("getblockchaininfo");return {height:tip.blocks,time:tip.mediantime,hash:tip.bestblockhash};},
    async getRawTransaction(id){return bytes((await read(id)).hex);},
-   async getTxStatus(id){const tx=await read(id);if(!tx.confirmations){if(recovering&&id===f.parent.id)observedPending.resolve();return {confirmed:false};}
+   async getTxStatus(id){const tx=await read(id);if(!tx.confirmations){return {confirmed:false};}
     const block=await node.rpc("getblockheader",tx.blockhash),previous=await node.rpc("getblockheader",block.previousblockhash);
     return {confirmed:true,blockHeight:block.height,blockTime:previous.mediantime};},
    async getTxOutspends(id){
@@ -83,27 +83,23 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
     return Transaction.fromRaw(bytes(raws[0])).id;
    },
   };
-  let interruptMaturity=true;
-  const execute=(keys:typeof f.buyer)=>executeBitcoinDispute({keys,trade,packageID:recoveryDigest(value),replicas,intents,provider,abort:payoutAbort,current:()=>{},progress:event=>{if(interruptMaturity&&event.status==="waiting_csv")payoutAbort.abort(Error("maturity wait interrupted"));}});
-  await assert.rejects(execute(f.buyer),/maturity wait interrupted/);assert.equal(broadcasts.length,0);payoutAbort=new AbortController();interruptMaturity=false;
   const mature=async()=>{let time=(await node.rpc("getblockchaininfo")).mediantime;for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}};
-  await mature();await assert.rejects(execute(f.buyer),/reply lost/);
+  await mature();await assert.rejects(provider.broadcastTransaction(value.parent,value.child),/reply lost/);
   assert.deepEqual((await node.rpc("getrawmempool")).sort(),[f.parent.id,f.child.id].sort());
   assert.equal(broadcasts.length,1);assert.deepEqual(broadcasts[0],[value.parent,value.child]);
   f.close();fixture=undefined;
-  globalThis.indexedDB=new IDBFactory();restored=deriveKeys(phrase);intents=new InMemoryIntentRepository();
+  globalThis.indexedDB=new IDBFactory();restored=deriveKeys(phrase);
   const heads=await replicas.restore(restored.recovery);assert.ok(heads.has(entity));assert.ok(heads.has(pending));
   const recoveredContext=heads.get(`trade-context:${trade.id}`)!;
   assert.equal(recoveredContext.event.id,context.event.id);trade=recoveredContext.record.payload.trade as Trade;
   for(const [entity,head]of heads)await saveRecovery(restored.accountID,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:0});
   assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
   assert.equal((await recoveryRecord(restored.accountID,entity))!.event.id,saved.event.id);
-  recovering=true;let complete=false;
-  const completion=execute(restored).then(result=>{complete=true;return result;});
-  await Promise.race([observedPending.promise,completion.then(()=>{throw Error("Payout completed before observing its pending transaction.");})]);
-  assert.equal(complete,false,"an accepted reply or mempool presence is not confirmation");
+  const verified=await bitcoinDisputeVerification(trade,value);
+  assert.equal((await verified.observe(provider)).state,"pending");
   await node.rpc("generatetoaddress",1,node.miner);
-  const result=await completion;assert.equal(result.observation.state,"confirmed");assert.equal(broadcasts.length,1,"restart observes the exact accepted package without another submission");
+  const result={summary:verified.summary,observation:await verified.observe(provider)};
+  assert.equal(result.observation.state,"confirmed");
   assert.deepEqual(result.summary.awards,[{owner:"buyer",sats:66000},{owner:"seller",sats:33000},{owner:"arbiter",sats:11000}]);
   for(const [index,award]of result.summary.awards.entries())assert.equal(Math.round((await node.rpc("gettxout",result.summary.parent,index)).value*1e8),award.sats);
   assert.equal(trade.state,"disputed");assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
@@ -130,7 +126,7 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
    out.scriptPubKey.hex===hex(sellerOutput.getOutput(0).script!)&&Math.round(out.value*1e8)===60000));
   assert.equal((await recoveryRecord(restored.accountID,pending))!.event.id,originalPending.event.id);
  }finally{
-  payoutAbort.abort();
+
   fixture?.close();restored?.recovery.fill(0);restored?.coordination.fill(0);restored?.lifecycles.fill(0);
   replicas.close();await a.close();await b.close();await node.close();globalThis.indexedDB=previousDB;globalThis.fetch=previousFetch;
  }

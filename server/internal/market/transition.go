@@ -321,7 +321,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "trade_state", Message: "The trade advanced. Early cancellation is no longer available."}
 	} else if RetiredTradeHeld(current) {
 		return wire.Failure{Code: "bitcoin_release_selected", Message: "The original external attempt remains reserved. No replacement is authorized."}
-	} else if currentDetails.Bitcoin != nil && !chat && !(c.Action == "complete" && next.State == "resolved" && bitcoinCompletion(currentDetails, next)) {
+	} else if currentDetails.Bitcoin != nil && !chat && !validBitcoinHandoff(current, next, currentDetails, c) && !validBitcoinProgress(current, next, currentDetails, c) && !(c.Action == "complete" && next.State == "resolved" && bitcoinCompletion(currentDetails, next)) {
 		return wire.Failure{Code: "bitcoin_authorized", Message: "Continue the exact saved Bitcoin outcome. Existing signatures cannot be revoked."}
 	} else if chat && !CanChatBeforePayment(current, currentDetails, c.Actor) && current.State != "funded" && current.State != "payment_sent" && current.State != "cancelling" {
 		return wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}

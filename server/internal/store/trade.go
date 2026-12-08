@@ -253,6 +253,19 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			if e != nil {
 				return Result{}, e
 			}
+			if c.Action == "handoff_bitcoin" {
+				var payload market.TradePayload
+				if err := json.Unmarshal([]byte(c.Payload), &payload); err != nil {
+					return Result{}, err
+				}
+				plan, err := json.Marshal(payload.BitcoinHandoff)
+				if err != nil {
+					return Result{}, err
+				}
+				if _, err = tx.Exec(ctx, "INSERT INTO arket_v1.bitcoin_handoffs(trade_id,package) VALUES($1,$2)", c.TradeId, plan); err != nil {
+					return Result{}, err
+				}
+			}
 			if chat == nil {
 				if e = applyStandingWindowOutcomes(ctx, tx, next); e != nil {
 					return Result{}, e

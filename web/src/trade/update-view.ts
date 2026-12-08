@@ -32,6 +32,7 @@ const titles = {
   evidence:"Dispute statement saved",
   accept_ruling:"Ruling approved. Settlement started",
   bitcoin:"Bitcoin settlement approved",
+  handoff_bitcoin:"Coordinator received the approved Bitcoin payout",
   review:"Trade reviewed",
   ruling:"The platform signed a ruling",
   standing:"Standing updated",

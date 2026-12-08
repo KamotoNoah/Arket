@@ -200,14 +200,15 @@ function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
 async function reviewFeeBalance(records: BitcoinBroadcast[], feeWallet: OnchainWallet) {
  const reserved = reservedFeeCoins(records);
  const coins=await feeWallet.getCoins();
+ let availableCoinCount=0;
  const balance=coins.reduce((balance,coin)=>{
   if(reserved.has(`${coin.txid}:${coin.vout}`)) balance.reserved+=coin.value;
-  else if(coin.status.confirmed) balance.confirmed+=coin.value;
+  else if(coin.status.confirmed){balance.confirmed+=coin.value;availableCoinCount++;}
   else balance.pending+=coin.value;
   return balance;
  },{confirmed:0,pending:0,reserved:0});
  const pendingTxids=coins.filter(coin=>!coin.status.confirmed&&!reserved.has(`${coin.txid}:${coin.vout}`)).map(coin=>coin.txid);
- return pendingTxids.length?{...balance,pendingTxids:[...new Set(pendingTxids)]}:balance;
+ return {availableCoinCount,balance:pendingTxids.length?{...balance,pendingTxids:[...new Set(pendingTxids)]}:balance};
 }
 // A quote is actionable only while the saved final payment is still possible.
 export async function sweepSpendIssue(material:ExitMaterial,provider:OnchainProvider){
@@ -250,18 +251,10 @@ export async function settledArkIssue(material:ExitMaterial,arkURL:string,signal
   }
  }catch(error){if(signal.aborted)throw error;}
 }
-export async function quoteExitFees(material:ExitMaterial,provider:OnchainProvider,rate:number,records:BitcoinBroadcast[],manualParent?:string,availableCoinCount=1){
+export async function quoteExitFees(material:ExitMaterial,provider:OnchainProvider,rate:number,records:BitcoinBroadcast[],feeWallet:OnchainWallet,manualParent?:string){
  const pkg=readExitPackage(material),retained=packageFees(records,material);
  const parents=new Map(pkg.steps.flatMap(step=>step.kind==="bump"?[[step.parentTxid,step.parentHex] as const]:[]));
  if(manualParent && material.roots[manualParent])parents.set(manualParent,material.roots[manualParent]);
- // Include one possible top-up input. The SDK caps an anchor child at 1000 vB.
- const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput();
- let childSize=0;
- for(let i=0;i<Math.max(2,availableCoinCount+1);i++){
-  const size=Number(estimator.addKeySpendInput(true).vsize().value);
-  if(size>1000)break;
-  childSize=size;
- }
  const history=new Map<string,"broadcast"|"confirmed">();
  async function observed(id:string){
   try{
@@ -274,17 +267,29 @@ export async function quoteExitFees(material:ExitMaterial,provider:OnchainProvid
   await observed(raw(record.parent).id);
   await observed(raw(record.child).id);
  }
- let remaining=0,count=0;
+ const sizes:number[]=[];
  for(const [id,encoded] of parents){
   if(manualParent && id!==manualParent || retained.some(record=>raw(record.parent).id===id))continue;
   const status=await observed(id);
   if(status && (status.confirmed || !manualParent))continue;
   const tx=raw(encoded);
   const size=tx.isFinal?tx.vsize:tx.unsignedTx.length+Math.ceil(tx.inputsLength*17);
-  remaining+=Math.ceil(rate*(size+childSize));count++;
+  sizes.push(size);
  }
+ // Only transactions that still need sponsorship require a fee-wallet read.
+ const funding=sizes.length?await reviewFeeBalance(records,feeWallet):undefined;
+ const availableCoinCount=funding?.availableCoinCount??0;
+ // Include one possible top-up input. The SDK caps an anchor child at 1000 vB.
+ const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput();
+ let childSize=0;
+ for(let i=0;i<Math.max(2,availableCoinCount+1);i++){
+  const size=Number(estimator.addKeySpendInput(true).vsize().value);
+  if(size>1000)break;
+  childSize=size;
+ }
+ const remaining=sizes.reduce((sum,size)=>sum+Math.ceil(rate*(size+childSize)),0);
  const retainedFee=retained.reduce((total,record)=>total+record.fee,0);
- return {remaining,count,limit:retainedFee+remaining,retained:retainedFee,transactions:Array.from(history,([txid,status])=>({txid,status}))};
+ return {remaining,count:sizes.length,feeBalance:funding?.balance,limit:retainedFee+remaining,retained:retainedFee,transactions:Array.from(history,([txid,status])=>({txid,status}))};
 }
 
 export async function readBitcoinFees(account: string, key: Uint8Array, wallet: OnchainWallet) {
@@ -292,11 +297,7 @@ export async function readBitcoinFees(account: string, key: Uint8Array, wallet: 
   return {
     sponsorships: feeSponsorships(records),
     records,
-    availableCoinCount:async()=>{
-      const reserved=reservedFeeCoins(records);
-      return (await wallet.getCoins()).filter(coin=>coin.status.confirmed&&!reserved.has(`${coin.txid}:${coin.vout}`)).length;
-    },
-    balance: () => reviewFeeBalance(records, wallet).catch(() => undefined),
+    balance: () => reviewFeeBalance(records,wallet).then(value=>value.balance).catch(()=>undefined),
   };
 }
 
@@ -488,6 +489,7 @@ export async function prepareFeeSponsorship(o:Options,parentID:string){
 export async function previewExitFees(o:Omit<Options,"material">,items:{material:ExitMaterial;parent?:string}[]){
  if(!items.length||items.length>3||!o.feeBudget)throw new Error("Select at most three exact saved inputs and an explicit total fee limit.");
  const known=new Map<string,Transaction>(),parents=new Map<string,{parent:string;material:ExitMaterial}>(),missing=new Set<string>();
+ const standaloneRoots:string[]=[];
  let fixedFees=0;
  const remember=(tx:Transaction)=>{
   const previous=known.get(tx.id);
@@ -508,7 +510,7 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
     if(root.fee<BigInt(Math.ceil(o.feeRate*root.signed.vsize))){
      if(!hasAnchor(root.signed))throw new Error("Saved root requires unsupported fee replacement. Retain its exact bytes.");
      parents.set(id,{parent:root.signed.hex,material});
-    }
+    }else standaloneRoots.push(root.signed.hex);
    }
   }
   for(const step of graph.steps)if(step.kind==="bump"){
@@ -541,7 +543,7 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
    verifyFee:(child,roots)=>verifyBitcoinRoot(child,roots,o.feeWallet.address)},parent);
   packages.push({material,parent:fee.parent,child:fee.child,fee:fee.fee});
  }
- return {packages,fixedFees,budget,totalFee:fixedFees+packages.reduce((sum,value)=>sum+value.fee,0)};
+ return {packages,standaloneRoots,fixedFees,budget,totalFee:fixedFees+packages.reduce((sum,value)=>sum+value.fee,0)};
 }
 export async function executeSavedExit(o:Options){return executeVerifiedExit(o,await verifyExitGraph(o.material));}
 export async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPackage){

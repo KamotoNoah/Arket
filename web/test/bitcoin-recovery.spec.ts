@@ -118,7 +118,10 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   const started=performance.now(),bitcoinRequests=f.calls.bitcoin;
   const relayReads=a.reads.length+b.reads.length,publications=[a.writes.length,b.writes.length];
   await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
-  if(mode!=="provider outage")await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
+  if(mode==="already spent"){
+   await expect(recovery.getByRole("alert")).toContainText(/spent/i);
+   await expect(recovery.getByRole("button",{name:"Approve and continue",exact:true})).toHaveCount(0);
+  }else if(mode!=="provider outage")await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="unpublished root backup"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
    await recovery.getByRole("button",{name:"Resume recovery",exact:true}).click();
@@ -209,6 +212,8 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
   await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="backup failure"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
+   await openDisclosure(page,"Fee balance and advanced options");
+   await openDisclosure(page,"Sponsor a parent transaction (optional)");
    await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
   await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }

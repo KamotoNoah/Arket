@@ -472,7 +472,7 @@ components:
         actor: { type: string }
         trade_id: { type: string }
         expected_revision: { $ref: "#/components/schemas/Decimal" }
-        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, lock, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, review, ruling, standing, admin] }
+        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, lock, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
         payload: { type: string }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }

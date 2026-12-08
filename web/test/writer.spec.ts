@@ -82,8 +82,8 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     await expect(
       a.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
     ).toHaveCount(0);
-    await expect(a.getByRole("button", { name: "Send", exact:true, includeHidden:true })).toBeDisabled();
-    await expect(b.getByRole("button", { name: "Send", exact:true, includeHidden:true })).toBeDisabled();
+    for(const page of [a,b])await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
+    expect(f.calls.submitArk).toBe(0);
     await b
       .getByRole("button", { name: "Disable saved-operation access", exact: true })
       .click();

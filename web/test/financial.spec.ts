@@ -1,4 +1,4 @@
-import {writerAction,openSettingsSection} from "./helpers";
+import {writerAction,openSettingsSection,openDisclosure} from "./helpers";
 import { expect, test } from "@playwright/test";
 import { createWallet, configureRecovery, restoreWallet,navigate} from "./helpers";
 import { offchainFixture } from "./offchain-fixture";
@@ -115,6 +115,7 @@ test("worker audits retain local unsent evidence independently of replica acknow
       } finally { db.close(); }
     }, { database, entity });
     await openSettingsSection(page,"recovery");
+    await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByRole("button", { name: "Check recovery backups" }).click();
     await expect(page.getByRole("button", { name: "Check recovery backups" })).toBeEnabled();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
@@ -177,7 +178,7 @@ test("browser resumption blocks missing exact input exits without Bitcoin scans 
     await navigate(page,"Settings");await openSettingsSection(page,"advanced");await writerAction(page,"Check device status");
     const before={bitcoin:ark.calls.bitcoin,archives:a.reads.filter(filter=>!filter.ids && !filter.since).length};
     await writerAction(page,"Resume on this browser");
-    await expect(page.getByRole("alert")).toContainText("Recovery exit coverage is missing");
+    await expect(page.getByRole("region",{name:"Payment recovery",exact:true}).getByRole("alert")).toContainText("Recovery exit coverage is missing");
     expect(executionCalls).toBe(0);expect(ark.calls.effects).toBe(0);expect(ark.calls.bitcoin).toBe(before.bitcoin);
     expect(a.reads.filter(filter=>!filter.ids && !filter.since)).toHaveLength(before.archives);
     await expect(page.getByRole("button",{name:"Send",exact:true,includeHidden:true})).toBeDisabled();

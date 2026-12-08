@@ -230,7 +230,9 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
       for(const row of allocation){const group=review.locator(`fieldset[data-contribution="${row.role}"]`);
         for(const [label,value]of [['Buyer',row.buyerBps],['Seller',row.sellerBps],['Platform',row.arbiterBps]] as const)await group.getByLabel(`${label} (%)`,{exact:true}).fill(String(value/100));}
       await review.getByLabel('Who may approve',{exact:true}).selectOption(recipient);
-      await review.getByRole('checkbox').check();await review.getByRole('button',{name:'Review ruling',exact:true}).click();
+      const acknowledgement=review.getByRole('checkbox',{name:/I reviewed every submitted statement/});
+      await acknowledgement.focus();await acknowledgement.press('Space');await expect(acknowledgement).toBeChecked();
+      await review.getByRole('button',{name:'Review ruling',exact:true}).click();
       await step('exact arbiter ruling',review,"Confirm ruling",()=>expect(review.getByRole('heading',{name:'Exact ruling saved.',exact:true})).toBeVisible({timeout:30000}));
       await arbiterBrowser.close();arbiterBrowser=undefined;
     }
@@ -293,18 +295,6 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
 
 // UI acceptance driver only. The worker's SDK/recovery owner constructs,
 // persists, signs, retries and broadcasts. Only the designated peer is needed.
-export async function requestBitcoinExecution(page:Page){
-  // Observe the normal UI command's reply before its terminal state. A resumed
-  // operation starts in paused state; that old state cannot satisfy this pass.
-  const before=await page.evaluate(()=>(window as typeof window&{arketBitcoinExecutionReply?:{id:string}}).arketBitcoinExecutionReply?.id);
-  await page.getByRole("button",{name:/^(Broadcast approved payment|Resume saved Bitcoin payment)$/}).click();
-  await expect.poll(()=>page.evaluate(before=>{
-    const reply=(window as typeof window&{arketBitcoinExecutionReply?:{id:string;done:boolean;error?:boolean}}).arketBitcoinExecutionReply;
-    return !!reply&&reply.id!==before&&reply.done;
-  },before),{timeout:60000}).toBe(true);
-  if(await page.evaluate(()=>(window as typeof window&{arketBitcoinExecutionReply?:{error:boolean}}).arketBitcoinExecutionReply?.error))
-    fail("The saved Bitcoin execution could not start; preserve its package and inspect the contextual action.");
-}
 export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bitcoinURL:string;timeoutMs?:number},output:Output){
   const id=trade.id,started=Date.now();verifyRuling(trade);
   await expect.poll(async()=>!!(await walletState(page))?.connected,{timeout:60000}).toBe(true);
@@ -320,7 +310,7 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
     if(current?.phase==="review"){
       const review=current.review!;
       output({phase:"Bitcoin exact fee review",trade:id,awards:review.awards,payoutFeeSats:review.feeSats,ancestorFeeSats:review.ancestorFeeSats,totalFeeSats:review.totalFeeSats});
-      await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve these awards and fees",exact:true}).click();
+      await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
     }
   }
   await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.packageID,{timeout:60000}).toBeTruthy();
@@ -328,13 +318,9 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
   if(!authorization.ancestors)fail("The exact reviewed Bitcoin ancestor fees are missing.");
   output({phase:"Bitcoin exact authorization retained",trade:id,operation:authorization.operation,command:authorization.consent.command.command_id,
     payoutFeeSats:authorization.feeSats,ancestorFeeSats:authorization.ancestors.feeSats,ancestorFeeChildren:authorization.ancestors.children.length});
-  await requestBitcoinExecution(page);
-  output({phase:"Bitcoin execution requested",trade:id,operation:authorization.operation});
-  await expect.poll(async()=>{
-    const phase=(await walletState(page)).bitcoinDispute?.phase;
-    return phase==="paused"||phase==="done";
-  },{timeout:options.timeoutMs??4*60*60*1000}).toBe(true);
-  if((await walletState(page)).bitcoinDispute?.phase!=="done")fail("Bitcoin recovery paused; its exact authorization and exclusions are retained. Resume the saved operation.");
+  await expect.poll(async()=>!!details(await serviceRead<Trade>(page,"trade",{id})).bitcoin?.handoff,{timeout:60000}).toBe(true);
+  output({phase:"Coordinator accepted Bitcoin handoff",operation:authorization.operation});
+  await expect.poll(async()=>(await serviceRead<Trade>(page,"trade",{id})).state,{timeout:options.timeoutMs??4*3600000,intervals:[15000]}).toBe("resolved");
   const completed=await serviceRead<Trade>(page,"trade",{id}),saved=verifyBitcoinAuthorization(completed);
   if(completed.state!=="resolved"||saved.operation!==authorization.operation||saved.consent.command.command_id!==authorization.consent.command.command_id||saved.child!==authorization.child||saved.observed?.length!==2)
     fail("Independent market completion differs from the exact Bitcoin authorization.");

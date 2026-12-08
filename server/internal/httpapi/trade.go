@@ -214,7 +214,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 
 		d, e = market.ReadDetails(t)
 		_, rangeError := market.SelectAmount(t, t.FiatMinor)
-		if e != nil || rangeError != nil || t.PolicyId != market.PolicyID || d.Bitcoin != nil && c.Action != "complete" && c.Action != "standing" || d.Operator != operator || d.Arbiter != a.TradeAuthority.PublicKey {
+		if e != nil || rangeError != nil || t.PolicyId != market.PolicyID || d.Bitcoin != nil && c.Action != "handoff_bitcoin" && c.Action != "complete" && c.Action != "standing" || d.Operator != operator || d.Arbiter != a.TradeAuthority.PublicKey {
 			failure = &applicationError{409, "trade_terms", "Financial trade configuration is unavailable."}
 			return
 		}
@@ -848,6 +848,16 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return
 		}
 
+	case "handoff_bitcoin":
+		if !a.BitcoinDisputesAcceptance || a.Bitcoin == nil || t.State != "adjudicating" || d.Bitcoin == nil || d.Bitcoin.Handoff != "" || p.BitcoinHandoff == nil || d.Ruling == nil || d.BitcoinRecoveryRuling != d.Ruling.Command.CommandId || market.Role(t, c.Actor) != market.Executor(d) {
+			reject("Bitcoin handoff requires the current designated payout approval.")
+			return
+		}
+		if err := p.BitcoinHandoff.Validate(ctx, d.Bitcoin, a.Bitcoin.Transaction); err != nil {
+			reject(err.Error())
+			return
+		}
+		d.Bitcoin.Handoff = market.TradeDigest(c)
 	case "bitcoin":
 		if !a.BitcoinDisputesAcceptance || !market.RulingUsesBitcoin(t, d) || d.Bitcoin != nil || t.State != "disputed" || d.Released != nil || d.Preparation != nil || d.Payout != nil || !market.ValidKey(recoveryAccount) || market.Role(t, c.Actor) != market.Executor(d) || p.Bitcoin == nil || market.ValidateBitcoinSettlement(t, d, *p.Bitcoin) != nil {
 			reject("Bitcoin dispute authorization is disabled or differs from its exact fee review.")
@@ -904,18 +914,8 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			break
 		}
 		if d.Bitcoin != nil {
-			if !a.BitcoinDisputesAcceptance || t.State != "adjudicating" || market.Role(t, c.Actor) != market.Executor(d) || p.Operation != d.Bitcoin.Operation || a.Bitcoin == nil {
-				reject("Bitcoin completion needs the original designated authorization.")
-				return
-			}
-			observed, err := a.observeBitcoinSettlement(ctx, t, d, p.BitcoinParent)
-			if err != nil {
-				reject("Bitcoin payout and network fee await independent exact confirmation.")
-				return
-			}
-			d.Bitcoin.Observed = observed
-			t.State = "resolved"
-			break
+			reject("The coordinator records completion after the approved payout confirms.")
+			return
 		}
 		if t.State == "matched" && d.Outcome == "pairing" && market.Role(t, c.Actor) != "" && d.Released != nil {
 			tx, err := market.ParsePSBT(d.Released.SignedArkTx)

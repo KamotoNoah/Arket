@@ -104,7 +104,7 @@ export type WalletState = {
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;
   bitcoinDisputesAcceptance?:boolean;
-  bitcoinDispute?:{trade:string;phase:"review"|"ready"|"running"|"waiting"|"paused"|"done";stage:string;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string;txid?:string;error?:string};
+  bitcoinDispute?:{trade:string;phase:"review"|"ready";stage:string;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
   executorURL?:string;
@@ -213,7 +213,7 @@ export type WalletCommand =
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDisputeDelivery";trade:import("../protocol").Trade;delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery}
   | {method:"bitcoinDisputeState";trade:string}
-  | {method:"bitcoinDispute";action:"review"|"approve"|"execute"|"export"|"stop";trade:import("../protocol").Trade;id?:string}
+  | {method:"bitcoinDispute";action:"review"|"approve"|"handoff"|"export";trade:import("../protocol").Trade;id?:string}
   | { method: "writer"; action: "status" | "initialize" | "claim" | "release" | "reconcile" | "resume" | "cancel"; expectedOperation?:string }
   | { method: "tradeIdentity"; tradeID: string }
   | {

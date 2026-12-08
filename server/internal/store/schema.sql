@@ -153,3 +153,10 @@ CREATE TABLE IF NOT EXISTS arket_v1.trade_bitcoin_inputs (
  generation text NOT NULL,
  operation_id text NOT NULL
 );
+
+CREATE TABLE arket_v1.bitcoin_handoffs(
+ trade_id text PRIMARY KEY REFERENCES arket_v1.trades(id),
+ package jsonb NOT NULL,
+ due_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX bitcoin_handoffs_due ON arket_v1.bitcoin_handoffs(due_at);
