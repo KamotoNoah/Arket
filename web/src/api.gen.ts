@@ -413,13 +413,33 @@ export interface components {
         };
         TakeRequest: {
             /** @enum {string} */
-            phase: "prepare" | "return";
-            refresh?: {
-                proof: string;
-                message: string;
-                forfeits: string[];
-            };
+            phase: "prepare" | "return" | "status";
+            refresh?: components["schemas"]["TakeBatchApproval"];
             signed: components["schemas"]["SignedTradeCommand"];
+        };
+        TakeStatus: {
+            /** @enum {string} */
+            state: "unknown" | "refused" | "prepared" | "matched" | "return_authorized";
+            otherWinner: boolean;
+            awaitingMatch?: boolean;
+            receipt?: components["schemas"]["Receipt"];
+            payout?: components["schemas"]["TakeReturnPayout"];
+            batch?: components["schemas"]["TakeBatchReceipt"];
+            refresh?: components["schemas"]["TakeBatchApproval"];
+        };
+        TakeBatchApproval: {
+            proof: string;
+            message: string;
+            forfeits: string[];
+        };
+        TakeReturnPayout: {
+            signedArkTx: string;
+            checkpointTxs: string[];
+            pendingProof: string;
+        };
+        TakeBatchReceipt: {
+            returned: string;
+            commitment: string;
         };
         TradeDetailRequest: {
             id: string;

@@ -94,6 +94,10 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 			t.Fatalf("sub-dust admission refusal was not retained: %v", err)
 		}
 	}
+	status, err := api.Store.ReadTakeStatus(ctx, dust, exact(dust).Recovery, strings.Repeat("11", 32), d.Arbiter)
+	if err != nil || status.State != "refused" {
+		t.Fatalf("refused Take status: %+v %v", status, err)
+	}
 	outcomes := make(chan error, 2)
 	for _, c := range []wire.TradeCommand{first, second} {
 		go func() {

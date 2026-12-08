@@ -36,34 +36,6 @@ import {decodeRecovery,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
 import {commandAdmission} from "./command-admission";
 
-test("saved match checks again after reconciliation and completes on a command receipt",async()=>{
- const keys=deriveKeys(newPhrase()),trade_id=crypto.randomUUID();
- const command:TradeCommand={trade_id,actor:tradeIdentity(keys,trade_id).actor,
-  payload:JSON.stringify({take:{}}),action:"match",network:NETWORK,coordinator:COORDINATOR,
-  expected_revision:"1",command_id:crypto.randomUUID()};
- const saved:SavedCommand={id:command.command_id,signed:{command,signature:""},status:"pending"};
- const receipt={command_id:command.command_id,trade:{id:trade_id,revision:"2"}};
- const calls:string[]=[];
- let accepted=false;
- const channel=serviceUnit(async operation=>{
-  calls.push(operation);
-  assert.equal(operation,"receipt");
-  return accepted?Response.json(receipt):Response.json({}, {status:404});
- });
- const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
- const recovered=await owner.matchReceipt(saved,false,async fresh=>{
-  assert.equal(fresh,false);
-  calls.push("reconcile");
-  accepted=true;
-  return true;
- });
- assert.deepEqual(recovered,receipt);
- assert.deepEqual(calls,["receipt","reconcile","receipt"]);
- calls.length=0;
- assert.deepEqual(await owner.matchReceipt(saved,false,async()=>assert.fail("Accepted match must skip reconciliation.")),receipt);
- assert.deepEqual(calls,["receipt"]);
-});
-
 test("saved match renews transport only after an authenticated funding refusal",async()=>{
  const keys=deriveKeys(newPhrase()),trade_id=crypto.randomUUID();
  const command:TradeCommand={trade_id,actor:tradeIdentity(keys,trade_id).actor,
@@ -91,17 +63,17 @@ test("saved match renews transport only after an authenticated funding refusal",
   return send(attempt);
  };
  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
- await assert.rejects(owner.matchReceipt(saved,true,async fresh=>{assert.equal(fresh,true);return true;}),/Take not yet observed/);
+ await assert.rejects(owner.sendReceipt(saved,true),/Take not yet observed/);
  assert.deepEqual(events,["command"]);
  const pending=await persisted();
  assert.equal(pending.status,"pending");
  assert.equal(pending.transport,undefined);
- assert.deepEqual(await owner.matchReceipt(pending,false,async fresh=>{assert.equal(fresh,false);return true;}),receipt);
- assert.deepEqual(events,["command","receipt","receipt","command"]);
+ assert.deepEqual(await owner.sendReceipt(pending),receipt);
+ assert.deepEqual(events,["command","receipt","command"]);
  assert.notEqual(attempts[0],attempts[1]);
 });
 
-test("foreground retry with the exact signed take only looks up its receipt",async()=>{
+test("foreground retry with the exact signed take rejects an invalid receipt and keeps the Take pending",async()=>{
  const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),actor=tradeIdentity(keys,id).actor;
  const command:TradeCommand={trade_id:id,actor,action:"match",expected_revision:"1",command_id:crypto.randomUUID(),
   network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({take:{},operation:"01".repeat(32)})};
@@ -112,10 +84,11 @@ test("foreground retry with the exact signed take only looks up its receipt",asy
  const calls:string[]=[];
  const channel=serviceUnit(async(operation,options)=>{
   calls.push(operation);
-  assert.equal(operation,"receipt");
-  assert.deepEqual(JSON.parse(options.body as string),signed);
-  return available?Response.json({command_id:saved.id,trade}):Response.json({}, {status:404});
+  assert.equal(operation,"take");
+  assert.deepEqual(JSON.parse(options.body as string),{phase:"status",signed});
+  return available?Response.json({state:"matched",receipt:{command_id:"wrong",trade}}):Response.json({state:"prepared"});
  });
+ channel.grant=async()=>{};
  const journal={operations:new Map(),saved:async()=>undefined};
  const session=tradeSession({keys,connection:{wallet:{}},journal,standing:{},progress:()=>{},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
  try{
@@ -128,9 +101,9 @@ test("foreground retry with the exact signed take only looks up its receipt",asy
   await assert.rejects(session.action(differentTrade,"match"),/Recover the exact take submission/);
   assert.equal(await status(),"pending");
   available=true;
-  assert.equal(await session.action(trade,"match"),trade);
-  assert.equal(await status(),"done");
-  assert.deepEqual(calls,["receipt","receipt"]);
+  await assert.rejects(session.action(trade,"match"));
+  assert.equal(await status(),"pending");
+  assert.deepEqual(calls,["take","take","take"]);
  }finally{session.close();}
 });
 
@@ -144,9 +117,11 @@ test("background and foreground resume the original Take through financial admis
  const queued=new Promise<void>(resolve=>{admitted=resolve;});
  const checked=new Promise<void>(resolve=>{finished=resolve;});
  const earlier=admission.enqueue(()=>foreground);
+ const channel=serviceUnit(async()=>Response.json({state:"prepared",otherWinner:false}));
+ channel.grant=async()=>{};
  const reads:string[]=[];
  const session=tradeSession({
-  keys,connection:{wallet:{}},standing:{},progress:()=>{},
+  keys,access:async()=>channel,connection:{wallet:{}},standing:{},progress:()=>{},
   journal:{operations:new Map(),async saved(operation:string){
    reads.push(operation);
    if(reads.length===4)retried();
@@ -1185,6 +1160,7 @@ test("an attempted take with an idle writer resumes the saved operation",async()
  await writeCommand({id:command.command_id,status:"pending",signed:{command,signature:""}},()=>{});
  const submit={stage:"submit",request:{signedArkTx:psbtString(tx)},funding:{trade:{action:"take",member:{id,actor},snapshot:trade}}};
  const channel=serviceUnit(async(op,options)=>{
+  if(op==="take")return Response.json({state:"prepared",otherWinner:false});
   if(op==="receipt")return Response.json({}, {status:404});
   assert.equal(op,"writer");
   const claimed=JSON.parse(options.body as string).command.action==="claim";

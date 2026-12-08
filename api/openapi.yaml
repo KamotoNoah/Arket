@@ -515,16 +515,41 @@ components:
       additionalProperties: false
       required: [phase, signed]
       properties:
-        phase: { type: string, enum: [prepare, return] }
-        refresh:
-          type: object
-          additionalProperties: false
-          required: [proof, message, forfeits]
-          properties:
-            proof: { type: string }
-            message: { type: string }
-            forfeits: { type: array, minItems: 1, maxItems: 2, items: { type: string } }
+        phase: { type: string, enum: [prepare, return, status] }
+        refresh: { $ref: "#/components/schemas/TakeBatchApproval" }
         signed: { $ref: "#/components/schemas/SignedTradeCommand" }
+    TakeStatus:
+      type: object
+      required: [state, otherWinner]
+      properties:
+        state: { type: string, enum: [unknown, refused, prepared, matched, return_authorized] }
+        otherWinner: { type: boolean }
+        awaitingMatch: { type: boolean }
+        receipt: { $ref: "#/components/schemas/Receipt" }
+        payout: { $ref: "#/components/schemas/TakeReturnPayout" }
+        batch: { $ref: "#/components/schemas/TakeBatchReceipt" }
+        refresh: { $ref: "#/components/schemas/TakeBatchApproval" }
+    TakeBatchApproval:
+      type: object
+      additionalProperties: false
+      required: [proof, message, forfeits]
+      properties:
+        proof: { type: string }
+        message: { type: string }
+        forfeits: { type: array, minItems: 1, maxItems: 2, items: { type: string } }
+    TakeReturnPayout:
+      type: object
+      required: [signedArkTx, checkpointTxs, pendingProof]
+      properties:
+        signedArkTx: { type: string }
+        checkpointTxs: { type: array, items: { type: string } }
+        pendingProof: { type: string }
+    TakeBatchReceipt:
+      type: object
+      required: [returned, commitment]
+      properties:
+        returned: { type: string }
+        commitment: { type: string }
     TradeDetailRequest:
       type: object
       additionalProperties: false

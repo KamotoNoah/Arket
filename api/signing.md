@@ -360,3 +360,16 @@ registration. Observed replacement locks retain the same scripts and values.
 The prior ruling, consent and selection proof bind the original award and
 executor. The selected trader reviews and signs a fresh `accept_ruling`
 command for the replacement bundle.
+
+### Reading a funded Take after interruption
+
+The authenticated taker can send the original signed match command and its
+recovery envelope through `take` with phase `status`. One SQL snapshot returns
+the exact command's admission, Match receipt or authorized ordinary or batch
+return. The coordinator can answer this read without contacting Ark. An unknown
+command or a missing provider observation leaves a potentially dispatched
+contribution pending. The wallet checks a Match receipt against its original
+consent and verifies a return against the original inputs and full wallet output.
+Admission stores the signed Match command in the coordinator database. The
+coordinator retries funding observation after a restart and commits Match when
+the original terms still apply. The wallet reads the receipt through status.

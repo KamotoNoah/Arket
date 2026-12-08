@@ -22,6 +22,9 @@ var schema string
 //go:embed follow_up.sql
 var followUpSchema string
 
+//go:embed pending_takes.sql
+var pendingTakesSchema string
+
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -71,6 +74,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if _, err = tx.Exec(ctx, schema); err != nil {
 			return err
 		}
+	}
+	if _, err = tx.Exec(ctx, pendingTakesSchema); err != nil {
+		return err
 	}
 	var followUpReady bool
 	if err = tx.QueryRow(ctx, `SELECT to_regprocedure('arket_v1.escrow_follow_up_due(text)') IS NOT NULL

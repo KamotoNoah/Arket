@@ -497,6 +497,25 @@ func (f fixtureTransport) FinalizeTx(ctx context.Context, id string, cps []strin
 	var result struct{}
 	return f.call(ctx, "/offchain", map[string]any{"phase": "finalize", "arkTxid": id, "finalCheckpointTxs": cps}, &result)
 }
+func (f fixtureTransport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
+	var result struct {
+		Pending []struct {
+			ArkTxid             string
+			FinalArkTx          string
+			SignedCheckpointTxs []string
+		} `json:"pendingTxs"`
+	}
+	err := f.call(ctx, "/v1/txs/pending", map[string]any{"proof": proof, "message": `{"type":"get-pending-tx","expire_at":0}`}, &result)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, tx := range result.Pending {
+		if tx.ArkTxid == id {
+			return tx.FinalArkTx, tx.SignedCheckpointTxs, nil
+		}
+	}
+	return "", nil, nil
+}
 func (f fixtureTransport) HasPending(ctx context.Context, proof string) (bool, error) {
 	var result struct {
 		Pending []json.RawMessage `json:"pendingTxs"`

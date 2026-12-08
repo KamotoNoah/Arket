@@ -254,6 +254,16 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	if out.Status == 200 {
 		result.Recovery.Signature = out.RecoverySignature
+		if c.Scope != nil && c.Action == "dispatch" && c.Phase == "finalize" && a.Service != nil {
+			// The durable retry survives a lost finalize reply or a missed wake.
+			tag, e := a.Store.Pool.Exec(ctx, `UPDATE arket_v1.pending_takes SET due=now() WHERE operation=$1`, c.OperationId)
+			if e == nil && tag.RowsAffected() > 0 {
+				select {
+				case a.Service.takeWake <- struct{}{}:
+				default:
+				}
+			}
+		}
 	}
 	if out.Timing != nil {
 		result.Timing = out.Timing

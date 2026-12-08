@@ -23,6 +23,8 @@ type RateQuote struct {
 	Signature string `json:"signature"`
 }
 
+const RateQuoteLifetime = 15 * time.Minute
+
 var decimalRate = regexp.MustCompile(`^[0-9]{1,18}(\.[0-9]{1,12})?$`)
 
 func RateBytes(q RateQuote) []byte {
@@ -49,7 +51,7 @@ func VerifyRate(q RateQuote, key string, fresh bool) error {
 	}
 	digest := sha256.Sum256(RateBytes(q))
 	asOf, err := time.Parse(time.RFC3339Nano, q.AsOf)
-	if err != nil || !signature.Verify(digest[:], public) || q.Source != "Yadio" || !decimalRate.MatchString(q.Rate) || fresh && (asOf.After(time.Now().Add(2*time.Minute)) || time.Since(asOf) > 15*time.Minute) {
+	if err != nil || !signature.Verify(digest[:], public) || q.Source != "Yadio" || !decimalRate.MatchString(q.Rate) || fresh && (asOf.After(time.Now().Add(2*time.Minute)) || time.Since(asOf) > RateQuoteLifetime) {
 		return errors.New("invalid or stale exchange rate")
 	}
 	_, err = SatsForFiat("1", q, 0)

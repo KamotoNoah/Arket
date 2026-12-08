@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"slices"
@@ -13,13 +14,28 @@ import (
 )
 
 func (a *API) directTakeCall(ctx context.Context, session authSession, request wire.TakeRequest) (any, *applicationError) {
-	if a.TradeAuthority == nil || a.Ark == nil {
+	if a.TradeAuthority == nil || request.Phase != "status" && a.Ark == nil {
 		return nil, &applicationError{409, "direct_funding_unavailable", "Direct escrow funding is unavailable."}
 	}
 	signed := request.Signed
 	c := signed.Command
 	if _, ok := a.tradeAuthorization(session, signed); !ok {
 		return nil, &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
+	}
+	if request.Phase == "status" {
+		r := signed.Recovery
+		var p market.TradePayload
+		if c.Action != "match" || json.Unmarshal([]byte(c.Payload), &p) != nil || p.Take == nil || r == nil ||
+			market.ValidateRecovery(*r, a.TradeAuthority.PublicKey) != nil || r.Actor != c.Actor || r.TradeId != c.TradeId ||
+			r.Generation != p.Generation || r.OperationId != c.CommandId || r.Phase != "match" || r.RequestDigest != market.TradeDigest(c) ||
+			p.Take.AccountBinding != market.TakeAccountBinding(r.Account, c.TradeId, r.Generation) {
+			return nil, &applicationError{400, "recovery_invalid", "The exact signed Take and its recovery binding are required."}
+		}
+		status, err := a.Store.ReadTakeStatus(ctx, c, *r, p.Operation, a.TradeAuthority.PublicKey)
+		if err != nil {
+			return nil, internalError(err)
+		}
+		return status, nil
 	}
 	if market.RetiredTradeCommand(c) {
 		return nil, &applicationError{409, "trade_rail_retired", "Marketplace trades use spendable Ark from Wallet."}
@@ -65,7 +81,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 			return nil, internalError(err)
 		}
 		receipt, err = a.Store.PrepareTake(ctx, c, *payload.Rate, payload.Standing, receipt, window, settlementErr == nil,
-			store.TakeWriterGrant{Actor: c.Actor, Funding: payload.Operation, Return: returnTx.UnsignedTx.TxID()})
+			store.TakeWriterGrant{Signature: signed.Signature, Actor: c.Actor, Funding: payload.Operation, Return: returnTx.UnsignedTx.TxID()})
 		if errors.Is(err, store.ErrTakeAdmission) {
 			if settlementErr != nil {
 				return nil, &applicationError{409, "take_admission", settlementErr.Error()}

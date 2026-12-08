@@ -60,8 +60,18 @@ const (
 
 // Defines values for TakeRequestPhase.
 const (
-	Prepare TakeRequestPhase = "prepare"
-	Return  TakeRequestPhase = "return"
+	TakeRequestPhasePrepare TakeRequestPhase = "prepare"
+	TakeRequestPhaseReturn  TakeRequestPhase = "return"
+	TakeRequestPhaseStatus  TakeRequestPhase = "status"
+)
+
+// Defines values for TakeStatusState.
+const (
+	TakeStatusStateMatched          TakeStatusState = "matched"
+	TakeStatusStatePrepared         TakeStatusState = "prepared"
+	TakeStatusStateRefused          TakeStatusState = "refused"
+	TakeStatusStateReturnAuthorized TakeStatusState = "return_authorized"
+	TakeStatusStateUnknown          TakeStatusState = "unknown"
 )
 
 // Defines values for TakeTermsRail.
@@ -83,22 +93,22 @@ const (
 
 // Defines values for TradeState.
 const (
-	Adjudicating TradeState = "adjudicating"
-	Cancelling   TradeState = "cancelling"
-	Completed    TradeState = "completed"
-	Disputed     TradeState = "disputed"
-	Draft        TradeState = "draft"
-	Funded       TradeState = "funded"
-	Listed       TradeState = "listed"
-	Matched      TradeState = "matched"
-	Paused       TradeState = "paused"
-	PaymentSent  TradeState = "payment_sent"
-	Refunded     TradeState = "refunded"
-	Refunding    TradeState = "refunding"
-	Releasing    TradeState = "releasing"
-	Resolved     TradeState = "resolved"
-	Withdrawing  TradeState = "withdrawing"
-	Withdrawn    TradeState = "withdrawn"
+	TradeStateAdjudicating TradeState = "adjudicating"
+	TradeStateCancelling   TradeState = "cancelling"
+	TradeStateCompleted    TradeState = "completed"
+	TradeStateDisputed     TradeState = "disputed"
+	TradeStateDraft        TradeState = "draft"
+	TradeStateFunded       TradeState = "funded"
+	TradeStateListed       TradeState = "listed"
+	TradeStateMatched      TradeState = "matched"
+	TradeStatePaused       TradeState = "paused"
+	TradeStatePaymentSent  TradeState = "payment_sent"
+	TradeStateRefunded     TradeState = "refunded"
+	TradeStateRefunding    TradeState = "refunding"
+	TradeStateReleasing    TradeState = "releasing"
+	TradeStateResolved     TradeState = "resolved"
+	TradeStateWithdrawing  TradeState = "withdrawing"
+	TradeStateWithdrawn    TradeState = "withdrawn"
 )
 
 // Defines values for TradeCommandAction.
@@ -536,6 +546,19 @@ type StoredCoordinatorRecovery struct {
 	Signature string `json:"signature"`
 }
 
+// TakeBatchApproval defines model for TakeBatchApproval.
+type TakeBatchApproval struct {
+	Forfeits []string `json:"forfeits"`
+	Message  string   `json:"message"`
+	Proof    string   `json:"proof"`
+}
+
+// TakeBatchReceipt defines model for TakeBatchReceipt.
+type TakeBatchReceipt struct {
+	Commitment string `json:"commitment"`
+	Returned   string `json:"returned"`
+}
+
 // TakeObservation defines model for TakeObservation.
 type TakeObservation struct {
 	ObservedAt  int64  `json:"observedAt"`
@@ -545,17 +568,34 @@ type TakeObservation struct {
 
 // TakeRequest defines model for TakeRequest.
 type TakeRequest struct {
-	Phase   TakeRequestPhase `json:"phase"`
-	Refresh *struct {
-		Forfeits []string `json:"forfeits"`
-		Message  string   `json:"message"`
-		Proof    string   `json:"proof"`
-	} `json:"refresh,omitempty"`
-	Signed SignedTradeCommand `json:"signed"`
+	Phase   TakeRequestPhase   `json:"phase"`
+	Refresh *TakeBatchApproval `json:"refresh,omitempty"`
+	Signed  SignedTradeCommand `json:"signed"`
 }
 
 // TakeRequestPhase defines model for TakeRequest.Phase.
 type TakeRequestPhase string
+
+// TakeReturnPayout defines model for TakeReturnPayout.
+type TakeReturnPayout struct {
+	CheckpointTxs []string `json:"checkpointTxs"`
+	PendingProof  string   `json:"pendingProof"`
+	SignedArkTx   string   `json:"signedArkTx"`
+}
+
+// TakeStatus defines model for TakeStatus.
+type TakeStatus struct {
+	AwaitingMatch *bool              `json:"awaitingMatch,omitempty"`
+	Batch         *TakeBatchReceipt  `json:"batch,omitempty"`
+	OtherWinner   bool               `json:"otherWinner"`
+	Payout        *TakeReturnPayout  `json:"payout,omitempty"`
+	Receipt       *Receipt           `json:"receipt,omitempty"`
+	Refresh       *TakeBatchApproval `json:"refresh,omitempty"`
+	State         TakeStatusState    `json:"state"`
+}
+
+// TakeStatusState defines model for TakeStatus.State.
+type TakeStatusState string
 
 // TakeTerms defines model for TakeTerms.
 type TakeTerms struct {

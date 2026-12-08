@@ -19,7 +19,7 @@ export type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
 export type StoredCoordinatorRecovery = components["schemas"]["StoredCoordinatorRecovery"];
 type TradeDetailRequest = components["schemas"]["TradeDetailRequest"];
 
-function verifyMatchReceipt(signed:SignedTradeCommand,receipt:Receipt){
+export function verifyMatchReceipt(signed:SignedTradeCommand,receipt:Receipt){
   const match=details(receipt.trade).takerConsent,c=signed.command;
   if(receipt.command_id!==c.command_id||receipt.trade.id!==c.trade_id||
     receipt.trade.taker!==c.actor||match?.signature!==signed.signature||

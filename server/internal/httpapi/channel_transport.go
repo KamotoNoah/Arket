@@ -206,6 +206,7 @@ type ServiceChannel struct {
 	metrics         serviceTransportMetrics
 	routes          []*serviceRoute
 	publicationWake chan struct{}
+	takeWake        chan struct{}
 }
 
 type serviceRoute struct {
@@ -253,7 +254,7 @@ func (a *API) StartServiceChannel(ctx context.Context, keyPath string, relays []
 	return a.startServiceChannel(ctx, secret, relays), nil
 }
 func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, relays []string) *ServiceChannel {
-	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{})}
+	channel := &ServiceChannel{secret: secret, api: a, pool: nostr.NewPool(), active: make(chan struct{}, 4), reads: make(chan struct{}, 4), requests: make(map[serviceRequestKey]*serviceRequestResult), publicationWake: make(chan struct{}), takeWake: make(chan struct{}, 1)}
 	coordinator := market.Coordinator
 	channel.Connection = wire.ServiceConnection{Coordinator: &coordinator, Network: market.Network, Service: secret.Public().Hex(), Relays: slices.Clone(relays)}
 	// Read relay metadata in parallel once at startup. Unavailable metadata
@@ -277,6 +278,9 @@ func (a *API) startServiceChannel(ctx context.Context, secret nostr.SecretKey, r
 	a.Service = channel
 	go channel.run(ctx)
 	go channel.notify(ctx)
+	if a.Store != nil && a.TradeAuthority != nil && a.Ark != nil {
+		go a.runPendingTakes(ctx, channel.takeWake)
+	}
 	return channel
 }
 

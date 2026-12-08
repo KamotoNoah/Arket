@@ -12,6 +12,28 @@ export const depositSats = (principal: bigint) => (principal + 19n) / 20n;
 // The smallest accepted trade (the server's MinPrincipal): 22,000 sats keeps the
 // coordinator's 0.5% + 1% fee output at or above the 330-sat dust limit.
 export const MIN_PRINCIPAL=22000n;
+export const MAX_PRINCIPAL=5000000n;
+export const makerFeeSats=(principal:bigint)=>(principal+199n)/200n;
+export const takerFeeSats=(principal:bigint)=>(principal+99n)/100n;
+
+export function settlementOutputs(principal:bigint,makerBond:bigint,takerBond:bigint,makerFee:bigint,takerFee:bigint,sellerMaker:boolean){
+  const makerNet=makerBond-makerFee,takerNet=takerBond-takerFee;
+  return [
+    {amount:principal+(sellerMaker?takerNet:makerNet),owner:"buyer" as const},
+    {amount:sellerMaker?makerNet:takerNet,owner:"seller" as const},
+    {amount:makerFee+takerFee,owner:"coordinator" as const},
+  ];
+}
+
+// Within the principal limits only the fixed maker bond can cap a repriced Take.
+export function takeAmountIssue(principal:bigint,makerBond:bigint,sellerMaker:boolean){
+  if(principal<MIN_PRINCIPAL)return "belowMinimum";
+  if(principal>MAX_PRINCIPAL)return "aboveMaximum";
+  const makerFee=makerFeeSats(principal);
+  if(makerFee>makerBond)return "makerFee";
+  const outputs=settlementOutputs(principal,makerBond,depositSats(principal),makerFee,takerFeeSats(principal),sellerMaker);
+  if(outputs.some(output=>output.amount<330n))return "payoutDust";
+}
 export type Shares = { buyerBps: number; sellerBps: number; arbiterBps: number };
 export const contributionRoles=["principal","maker_bond","taker_bond"] as const;
 export type ContributionRole=typeof contributionRoles[number];

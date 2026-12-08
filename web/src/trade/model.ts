@@ -27,7 +27,7 @@ import {releaseIdentity} from "../release";
 import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
 import {ESCROW_RESERVE,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
-import {allocateContributions,contributionOwner,depositSats,MIN_PUBLIC_DURATION,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
+import {allocateContributions,contributionOwner,depositSats,settlementOutputs,makerFeeSats,takerFeeSats,takeAmountIssue,MAX_PRINCIPAL,MIN_PUBLIC_DURATION,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
 
 import {currencyInfo,paymentMethod,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
@@ -265,10 +265,10 @@ export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   const d=parsed??details(value);
   const sats=BigInt(trade.principal_sats);
   const minimum=BigInt(trade.minimum_sats!),maximum=BigInt(trade.maximum_sats!);
-  if(sats<MIN_PRINCIPAL||sats>5000000n||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||(!Number.isSafeInteger(d.publicDuration)||d.publicDuration<MIN_PUBLIC_DURATION||d.publicDuration>86400||d.publicDuration%60!==0)||!validPaymentMethods(d.paymentMethods,8)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
-    minimum<MIN_PRINCIPAL||maximum>5000000n||minimum>maximum||
+  if(sats<MIN_PRINCIPAL||sats>MAX_PRINCIPAL||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||(!Number.isSafeInteger(d.publicDuration)||d.publicDuration<MIN_PUBLIC_DURATION||d.publicDuration>86400||d.publicDuration%60!==0)||!validPaymentMethods(d.paymentMethods,8)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
+    minimum<MIN_PRINCIPAL||maximum>MAX_PRINCIPAL||minimum>maximum||
     trade.maker_bond_sats!==depositSats(maximum).toString()||trade.taker_bond_sats!==depositSats(sats).toString()||
-    trade.maker_fee_sats!==((sats*50n+9999n)/10000n).toString()||trade.taker_fee_sats!==((sats*100n+9999n)/10000n).toString())
+    trade.maker_fee_sats!==makerFeeSats(sats).toString()||trade.taker_fee_sats!==takerFeeSats(sats).toString())
     throw new Error("Financial trade amount, bond or fee policy differs.");
   if(!/^[1-9][0-9]*$/.test(d.minimumFiat)||BigInt(d.minimumFiat)>BigInt(trade.maximum_fiat_minor)||BigInt(trade.maximum_fiat_minor)>1_000_000_000n||BigInt(trade.fiat_minor)<BigInt(d.minimumFiat)||BigInt(trade.fiat_minor)>BigInt(trade.maximum_fiat_minor)||d.rate.currency!==trade.fiat_currency||d.acceptedRate&&d.acceptedRate.currency!==trade.fiat_currency||satsForFiat(d.minimumFiat,d.rate,d.premiumBps)!==trade.minimum_sats||satsForFiat(trade.maximum_fiat_minor,d.rate,d.premiumBps)!==trade.maximum_sats||satsForFiat(trade.fiat_minor,d.acceptedRate??d.rate,d.premiumBps)!==trade.principal_sats)throw new Error("Financial price differs from the signed currency amount and rate.");
 }
@@ -496,13 +496,14 @@ export function selectTradeAmount(trade:Trade,value:string,rate?:ExchangeRate,pa
   if(!/^[1-9][0-9]*$/.test(value)||BigInt(value)<BigInt(d.minimumFiat)||BigInt(value)>BigInt(trade.maximum_fiat_minor!))throw new Error("Choose a currency amount within this offer’s range.");
   if(activeRate.currency!==trade.fiat_currency)throw new Error("The exchange-rate currency changed.");
   const amount=BigInt(satsForFiat(value,activeRate,d.premiumBps));
-  if(amount<MIN_PRINCIPAL||amount>5000000n)throw new Error("The current rate puts this amount outside the 22,000–5,000,000-sat beta range.");
+  const issue=takeAmountIssue(amount,BigInt(trade.maker_bond_sats),trade.maker_role==="seller");
+  if(issue==="belowMinimum"||issue==="aboveMaximum")throw new Error("The current rate puts this amount outside the 22,000–5,000,000-sat beta range.");
   const nextDetails:TradeDetails={...d,acceptedRate:activeRate};
   const selected={...trade,principal_sats:amount.toString(),fiat_minor:value,details:JSON.stringify(nextDetails),
-    taker_bond_sats:depositSats(amount).toString(),maker_fee_sats:((amount*50n+9999n)/10000n).toString(),taker_fee_sats:((amount*100n+9999n)/10000n).toString()};
+    taker_bond_sats:depositSats(amount).toString(),maker_fee_sats:makerFeeSats(amount).toString(),taker_fee_sats:takerFeeSats(amount).toString()};
   validateTradePolicy(selected,nextDetails);
-  if(BigInt(selected.maker_fee_sats)>BigInt(selected.maker_bond_sats))throw new Error("The maker deposit cannot cover the fee at this rate.");
-  if(settlementValues(selected).some(output=>output.amount<330n))
+  if(issue==="makerFee")throw new Error("The maker deposit cannot cover the fee at this rate.");
+  if(issue==="payoutDust")
     throw new Error("The current rate leaves a settlement output below 330 sats.");
   return selected;
 }
@@ -576,14 +577,8 @@ function payoutValues(trade:Trade,d:TradeDetails):{amount:bigint;owner:"buyer"|"
 }
 
 function settlementValues(trade:Trade){
-  const makerNet=BigInt(trade.maker_bond_sats)-BigInt(trade.maker_fee_sats);
-  const takerNet=BigInt(trade.taker_bond_sats)-BigInt(trade.taker_fee_sats);
-  const [buyerNet,sellerNet]=trade.maker_role==="buyer"?[makerNet,takerNet]:[takerNet,makerNet];
-  return [
-    {amount:BigInt(trade.principal_sats)+buyerNet,owner:"buyer" as const},
-    {amount:sellerNet,owner:"seller" as const},
-    {amount:BigInt(trade.maker_fee_sats)+BigInt(trade.taker_fee_sats),owner:"coordinator" as const},
-  ];
+  return settlementOutputs(BigInt(trade.principal_sats),BigInt(trade.maker_bond_sats),BigInt(trade.taker_bond_sats),
+    BigInt(trade.maker_fee_sats),BigInt(trade.taker_fee_sats),trade.maker_role==="seller");
 }
 function payoutOutputs(trade:Trade,d:TradeDetails){
  return payoutValues(trade,d).map(({amount,owner})=>({amount,script:ArkAddress.decode(owner==="buyer"||owner==="seller"?participant(trade,owner,d).address:d.feeAddress).pkScript,owner:owner==="buyer"||owner==="seller"?owner:undefined}));

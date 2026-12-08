@@ -109,33 +109,40 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       type Take={operation:string;locks:{vout:number;value:number;script:string}[];payout:{signedArkTx:string;checkpointTxs:string[]}};
       const attempts=new Map<string,Take>(),winningReplies=new Set<string>();
       let holdLoser=true,dropWinner=true;
-      let releaseWinner!:()=>void;
-      const bothFunded=new Promise<void>(resolve=>{releaseWinner=resolve;});
+      const original=JSON.parse((await f.trade(id)).details!).locks[0];
+      const makerCoin=f.coins.find(c=>c.outpoint.txid===original.txid&&c.outpoint.vout===original.vout)!;
+      let admitBoth!:()=>void;
+      const reviewed=new Promise<void>(resolve=>{admitBoth=resolve;});
       const remove=f.serviceHook(async(request,phase)=>{
-        const value=JSON.parse(request.payload),command=value.signed?.command??value.command;
-        if(command?.trade_id!==id)return;
-        if(command.action!=="match")return;
-        if(request.operation==="command"&&phase==="request"){
+        const value=JSON.parse(request.payload),command=value.signed?.command;
+        if(request.operation!=="take"||command?.trade_id!==id)return;
+        if(value.phase==="prepare"&&phase==="request"){
           attempts.set(command.actor,JSON.parse(command.payload));
-          if(attempts.size===2)releaseWinner();
-          if(command.actor===loser&&holdLoser)return false;
-          if(command.actor===winner)await bothFunded;
+          if(attempts.size===2){makerCoin.isSpent=true;admitBoth();}
+          await reviewed;
         }
-        if(request.operation==="command"&&command.actor===winner&&phase==="reply"&&dropWinner){
-          dropWinner=false;
+        if(command.actor===loser&&holdLoser&&(value.phase==="status"||value.phase==="return"))return false;
+        if(value.phase==="status"&&command.actor===winner&&phase==="reply"&&dropWinner){
           winningReplies.add(command.command_id);
           return false;
         }
       });
       const before=f.calls.finalizeArk;
       try{
-        const original=JSON.parse((await f.trade(id)).details!).locks[0];
         await maker.page.goto("about:blank");
         await Promise.all([first,second].map(({page})=>reviewTake(page,id)));
         expect((await f.trade(id)).taker).toBeUndefined();
         expect(f.calls.finalizeArk).toBe(before);
         await Promise.all([first,second].map(({page})=>fundTake(page)));
-        await expect.poll(()=>[attempts.size,winningReplies.size],{timeout:30000}).toEqual([2,1]);
+        await expect.poll(()=>attempts.size,{timeout:30000}).toBe(2);
+        await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(before+2);
+        const losingCoin=f.coins.find(c=>c.outpoint.txid===attempts.get(loser)!.operation)!;
+        losingCoin.isSpent=true;
+        makerCoin.isSpent=false;
+        await expect.poll(async()=>(await f.trade(id)).taker,{timeout:30000}).toBe(winner);
+        losingCoin.isSpent=false;
+        await expect.poll(()=>[attempts.size,winningReplies.size],{timeout:90000}).toEqual([2,1]);
+        dropWinner=false;
         const accepted=await f.trade(id);
         expect(accepted.taker).toBe(winner);
         await first.page.reload();await unlockWallet(first.page);
@@ -173,7 +180,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           expect((await f.trade(id)).taker).toBe(winner);
         }finally{await restored.close();}
         for(const {page} of [maker,first]){await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);}
-      }finally{releaseWinner();remove();}
+      }finally{admitBoth();remove();}
     }
 
     let dropped=false;

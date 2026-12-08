@@ -68,7 +68,7 @@ import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import { OnchainWallet, SingleKey, EsploraProvider, isVtxoExpiringSoon } from "@arkade-os/sdk";
 import {tradeFollowUp,tradeRetention,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {PairingObservationPending,tradeSession,tradeCommands,savedMatchPayload,type SavedCommand} from "./trade-runtime";
+import {PairingObservationPending,tradeSession,tradeCommands,pendingCommandKind,type SavedCommand} from "./trade-runtime";
 import {recipientRecoveryRequired} from "./trade";
 import {installTradeMember} from "./trade";
 import {hasPayoutPreparation} from "../trade/lifecycle";
@@ -936,9 +936,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(keys!==owner)break;
       const command=saved.signed.command,id=command.trade_id;
       if(ownActors.get(id)!==command.actor)continue;
-      const payload=savedMatchPayload(command);
-      if(payload?.take)pendingTakes.push(saved);
-      else if(payload?.directFunding)continue;
+      const kind=pendingCommandKind(command);
+      if(kind==="take")pendingTakes.push(saved);
+      else if(kind==="review")continue;
       pendingTradeIDs.push(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);

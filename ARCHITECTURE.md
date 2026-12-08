@@ -584,7 +584,10 @@ Bitcoin onboarding/offboarding and supported Lightning swaps belong to the main 
 the marketplace funds and settles trades in Ark from that wallet. Publication locks the
 maximum-based maker bond after mandatory standing admission. A buyer-taker funds the
 selected-amount bond; a seller-taker funds the bond and principal as separate outputs in
-one transaction while the maker may be offline. The coordinator observes the exact
+one transaction while the maker may be offline. Take admission saves the signed Match
+command and recovery reference in PostgreSQL before the wallet funds. Funding finalization
+wakes a coordinator worker. The worker also retries on a timer and resumes after restart,
+so the taker can disconnect once funding completes. The coordinator observes the exact
 contribution and commits one winner under the offer lock (`arket.take-observation.v1`),
 while losing takes recover their full contribution independently (`takeReturnTemplate`).
 The same lock permits the signed return when the exact observed contribution can
@@ -605,6 +608,14 @@ authorization.
 The coordinator includes maker funding-window choices and defaults in the existing wallet-network configuration. The offer wizard and worker use that policy for new drafts, and draft admission checks the selected duration. An offer containing an instant rail allows a 2, 2.5 or 3 hour funding window (default 2.5). Other offers allow 2–8 whole hours (default 3). Matching fixes `fundingDeadline = matchedAt + fundingWindow`. Both peers can read chat immediately. The seller can write once the coordinator observes the principal. The separate payment clock starts at verified escrow readiness.
 
 An unpaired maker deposit has a third spending path requiring the arbitrator and Ark operator after `latestMatchAt + fundingWindow`. The maker signs the latest allowed match time before funding. Publication and resume respect that bound. A taker’s signed timeout claim races pairing under the trade lock. A successful claim reserves the original publication outpoint and commits the exact penalty transaction alongside the independent taker return. The background worker can recover an operator reply by the exact transaction ID and saves the verified final checkpoint before dispatch. Both legs must be observed before the trade becomes refunded.
+
+If pairing was admitted before the cutoff but the paired output is still absent after
+the funding deadline, the taker's existing completion request can finish the retained
+bond spend. The coordinator looks up the exact pending Ark transaction, or submits
+the retained transaction with checkpoint signatures withheld. It verifies the operator
+reply before finalizing with the retained signatures. A later exact output observation
+records pairing. For a seller-maker who never funds principal, the taker can then
+claim seller default. This recovery runs only on the taker's request.
 
 The maker risks the posted deposit at the full fiat amount. On a partial fill, the penalty is the posted deposit scaled by the accepted fraction of the maximum fiat amount, rounded down. The split requires at least 660 sats of penalty and 330 sats of maker change. The platform receives half rounded down, the taker receives the remainder, and the maker receives unused collateral. Voluntary maker cancellation uses the same penalty. A paired seller default applies the same allocation using the existing paired script.
 

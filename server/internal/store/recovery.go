@@ -49,9 +49,10 @@ type standingTake struct {
 }
 
 type TakeWriterGrant struct {
-	Actor   string
-	Funding string
-	Return  string
+	Signature string `json:"-"`
+	Actor     string
+	Funding   string
+	Return    string
 }
 
 func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*TakeWriterGrant, error) {
@@ -159,6 +160,21 @@ ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v
 		}
 		if tag.RowsAffected() != 2 {
 			return value, errors.New("the take writer has conflicting exact operation bytes")
+		}
+	}
+	if !retained && len(grant) > 0 && grant[0].Signature != "" {
+		signed, err := json.Marshal(wire.SignedTradeCommand{Command: c, Signature: grant[0].Signature})
+		if err != nil {
+			return value, err
+		}
+		asOf, err := time.Parse(time.RFC3339Nano, rate.AsOf)
+		if err != nil {
+			return value, err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO arket_v1.pending_takes(actor,command_id,trade_id,revision,operation,signed,account,recovery_id,expires_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.Actor, c.CommandId, c.TradeId, c.ExpectedRevision, grant[0].Funding, signed, r.Account, market.RecoveryID(r), asOf.Add(market.RateQuoteLifetime))
+		if err != nil {
+			return value, err
 		}
 	}
 	value, err = saveCoordinatorRecovery(ctx, tx, value)
@@ -323,4 +339,55 @@ WHERE r.actor=$1 AND r.command_id LIKE 'recovery:%' AND r.recovery_seq>$2 ORDER 
 		}
 	}
 	return out, tx.Commit(ctx)
+}
+
+// ReadTakeStatus reads the committed decisions together. Provider observations
+// and the wallet's local dispatch evidence have separate lifetimes.
+func (s *Store) ReadTakeStatus(ctx context.Context, c wire.TradeCommand, recovery wire.CoordinatorRecovery, operation, authority string) (wire.TakeStatus, error) {
+	var status wire.TakeStatus
+	var receipt, authorized []byte
+	var refused, prepared, awaiting bool
+	err := s.Pool.QueryRow(ctx, `SELECT
+ (SELECT result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=200),
+ (SELECT result FROM arket_v1.commands WHERE actor=$4 AND command_id=$5 AND digest=$3 AND status=200),
+ EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$6 AND digest=$3 AND status=409),
+ (EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$7 AND command_id=$8 AND digest=$9 AND status=202) AND
+  EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$11 AND command_id=$12 AND digest=$3 AND status=202)),
+ EXISTS(SELECT 1 FROM arket_v1.trades WHERE id=$10 AND taker<>$1),
+ EXISTS(SELECT 1 FROM arket_v1.pending_takes p JOIN arket_v1.trades t ON t.id=p.trade_id
+ WHERE p.actor=$1 AND p.command_id=$2 AND p.expires_at>now() AND t.state='listed' AND t.revision=p.revision)`,
+		c.Actor, c.CommandId, market.TradeDigest(c), authority, "take-return:"+operation, "take-refused:"+c.CommandId,
+		recovery.Account, market.RecoveryID(recovery), market.RecoveryDigest(recovery), c.TradeId, market.TradeWriterKey(recovery.Account, c.TradeId, recovery.Generation), "take-writer:"+operation).Scan(&receipt, &authorized, &refused, &prepared, &status.OtherWinner, &awaiting)
+	if err != nil {
+		return status, err
+	}
+	switch {
+	case receipt != nil:
+		status.State = "matched"
+		err = json.Unmarshal(receipt, &status.Receipt)
+	case authorized != nil:
+		status.State = "return_authorized"
+		var saved TakeReturn
+		if err = json.Unmarshal(authorized, &saved); err != nil {
+			return status, err
+		}
+		if saved.Receipt != nil {
+			status.Batch = &wire.TakeBatchReceipt{Returned: saved.Receipt.Returned, Commitment: saved.Receipt.Commitment}
+		} else if saved.Refresh != nil {
+			status.Refresh = &wire.TakeBatchApproval{Proof: saved.Refresh.Proof, Message: saved.Refresh.Message, Forfeits: saved.Refresh.Forfeits}
+		} else {
+			status.Payout = &wire.TakeReturnPayout{SignedArkTx: saved.SignedArkTx, CheckpointTxs: saved.CheckpointTxs, PendingProof: saved.PendingProof}
+		}
+	case refused:
+		status.State = "refused"
+	case prepared:
+		status.State = "prepared"
+		if awaiting {
+			status.AwaitingMatch = &awaiting
+		}
+	default:
+		status.State = "unknown"
+		status.OtherWinner = false
+	}
+	return status, err
 }

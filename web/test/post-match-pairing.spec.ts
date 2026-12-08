@@ -5,11 +5,12 @@ import {boardingFixture} from "./boarding-fixture";
 import {receiveArkAddress, spendRestoredBalance, confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
 
 for(const makerRole of ["buyer","seller"] as const)
-for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout"] as const:["pair","timeout"] as const)
-test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns after cutoff":mode==="lost-pairing-reply"?"pairs after a lost reply and reload":"pairs on return"}`,async({browser})=>{
-  test.setTimeout(120000);
+for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)
+test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?mode:mode==="timeout"?"returns after cutoff":mode==="lost-pairing-reply"?"pairs after a lost reply and reload":"pairs on return"}`,async({browser})=>{
+  test.setTimeout(mode.startsWith("offline-")?180000:120000);
   const timeout=mode==="timeout";
-  const f=await boardingFixture({verifyArkScripts:true,...(timeout?{clockOffset:-11000}:{})});
+  const interrupted=mode.startsWith("offline-");
+  const f=await boardingFixture({verifyArkScripts:true,...(timeout?{clockOffset:-11000}:interrupted?{clockOffset:-10765}:{})});
   const makerContext=await browser.newContext({viewport:{width:390,height:844}});
   const takerContext=await browser.newContext({viewport:{width:390,height:844},reducedMotion:makerRole==="buyer"?"reduce":"no-preference"});
   let resumeMatch:()=>void=()=>{};
@@ -44,14 +45,19 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
     const offer=taker.locator(`[data-offer-id="${id}"]`);
     await offer.click();
     const amount=makerRole==="buyer"?"105,000":"5,000";
-    const held=new Promise<void>(resolve=>{resumeMatch=resolve;});
+    const bond=listed.locks.find(lock=>lock.role==="maker_bond")!;
+    const coin=f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===bond.vout)!;
+    const held=new Promise<void>(resolve=>{
+      resumeMatch=()=>{coin.isSpent=false;resolve();};
+    });
     const writerActions:string[]=[];
     const unhook=timeout?undefined:f.serviceHook(async(request,phase)=>{
+      if(phase==="request"&&request.operation==="take"&&JSON.parse(request.payload).phase==="prepare")coin.isSpent=true;
       if(phase==="request"&&request.operation==="writer"){
         const {command}=JSON.parse(request.payload);
         if(command.scope?.trade_id===id)writerActions.push(command.action);
       }
-      if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="match")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
+      if(phase==="request"&&request.operation==="take"&&JSON.parse(request.payload).phase==="status")await Promise.race([held,new Promise<void>(resolve=>setTimeout(resolve,8000))]);
     });
     await confirmTradeAction(taker,`Lock ${amount} sats and accept offer`);
     if(!timeout){
@@ -125,6 +131,29 @@ test(`funded take with offline ${makerRole}-maker ${mode==="timeout"?"returns af
       const secure=maker.getByRole("dialog",{name:"Secure trade?",exact:true});
       await expect(secure).toContainText("existing 5,000-sat deposit");
       await expect(secure).toContainText("100,000 sats for the sale");
+      if(interrupted){
+        let blocked=false;
+        const phaseToBlock=mode==="offline-before-submit"?"submit":"finalize";
+        const stop=f.serviceHook(async(request,phase)=>{
+          if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).authorization.command.phase===phaseToBlock){
+            blocked=true;return false;
+          }
+        });
+        await secure.getByRole("button",{name:"Confirm and secure trade",exact:true}).click();
+        await expect.poll(()=>blocked,{timeout:15000}).toBe(true);
+        await makerContext.close();
+        stop();
+        await f.pauseService();
+        if(mode==="offline-before-finalize")f.loseArkFinalizeReply();
+        await f.resumeService();
+        await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:85000}).toBe(true);
+        expect(f.calls.submitArk).toBe(submits+1);
+        await taker.getByRole("button",{name:"Review funding closure",exact:true}).click();
+        await taker.getByRole("dialog").getByRole("button",{name:"Confirm funding closure",exact:true}).click();
+        await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[matched.taker!]?.observed,{timeout:30000}).toMatch(/^[0-9a-f]{64}$/);
+        expect(details(await f.trade(id)).earlyCancellation?.sellerDefault).toBe(true);
+        return;
+      }
       const takeCheckError=maker.getByText("Financial trade changed the observed take outputs.",{exact:true});
       const unexpectedError=mode==="pair"
         ? takeCheckError.waitFor({state:"visible",timeout:30000}).then(()=>true,()=>false)

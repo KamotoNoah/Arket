@@ -40,7 +40,7 @@ func readReferenceRate(ctx context.Context, client *http.Client, currency string
 		return market.RateQuote{}, errors.New("invalid exchange rate response")
 	}
 	asOf := time.UnixMilli(data.Timestamp)
-	if data.Base != "BTC" || asOf.After(time.Now().Add(2*time.Minute)) || time.Since(asOf) > 15*time.Minute {
+	if data.Base != "BTC" || asOf.After(time.Now().Add(2*time.Minute)) || time.Since(asOf) > market.RateQuoteLifetime {
 		return market.RateQuote{}, errors.New("exchange rate is stale")
 	}
 	rate, ok := new(big.Rat).SetString(string(data.BTC[currency]))

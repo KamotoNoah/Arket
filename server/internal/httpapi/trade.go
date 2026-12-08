@@ -156,16 +156,20 @@ func internalError(err error) *applicationError {
 }
 
 func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wire.SignedTradeCommand) (result applicationResult, failure *applicationError) {
+	arbiter, authorized := a.tradeAuthorization(session, signed)
+	if !authorized {
+		failure = &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
+		return
+	}
+	return a.applyAuthenticatedTrade(ctx, signed, arbiter)
+}
+
+func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTradeCommand, arbiter bool) (result applicationResult, failure *applicationError) {
 	start := time.Now()
 	c := signed.Command
 	var recoveryAccount string
 	if signed.Recovery != nil {
 		recoveryAccount = signed.Recovery.Account
-	}
-	arbiter, authorized := a.tradeAuthorization(session, signed)
-	if !authorized {
-		failure = &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
-		return
 	}
 	saved, e := a.Store.SavedTradeCommand(ctx, c)
 	if e != nil {
@@ -935,6 +939,11 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 			snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}})
 			coin, found := snapshot[point]
 			if err != nil || !found || coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0 {
+				if err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
+					if recoveryErr := a.recoverPairing(ctx, p.Operation, *d.Released); recoveryErr != nil {
+						slog.Warn("recovering expired bond pairing", "error", recoveryErr)
+					}
+				}
 				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
 				return
 			}

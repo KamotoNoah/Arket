@@ -129,10 +129,9 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
 for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(`approved contribution continues through ${mode} without a replacement`,async({browser})=>{
  test.setTimeout(120000);const role=mode==='navigation'?'buyer':'seller',f=await boardingFixture(),contexts=await Promise.all([browser.newContext(),browser.newContext({viewport:{width:390,height:844}})]),pages=await Promise.all(contexts.map(c=>c.newPage()));
  let held:ReturnType<typeof f.holdArkSubmit>|undefined;const matchIDs=new Set<string>();
+ let droppedReceipt=false;
  let releaseReply!:()=>void,releaseStarted!:()=>void;
  const holdRelease=new Promise<void>(resolve=>{releaseReply=resolve;}),releaseEntered=new Promise<void>(resolve=>{releaseStarted=resolve;});
- const readCounts=new Map<string,number>(),readsBefore=new Map<string,number>();
- const writerBeforeMatch:string[]=[];
  let takerPhrase="",makerAddress="";
  try{
   for(const page of pages){await page.goto(f.url);const phrase=await createWallet(page);if(page===pages[1])takerPhrase=phrase;await navigate(page,'Home');await connectWallet(page);
@@ -156,17 +155,12 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
   await expect(maker.locator('.trade-personas .trade-taker-waiting')).toHaveText('Waiting for a taker');
   f.serviceHook(async(request,phase)=>{
    const data=JSON.parse(request.payload);
-   if(phase==='request'&&!matchIDs.size&&request.operation==='writer'&&data.command?.scope?.trade_id===id)writerBeforeMatch.push(data.command.action);
    if(mode==='navigation'&&request.operation==='writer'&&phase==='reply'&&data.command?.action==='release'&&data.command.scope?.trade_id===id){
     releaseStarted();await holdRelease;return false;
    }
-   const step=request.operation==='take'&&data.phase==='observe'&&data.signed?.command?.trade_id===id?'observe':
-    request.operation==='command'&&data.command?.action==='match'&&data.command.trade_id===id?'match':undefined;
-   if(!step)return;
-   if(phase==='request'&&!readsBefore.has(step))readsBefore.set(step,f.calls.coordinatorVtxos);
-   if(phase==='reply'&&!readCounts.has(step))readCounts.set(step,f.calls.coordinatorVtxos-readsBefore.get(step)!);
-   if(step==='match'){
-    matchIDs.add(data.command.command_id);if(mode==='lost acceptance'&&phase==='reply')return false;
+   if(request.operation==='take'&&data.phase==='status'&&data.signed?.command?.trade_id===id){
+    matchIDs.add(data.signed.command.command_id);
+    if(mode==='lost acceptance'&&!droppedReceipt&&phase==='reply'&&(await f.trade(id)).state==='matched'){droppedReceipt=true;return false;}
    }
   });
   await taker.locator(`[data-offer-id="${id}"]`).click();
@@ -190,22 +184,15 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
   if(held){
    await held.entered;await expect(taker.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed');
    expect(matchIDs.size).toBe(0);
-   await expect(taker.locator('#trade-next-action')).toContainText('Locking your Bitcoin and deposit');await expect(taker.getByRole('region',{name:'Chat',exact:true})).toHaveCount(0);
+   await expect(taker.locator('#trade-next-action')).toContainText('Locking your funds…');await expect(taker.getByRole('region',{name:'Chat',exact:true})).toHaveCount(0);
    await uiCapture(taker,'publish-responsive','securing-before-match',true);await navigate(taker,'Home');held.release();
    await expect.poll(async()=>details(await f.trade(id)).locks.length,{timeout:30000}).toBeGreaterThanOrEqual(2);
    await expect(taker.getByRole('main',{name:'Home',exact:true})).toBeVisible();await openSavedTrade(taker,id);
   }else{
    await expect.poll(async()=>(await f.trade(id)).state,{timeout:10000}).toBe('matched');
-   await taker.reload();await unlockWallet(taker);await openSavedTrade(taker,id);
+   await expect.poll(()=>droppedReceipt).toBe(true);await taker.reload();await unlockWallet(taker);await openSavedTrade(taker,id);
   }
-  const firstMatch=f.serviceCalls.findIndex(c=>c.trade===id&&c.operation==='command'&&c.action==='match');
-  expect(firstMatch).toBeGreaterThanOrEqual(0);
-  const beforeMatch=f.serviceCalls.slice(0,firstMatch).filter(c=>c.trade===id&&c.action==='match');
-  expect(beforeMatch.filter(c=>c.operation==='receipt')).toHaveLength(0);
-  expect(beforeMatch.filter(c=>c.takePhase==='observe')).toHaveLength(0);
-  expect(readCounts.has('observe')).toBe(false);
-  expect(readCounts.get('match')).toBe(1);
-  expect(writerBeforeMatch).toEqual(['claim','reconcile']);
+  expect(f.serviceCalls.filter(c=>c.trade===id&&c.operation==='command'&&c.action==='match')).toHaveLength(0);
   if(held){
    await releaseEntered;
    await expect(taker.locator('[data-trade-state]')).not.toHaveAttribute('data-trade-state','listed');
@@ -237,7 +224,7 @@ for(const mode of ['navigation','lost acceptance','offer paused'] as const)test(
    expect(f.calls.finalizeArk).toBe(before.finalize+1);
    await spendRestoredBalance(restored,f,makerAddress,399000);
   }
-  console.info(JSON.stringify({fixture:'approved continuation',mode,role,matchCommands:matchIDs.size,submits:before.submit,finalizes:before.finalize,reloadDuplicateEffects:0,coordinatorReadsByPhase:Object.fromEntries(readCounts)}));
+  console.info(JSON.stringify({fixture:'approved continuation',mode,role,statusCommands:matchIDs.size,submits:before.submit,finalizes:before.finalize,reloadDuplicateEffects:0}));
  }finally{releaseReply();held?.release();await Promise.all(contexts.map(c=>c.close()));await f.close();}
 });
 

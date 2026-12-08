@@ -86,7 +86,7 @@ func (t *Transport) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateK
 	return RefreshEscrowBatch(ctx, t.client, cosigner, proof, message, forfeits, coins, checkpoints)
 }
 
-func (t *Transport) PendingMakerPenalty(ctx context.Context, id, proof string) (string, []string, error) {
+func (t *Transport) PendingOffchainTx(ctx context.Context, id, proof string) (string, []string, error) {
 	pending, err := t.client.GetPendingTx(ctx, proof, `{"type":"get-pending-tx","expire_at":0}`)
 	if err != nil {
 		return "", nil, err

@@ -40,9 +40,9 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	var final string
 	var cps []string
 	if reader, ok := a.Offchain.(interface {
-		PendingMakerPenalty(context.Context, string, string) (string, []string, error)
+		PendingOffchainTx(context.Context, string, string) (string, []string, error)
 	}); ok {
-		final, cps, err = reader.PendingMakerPenalty(ctx, p.Operation, p.Proof)
+		final, cps, err = reader.PendingOffchainTx(ctx, p.Operation, p.Proof)
 	}
 	if final == "" {
 		var submitted string
