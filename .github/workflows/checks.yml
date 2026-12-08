@@ -31,7 +31,10 @@ jobs:
           mkdir -p "$ARKET_ARTIFACTS/tmp"
           printf 'ARKET_ARTIFACTS=%s\n' "$ARKET_ARTIFACTS" >> "$GITHUB_ENV"
           npm ci
-          npx playwright install --with-deps chromium
+      - name: Verify ordinary trade consent and wallet funding
+        run: npm run check:trade-consent
+      - name: Install browser for acceptance
+        run: npx playwright install --with-deps chromium
       - name: Check production Node dependencies
         run: npm audit --omit=dev
       - name: Vet Go code

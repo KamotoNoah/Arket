@@ -5,7 +5,7 @@ import ts from "typescript";
 const source = readFileSync("web/src/deployment.ts", "utf8");
 for (const network of ["mainnet", "mutinynet"]) {
   const release = { network };
-  const standalone = source.replace('import {webRelease} from "./release";', 'const webRelease = ' + JSON.stringify(release) + ';');
+  const standalone = source.replace('import {releaseIdentity} from "./release";', 'const releaseIdentity = ' + JSON.stringify(release) + ';');
   const js = ts.transpile(standalone, { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 });
   const { CHAIN } = await import("data:text/javascript," + encodeURIComponent(js));
   const go = readFileSync('server/internal/deployment/' + network + '.go', 'utf8');

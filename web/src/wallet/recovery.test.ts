@@ -10,6 +10,7 @@ import {
   decodeRecovery,
   recoveryEvent,
   recoveryHeads,
+  recoveryDigest,
   validateReplicas,
   type RecoveryRecord,
 } from "./recovery";
@@ -94,6 +95,22 @@ test("handover accepts identical immutable completion facts, retaining exact eff
    assert.deepEqual(recoveryHeads(key,[a,b]).get(result.entity)?.record,result);
    for(const changed of [{...result.payload,outcome:outcome==="paid"?"refunded":"paid"},{...result.payload,funding:"15".repeat(32)},{...result.payload,id:"15".repeat(32)}])
     assert.throws(()=>recoveryHeads(key,[a,recoveryEvent(key,{...result,payload:changed})]),/fork/);
+  }
+ }finally{key.fill(0);}
+});
+
+test("independent copies of a content-addressed exit reconcile only for the exact payload",()=>{
+ const key=generateSecretKey();
+ try{
+  for(const kind of ["escrow","exit"]){
+   const payload={kind,package:"same saved bytes"};
+   const record={...base,entity:`exit:${recoveryDigest(payload)}`,payload};
+   const a=recoveryEvent(key,record),b=recoveryEvent(key,record);
+   assert.notEqual(a.id,b.id);
+   for(const events of [[a,b],[b,a]])
+     assert.equal(recoveryHeads(key,events).get(record.entity)?.event.id,[a.id,b.id].sort()[0]);
+   const altered=recoveryEvent(key,{...record,payload:{...payload,package:"different bytes"}});
+   assert.throws(()=>recoveryHeads(key,[a,altered]),/fork/);
   }
  }finally{key.fill(0);}
 });

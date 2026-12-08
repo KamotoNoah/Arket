@@ -136,3 +136,17 @@ test("native wallets can reach the operator, explorer and renewal executor on ea
     }
   }
 });
+
+test("mainnet packages pin the selected coordinator and reject a Mutinynet web descriptor", t => {
+  const directory = mkdtempSync(join(tmpdir(), "arket-mainnet-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const main = { ...android, network: "mainnet", coordinator: "arket-production" };
+  const nativePath = write(join(directory, "native.json"), main);
+  const webPath = write(join(directory, "web.json"), { ...main, relays: ["/relay"] });
+  const bundled = join(directory, "bundled.json");
+  assert.equal(run("--check-installed", webPath, nativePath).status, 0);
+  assert.equal(run(nativePath, bundled).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(bundled, "utf8")), main);
+  write(webPath, web);
+  assert.notEqual(run("--check-installed", webPath, nativePath).status, 0);
+});

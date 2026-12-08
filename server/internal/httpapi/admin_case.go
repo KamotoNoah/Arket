@@ -19,6 +19,7 @@ type caseRequest struct {
 	Trade       string             `json:"trade"`
 	Revision    string             `json:"revision,omitempty"`
 	Generation  string             `json:"generation,omitempty"`
+	Ruling      string             `json:"ruling,omitempty"`
 	EvidenceIDs []string           `json:"evidenceIDs,omitempty"`
 	Allocation  *market.Allocation `json:"allocation,omitempty"`
 	Approvers   string             `json:"approvers,omitempty"`
@@ -69,6 +70,37 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	d, err := market.ReadDetails(reviewed.Trade)
 	if err != nil {
 		http.Error(w, "Invalid case.", 409)
+		return
+	}
+	if operation == "open-bitcoin" {
+		t := reviewed.Trade
+		if !a.BitcoinDisputesAcceptance || d.Ruling == nil || d.Generation != req.Generation || d.Ruling.Command.CommandId != req.Ruling {
+			http.Error(w, "Review the current unsettled ruling before opening Bitcoin recovery.", 409)
+			return
+		}
+		id := d.Ruling.Command.CommandId
+		if d.BitcoinRecoveryRuling == id {
+			writeJSON(w, 200, wire.Receipt{CommandId: "open-bitcoin:" + market.RulingDigest(*d.Ruling), Trade: t})
+			return
+		}
+		if t.State != "disputed" || d.RulingSelection != nil || d.Renewal != nil || d.Preparation != nil || d.Released != nil || t.Revision != req.Revision {
+			http.Error(w, "Review the current unsettled ruling before opening Bitcoin recovery.", http.StatusConflict)
+			return
+		}
+		d.BitcoinRecoveryRuling = id
+		market.PutDetails(&t, d)
+		cmd := d.Ruling.Command
+		cmd.Action = "open_bitcoin"
+		cmd.CommandId = "open-bitcoin:" + market.RulingDigest(*d.Ruling)
+		cmd.ExpectedRevision = t.Revision
+		result, err := a.Store.ApplyTrade(ctx, cmd, t, nil, time.Time{}, nil)
+		if err != nil {
+			http.Error(w, "Could not open Bitcoin recovery.", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(result.Status)
+		w.Write(result.Body)
 		return
 	}
 	if operation == "ruling" {

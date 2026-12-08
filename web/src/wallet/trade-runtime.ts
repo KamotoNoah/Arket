@@ -21,6 +21,7 @@ import {
   currentEscrowRenewal,
   needsEscrowRenewal, quietPaymentEscrow,
   sameEscrowLocks,
+  sameSignedFields,
   fundingTargets,
   originalDisputeLocks,
   ownedPayouts,
@@ -623,7 +624,7 @@ export function tradeSession(s:Session){
   }
   async function person(member:TradeMember,appearance?:string){
     return measured(keys.accountID,member.id,"trade persona",async()=>{const identity=escrowSigner(keys,member);try{return {actor:member.actor,key:hex(await identity.signer.xOnlyPublicKey()),
-      chat:tradeChatPublicKey(keys,member.id),address:member.address,...(appearance?{appearance}:{})};}finally{identity.raw.fill(0);}});
+      chat:tradeChatPublicKey(keys,member.id),address:member.address,bitcoinAddress:await onchainAddress(wallet.identity),...(appearance?{appearance}:{})};}finally{identity.raw.fill(0);}});
   }
   async function observedLocks(trade:TradeInput,allowRecoverable=false){
     const locks=details(trade).locks;
@@ -1594,7 +1595,7 @@ export function tradeSession(s:Session){
     member=await memberFor(trade);
     const expected=member.actor===trade.maker?details(trade).maker:details(trade).taker,
       own=await person(member,expected?.appearance);
-    if(!expected||JSON.stringify(own)!==JSON.stringify(expected))throw new Error("Financial trade changed this wallet's exact keys or payout destination.");
+    if(!expected||!sameSignedFields(own,expected))throw new Error("Financial trade changed this wallet's exact keys or payout destination.");
     if(action==="sync"&&["funded","payment_sent"].includes(trade.state)){
       const plan=settlementPlan(trade),d=plan.details;
       if(d.readinessProof&&!d.payout&&roleOf(plan,member.actor)==="buyer"){

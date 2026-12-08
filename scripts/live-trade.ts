@@ -311,10 +311,10 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
   await walletScreen(page,"Market");
   await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:120000});
   if(!(await walletState(page)).bitcoinDisputesAcceptance)fail("Bitcoin dispute execution requires the isolated acceptance runtime.");
-  await openSavedTrade(page,id);await openDisclosure(page,"Bitcoin settlement · isolated acceptance");
+  await openSavedTrade(page,id);if(await page.getByRole("button",{name:"Review onchain payout"}).isVisible())await page.getByRole("button",{name:"Review onchain payout"}).click();await openDisclosure(page,"Onchain dispute settlement");
   let current=(await walletState(page)).bitcoinDispute;
   if(current?.trade!==id||!current.packageID){
-    await page.getByRole("button",{name:"Review Bitcoin settlement",exact:true}).click();
+    await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
     await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.phase,{timeout:60000}).toMatch(/^(review|ready)$/);
     current=(await walletState(page)).bitcoinDispute;
     if(current?.phase==="review"){

@@ -1,3 +1,4 @@
+import {onchainAddress} from "../src/wallet/ark";
 import {rateBytes} from "../src/trade/rates";
 import {sha256} from "@noble/hashes/sha2.js";
 import {ArkAddress,SingleKey,Transaction,VtxoScript,CSVMultisigTapscript,MultisigTapscript,type Wallet} from "@arkade-os/sdk";
@@ -43,7 +44,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   const {buyer,seller}=owners;
   const op=await operator.xOnlyPublicKey(),id=crypto.randomUUID(),generation=crypto.randomUUID();
   async function person(keys:typeof buyer){const raw=escrowKey(keys,id,generation);try{return {actor:tradeIdentity(keys,id).actor,key:hex(await SingleKey.fromPrivateKey(raw).xOnlyPublicKey()),
-    chat:tradeIdentity(keys,id).chatPublicKey,address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),op)};}finally{raw.fill(0);}}
+    chat:tradeIdentity(keys,id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),op)};}finally{raw.fill(0);}}
   const bp=await person(buyer),sp=await person(seller),a=arbiterKey??hex(await arbiter.xOnlyPublicKey());
   const rate={currency:"USD",rate:"100000",as_of:"2026-11-03T00:00:00Z",source:"Yadio",signature:""};
   rate.signature=hex(await arbiter.signMessage(sha256(rateBytes(rate))));
@@ -172,7 +173,7 @@ export async function takeReturnFixture(offer:Trade, actor:string, operation:str
   const raw=escrowKey(keys,offer.id,d.generation);
   try{
     const signer=SingleKey.fromPrivateKey(raw);
-    const person={actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeIdentity(keys,offer.id).chatPublicKey,address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),unhex(d.operator))};
+    const person={actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeIdentity(keys,offer.id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),unhex(d.operator))};
     const selected=selectTradeAmount(offer,fiat,rate,d);
     const candidate={...selected,taker:actor,details:JSON.stringify({...details(selected),taker:person})};
     const locks=fundingTargets(candidate,actor).map(({binding,value},vout)=>({

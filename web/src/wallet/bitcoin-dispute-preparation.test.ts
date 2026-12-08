@@ -6,7 +6,7 @@ import {readFile} from "node:fs/promises";
 import {OnchainWallet,SingleKey,Transaction,CSVMultisigTapscript,DefaultContractHandler} from "@arkade-os/sdk";
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {relayFixture} from "../../test/relay-fixture";
-import {prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-recovery";
+import {prepareBitcoinDispute,approveBitcoinDispute,executeBitcoinDispute} from "./bitcoin-dispute-execution";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
 import {queueRecovery,recoveryRecord,localRecovery,recoveryDigest,saveRecovery} from "./recovery-store";
 import {financialPSBT, psbtString} from "./psbt";

@@ -242,8 +242,9 @@ func main() {
 	}
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
 		ExpectedServicePubKey: *servicePin}
-	api.BitcoinDisputesAcceptance = *disputeAcceptance
-	if *disputeAcceptance {
+	api.BitcoinDisputesAcceptance = !*fixture || *disputeAcceptance
+	api.IsolatedRecoveryRelays = *disputeAcceptance
+	if api.BitcoinDisputesAcceptance {
 		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}
 	}
 	if *arbiterKey != "" {

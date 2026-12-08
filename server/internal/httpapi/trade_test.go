@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/ark"
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -15,6 +16,7 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	btcwire "github.com/btcsuite/btcd/wire"
 	"net/http/httptest"
@@ -340,7 +342,12 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	person := func(actor string) market.Participant {
 		key, _ := btcec.NewPrivateKey()
 		chat, _ := btcec.NewPrivateKey()
-		return market.Participant{Actor: actor, Key: hex.EncodeToString(schnorr.SerializePubKey(key.PubKey())), Chat: hex.EncodeToString(schnorr.SerializePubKey(chat.PubKey())), Address: fee}
+		params, _ := deployment.BitcoinNetwork(market.Network)
+		address, err := btcutil.NewAddressTaproot(schnorr.SerializePubKey(key.PubKey()), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return market.Participant{Actor: actor, BitcoinAddress: address.EncodeAddress(), Key: hex.EncodeToString(schnorr.SerializePubKey(key.PubKey())), Chat: hex.EncodeToString(schnorr.SerializePubKey(chat.PubKey())), Address: fee}
 	}
 	draft := wire.Trade{Id: "10000000-0000-4000-8000-" + randomToken()[:12], Revision: "0"}
 	p := person(maker.actor)
@@ -1255,6 +1262,27 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 					t.Fatal("disabled Bitcoin selection chose an executor")
 				}
 				f.buyer.api.BitcoinDisputesAcceptance = recipient == "seller"
+				if f.buyer.api.BitcoinDisputesAcceptance {
+					f.buyer.call(t, "command", tradeSigned(f.buyer, current, "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: "buyer", BitcoinSelection: true}), 409, nil)
+					f.buyer.api.AdminWebDir = t.TempDir()
+					body, _ := json.Marshal(caseRequest{Trade: current.Id, Revision: current.Revision, Generation: d.Generation, Ruling: ruling.Command.CommandId})
+					for attempt := 0; attempt < 2; attempt++ {
+						response := httptest.NewRecorder()
+						f.buyer.api.adminCase(response, httptest.NewRequest("POST", "/", strings.NewReader(string(body))), "open-bitcoin")
+						if response.Code != 200 {
+							t.Fatalf("open Bitcoin recovery: %d %s", response.Code, response.Body.String())
+						}
+						next := f.current()
+						if attempt == 1 && next.Revision != current.Revision {
+							t.Fatal("repeated invitation changed the trade revision")
+						}
+						current = next
+					}
+					d, _ = market.ReadDetails(current)
+					if d.BitcoinRecoveryRuling != ruling.Command.CommandId {
+						t.Fatal("Bitcoin recovery invitation missing")
+					}
+				}
 				claims := []wire.SignedTradeCommand{}
 				for _, person := range []*browser{f.buyer, f.seller} {
 					claims = append(claims, tradeSigned(person, current, "accept_ruling", market.TradePayload{Generation: d.Generation, Ruling: d.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*d.Ruling), Executor: market.Role(current, person.actor), BitcoinSelection: recipient == "seller" && person == f.seller}))

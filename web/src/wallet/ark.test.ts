@@ -100,7 +100,7 @@ test("market-only fixture configuration starts no external wallet reads",async t
   assert.equal(calls,1);
 });
 
-test("isolated live acceptance retains real pins and local recovery without enabling a public host",async()=>{
+test("dispute capability follows coordinator configuration on both loopback and public hosts",async()=>{
   const before=Object.getOwnPropertyDescriptor(globalThis,"self");
   try{
     for(const hostname of ["127.0.0.1","wallet.example"]){
@@ -109,7 +109,9 @@ test("isolated live acceptance retains real pins and local recovery without enab
       Object.defineProperty(globalThis,"self",{value:{location:{hostname,origin:`http://${hostname}:8295`}},configurable:true});
       await module.configureWalletNetwork(async()=>({fixture:false,signer:module.walletNetwork.signer,arkURL:module.walletNetwork.url,bitcoinURL:module.walletNetwork.bitcoinURL,
         boardingEnabled:true,lightningEnabled:true,bitcoinDisputesAcceptance:true,recoveryRelays:["ws://127.0.0.1:8296","ws://127.0.0.1:8297"]}));
-      assert.equal(module.walletNetwork.bitcoinDisputesAcceptance,hostname==="127.0.0.1");
+      assert.equal(module.walletNetwork.bitcoinDisputesAcceptance,true);
+      module.applyWalletNetwork({fixture:false,signer:module.walletNetwork.signer,arkURL:module.walletNetwork.url,bitcoinURL:module.walletNetwork.bitcoinURL,bitcoinDisputesAcceptance:false,recoveryRelays:["ws://127.0.0.1:8296","ws://127.0.0.1:8297"]});
+      assert.equal(module.walletNetwork.bitcoinDisputesAcceptance,false);
       assert.equal(module.walletNetwork.url,walletNetwork.url);
       assert.deepEqual(module.walletNetwork.recoveryRelays,["ws://127.0.0.1:8296/","ws://127.0.0.1:8297/"]);
     }

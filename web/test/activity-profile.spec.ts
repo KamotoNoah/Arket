@@ -63,7 +63,7 @@ test("retained Activity pages reuse one SDK history snapshot; fresh inputs inval
   const context=await browser.newContext();
   try{
     const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page),sdk=await arkFixture(context,phrase,0);
-    for(let i=0;i<74;i++)sdk.addCoin(1000+i);
+    for(let i=0;i<74;i++)sdk.addCoin(1000+i,Number(sdk.coin.createdAt));
     // Scope I/O to the existing history fixture. The separate full-app journey
     // keeps SDK maintenance running; a global provider delta cannot isolate it.
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
@@ -76,12 +76,12 @@ test("retained Activity pages reuse one SDK history snapshot; fresh inputs inval
     for(const name of ["sdkReads","contractSnapshots","vtxoReads","vtxoValueRows","vtxoCursorRows","swapPages","nativeReservationReads","localReads"])
       expect(second[name],name).toBe(0);
     const pageTwoIndexerReads=sdk.calls.vtxos-reads;expect(pageTwoIndexerReads).toBe(0);
-    const before=await run({kind:"stats"}),fresh=sdk.addCoin(3210);
-    await sdk.hint(fresh);await expect.poll(async()=>(await run({kind:"stats"})).hints).toBeGreaterThan(before.hints);
+    const before=await run({kind:"stats"}),fresh=sdk.addCoin(3210,Number(sdk.coin.createdAt)+1);
+    await sdk.hint(fresh);
+    await expect.poll(async()=>Number((await run({kind:"stats"})).availableSats)).toBe(Number(before.availableSats)+3210);
     const updated=await run({kind:"read",ids:second.rowIDs});
     expect(updated.rowIDs.some((id:string)=>id.startsWith(fresh.outpoint.txid))).toBe(true);
     expect(updated.sdkReads).toBe(1);
-    await expect.poll(async()=>Number((await run({kind:"stats"})).availableSats)).toBe(Number(before.availableSats)+3210);
     expect(sdk.calls.bitcoin).toBe(0);expect(sdk.calls.effects).toBe(0);
     console.info(JSON.stringify({fixture:"history-owned pagination I/O",rows:75,pages:[head.items,second.items],
       pageTwo:{sdkReads:second.sdkReads,indexerReads:pageTwoIndexerReads,vtxoReads:second.vtxoReads,materializedRows:second.vtxoValueRows},
@@ -194,7 +194,10 @@ test("Activity profile: one changed receipt among 1,001 signed Lightning records
   const context=await browser.newContext();
   try{
     const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page);
-    const sdk=await arkFixture(context,phrase,0),run=await profileReader(page,phrase,1);
+    const sdk=await arkFixture(context,phrase,0);
+    await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
+    await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
+    const run=await profileReader(page,phrase,1);
     const seed=await run({kind:"seed lightning history"});
     expect(seed.signed).toBe(true);expect(seed.records).toBe(1001);
     await run({kind:"read",rfqId:seed.rfqId});

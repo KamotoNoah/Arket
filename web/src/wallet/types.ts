@@ -56,9 +56,11 @@ export class RenewalPaused extends Error {
   constructor(readonly reason:"provider"|"fee"|"recovery",message:string){super(message);}
 }
 
-export type RecoveryIssue = {kind:"unavailable"|"incomplete"|"invalid"|"unresolved"|"authority";service?:string};
+export type RecoveryIssue = {kind:"check_failed"|"bitcoin_unavailable"|"unavailable"|"incomplete"|"invalid"|"unresolved"|"authority";service?:string};
 export type LightningRecoveryIssue = "attempt_missing" | "record_changed";
 const recoveryMessages:Record<RecoveryIssue["kind"],string>={
+  check_failed:"The wallet could not finish the backup check. Reload Arket and check the backups again. Actions that depend on this check remain paused.",
+  bitcoin_unavailable:"Arket could not check saved transactions with the Bitcoin service. Retry the backup check when the service is reachable.",
   unavailable:"Arket could not save or read one of your backups. Try again, or replace the service in recovery settings. Actions that need those records cannot continue.",
   incomplete:"Some recovery records are missing. Use the original backup services or a device that has the full records before continuing this action.",
   invalid:"Arket could not verify these recovery records. Keep the original copies. Actions that need these records are paused.",
@@ -102,7 +104,7 @@ export type WalletState = {
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;
   bitcoinDisputesAcceptance?:boolean;
-  bitcoinDispute?:{trade:string;phase:"review"|"ready"|"running"|"waiting"|"paused"|"done";stage:string;review?:import("./bitcoin-recovery").BitcoinDisputeReview;packageID?:string;error?:string};
+  bitcoinDispute?:{trade:string;phase:"review"|"ready"|"running"|"waiting"|"paused"|"done";stage:string;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string;txid?:string;error?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
   executorURL?:string;
@@ -135,8 +137,8 @@ export type WalletState = {
   };
   exitRecovery?: import("./exit-collector").ExitStatus;
   savedTradeExit?: string;
-  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;needsPreparation?:true;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number};feeAddress?:string;feeRate?:number;outpoint?:string;
-    phase:"review"|"running"|"waiting"|"done"|"paused";stage:string;error?:string};
+  bitcoinRecovery?:{packages:{outpoint:string;kind:string;value:number;needsPreparation?:true;sweepAddress?:string;sweepTxid?:string;spendCheckTxid?:string;sweepFee?:number;blocked?:string;feeParents?:string[];sponsorships?:import("./bitcoin-recovery").FeeSponsorship[]}[];feeBalance?:{confirmed:number;pending:number;reserved:number;pendingTxids?:string[]};feeAddress?:string;feeRate?:number;outpoint?:string;
+    partialDeposits?:boolean;transactions?:{txid:string;status:"broadcast"|"confirmed"}[];quote?:{remaining:number;count:number;limit:number;retained:number};feeShortfall?:{outpoint:string;confirmed:number;topUp:number};phase:"review"|"running"|"waiting"|"done"|"paused";stage:string;error?:string};
   renewal?:{phase:"checking"|"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
   withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;source?:"sdk";
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
@@ -196,7 +198,7 @@ export type WalletCommand =
   | { method: "prepareExits" }
   | { method:"renew" }
   | {method:"withdrawal";action:"review"|"send"|"check";address?:string;amount?:string;id?:string}
-  | { method:"bitcoinRecovery";action:"review"|"prepare"|"sponsor"|"execute"|"stop";relays:string[];outpoint?:string;maxFee?:string;parent?:string;sponsorships?:string[] }
+  | { method:"bitcoinRecovery";action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop";relays:string[];outpoint?:string;maxFee?:string;parent?:string;sponsorships?:string[] }
   | { method: "send"; address:string; amount:string }
   | { method: "resumePayment"; id:string }
   | { method: "exportExits"; relays: string[] }

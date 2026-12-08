@@ -41,7 +41,7 @@ func (a *API) walletNetworkCall() WalletNetwork {
 	network := wire.DeploymentNetwork(deployment.Network)
 	coordinator := deployment.Coordinator
 	config.Network, config.Coordinator = &network, &coordinator
-	if !a.Fixture && a.BitcoinDisputesAcceptance {
+	if !a.Fixture && a.IsolatedRecoveryRelays {
 		// Dedicated live acceptance uses its isolated service relays for recovery;
 		// never publish private test packages to the normal public defaults.
 		relays := []string{}

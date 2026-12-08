@@ -18,10 +18,13 @@ prepare_native_web() {
   ln -sfn "${ARKET_NATIVE_NODE_MODULES:-$artifacts/node_modules}" "$source_dir/node_modules"
   cd "$source_dir"
   node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
+  npm run check:trade-consent
   bash scripts/build-exit.sh
   local backup_auth_relays
   backup_auth_relays=$(node -p 'JSON.stringify(require("./.local/native-service.json").backupAuthRelays ?? {})')
-  ARKET_NATIVE_BACKUP_AUTH_RELAYS="$backup_auth_relays" ./node_modules/.bin/vite build --mode native --config web/vite.config.ts --outDir "$source_dir/.local/native-web"
+  local identity
+  identity=$(node -p 'const {network, coordinator="arket-local-v1", service,treasuryDescriptor}=require("./.local/native-service.json"); JSON.stringify({network,coordinator,service,treasuryDescriptor})')
+  ARKET_NATIVE_IDENTITY="$identity" ARKET_NATIVE_BACKUP_AUTH_RELAYS="$backup_auth_relays" ./node_modules/.bin/vite build --mode native --config web/vite.config.ts --outDir "$source_dir/.local/native-web"
   install -m 644 .local/native-service.json .local/native-web/service.json
   test -s .local/native-web/exit-verify.wasm
   test -s .local/native-web/wasm_exec.js

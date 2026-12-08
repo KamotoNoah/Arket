@@ -47,7 +47,7 @@ async function membership(keys: WalletKeys, id = crypto.randomUUID(), arbiter = 
   return { id, chat: identity.chatPublicKey };
 }
 
-test("overlapping refreshes retain one follow-up and an unchanged 100-member set does no per-case reads", async t => {
+test("ordinary trades open no delivery subscriptions and only the invited trade is watched", async t => {
   const {owner, keys} = recipient();
   t.after(() => owner.close());
   for (let index = 0; index < 100; index++) await membership(keys);
@@ -64,22 +64,28 @@ test("overlapping refreshes retain one follow-up and an unchanged 100-member set
   });
   const first = owner.refresh(relays);
   await Promise.all([first, owner.refresh(relays), owner.refresh(relays)]);
-  assert.equal(membershipReads, 2);
-  assert.equal(recordReads, 100, "the unchanged follow-up added no recovery lookups");
+  assert.equal(membershipReads, 0);
+  assert.equal(recordReads, 0);
+  assert.equal(relays.subscriptions.length, 0);
+  const invited=await membership(keys);
+  owner.include(invited.id);
+  await owner.refresh(relays);
+  assert.equal(recordReads, 1);
   assert.equal(relays.subscriptions.length, 1);
-  assert.equal(relays.subscriptions[0]!.keys.length, 100);
+  assert.deepEqual(relays.subscriptions[0]!.keys,[invited.chat]);
 });
 
 test("replica replacement at identical URLs invalidates old callbacks and keeps one live subscription", async t => {
   const {owner, keys, statuses} = recipient();
   t.after(() => owner.close());
   const {id} = await membership(keys);
+  owner.include(id);
   const first = relay(), next = relay();
   await owner.refresh(first);
   await owner.refresh(next);
   assert.equal(first.subscriptions[0]?.closed, true);
   assert.equal(next.subscriptions.length, 1);
-  assert.equal(owner.watching(id), true);
+
   first.subscriptions[0]!.incomplete();
   assert.equal(statuses.length, 0);
   next.subscriptions[0]!.incomplete();
@@ -91,7 +97,7 @@ test("replica replacement at identical URLs invalidates old callbacks and keeps 
 
 test("closing during membership refresh leaves no subscription", async () => {
   const {owner, keys} = recipient();
-  await membership(keys);
+  owner.include((await membership(keys)).id);
   const relays = relay();
   const pending = owner.refresh(relays);
   owner.close();
@@ -105,6 +111,7 @@ test("context saved between chunks preserves authenticated assembly and definiti
   const {owner, statuses} = recipient(f.seller), relays = relay();
   t.after(() => owner.close());
   await writeMember(f.sellerMember);
+  owner.include(f.trade.id);
   await owner.refresh(relays);
   const {receive, wakes} = relays.subscriptions[0]!;
   assert.equal(wakes, 0);
@@ -129,6 +136,7 @@ test("a complete package waits for context, retries a storage failure and saves 
   const {owner, statuses, retained} = recipient(f.seller), relays = relay();
   t.after(() => owner.close());
   await writeMember(f.sellerMember);
+  owner.include(f.trade.id);
   await owner.refresh(relays);
   const delivery = await sealBitcoinDispute(f.trade, f.value, f.arbiterSecret, "seller");
   const chat = tradeIdentity(f.seller, f.trade.id).chatPublicKey;
@@ -161,6 +169,7 @@ test("a different saved package makes a competing delivery definitive and frees 
   const {owner, statuses, retained} = recipient(f.seller), relays = relay();
   t.after(() => owner.close());
   await writeMember(f.sellerMember);
+  owner.include(f.trade.id);
   await queueRecovery(f.seller.accountID, f.seller.recovery, `trade-context:${f.trade.id}`, {kind: "trade-context", trade: f.trade});
   // The atomic store has a different canonical package for the trade.
   const entity = `bitcoin-outcome:${f.trade.id}:${"0".repeat(64)}`;

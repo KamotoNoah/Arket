@@ -1,3 +1,4 @@
+import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft} from "../ui/time";
@@ -145,6 +146,7 @@ function ReadyTradeRoom({
   const actor = ownActor ?? "";
   const evidenceSubmitted = !!d.evidence?.[actor];
   const [renewalFeeReview,setRenewalFeeReview]=useState<{id:string;fee:number;change:number;trade:string;revision:string;session?:string}>();
+  const [openedBitcoin,setOpenedBitcoin]=useState<string>();
   const [dismissedCancellation,setDismissedCancellation]=useState<string>();
   const [showRenewalReview,setShowRenewalReview]=useState(false);
   const [renewalFeedback,setRenewalFeedback]=useState<{trade:string;message:string}>();
@@ -632,6 +634,7 @@ function ReadyTradeRoom({
     if(!marketRate)throw new Error(rateError||"Getting the current exchange rate…");
     quote=selectTradeAmount(trade,selectedFiat,marketRate,d);
   }catch(e){selectionError=e instanceof Error?e.message:"Check the selected amount.";}
+  const ownBitcoinAddress=role&&(role===trade.maker_role?d.maker:d.taker)?.bitcoinAddress;
   const awarded=d.allocation?allocateContributions(d.locks,d.allocation):undefined;
   const disputeOpener = d.dispute?.command.actor;
   const disputeOpenerRole = disputeOpener
@@ -1288,13 +1291,17 @@ function ReadyTradeRoom({
               <>
                 <p>
                   The ruling's awards and separate network fee are confirmed on Bitcoin.
-                  Your award retains its original wallet recovery policy.
                 </p>
+                {role&&awarded&&awarded[role]>0n&&ownBitcoinAddress&&<div>
+                  <p>Your {sats(String(awarded[role]))} sats are in your Bitcoin wallet. No collection step is needed.</p>
+                  <code>{ownBitcoinAddress}</code>
+                  <Disclosure title="How to access these funds"><p>Open the Bitcoin wallet for your Arket recovery phrase. Use single-signature Taproot (BIP86), account 0, on this network. Verify that the first receiving address matches the one above.</p></Disclosure>
+                </div>}
                 <dl className="value-list"><div><dt>Payout network fee</dt><dd>{d.bitcoin.feeSats.toLocaleString()} sats</dd></div><div><dt>Escrow unrolling network fees</dt><dd>{(d.bitcoin.ancestors?.feeSats??0).toLocaleString()} sats</dd></div><div><dt>Total separate Bitcoin fee</dt><dd>{(d.bitcoin.feeSats+(d.bitcoin.ancestors?.feeSats??0)).toLocaleString()} sats</dd></div></dl>
                 <Disclosure title="Recorded Bitcoin confirmations">
                   {d.bitcoin.observed.map((point) => (
                     <div key={point.txid}>
-                      <code>{point.txid}</code>
+                      <a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+point.txid} target="_blank" rel="noreferrer">{point.txid}</a>
                       <p>Block {point.height}</p>
                       <code>{point.blockHash}</code>
                     </div>
@@ -1458,13 +1465,13 @@ function ReadyTradeRoom({
                   <p>Your approval for this ruling is saved.</p>
                 )
               ) : null}
-              {renderBitcoinDispute?.({trade,deliver:wallet.bitcoinDisputeDelivery,relay:state.relayDeliveries?.[trade.id],probe:wallet.bitcoinDisputeState,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined})}
+              {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review onchain payout</Button> : renderBitcoinDispute?.({trade,deliver:wallet.bitcoinDisputeDelivery,relay:state.relayDeliveries?.[trade.id],probe:wallet.bitcoinDisputeState,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
             </>
           )}
         </section>
       )}
       {(conversation || d.dispute) && amounts}
-      {chatView && !chatReady && chatError && !securing && <Notice tone="caution" role="status">{chatError}</Notice>}
+      {!conversation && chatView && !chatReady && chatError && !securing && <Notice tone="caution" role="status">{chatError}</Notice>}
       {active && role && !chatReady && !chatError && !d.dispute && trade.state !== "funded" &&
         <TradeProgress message="Loading the signed conversation…" label="Loading chat" working={!busy}/>}
 

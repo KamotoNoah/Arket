@@ -1,3 +1,4 @@
+import {RecoveryFailure} from "./types";
 import {ownedContractHandler} from "./owned-contract";
 import {collectContracts} from "@arkade-os/sdk";
 import {
@@ -159,7 +160,7 @@ function exitVerifier() {
     const ready=deploymentVerifier(runtime);
     if(!ready)throw new Error("Recovery verifier is unavailable for this network.");
     return ready;
-  })().catch(error => { verifier = undefined; throw error; });
+  })().catch(() => { verifier = undefined; throw new RecoveryFailure("check_failed"); });
 }
 
 export function readExitPackage(value: ExitMaterial) {
@@ -220,7 +221,11 @@ export async function verifyExitMaterial(value: ExitMaterial, anchors = new Map<
   for (const id of Object.keys(value.roots)) {
     if (!anchors.has(id)) anchors.set(id, reader.getTxStatus(id));
     const observation=anchors.get(id);
-    try { await observation; } catch(error) { if(anchors.get(id)===observation)anchors.delete(id);throw error; }
+    try { await observation; } catch(error) { if(anchors.get(id)===observation)anchors.delete(id);
+      const status=(error as {status?:number}|null)?.status;
+      if((error instanceof Error && error.name==="FetchError") || error instanceof TypeError || status===429 || status===408 || (status!==undefined && status>=500))
+        throw new RecoveryFailure("bitcoin_unavailable");
+      throw error; }
   }
   return pkg;
 }

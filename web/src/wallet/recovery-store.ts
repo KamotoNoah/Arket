@@ -1,8 +1,7 @@
 import {DEPLOYMENT} from "../deployment";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { NETWORK, hex } from "../protocol";
+import { NETWORK } from "../protocol";
 import type { Event } from "nostr-tools/pure";
-import { decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
+import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
 import {timings,type TimingSample} from "./timings";
 
 export type LocalDispatch = {
@@ -39,8 +38,7 @@ export function watchRecoveryRecords(account: string, changed: (record: SavedRec
   group.add(changed); listeners.set(account, group);
   return () => { group.delete(changed); if (!group.size) listeners.delete(account); };
 }
-export const recoveryDigest = (payload: Record<string, unknown>) =>
-  hex(sha256(new TextEncoder().encode(JSON.stringify(payload))));
+export { recoveryDigest } from "./recovery";
 // Comparison only: never changes recovery hashes or existing signed bytes.
 export function sameRecoveryValue(left:unknown,right:unknown){
   const json=(value:unknown)=>JSON.stringify(value,(_,v)=>typeof v==="bigint"?v.toString():

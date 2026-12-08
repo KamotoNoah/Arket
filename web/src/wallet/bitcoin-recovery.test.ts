@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {OnchainWallet,SingleKey,Transaction,type OnchainProvider} from "@arkade-os/sdk";
 import {generateSecretKey} from "nostr-tools/pure";
-import {bitcoinRecoveryProvider,executeSavedExit,validateBitcoinRecords,prepareFeeSponsorship,feeChild} from "./bitcoin-recovery";
+import {settledArkIssue,sweepSpendIssue,bitcoinRecoveryProvider,executeSavedExit,validateBitcoinRecords,prepareFeeSponsorship,feeChild} from "./bitcoin-recovery";
 import {arkOnly} from "./ark";
 import {hex} from "../protocol";
 import {prepareEscrowExit} from "./escrow-exit";
@@ -121,6 +121,51 @@ test("ordinary saved sweep waits for CSV, resumes exact bytes and rejects spent 
  const f2=await fixture(false);try{f2.outage();await assert.rejects(f2.run(),/unavailable/);assert.equal(f2.broadcasts.length,0);}finally{await f2.close();}
  const f3=await fixture(false);try{f3.chainTime(10);f3.spent.set(f3.material.outpoint,"ff".repeat(32));await assert.rejects(f3.run(),/already spent/);assert.equal(f3.broadcasts.length,0);}finally{await f3.close();}
  const f4=await fixture();try{f4.status.delete(Object.keys(f4.material.roots)[0]);await assert.rejects(f4.run(),/authenticated saved exit package/);assert.equal(f4.broadcasts.length,0);assert.equal(f4.signatures,0);}finally{await f4.close();}
+});
+test("an exact settled Ark output blocks recovery while an unavailable indexer permits offline exit",async t=>{
+ const f=await fixture(false);
+ try{
+  const material=f.material,[txid,index]=material.outpoint.split(":"),settledBy="ab".repeat(32);
+  const reply=t.mock.method(globalThis,"fetch",async()=>Response.json({vtxos:[{outpoint:{txid,vout:Number(index)},script:material.script,amount:String(material.value),isSpent:true,settledBy}]}));
+  const check=()=>settledArkIssue(material,"https://ark.invalid",new AbortController().signal,f.provider);
+  assert.equal((await check())?.txid,settledBy);
+  reply.mock.mockImplementation(async()=>new Response(null,{status:503}));
+  assert.equal(await check(),undefined);
+ }finally{await f.close();}
+});
+test("a spent flag without a transaction ID reconciles only the exact saved sweep",async()=>{
+ const f=await fixture(false);
+ try{
+  const [parent,index]=f.material.outpoint.split(":");
+  const read=f.provider.getTxOutspends.bind(f.provider);
+  let unknown=false;
+  f.provider.getTxOutspends=async id=>(await read(id)).map((spend,i)=>
+   id===parent && i===Number(index) && (unknown||spend.spent) ? {spent:true} : spend);
+  unknown=true;
+  assert.match((await sweepSpendIssue(f.material,f.provider))!.message,/could not identify/);
+  await assert.rejects(f.run(),/could not identify/);
+  assert.equal(f.broadcasts.length,0);
+  unknown=false;
+  await f.run();
+  await f.run();
+  assert.equal(f.broadcasts.length,1);
+ }finally{await f.close();}
+});
+test("incomplete block metadata requires a matching canonical block before deriving the timelock",async()=>{
+ const hash="aa".repeat(32),parent="bb".repeat(32);
+ let mismatch=false;
+ const fetcher=async(url:RequestInfo|URL)=>{
+  const path=new URL(String(url)).pathname;
+  if(path.endsWith("/status"))return Response.json({confirmed:true,block_height:100,block_hash:hash});
+  if(path.endsWith("/block-height/100"))return new Response(mismatch?parent:hash);
+  if(path.endsWith("/block-height/99"))return new Response(parent);
+  if(path.endsWith("/block/"+parent))return Response.json({height:99,id:parent,mediantime:12345});
+  return Response.json({id:hash,height:100});
+ };
+ const provider=()=>bitcoinRecoveryProvider("https://bitcoin.invalid",new AbortController(),fetcher);
+ assert.deepEqual(await provider().getTxStatus("cc".repeat(32)),{confirmed:true,blockTime:12345,blockHeight:100});
+ mismatch=true;
+ await assert.rejects(provider().getTxStatus("cc".repeat(32)),/inconsistent block/);
 });
 test("Bitcoin provider distinguishes missing transactions, aborts outages and uses previous-block MTP",async()=>{
  const calls:string[]=[],abort=new AbortController();let unavailable=false;

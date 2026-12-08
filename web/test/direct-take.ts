@@ -1,3 +1,4 @@
+import {onchainAddress} from "../src/wallet/ark";
 import {sealStandingWindow} from "../src/wallet/standing-window";
 import {durableSdkIntents} from "../src/wallet/sdk-maintenance";
 import assert from "node:assert/strict";
@@ -78,7 +79,8 @@ async function profile(phrase:string,route:ServiceConnection,endpoint:string,bit
   }
   async function person(member:TradeMember){
     const {raw,signer}=escrowSigner(keys,member);
-    try{return {actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address};}
+    // Sign fields in a different order from the Go participant returned on readback.
+    try{return {bitcoinAddress:await onchainAddress(keys.bitcoin),actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address};}
     finally{raw.fill(0);}
   }
   let closed=false;
@@ -119,6 +121,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:undefined}),/funding window supported/);
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_rail_retired"});
     const draft=await makerCommand("draft","0",draftTerms);
+    verifyTradeConsent(draft);
     assert.deepEqual(details(draft).directFunding,directFunding);
     const makerAddress=escrowAddress(draft,"maker_bond");
     const makerBond={role:"maker_bond",txid:await f.fundVirtual(ArkAddress.decode(makerAddress).pkScript,10000),vout:0,value:10000,
@@ -127,6 +130,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     const makerStanding=newStanding(member.actor);
     const reserved=await makerCommand("funding",draft.revision,{operation:makerBond.txid,locks:[makerBond],standing:makerStanding});
     const listed=await makerCommand("publish",reserved.revision,{locks:[makerBond],standing:makerStanding});
+    verifyTradeConsent(listed);
     assert.equal(listed.state,"listed");
 
     let shortQuoteExpiry:number|undefined;

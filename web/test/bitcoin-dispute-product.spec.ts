@@ -1,3 +1,4 @@
+import {loginFixtureAdmin} from "./amber-fixture";
 import {contributionRoles} from "../src/trade/terms";
 import "fake-indexeddb/auto";
 import {test,expect,type Page} from "@playwright/test";
@@ -13,7 +14,7 @@ import {checkpointTrade, details, payoutTemplate} from "../src/trade/model";
 import {arkOnly} from "../src/wallet/ark";
 import {hex} from "../src/protocol";
 import {psbtString} from "../src/wallet/psbt";
-import {restoreWallet,openSavedTrade,openDisclosure} from "./helpers";
+import {restoreWallet,configureRecovery,openSavedTrade,openDisclosure} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {runBitcoinDisputeJourney} from "../../scripts/live-trade";
 import {observeWallet} from "../../scripts/live-lightning";
@@ -76,7 +77,7 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   expect(signed.complete).toBe(true);await node.rpc("sendrawtransaction",signed.hex);await node.rpc("generatetoaddress",1,node.miner);
   const result=Transaction.fromRaw(bytes(signed.hex));known.set(result.id,result);return result;
  };
- const open=async(current:Page,phrase:string)=>{await current.goto(network.url);await restoreWallet(current,phrase);await openSavedTrade(current,f!.trade.id);await openDisclosure(current,"Bitcoin settlement · isolated acceptance");};
+ const open=async(current:Page,phrase:string)=>{await current.goto(network.url);await restoreWallet(current,phrase);await configureRecovery(current,relays.map(relay=>relay.url));await openSavedTrade(current,f!.trade.id);await current.getByRole("button",{name:"Review onchain payout"}).click();await openDisclosure(current,"Onchain dispute settlement");};
  try{
   const config=await network.configuration();
   f=await bitcoinDisputeFixture(executor,executor,executor==="seller"?contributionRoles.map(role=>({role,buyerBps:0,sellerBps:10000,arbiterBps:0})):undefined,0,network.arbiterKey.slice(),100000,false,
@@ -110,8 +111,21 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   const routePublic=async()=>{await observeWallet(context);await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{
    const result=await route.fetch({url:route.request().url().replace("https://mempool.mutinynet.arkade.sh/api",network.bitcoinURL)});await route.fulfill({response:result});
   });};
-  await routePublic();await open(page,f.phrases[executor]);
-  await page.getByRole("button",{name:"Review Bitcoin settlement",exact:true}).click();
+  await routePublic();
+  await page.goto(network.url);await restoreWallet(page,f.phrases[executor]);
+  await configureRecovery(page,relays.map(relay=>relay.url));await openSavedTrade(page,f.trade.id);
+  await expect(page.getByRole("button",{name:"Review onchain payout"})).toHaveCount(0);
+  const admin=await browser.newPage();
+  try{
+   await admin.goto(network.url+"/#arbiter");await loginFixtureAdmin(admin,network.arbiterKey);
+   await admin.getByLabel("Trade ID",{exact:true}).fill(f.trade.id);
+   await admin.getByRole("button",{name:"Review submissions",exact:true}).click();
+   await admin.getByRole("button",{name:"Open onchain recovery",exact:true}).click();
+   await expect.poll(async()=>details(await network.trade(f!.trade.id)).bitcoinRecoveryRuling).toBe(f.data.ruling!.command.command_id);
+  }finally{await admin.close();}
+  await page.getByRole("button",{name:"Review onchain payout"}).click({timeout:30000});
+  await openDisclosure(page,"Onchain dispute settlement");
+  await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
   const review=page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true});await expect(review).toBeVisible({timeout:30000});
   const diagram=review.getByRole("figure",{name:"Signing overview"});
   await expect(diagram.locator(".signing-seals").getByRole("img",{name:"Platform",exact:true})).toBeVisible();
@@ -126,7 +140,7 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
    const stop=network.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="bitcoin")return false;});
    await approval.click();await expect.poll(async()=>!!details(await network.trade(f!.trade.id)).bitcoin,{timeout:30000}).toBe(true);
    await context.close();stop();context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});page=await context.newPage();await routePublic();await open(page,f.phrases[executor]);
-   await page.getByRole("button",{name:"Review Bitcoin settlement",exact:true}).click();
+   await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
    await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve these awards and fees",exact:true}).click();
   }else await approval.click();
   await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
@@ -139,7 +153,7 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   // original membership and fee reservations; no replacement command/signature.
   await context.close();context=await browser.newContext({viewport:{width:executor==="buyer"?1440:390,height:executor==="buyer"?900:844},reducedMotion:"reduce"});page=await context.newPage();
   await routePublic();
-  await open(page,f.phrases[executor]);await page.getByRole("button",{name:"Review Bitcoin settlement",exact:true}).click();
+  await open(page,f.phrases[executor]);await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
   await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
   lose=true;await page.getByRole("button",{name:"Broadcast approved payment",exact:true}).click();
   await expect.poll(()=>broadcasts.length).toBe(1);await expect(page.getByRole("button",{name:"Resume saved Bitcoin payment",exact:true})).toBeVisible({timeout:30000});
@@ -168,7 +182,7 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   if(executor==="seller"){
    // Fresh storage must restore the accepted payout before any ancestor work.
    await context.close();context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});page=await context.newPage();await routePublic();await open(page,f.phrases[executor]);
-   await page.getByRole("button",{name:"Review Bitcoin settlement",exact:true}).click();
+   await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
    await expect(page.getByRole("button",{name:"Broadcast approved payment",exact:true})).toBeVisible({timeout:30000});
   }
   expect((await network.trade(f.trade.id)).state).toBe("adjudicating");stopCompletion();

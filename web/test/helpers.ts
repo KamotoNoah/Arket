@@ -101,6 +101,14 @@ const settingsLabels={advanced:"Advanced tools",wallet:"Wallet settings",recover
 export async function openSettingsSection(page:Page,section:keyof typeof settingsLabels){
   await openSettingsTab(page,settingsLabels[section]);
 }
+export async function openBitcoinRecovery(page: Page) {
+  await openSettingsSection(page, "advanced");
+  const open = page.getByRole("button", {name: "Open Unilateral Exit to Onchain", exact: true});
+  if (await open.isVisible()) await open.click();
+  const recovery = page.getByRole("region", {name: "Unilateral Exit to Onchain"});
+  await expect(recovery).toBeVisible();
+  return recovery;
+}
 export async function enableSpending(page:Page){
   await openSettingsSection(page,"advanced");
   const enable=page.getByRole("button",{name:"Enable saved-operation access",exact:true});

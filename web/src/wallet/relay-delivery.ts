@@ -191,3 +191,5 @@ export class DeliveryAssembly {
   }
   close() { this.groups.clear(); this.reserved = 0; this.rejected.length = 0; }
 }
+
+export class DisputeDeliveryStorageError extends Error {}

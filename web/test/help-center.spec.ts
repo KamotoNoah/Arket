@@ -38,18 +38,24 @@ test("Help preserves a setup draft through search, article links and browser his
 test("shared guides and illustrations work on a phone before opening a wallet", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   let walletRequests = 0;
+  const images: string[] = [];
   page.on("request", request => {
+    if (request.url().includes("/assets/help/")) images.push(request.url());
     if (new URL(request.url()).pathname === "/service.json") walletRequests++;
   });
   await page.goto("/#help/start/animal-names");
   const reader = page.getByRole("dialog", { name: "Arket Help Center" });
   await expect(reader.getByRole("heading", { name: "Why do traders have animal names?" })).toBeVisible();
+  expect(images).toHaveLength(0);
+  await reader.getByText(/^View illustration · A red fox/).click();
   const illustration = reader.getByRole("img", { name: /a red fox in a bow tie/i });
   await expect.poll(() => illustration.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await reader.getByText("View screen · The portrait in the acceptance review", { exact: true }).click();
   const screenshot = reader.getByRole("img", { name: "The portrait in the acceptance review" });
   await expect.poll(() => screenshot.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await reader.getByRole("link", { name: "All guides", exact: true }).click();
+  expect(images).toHaveLength(2);
+  await reader.getByText("View market illustration", { exact: true }).click();
   await expect.poll(() => reader.locator(".help-market-art").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   const search = reader.getByRole("searchbox");
   await search.fill("SEED phrase");

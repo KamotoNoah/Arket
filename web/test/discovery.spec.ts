@@ -15,6 +15,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     const phrase=await createWallet(page);
     // This journey measures read-only recovery, independently of the enabled
     // default's signed background renewal authorizations.
+    await openSettingsSection(page,"wallet");
     const delegation=page.getByRole("checkbox",{name:"Allow offline renewal",exact:true});
     await delegation.uncheck();await expect(delegation).toBeEnabled();
     const fixture=await arkFixture(original,phrase,3,delegated);
@@ -23,9 +24,9 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     const capture=fixture.holdRoots();
     try{await configureRecovery(page,[a.url,b.url]);b.rejectWrites=true;}
     finally{capture.release();}
-    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openDisclosure(page,"Device and saved-operation details");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     const discoveryStarted=performance.now();
-    await navigate(page,"Settings");await page.getByRole("button",{name:"Discover existing funds"}).click();
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Discover existing funds"}).click();
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeVisible({timeout:30000});
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeEnabled({timeout:30000});
     expect(fixture.calls.unexpected).toEqual([]);
@@ -40,7 +41,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     await connectWallet(page);
     await navigate(page,"Home");await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);await navigate(page,"Settings");
     expect(fixture.calls.bitcoin).toBe(before);
-    await navigate(page,"Settings");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
     await expect(page.getByRole("alert")).toContainText("Recovery exit preparation did not finish");
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeVisible();
@@ -48,13 +49,13 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     const saved=[...a.records.keys()];
     const rootDownloads=fixture.calls.roots;
     b.rejectWrites=false;
-    await navigate(page,"Settings");await openSettingsSection(page,"recovery");await page.getByRole("button",{name:"Check recovery backups"}).click();
+    await navigate(page,"Settings");await openDisclosure(page,"Advanced recovery service addresses");await page.getByRole("button",{name:"Check recovery backups"}).click();
     await expect(page.getByRole("button",{name:"Check recovery backups"})).toBeEnabled();
     await expect(page.locator('[data-backup-audit="complete"]')).toBeVisible();
     expect([...b.records.keys()]).toEqual(saved);
     const prepareStarted=performance.now();
     const prepareReads={vtxos:fixture.calls.vtxos,bitcoin:fixture.calls.bitcoin};
-    await navigate(page,"Settings");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
     await expect(page.getByText("1 owned exit packages verified and backed up")).toBeVisible({timeout:30000});
     const prepareMs=performance.now()-prepareStarted;
     const prepareRequests={vtxos:fixture.calls.vtxos-prepareReads.vtxos,bitcoin:fixture.calls.bitcoin-prepareReads.bitcoin};
@@ -63,17 +64,18 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect(a.records.size).toBe(1);expect(b.records.size).toBe(1);
     const ids=[...a.records.keys()].sort();
     const reads=fixture.calls.roots;
-    await navigate(page,"Settings");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
     await expect(page.getByRole("button",{name:"Prepare Bitcoin recovery"})).toBeEnabled({timeout:30000});
     expect([...a.records.keys()].sort()).toEqual(ids);
     expect(fixture.calls.roots).toBe(reads);
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
     expect(fixture.calls.effects).toBe(0);
-    await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
+    await navigate(page,"Settings");await openDisclosure(page,"Device and saved-operation details");await page.getByRole("button",{name:"Disable saved-operation access",exact:true}).click();
     await expect(page.getByRole("button",{name:"Enable saved-operation access",exact:true})).toBeEnabled();
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();
     const peer=await restored.newPage();await peer.goto("/");await restoreWallet(peer,phrase,true);
     await navigate(peer,"Settings");
+    await openSettingsSection(peer,"wallet");
     const restoredDelegation=peer.getByRole("checkbox",{name:"Allow offline renewal",exact:true});
     await restoredDelegation.uncheck();await expect(restoredDelegation).toBeEnabled();
     // Background capture remains enabled during restore. A failed early root
@@ -81,11 +83,11 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     // Make every raw-root read unavailable to prove the replicas supply bytes.
     const fresh=await arkFixture(restored,phrase,3,delegated,{rawRootsUnavailable:true});
     await configureRecovery(peer,[a.url,b.url]);
-    await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
-    await navigate(peer,"Settings");await peer.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
+    await navigate(peer,"Settings");await openDisclosure(peer,"Device and saved-operation details");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
     await expect(peer.getByRole("button",{name:"Check wallet discovery"})).toBeEnabled({timeout:30000});
     const restoredProbes=fresh.calls.boardingProbes;
-    await navigate(peer,"Settings");await peer.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
+    await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
     await expect(peer.getByText("1 owned exit packages verified and backed up")).toBeVisible({timeout:30000});
     expect(fresh.rootDownloads).toBe(0);
     expect(fresh.calls.boardingProbes).toBe(restoredProbes);

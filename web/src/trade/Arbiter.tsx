@@ -1,6 +1,6 @@
 import {AmberDashboard} from "./AmberDashboard";
 import { NetworkLabel } from "../ui/NetworkLabel";
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from "react";
 import {POLICY,type Trade,type Receipt} from "../protocol";
 import {allocateContributions,returnContributions,type Allocation} from "./terms";
 import {details,roleOf,rulingConsent,requiredRulingExecutor,verifyDispute,verifyRuling,type RulingApprovers} from "./model";
@@ -13,7 +13,9 @@ import {Brand} from "../ui/Brand";
 import { AdminBoard } from "./AdminBoard";
 import {DisputeAllocation,allocationDraft,allocationFromDraft,type AllocationDraft} from "./DisputeAllocation";
 import {RulingReview} from "./RulingReview";
-import {BitcoinDisputeInspection} from "../wallet/BitcoinDispute";
+
+
+const BitcoinDisputeInspection = lazy(() => import("../wallet/BitcoinDispute").then(module => ({default: module.BitcoinDisputeInspection})));
 
 export function Arbiter() {
   return (
@@ -308,7 +310,12 @@ function OperatorWorkspace() {
                       Review ruling
                     </Button>
                   </form>
-                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/><BitcoinDisputeInspection key={rulingID} trade={trade}/></> : null}
+                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><BitcoinDisputeInspection key={rulingID} trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy} onClick={async()=>{
+                  setBusy(true);setError("");
+                  try{const receipt:Receipt=await (await post("open-bitcoin",{trade:trade.id,revision:trade.revision,generation:tradeDetails!.generation,ruling:rulingID})).json();if(live.current)setTrade(receipt.trade);}
+                  catch(error){if(live.current)setError(error instanceof Error?error.message:"Could not open recovery.");}
+                  finally{if(live.current)setBusy(false);}
+                }}>Open onchain recovery</Button>}</> : null}
               </>
             )}
           </section>

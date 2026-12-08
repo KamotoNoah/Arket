@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const onion = host => /^[a-z2-7]{56}\.onion$/.test(host);
 const loopback = host => /(?:^|\.)localhost\.?$|^127\.(?:\d+\.){2}\d+$|^\[::(?:1|ffff:7f[0-9a-f]{2}:[0-9a-f]+)\]$/.test(host);
 const readDescriptor = path => JSON.parse(readFileSync(path, "utf8"));
-const mutinynet = ({ network, service }) => network === "mutinynet" && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
+const supported = ({ network, service, coordinator }) => ["mutinynet","mainnet"].includes(network) && (coordinator === undefined ? network === "mutinynet" : typeof coordinator === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(coordinator)) && typeof service === "string" && /^[0-9a-f]{64}$/.test(service);
 
 function nativeRoute(value, allowOnion = false) {
   if (typeof value !== "string" || value.length > 512) throw new Error("Invalid native relay URL.");
@@ -18,9 +18,13 @@ function nativeRoute(value, allowOnion = false) {
 
 function nativeDescriptor(descriptor, torOverride) {
   const { network, service, relays, torRelays: configuredTor = [] } = descriptor;
-  if (!mutinynet(descriptor) || !Array.isArray(relays) || relays.length > 3) {
-    throw new Error("Expected a public Mutinynet service key and at most three Direct relay URLs.");
+  if (!supported(descriptor) || !Array.isArray(relays) || relays.length > 3) {
+    throw new Error("Expected a public Mainnet or Mutinynet service key and at most three Direct relay URLs.");
   }
+  const { treasuryDescriptor } = descriptor;
+  if (treasuryDescriptor !== undefined && (typeof treasuryDescriptor !== "string" ||
+      !/^tr\(\[[0-9a-f]{8}\/86'\/[01]'\/0'\](?:xpub|tpub)[1-9A-HJ-NP-Za-km-z]+\/0\/\*\)$/.test(treasuryDescriptor)))
+    throw new Error("Invalid public treasury descriptor.");
   const routes = relays.map(value => nativeRoute(value).href);
   if (new Set(routes).size !== routes.length) throw new Error("Duplicate native relay URL.");
   const torRoutes = torOverride ?? configuredTor;
@@ -44,16 +48,16 @@ function nativeDescriptor(descriptor, torOverride) {
     if (!known.has(route) || auth.has(route)) throw new Error("Backup authentication aliases must name distinct installed relay routes.");
     auth.set(route, nativeRoute(canonical, true).href);
   }
-  return { network, service, relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),
+  return { network, service, ...(treasuryDescriptor ? { treasuryDescriptor } : {}), ...(descriptor.coordinator ? {coordinator:descriptor.coordinator} : {}), relays: routes, ...(expirationRelays.length ? {expirationRelays} : {}), ...(torRelays.length ? {torRelays} : {}),
     ...(auth.size ? {backupAuthRelays:Object.fromEntries(auth)} : {}) };
 }
 
 function checkAlignment(web, platforms) {
-  if (!mutinynet(web) || !Array.isArray(web.relays) || !web.relays.length)
-    throw new Error("Web service.json must advertise a Mutinynet coordinator and relay routes.");
+  if (!supported(web) || !Array.isArray(web.relays) || !web.relays.length)
+    throw new Error("Web service.json must advertise a Mainnet or Mutinynet coordinator and relay routes.");
   for (const [platform, descriptor] of platforms) {
     const { network, service, relays, torRelays } = nativeDescriptor(descriptor);
-    if (network !== web.network || service !== web.service)
+    if (network !== web.network || service !== web.service || (descriptor.coordinator ?? "arket-local-v1") !== (web.coordinator ?? "arket-local-v1"))
       throw new Error(`${platform} must use the same network and coordinator as the web deployment.`);
     const direct = relays.map(value => new URL(value));
     if (!direct.length || direct.some(route => onion(route.hostname.replace(/\.$/, ""))))

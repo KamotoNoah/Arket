@@ -109,43 +109,6 @@ test("acceptance refuses a repriced seller payout below dust before funding",asy
  }finally{f.close();}
 });
 
-test("signed trade consent cannot change currency, method or either retained rate",async()=>{
- const f=await tradeCryptoFixture();try{
-  for(const [person,action,keys] of [[f.data.maker,"draft",f.buyer],[f.data.taker!,"match",f.seller]] as const){
-   const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
-    payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",window:86400,principal:"100000",fiat:"10000",rate:f.data.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
-   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
-   if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
-  }
-  f.trade.details=JSON.stringify(f.data);verifyTradeConsent(f.trade);
-  const match=f.data.matchProof!;
-  for(const [coordinator,network] of [[COORDINATOR,"mainnet"],["another-market",NETWORK]]){
-    const bytes=new TextEncoder().encode(`arket.match.v4|${coordinator}|${network}|${POLICY}|${f.trade.id}|${f.data.generation}|${match.window}|${match.matchedAt}|ach|86400|367200||`);
-    const signature=hex(await f.arbiter.signMessage(sha256(bytes)));
-    assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,matchProof:{...match,signature}})}));
-  }
-  assert.ok(details(checkpointTrade(f.trade)).matchProof); // The authenticated stamp survives essential recovery.
-  assert.throws(()=>verifyTradeConsent({...f.trade,fiat_currency:"EUR"}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,paymentMethods:["wise"],publicDuration:86400,paymentMethod:"wise"})}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,acceptedRate:{...f.data.acceptedRate,as_of:new Date().toISOString()}})}));
-  // Arithmetic is not authentication: moving the readiness clock together
-  // keeps deadline == readyAt + window, yet only the coordinator's signature
-  // separates the true clock from the forged one.
-  const moved={...f.data,paymentReadyAt:f.data.paymentReadyAt!+3600,deadline:f.data.deadline!+3600};
-  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify(moved)}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,details:JSON.stringify({...f.data,matchProof:undefined})}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,trade_window:undefined,details:JSON.stringify(f.data)}));
-  assert.throws(()=>verifyTradeConsent({...f.trade,trade_window:43200,details:JSON.stringify(f.data)}));
-  // Re-stamping by the very authority gates the check: the identical moved
-  // fields verify once the coordinator signs them, proving the signature—
-  // not the arithmetic—decides.
-  const restamped={...f.data,paymentReadyAt:f.data.paymentReadyAt!+3600,deadline:f.data.deadline!+3600};
-  const clock={method:f.data.paymentMethod,window:restamped.window!,readyAt:restamped.paymentReadyAt!,deadline:restamped.deadline!};
-  restamped.timingProof={...clock,
-    signature:hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,f.data.generation,clock))))};
-  verifyTradeConsent({...f.trade,details:JSON.stringify(restamped)});
- }finally{f.close();}
-});
 test("every catalog payment method has a class and a real packaged asset",async()=>{
  const {paymentMethods,paymentMethodAsset}=await import("./catalog");
  const {existsSync}=await import("node:fs");

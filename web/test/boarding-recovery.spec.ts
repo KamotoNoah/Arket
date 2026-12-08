@@ -1,4 +1,4 @@
-import {openSettingsSection} from "./helpers";
+import {openSettingsSection,openBitcoinRecovery} from "./helpers";
 import {openDisclosure} from "./helpers";
 import {test,expect as standardExpect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
@@ -48,13 +48,14 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   if(mode==="history required")await configure(page);else await configureRecovery(page,[a.url,b.url]);
   if(mode!=="history required"&&mode!=="uncertain without locator"){await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
   await openSettingsSection(page,"advanced");
-  const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Independent Bitcoin recovery"});
+  await openBitcoinRecovery(page);
+  const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Unilateral Exit to Onchain"});
   if(mode==="provider interruption")f.bitcoinOutage(true);
   const before=f.calls.boardingProbes,started=performance.now();
-  await recovery().getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
+  await page.getByRole("region",{name:"Bitcoin onchain deposits"}).getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
   if(mode==="provider interruption"){
-   await expect(recovery().getByRole("alert")).toBeVisible({timeout:30000});expect(f.calls.register).toBe(0);f.bitcoinOutage(false);
-   await recovery().getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
+   await expect(page.getByRole("region",{name:"Bitcoin onchain deposits"}).getByRole("alert")).toBeVisible({timeout:30000});expect(f.calls.register).toBe(0);f.bitcoinOutage(false);
+   await page.getByRole("region",{name:"Bitcoin onchain deposits"}).getByRole("button",{name:"Find Bitcoin deposits",exact:true}).click();
   }
   await expect(recovery().getByLabel("Saved Bitcoin output")).toHaveValue(`${coin.txid}:0`,{timeout:30000});
   const discoveryMs=performance.now()-started,discoveryProbes=f.calls.boardingProbes-before;
@@ -72,6 +73,7 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await first.route(f.url+"/ark/**",route=>route.abort());
    await page.reload();await unlockWallet(page);await configureRecovery(page,[a.url,b.url]);
   }
+  await openBitcoinRecovery(page);
   const knownBefore=f.calls.boardingProbes;await recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
   await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toBeEnabled();
   expect(f.calls.boardingProbes-knownBefore).toBeLessThanOrEqual(3);
@@ -98,21 +100,26 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    restoreDiscoveryProbes=f.calls.boardingProbes-prepareProbes;
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await other.route(f.url+"/ark/**",route=>route.abort());
    await openSettingsSection(page,"advanced");
+   await openBitcoinRecovery(page);
    const beforeKnownReview=f.calls.boardingProbes;
    await recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();await expect(recovery().getByLabel("Saved Bitcoin output")).toBeVisible();
    restoredKnownProbes=f.calls.boardingProbes-beforeKnownReview;
    expect(restoredKnownProbes).toBeLessThanOrEqual(3);
-   await recovery().getByRole("checkbox").check();await recovery().getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await recovery().getByRole("button",{name:"Continue",exact:true}).click();
+   await recovery().getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+  await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
    await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
   }else await expect(recovery().getByText("Boarding sweep verified and backed up on both replicas. Review its exact fee before execution.",{exact:true})).toBeVisible();
   const prepareMs=performance.now()-prepareStarted,probes=f.calls.boardingProbes;
   expect(probes).toBe(prepareProbes+restoreDiscoveryProbes+restoredKnownProbes);
   if(mode==="lost broadcast reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+610000);
-  await recovery().getByRole("checkbox").check();const executing=performance.now();await recovery().getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  const executing=performance.now();await recovery().getByRole("button",{name:mode==="backup restore"?"Resume recovery":"Start Bitcoin recovery",exact:true}).click();
+  await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="lost broadcast reply"){
-   await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);await recovery().getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);await recovery().getByRole("button",{name:"Resume recovery",exact:true}).click();
+  await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
-  await expect(recovery().getByText("Bitcoin recovery sweep confirmed",{exact:true})).toBeVisible();
+  await expect(recovery().getByText("Recovery complete. Bitcoin confirmed your payment.",{exact:true})).toBeVisible();
   expect(f.calls.bitcoinBroadcast).toBe(1);expect(f.calls.boardingProbes).toBe(probes);expect(f.calls.register).toBe(0);expect(f.calls.finalize).toBe(0);expect(f.calls.submitArk).toBe(0);expect(f.calls.unexpected).toEqual([]);
   if(exact){expect([...a.records.keys()].sort()).toEqual(exact);expect([...b.records.keys()].sort()).toEqual(exact);}
   for(const id of initial)expect(a.records.has(id)&&b.records.has(id)).toBe(true);

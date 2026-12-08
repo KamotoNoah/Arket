@@ -1,6 +1,6 @@
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {receiveArkAddress, confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
-import {confirmOffer,prepareOfferReview,openSettingsSection} from "./helpers";
+import {confirmOffer,prepareOfferReview,openSettingsSection,openBitcoinRecovery} from "./helpers";
 import {confirmTradeAction} from "./helpers";
 import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler} from "@arkade-os/sdk";
 import {test,expect,type BrowserContext,type Page} from "@playwright/test";
@@ -715,12 +715,16 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
    await navigate(page,"Home");await openReceive(page);const bill=await savedInvoice(f,page);await f.pay(bill);
   }else if(competing==="Bitcoin exit"){
-   await navigate(page,"Settings");const recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
+   await navigate(page,"Settings");const recovery=await openBitcoinRecovery(page);
    await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
-   await recovery.getByLabel("Saved Bitcoin output").selectOption(exitPoint);await recovery.getByRole("checkbox").check();
+   await recovery.getByLabel("Saved Bitcoin output").selectOption(exitPoint);
+   await recovery.getByRole("button",{name:"Continue",exact:true}).click();
+   await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+   const approval=recovery.getByRole("button",{name:"Approve and continue",exact:true});
+   await expect(approval).toBeVisible();
    let intercepted=false;
    await context.route(`**/bitcoin/api/tx/${exitPoint.split(":")[0]}/status`,async route=>{if(intercepted){await route.fallback();return;}intercepted=true;entered();await held;await route.fulfill({status:503,json:{error:"fixture unavailable"}});});
-   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await approval.click();
   }else{
    await context.route("**/v1/batch/tree/submitNonces",async route=>{entered();await held;await route.fallback();});
    // Releasing nonces is still mid-settlement. A slow later provider phase

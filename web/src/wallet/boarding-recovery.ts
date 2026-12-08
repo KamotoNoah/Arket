@@ -12,7 +12,7 @@ const bytes=unhex;
 
 // HD discovery remains Wallet.restore. For known SDK contracts, public provider
 // reads suffice without opening a Wallet (whose constructor needs Ark info).
-export async function knownBoardingInputs(contracts:Contract[],identity:MnemonicIdentity,provider:Pick<OnchainProvider,"getCoins">,network:OnchainWallet["network"]){
+export async function knownBoardingInputs(contracts:Contract[],identity:MnemonicIdentity,provider:Pick<OnchainProvider,"getCoins">,network:OnchainWallet["network"],onUnavailable?:()=>void){
  const baseline=await identityDescriptor(identity),inputs:BoardingInput[]=[];
  const boarding=contracts.filter(contract=>contract.type==="boarding"||
   (contract.type==="executor"&&contract.params.template==="boarding"));
@@ -23,7 +23,11 @@ export async function knownBoardingInputs(contracts:Contract[],identity:Mnemonic
    if(hex(script.pkScript)!==contract.script)throw new Error("Bitcoin boarding SDK contract binding differs.");
    const descriptor=typeof contract.metadata?.signingDescriptor==="string"?contract.metadata.signingDescriptor:baseline;
    const signingDescriptor=hex(deriveDescriptorLeafPubKey(descriptor))===hex(script.options.pubKey)?descriptor:undefined;
-   return (await provider.getCoins(script.onchainAddress(network))).map(coin=>{
+   const address=script.onchainAddress(network);
+   let coins:Awaited<ReturnType<OnchainProvider["getCoins"]>>;
+   try{coins=await provider.getCoins(address);}
+   catch(error){if(!onUnavailable)throw error;onUnavailable();return [];}
+   return coins.map(coin=>{
     if(!/^[a-f0-9]{64}$/.test(coin.txid)||!Number.isSafeInteger(coin.vout)||coin.vout<0||!Number.isSafeInteger(coin.value)||coin.value<=0)
      throw new Error("Bitcoin boarding provider returned an invalid input.");
     return {txid:coin.txid,vout:coin.vout,value:coin.value,script:contract.script,tapTree:hex(script.encode()),executorParams,signingDescriptor};

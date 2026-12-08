@@ -4,6 +4,8 @@ import {androidShell,mobileShell,ConnectionSettings} from "../ConnectionChoice";
 import {BackupDetails} from "./BackupStatus";
 import {recoveryMessage,RecoveryFailure,FinancialPending} from "./types";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -39,7 +41,7 @@ import {
   Section,
   Tabs,
 } from "../ui/controls";
-import { BitcoinRecovery } from "./BitcoinRecovery";
+
 import { BitcoinWithdrawal } from "./BitcoinWithdrawal";
 import type {PaymentDestination} from "./destination";
 import { DefaultReceiveCode, ReceiveCode } from "./ReceiveCode";
@@ -50,6 +52,7 @@ import { freshPersonaAppearance, Persona } from "../ui/Persona";
 import { PhraseGrid } from "../ui/PhraseGrid";
 import { TradeListRow } from "../trade/TradeLists";
 type Scope =
+  | "deposits"
   | "delegation"
   | "setup"
   | "wallet"
@@ -73,6 +76,8 @@ const settingsGroups = [
   {title:"Security",items:["recovery","lock"]},
   {title:"General",items:["wallet","connection","advanced"]},
 ] as const;
+
+const BitcoinRecovery = lazy(() => import("./BitcoinRecovery").then(module => ({default: module.BitcoinRecovery})));
 
 export function WalletPanel({
   state,
@@ -243,6 +248,7 @@ export function WalletPanel({
     setDestinationError("");
   },[state.accountID,state.sessionActor,state.address]);
   const [relayAddresses,setRelayAddresses]=useState(state.relays??["",""]);
+  const [showBitcoinRecovery, setShowBitcoinRecovery] = useState(false);
   const selectedRelays=relayAddresses.map(url=>url.trim()).filter(Boolean);
   const current = useRef(state);
   current.current = state;
@@ -317,6 +323,8 @@ export function WalletPanel({
   const [lockSettingsError,setLockSettingsError]=useState("");
   const recoveryIssue=state.recoveryIssue;
   const recoveryTitle=recoveryIssue?{
+    check_failed:"Backup check interrupted",
+    bitcoin_unavailable:"Bitcoin verification is paused",
     unavailable:"A recovery service is unavailable",
     incomplete:"Recovery records are incomplete",
     invalid:"Recovery records need investigation",
@@ -354,7 +362,7 @@ export function WalletPanel({
   const needsRenewal=BigInt(state.recoverableSats??"0")-BigInt(belowMinimum?.sats??"0");
   const reserved=BigInt(state.reservedSats??"0");
   const walletEmpty=walletTotal==="0"&&BigInt(state.receiving?.pendingSats??"0")===0n&&!(state.conversion?.phase==="paused"&&state.conversion.id);
-  const balanceNote=state.discoveryRequired?"Looking for more funds. The balance shown so far may be incomplete."
+  const balanceNote=state.discoveryRequired?(state.preparation?.phase==="paused"?"Discovery paused. This balance may be incomplete.":"This balance may be incomplete until discovery finishes.")
     :!state.connected?walletTotal===undefined?undefined:"Last checked balance. Reconnecting for an update."
     :state.ordinaryCheckNeeded?"Your previous payment still needs confirming."
     :walletTotal==="0"&&savedPaymentPending?"All funds are reserved for unfinished payments or trades."
@@ -1152,7 +1160,27 @@ export function WalletPanel({
           </Disclosure>
         </Section>
         {feedback("financial")}
-        <BitcoinRecovery state={state} relays={selectedRelays} />
+        {showBitcoinRecovery || state.bitcoinRecovery
+          ? <Suspense fallback={<p role="status">Opening unilateral exit…</p>}><BitcoinRecovery state={state} relays={selectedRelays} /></Suspense>
+          : <Button onClick={() => setShowBitcoinRecovery(true)}>Open Unilateral Exit to Onchain</Button>}
+        <Section title="Bitcoin onchain deposits" label="Bitcoin onchain deposits"
+          description="Look for Bitcoin sent to your Ark deposit addresses before it was converted to Ark. Scanning pauses automatic conversion.">
+          <Button disabled={!!pending.deposits || state.bitcoinRecovery?.phase==="running" || state.bitcoinRecovery?.phase==="waiting"}
+            onClick={()=>void run("deposits","Checking your Bitcoin deposit addresses…",async()=>{
+              const session=state.sessionActor;
+              await wallet.receiveBitcoin(false);
+              if(current.current.sessionActor!==session)return;
+              let incomplete=false;
+              try{await wallet.discover();}
+              catch(error){if(!(error instanceof Error)||!error.message.includes("discovery is incomplete"))throw error;incomplete=true;}
+              if(current.current.sessionActor!==session)return;
+              await wallet.bitcoinRecovery("review",selectedRelays);
+              if(current.current.sessionActor!==session)return;
+              setShowBitcoinRecovery(true);
+              if(incomplete)throw new Error("Some deposit addresses could not be checked. Available recovery records are shown above. You can scan again later.");
+            })}>Find Bitcoin deposits</Button>
+          {feedback("deposits")}
+        </Section>
         <Section
           title="Device access for saved operations"
           help="This setting controls which device can continue saved operations and Bitcoin recovery. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."

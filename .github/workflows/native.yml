@@ -14,13 +14,13 @@ on:
     inputs:
       platform:
         type: choice
-        options: [all, windows, macos, ios]
+        options: [all, android, linux, windows, macos, ios]
         default: all
       web_descriptor:
-        description: Public service.json from the coordinated web deployment
+        description: JSON object keyed by mainnet and mutinynet containing each web service.json
         required: true
       descriptor:
-        description: Public native service descriptor JSON with Direct and Tor routes
+        description: JSON object keyed by mainnet and mutinynet containing each native descriptor
         required: true
 permissions:
   contents: read
@@ -31,6 +31,9 @@ jobs:
   assets:
     needs: qualify
     if: always() && !cancelled() && (needs.qualify.result == 'success' || github.event_name != 'workflow_dispatch')
+    strategy:
+      matrix:
+        network: [mainnet, mutinynet]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -41,13 +44,17 @@ jobs:
         with:
           go-version-file: server/go.mod
       - env:
+          NETWORK: ${{ matrix.network }}
           WEB_DESCRIPTOR: ${{ inputs.web_descriptor }}
           DESCRIPTOR: ${{ inputs.descriptor }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
             # Disposable descriptor for build verification on pull requests and main.
-            DESCRIPTOR=$(node -e 'const route=["wss://relay.example.test/"]; console.log(JSON.stringify({network:"mutinynet",service:"a".repeat(64),relays:route,torRelays:route}))')
+            DESCRIPTOR=$(node -e 'const route=["wss://relay.example.test/"]; console.log(JSON.stringify({network:process.env.NETWORK,coordinator:"arket-ci",service:"a".repeat(64),relays:route,torRelays:route}))')
             WEB_DESCRIPTOR=$DESCRIPTOR
+          else
+            DESCRIPTOR=$(jq -ce --arg n "$NETWORK" '.[$n] | select(.network==$n)' <<< "$DESCRIPTOR")
+            WEB_DESCRIPTOR=$(jq -ce --arg n "$NETWORK" '.[$n] | select(.network==$n)' <<< "$WEB_DESCRIPTOR")
           fi
           printf '%s' "$DESCRIPTOR" > "$RUNNER_TEMP/service.json"
           printf '%s' "$WEB_DESCRIPTOR" > "$RUNNER_TEMP/web.json"
@@ -65,7 +72,7 @@ jobs:
           tar czf "$RUNNER_TEMP/assets.tgz" .local/native-web native/icons
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-assets
+          name: native-assets-${{ matrix.network }}
           retention-days: 1
           path: ${{ runner.temp }}/assets.tgz
   packages:
@@ -73,16 +80,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows","macos","ios"]' || format('["{0}"]', inputs.platform)) }}
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || 'macos-15' }}
+        network: [mainnet, mutinynet]
+        platform: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["windows","macos","ios","android","linux"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-assets
+          name: native-assets-${{ matrix.network }}
       - shell: bash
         run: tar xzf assets.tgz
-      - if: matrix.platform != 'ios'
+      - name: Configure native edition
+        shell: bash
+        run: node scripts/native-edition.mjs "${{ matrix.network }}" "${{ matrix.platform }}"
+      - if: matrix.platform == 'windows' || matrix.platform == 'macos'
         working-directory: native
         shell: bash
         run: |
@@ -91,6 +102,49 @@ jobs:
           npm install --prefix tools --no-audit --no-fund @tauri-apps/cli@2.12.6
           tools/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
           tools/node_modules/.bin/tauri build
+      - name: Prepare Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev librsvg2-bin patchelf
+      - if: matrix.platform == 'linux'
+        run: |
+          cargo build --locked --release --manifest-path native/Cargo.toml
+          tar czf arket-linux.tar.gz -C native/target/release arket-desktop
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: matrix.platform == 'android'
+        with:
+          node-version: '24.22.1'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: matrix.platform == 'android'
+        with:
+          go-version-file: server/go.mod
+      - name: Build signed Android APK
+        if: matrix.platform == 'android'
+        env:
+          KEYSTORE: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" ARKET_ARTIFACTS="$RUNNER_TEMP/android-build" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          mkdir -p "$ARKET_ARTIFACTS/tmp"
+          sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36'
+          rustup target add aarch64-linux-android
+          npm ci
+          ln -s "$PWD/node_modules" "$ARKET_ARTIFACTS/node_modules"
+          bash scripts/build-android-arti.sh
+          export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
+          key="$RUNNER_TEMP/signing.p12"
+          umask 077
+          trap 'rm -f "$key"' EXIT
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            : "${KEYSTORE:?Missing Android keystore}" "${PASSWORD:?Missing Android password}"
+            printf %s "$KEYSTORE" | base64 -d > "$key"
+          else
+            PASSWORD=$(openssl rand -hex 24)
+            keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias arket -storepass "$PASSWORD" -keypass "$PASSWORD" -keyalg RSA -dname CN=CI
+          fi
+          bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
+          cp "$ARKET_ARTIFACTS/native-android/arket-arm64.apk" .
       - name: Verify installed Windows package
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -115,11 +169,12 @@ jobs:
           mount=$(mktemp -d)
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
           trap 'hdiutil detach "$mount"' EXIT
-          contents="$mount/Arket.app/Contents"
-          cmp native/target/release/bundle/macos/Arket.app/Contents/Resources/arti "$contents/Resources/arti"
+          appname=$(node -p "require('./native/tauri.conf.json').productName")
+          contents="$mount/$appname.app/Contents"
+          cmp "native/target/release/bundle/macos/$appname.app/Contents/Resources/arti" "$contents/Resources/arti"
           "$contents/Resources/arti" --version
           executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$contents/Info.plist")
-          cmp "native/target/release/bundle/macos/Arket.app/Contents/MacOS/$executable" "$contents/MacOS/$executable"
+          cmp "native/target/release/bundle/macos/$appname.app/Contents/MacOS/$executable" "$contents/MacOS/$executable"
       - if: matrix.platform == 'ios'
         run: bash scripts/native-ios.sh
       - name: Record the qualified source and installed package digest
@@ -129,27 +184,22 @@ jobs:
           python - <<'PYTHON'
           import hashlib, os
           from pathlib import Path
-          packages = [p for glob in ("native/target/release/bundle/nsis/*.exe", "native/target/release/bundle/dmg/*.dmg", "native/ios/build/*.ipa") for p in Path(".").glob(glob)]
+          glob = {"windows":"native/target/release/bundle/nsis/*.exe","macos":"native/target/release/bundle/dmg/*.dmg","ios":"native/ios/build/*.ipa","linux":"arket-linux.tar.gz","android":"arket-arm64.apk"}["${{ matrix.platform }}"]
+          packages = list(Path(".").glob(glob))
           if len(packages) != 1:
               raise SystemExit("Expected one installed package")
           package, = packages
           with package.open("rb") as file:
               digest = hashlib.file_digest(file, "sha256").hexdigest()
+          out = Path("packages")
+          out.mkdir()
+          package = package.rename(out / package.name)
           (package.parent / "COMMIT").write_text(os.environ["GITHUB_SHA"] + "\n")
           (package.parent / "SHA256SUMS").write_text(f"{digest}  {package.name}\n")
           PYTHON
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: arket-${{ matrix.platform }}
+          name: arket-${{ matrix.network }}-${{ matrix.platform }}
           if-no-files-found: error
-          path: |
-            native/target/release/bundle/nsis/*.exe
-            native/target/release/bundle/dmg/*.dmg
-            native/ios/build/*.ipa
-            native/target/release/bundle/nsis/COMMIT
-            native/target/release/bundle/nsis/SHA256SUMS
-            native/target/release/bundle/dmg/COMMIT
-            native/target/release/bundle/dmg/SHA256SUMS
-            native/ios/build/COMMIT
-            native/ios/build/SHA256SUMS
+          path: packages/

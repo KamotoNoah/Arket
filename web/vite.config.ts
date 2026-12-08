@@ -12,7 +12,7 @@ export default defineConfig(({mode}) => {
   if(release&&proxyPreview)throw new Error("Choose either a fixed browser release or a proxied preview.");
   if(mode==="native"&&(release||proxyPreview))throw new Error("Web release pins apply to browser builds only.");
   return {
-    define:{__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
+    define:{__ARKET_NATIVE_IDENTITY__:mode==="native"?process.env.ARKET_NATIVE_IDENTITY??"null":"null",__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
       __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
     root,
     plugins: [react(), helpMarkdown(), {
@@ -25,7 +25,14 @@ export default defineConfig(({mode}) => {
         });
       },
     }],
-    worker: { format: 'es' },
+    worker: {
+      format: "es",
+      rolldownOptions: {output: {codeSplitting: {groups: [
+        // Keep the wallet's startup dependencies together for Brotli while
+        // leaving its dynamically imported recovery tools independently cached.
+        {name: "wallet-core", test: /[\\/]wallet[\\/]worker\.ts$/},
+      ]}}},
+    },
     preview: { host: "127.0.0.1", port: 8195, strictPort: true },
     server: { host: "127.0.0.1", port: 8195, strictPort: true, proxy: { "/service.json": "http://127.0.0.1:8086" } },
     build: {

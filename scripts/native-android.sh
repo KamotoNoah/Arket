@@ -34,6 +34,9 @@ if [[ ! -d gen/android ]]; then "$cli" android init --ci; fi
 # The npm CLI's generated Gradle task invokes `node tauri` from native/.
 ln -sfn "$(realpath "$cli")" tauri
 app=gen/android/app
+if [[ $(node -p 'require("../.local/native-service.json").network') == mainnet ]]; then
+  printf '\nandroid { defaultConfig { applicationId = "org.arket.mainnet" } }\n' >> "$app/build.gradle.kts"
+fi
 node ../scripts/native-icons.mjs android "$app/src/main/res"
 node ../scripts/native-android-manifest.mjs "$app/src/main/AndroidManifest.xml" ../.local/native-service.json "$relay_ca"
 # The private relay CA is trusted only for the configured host.

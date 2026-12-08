@@ -1,6 +1,10 @@
+import type {Trade} from "../protocol";
+import type {EscrowExitMaterial} from "./escrow-exit";
+import {details,rulingDigest} from "../trade/model";
+import {bitcoinJournalEntity, validateBitcoinBroadcast, validateBitcoinRecords, type BitcoinBroadcast} from "./bitcoin-journal";
+export {validateBitcoinRecords} from "./bitcoin-journal";
 import {retainedEscrowInputs} from "./boarding";
-import {verifyRuling} from "./dispute";
-import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent,type IntentRepository} from "@arkade-os/sdk";
+import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
 import {CHAIN} from "../deployment";
 import {readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
@@ -9,44 +13,11 @@ import {saveRecovery,queueRecovery,recoveryRecord,recoveryDigest,acknowledgeReco
 import {decodeRecovery,type RecoveryRecord,type RecoveryHead} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
 import {lightningExitPolicy} from "./lightning";
-import {bitcoinDisputeVerification,bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
-import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,rulingConsent,rulingUsesBitcoin,payouts} from "../trade/model";
-import {tradeIdentity,escrowKey,signTrade,type WalletKeys} from "./keys";
-import {SingleKey} from "@arkade-os/sdk";
-import {psbtString, financialPSBT, selectedInputs} from "./psbt";
-import type {tradeCommands} from "./trade-runtime";
-import type {EscrowExitMaterial} from "./escrow-exit";
-import type {Trade} from "../protocol";
-import {localFinancialReservations, recipientAuthorizationOnly, type FinancialOperation} from "./financial";
-import {reservedInputs} from "./input-exclusions";
+import {type BitcoinDisputePackage} from "./bitcoin-dispute";
+import { financialPSBT, selectedInputs} from "./psbt";
+import { type FinancialOperation} from "./financial";
 
 const raw=(value:string)=>Transaction.fromRaw(unhex(value));
-async function disputeInputReservations(o:{keys:WalletKeys;trade:Trade;intents:Pick<IntentRepository,"getLockedVtxoOutpoints">;current:()=>void}){
- const operations=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
- const d=details(o.trade);
- // The ordinary release's recipient-only shares cannot submit or finalize.
- // Recognize only that same trade/generation and the exact three escrow inputs;
- // retain its signatures/exclusion everywhere else, including ordinary sends.
- const exception=(values:FinancialOperation[])=>{
- const approvals=values.filter(operation=>{
-  if(!recipientAuthorizationOnly(operation))return false;
-  const saved=operation.stages.get("submit");if(saved?.stage!=="submit"||saved.protocol!=="arket.market.v1")return false;
-  const approval=saved.payment!.trade!,old=details(approval.snapshot),inputs=selectedInputs(saved.request);
-  return approval.member.id===o.trade.id&&approval.snapshot.id===o.trade.id&&approval.member.generation===d.generation&&old.generation===d.generation&&
-   approval.member.actor===participant(o.trade,"buyer").actor&&old.outcome===undefined&&sameRecoveryValue(old.locks,d.locks)&&
-   inputs.length===d.locks.length&&inputs.every(input=>d.locks.some(lock=>input.txid===lock.txid&&input.vout===lock.vout&&input.script===lock.script&&input.value===BigInt(lock.value)));
- });
- return approvals.length===1?approvals[0].id:undefined;
- };
- const except=exception(operations);
- const locked=await o.intents.getLockedVtxoOutpoints(except);o.current();
- // Native reads may overlap a newly retained finalize or another operation.
- const latest=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
- return [...locked,...reservedInputs(latest,exception(latest)===except?except:undefined)];
-}
-const entityFor=(packageID:string,parent:string)=>`bitcoin:${recoveryDigest({packageID,parent})}`;
-type BitcoinBroadcast={kind:"bitcoin-broadcast";outpoint:string;packageID:string;parent:string;child:string;fee:number;feeRate:number;destination:string;sponsorship?:true;
- budget?:{id:string;limit:number}};
 export type FeeSponsorship={parent:string;child:string;fee:number;feeRate:number;inputs:string[];destination:string};
 const packageIDFor=(material:ExitMaterial)=>recoveryDigest({package:material.package,roots:material.roots});
 const hasAnchor=(tx:Transaction)=>Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).some(output=>hex(output.script!)===hex(P2A.script));
@@ -54,23 +25,6 @@ function feeSponsorshipParents(material: ExitMaterial, steps: ReturnType<typeof 
  return [...new Set([...Object.values(material.roots),...steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])]
   .map(raw).filter(hasAnchor).map(tx=>tx.id))];
 }
-function validateBitcoinBroadcast(value:BitcoinBroadcast){
- const parent=raw(value.parent),child=raw(value.child),inputs=Array.from({length:child.inputsLength},(_,i)=>child.getInput(i));
- if(value.kind!=="bitcoin-broadcast"||value.sponsorship!==undefined&&value.sponsorship!==true||!/^([a-f0-9]{64}):[0-9]+$/.test(value.outpoint)||!/^[a-f0-9]{64}$/.test(value.packageID)||
-  !Number.isSafeInteger(value.fee)||value.fee<1||!Number.isFinite(value.feeRate)||value.feeRate<1||child.inputsLength<2||child.inputsLength>100||child.outputsLength!==1||
-  new Set(inputs.map(input=>`${input.txid&&hex(input.txid)}:${input.index}`)).size!==inputs.length||
-  !inputs[0].txid||hex(inputs[0].txid)!==parent.id||inputs[0].index===undefined||hex(parent.getOutput(inputs[0].index!).script!)!==hex(P2A.script)||!value.destination||
-  value.budget&&(!/^[a-f0-9]{64}$/.test(value.budget.id)||!Number.isSafeInteger(value.budget.limit)||value.budget.limit<1))
-  throw new Error("Bitcoin recovery fee journal is invalid.");
- return {parent,child};
-}
-export function validateBitcoinRecords(records:Map<string,{record:RecoveryRecord}>,destination:string){
- for(const [entity,{record}]of records)if(entity.startsWith("bitcoin:")){
-  const value=record.payload as BitcoinBroadcast,{parent}=validateBitcoinBroadcast(value);
-  if(record.revision!==1||record.parent!==null||entity!==entityFor(value.packageID,parent.id)||value.destination!==destination)throw new Error("Bitcoin recovery journal binding differs.");
- }
-}
-
 // The SDK executor swallows status-read errors and uses block time for CSV.
 // This provider-only adapter distinguishes 404 from outage and supplies the
 // previous block's MTP as the BIP68 origin. It adds no wallet/Ark dependency.
@@ -82,6 +36,17 @@ export function bitcoinRecoveryProvider(url:string,abort:AbortController,fetcher
   return response;
  };
  return new Proxy(base,{get(target,name){
+  if(name==="findSpender")return async(id:string,index:number)=>{
+    const parent=await (await request(`/tx/${id}`,true)).json();
+    const address=parent.vout?.[index]?.scriptpubkey_address;
+    if(!address)return;
+    const history=await (await request(`/address/${encodeURIComponent(address)}/txs`)).json();
+    for(const candidate of history){
+      if(!/^[a-f0-9]{64}$/.test(candidate.txid)||!candidate.vin?.some((v:{txid:string;vout:number})=>v.txid===id&&v.vout===index))continue;
+      const spender=raw((await (await request(`/tx/${candidate.txid}/hex`)).text()).trim());
+      if(spender.id===candidate.txid&&Array.from({length:spender.inputsLength},(_,i)=>spender.getInput(i)).some(v=>hex(v.txid!)===id&&v.index===index))return spender.id;
+    }
+  };
   if(name==="getTxStatus"||name==="getTxOutspends")return async(txid:string)=>{
    try{
     if(name==="getTxOutspends")return await(await request(`/tx/${txid}/outspends`,true)).json();
@@ -90,10 +55,17 @@ export function bitcoinRecoveryProvider(url:string,abort:AbortController,fetcher
     if(!Number.isSafeInteger(status.block_height)||status.block_height<1||!/^([a-f0-9]{64})$/.test(status.block_hash))throw new Error("Bitcoin confirmation is missing its exact block.");
     let origin=origins.get(status.block_hash);
     if(!origin){origin=(async()=>{
-      const block=await(await request(`/block/${status.block_hash}`)).json();
-      if(block.height!==status.block_height||!/^([a-f0-9]{64})$/.test(block.previousblockhash))throw new Error("Bitcoin block binding differs.");
+      let block=await(await request(`/block/${status.block_hash}`)).json();
+      if(block.height!==status.block_height || (block.id && block.id!==status.block_hash) || !/^[a-f0-9]{64}$/.test(block.previousblockhash)){
+       // Reconcile incomplete block metadata against the canonical height index.
+       const atHeight=async(height:number)=>(await(await request(`/block-height/${height}`)).text()).trim();
+       const parent=await atHeight(status.block_height-1);
+       if(await atHeight(status.block_height)!==status.block_hash || !/^[a-f0-9]{64}$/.test(parent))
+        throw new Error("The Bitcoin explorer returned inconsistent block information. Your progress is saved. Try again after the next block.");
+       block={previousblockhash:parent};
+      }
       const previous=await(await request(`/block/${block.previousblockhash}`)).json();
-      if(!Number.isSafeInteger(previous.mediantime)||previous.mediantime<=0||previous.height!==status.block_height-1)throw new Error("Bitcoin CSV origin MTP is unavailable.");
+      if(!Number.isSafeInteger(previous.mediantime)||previous.mediantime<=0||(previous.id && previous.id!==block.previousblockhash)||previous.height!==status.block_height-1)throw new Error("Bitcoin CSV origin MTP is unavailable.");
       return previous.mediantime as number;
     })();origins.set(status.block_hash,origin);}
     return {confirmed:true,blockHeight:status.block_height,blockTime:await origin};
@@ -107,7 +79,7 @@ export function bitcoinRecoveryProvider(url:string,abort:AbortController,fetcher
 }
 
 type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:ExitMaterial;feeWallet:OnchainWallet;
- provider:OnchainProvider;abort:AbortController;feeRate:number;maxFee:number;authority:(transactions?:readonly Transaction[])=>Promise<void>;progress:(event:ExecutorEvent)=>void;
+ provider:OnchainProvider;abort:AbortController;feeRate:number;maxFee:number;authority:(transactions?:readonly Transaction[])=>Promise<void>;progress:(event:ExecutorEvent & {remainingMinutes?:number;remainingBlocks?:number})=>void;
  records?:Map<string,RecoveryHead>;
  boardingInput?:boolean;
  activeReader?:()=>RecoveryReplicas|undefined;
@@ -119,7 +91,11 @@ type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:E
  feeReview?:string[];
  lightning?:{identity:MnemonicIdentity}};
 
-async function feeRecords(account:string,key:Uint8Array,destination:string){
+export type BitcoinDisputePreparation={id:string;trade:Trade;parent:string;child:string;feeSats:number;feeRate:number;feeAddress:string;
+ feeRoots:Record<string,string>;materials:EscrowExitMaterial[];peer?:string;ancestors?:{feeSats:number;children:string[];budget:{id:string;limit:number}}};
+export const preparationID=(p:BitcoinDisputePreparation)=>recoveryDigest({trade:p.trade.id,generation:details(p.trade).generation,ruling:rulingDigest(details(p.trade).ruling!),parent:p.parent,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,materials:p.materials,feeRoots:p.feeRoots});
+
+export async function feeRecords(account:string,key:Uint8Array,destination:string){
  const values:BitcoinBroadcast[]=[];
  for(const saved of await localRecovery(account))if(saved.entity.startsWith("bitcoin:")||saved.entity.startsWith("bitcoin-outcome:")||saved.entity.startsWith("bitcoin-preparation:")){
   const record=decodeRecovery(key,saved.event,saved.parts),value=record.payload as BitcoinBroadcast;
@@ -149,115 +125,7 @@ async function feeRecords(account:string,key:Uint8Array,destination:string){
  return values;
 }
 
-type BitcoinDisputePreparation={id:string;trade:Trade;parent:string;child:string;feeSats:number;feeRate:number;feeAddress:string;
- feeRoots:Record<string,string>;materials:EscrowExitMaterial[];peer?:string;ancestors?:{feeSats:number;children:string[];budget:{id:string;limit:number}}};
-export type BitcoinDisputeReview={id:string;feeSats:number;ancestorFeeSats:number;totalFeeSats:number;feeRate:number;feeAddress:string;awards:{owner:string;sats:number}[]};
-const preparationID=(p:BitcoinDisputePreparation)=>recoveryDigest({trade:p.trade.id,generation:details(p.trade).generation,ruling:rulingDigest(details(p.trade).ruling!),parent:p.parent,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,materials:p.materials,feeRoots:p.feeRoots});
-const preparationReview=(p:BitcoinDisputePreparation):BitcoinDisputeReview=>{
- const awards=payouts(p.trade);
- return {id:recoveryDigest({id:p.id,ancestors:p.ancestors}),feeSats:p.feeSats,ancestorFeeSats:p.ancestors!.feeSats,totalFeeSats:p.feeSats+p.ancestors!.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,
-  awards:(["buyer","seller","arbiter"] as const).map(owner=>({owner,sats:Number(awards.find(out=>(out.owner??"arbiter")===owner)?.amount??0n)}))};
-};
-async function retainedPreparation(keys:WalletKeys,trade:Trade){
- const saved=await recoveryRecord(keys.accountID,`bitcoin-preparation:${trade.id}`);
- if(!saved)return;
- const record=decodeRecovery(keys.recovery,saved.event,saved.parts),p=record.payload.preparation as BitcoinDisputePreparation;
- if(record.payload.kind!=="bitcoin-dispute-preparation"||!p||p.id!==preparationID(p)||p.trade.id!==trade.id||
-  hex(financialPSBT(p.parent).unsignedTx)!==hex(bitcoinDisputeTemplate({...trade,details:JSON.stringify({...details(trade),rulingConsents:details(p.trade).rulingConsents})}).unsignedTx)||rulingDigest(details(p.trade).ruling!)!==rulingDigest(details(trade).ruling!))
-  throw new Error("Bitcoin dispute preparation differs from the current ruling. Keep the exact saved records.");
- let latest=saved;
- for(const [phase,kind]of [["review","bitcoin-dispute-review"],["signed","bitcoin-dispute-signature"]] as const){
-  const savedPhase=await recoveryRecord(keys.accountID,`${saved.entity}:${phase}`);if(!savedPhase)continue;
-  const step=decodeRecovery(keys.recovery,savedPhase.event,savedPhase.parts);
-  if(step.revision!==1||step.parent!==null||step.payload.kind!==kind||step.payload.preparation!==p.id)throw new Error("Bitcoin preparation phase differs from its exact plan.");
-  if(phase==="review")p.ancestors=step.payload.ancestors as NonNullable<BitcoinDisputePreparation["ancestors"]>;
-  else p.peer=step.payload.peer as string;
-  latest=savedPhase;
- }
- return {saved:latest,p};
-}
-function bitcoinConsent(keys:WalletKeys,trade:Trade):Trade{
- const actor=tradeIdentity(keys,trade.id).actor;
- verifyRuling(trade);
- if(!rulingConsent(trade,actor)||!rulingUsesBitcoin(trade))throw new Error("The exact trader selection must be accepted before Bitcoin preparation.");
- return trade;
-}
-
-// Construction uses the public SDK bumper/selector. Placeholder witnesses only
-// supply its exact size estimate; they are never retained as executable bytes.
-export async function prepareBitcoinDispute(o:{keys:WalletKeys;trade:Trade;materials:EscrowExitMaterial[];feeWallet:OnchainWallet;provider:OnchainProvider;
- intents:Pick<IntentRepository,"getLockedVtxoOutpoints">;current:()=>void;replicas:RecoveryReplicas;records:Map<string,RecoveryHead>;abort:AbortController}):Promise<BitcoinDisputeReview>{
- const finish=async(p:BitcoinDisputePreparation)=>{
-  if(!p.ancestors){
-   const saved=(await recoveryRecord(o.keys.accountID,`bitcoin-preparation:${o.trade.id}`))!;
-   await o.replicas.checkpoint(saved.event,saved.parts);o.current();await acknowledgeRecovery(o.keys.accountID,saved.entity,saved.event.id);o.current();
-   const quote=await previewExitFees({account:o.keys.accountID,key:o.keys.recovery,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,
-    feeRate:p.feeRate,maxFee:100000,feeBudget:{id:p.id,limit:100000},authority:async()=>o.current(),progress:()=>{}},p.materials.map(material=>({material})));
-   o.current();p={...p,ancestors:{feeSats:quote.totalFee,children:quote.packages.map(item=>raw(item.child).id),budget:quote.budget}};
-   await queueRecovery(o.keys.accountID,o.keys.recovery,`${saved.entity}:review`,{kind:"bitcoin-dispute-review",preparation:p.id,ancestors:p.ancestors},false,o.current);o.current();
-  }
-  return preparationReview(p);
- };
- o.current();const retained=await retainedPreparation(o.keys,o.trade);o.current();if(retained)return finish(retained.p);
- if(details(o.trade).bitcoin)throw new Error("Restore the exact saved Bitcoin preparation before continuing this accepted payment.");
- if(tradeIdentity(o.keys,o.trade.id).actor!==participant(o.trade,payoutExecutor(o.trade)).actor)throw new Error("Only the designated trader can prepare this Bitcoin payment.");
- const trade=bitcoinConsent(o.keys,o.trade),parent=bitcoinDisputeTemplate(trade),materials=structuredClone(o.materials);
- if(materials.length!==3)throw new Error("Restore the three exact escrow exit packages first.");
- for(const [i,material]of materials.entries()){
-  const lock=details(o.trade).locks[i];await verifyExitGraph(material);o.current();
-  if(material.outpoint!==`${lock.txid}:${lock.vout}`||material.script!==lock.script||material.value!==lock.value||!sameRecoveryValue(material.escrow,binding(trade,lock.role)))throw new Error("Bitcoin preparation changes an original escrow.");
- }
- const parentPSBT=psbtString(parent);
- for(let i=0;i<parent.inputsLength;i++){const [control,script]=parent.getInput(i).tapLeafScript![0];parent.updateInput(i,{finalScriptWitness:[new Uint8Array(64),new Uint8Array(64),script.slice(0,-1),new Uint8Array([control.version,...control.internalKey,...control.merklePath.flatMap(value=>[...value])])]});}
- const feeRate=await o.provider.getFeeRate();o.current();if(typeof feeRate!=="number"||!Number.isFinite(feeRate)||feeRate<1||feeRate>1000)throw new Error("Bitcoin fee estimate is unavailable. Try again.");
- const retainedFees=await feeRecords(o.keys.accountID,o.keys.recovery,o.feeWallet.address),blocked=await o.intents.getLockedVtxoOutpoints();o.current();
- const reserved=new Set([...blocked.map(point=>`${point.txid}:${point.vout}`),...reservedInputs(await localFinancialReservations(o.keys.accountID,o.keys.recovery)).map(point=>`${point.txid}:${point.vout}`),
-  ...retainedFees.flatMap(value=>{const child=raw(value.child);return Array.from({length:child.inputsLength-1},(_,i)=>{const input=child.getInput(i+1);return `${hex(input.txid!)}:${input.index}`;});})]);
- const eligible=Object.create(o.feeWallet) as OnchainWallet;eligible.getCoins=async()=>(await o.feeWallet.getCoins()).filter(coin=>coin.status.confirmed&&!reserved.has(`${coin.txid}:${coin.vout}`));
- const [,childHex]=await eligible.bumpAnchor(parent.hex,feeRate);o.current();
- const child=raw(childHex),feeRoots:Record<string,string>={};let inputValue=0n;
- for(let i=1;i<child.inputsLength;i++){
-  const input=child.getInput(i),id=hex(input.txid!),source=raw(hex(await o.provider.getRawTransaction(id)));o.current();
-  if(source.id!==id||!source.getOutput(input.index!)?.amount)throw new Error("Bitcoin fee prevouts differ.");
-  feeRoots[id]=source.hex;inputValue+=source.getOutput(input.index!).amount!;
- }
- await verifyBitcoinRoot(childHex,{[parent.id]:parent.hex,...feeRoots},o.feeWallet.address);o.current();
- const p:BitcoinDisputePreparation={id:"",trade:checkpointTrade(trade),parent:parentPSBT,child:childHex,feeSats:Number(inputValue-child.getOutput(0).amount!),feeRate,feeAddress:o.feeWallet.address,feeRoots,materials};p.id=preparationID(p);
- await queueRecovery(o.keys.accountID,o.keys.recovery,`bitcoin-preparation:${o.trade.id}`,{kind:"bitcoin-dispute-preparation",preparation:p},false,o.current);o.current();return finish(p);
-}
-
-export async function approveBitcoinDispute(o:{keys:WalletKeys;trade:Trade;id:string;replicas:RecoveryReplicas;provider:OnchainProvider;intents:Pick<IntentRepository,"getLockedVtxoOutpoints">;current:()=>void;commands:ReturnType<typeof tradeCommands>}){
- const retained=await retainedPreparation(o.keys,o.trade);o.current();
- if(!retained||!retained.p.ancestors||preparationReview(retained.p).id!==o.id)throw new Error("Bitcoin fee review changed. Open the exact saved review before approval.");
- let {p,saved}=retained;
- const rate=await o.provider.getFeeRate();if(typeof rate!=="number"||!Number.isFinite(rate)||rate<1||rate>p.feeRate)throw new Error("Bitcoin fees changed or are unavailable. The saved payment was not replaced.");o.current();
- const checkpoint=async()=>{await o.replicas.checkpoint(saved.event,saved.parts);o.current();await acknowledgeRecovery(o.keys.accountID,saved.entity,saved.event.id);o.current();};
- await checkpoint();
- if(!p.peer){
-  const key=escrowKey(o.keys,o.trade.id,details(o.trade).generation);
-  try{const signed=await SingleKey.fromPrivateKey(key).sign(financialPSBT(p.parent));o.current();p={...p,peer:psbtString(signed)};}
-  finally{key.fill(0);}
-  saved=await queueRecovery(o.keys.accountID,o.keys.recovery,`bitcoin-preparation:${o.trade.id}:signed`,{kind:"bitcoin-dispute-signature",preparation:p.id,peer:p.peer},false,o.current);o.current();await checkpoint();
- }
- const inputs=new Set([financialPSBT(p.parent),raw(p.child)].flatMap(tx=>Array.from({length:tx.inputsLength},(_,i)=>{const input=tx.getInput(i);return `${hex(input.txid!)}:${input.index}`;})));
- const reserved=await disputeInputReservations(o);o.current();
- if(reserved.some(point=>inputs.has(`${point.txid}:${point.vout}`)))throw new Error("Bitcoin payment inputs are reserved by another saved operation.");
- await checkRetainedBitcoinInputs(o.keys.accountID,o.keys.recovery,p.feeAddress,[financialPSBT(p.parent),raw(p.child)]);o.current();
- const proposal={generation:details(p.trade).generation,ruling:rulingDigest(details(p.trade).ruling!),parent:p.peer!,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,feeRoots:p.feeRoots,ancestors:p.ancestors};
- const trade=details(o.trade).bitcoin?o.trade:await o.commands.post(o.trade,"bitcoin",{bitcoin:proposal});o.current();
- const authorization=verifyBitcoinAuthorization(trade);
- if(!authorization||authorization.child!==p.child||authorization.ruling!==proposal.ruling||authorization.feeSats!==p.feeSats||authorization.feeRate!==p.feeRate||authorization.feeAddress!==p.feeAddress||recoveryDigest(authorization.ancestors!)!==recoveryDigest(p.ancestors!)||hex(financialPSBT(authorization.parent).unsignedTx)!==hex(financialPSBT(p.parent).unsignedTx))throw new Error("Bitcoin signing reply differs from the exact approved payment.");
- const parent=financialPSBT(authorization.parent);parent.finalize();
- const value:BitcoinDisputePackage={format:"arket.bitcoin-dispute.v1",trade:trade.id,generation:proposal.generation,ruling:proposal.ruling,parent:parent.hex,child:p.child,feeSats:p.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,materials:p.materials,feeRoots:p.feeRoots,feeConsent:{actor:tradeIdentity(o.keys,trade.id).actor,signature:""}};
- value.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(value),o.keys,trade.id);
- await verifyBitcoinDispute(trade,value);o.current();
- const record=await queueRecovery(o.keys.accountID,o.keys.recovery,`bitcoin-outcome:${trade.id}:${recoveryDigest(value)}`,{kind:"bitcoin-dispute-delivery",package:value},false,o.current);o.current();
- await o.replicas.checkpoint(record.event,record.parts);o.current();await acknowledgeRecovery(o.keys.accountID,record.entity,record.event.id);o.current();
- const context=await queueRecovery(o.keys.accountID,o.keys.recovery,`trade-context:${trade.id}`,{kind:"trade-context",trade:checkpointTrade(trade)},false,o.current);
- await o.replicas.checkpoint(context.event,context.parts);o.current();await acknowledgeRecovery(o.keys.accountID,context.entity,context.event.id);
- return {trade,value,id:recoveryDigest(value)};
-}
-async function checkRetainedBitcoinInputs(account:string,key:Uint8Array,destination:string,transactions:Transaction[]){
+export async function checkRetainedBitcoinInputs(account:string,key:Uint8Array,destination:string,transactions:Transaction[]){
  const retained=await feeRecords(account,key,destination),spends=new Map<string,Set<string>>();
  for(const value of retained)for(const tx of [raw(value.parent),raw(value.child)])for(let i=0;i<tx.inputsLength;i++){
   const input=tx.getInput(i),point=`${hex(input.txid!)}:${input.index}`,ids=spends.get(point)??new Set<string>();
@@ -282,15 +150,21 @@ function feeSponsorships(records: BitcoinBroadcast[]): SavedFeeSponsorship[] {
    inputs:Array.from({length:child.inputsLength},(_,i)=>{const input=child.getInput(i);return `${hex(input.txid!)}:${input.index}`;})};
  });
 }
-async function checkBitcoinInputs(provider:OnchainProvider,tx:Transaction,packageParent?:Transaction){
+export async function checkBitcoinInputs(provider:OnchainProvider,tx:Transaction,packageParent?:Transaction){
  for(let i=0;i<tx.inputsLength;i++){
   const input=tx.getInput(i),id=hex(input.txid!);if(packageParent?.id===id)continue;
   const spend=(await provider.getTxOutspends(id))[input.index!];
   if(!spend)throw new Error("Bitcoin input spend status is incomplete.");
-  if(spend.spent&&spend.txid!==tx.id)throw new Error("Bitcoin recovery input is already spent by another transaction.");
+  if(!spend.spent||spend.txid===tx.id)continue;
+  if(spend.txid)throw new Error("Bitcoin recovery input is already spent by another transaction.");
+  try{await provider.getTxStatus(tx.id);}
+  catch(error){
+   if((error as {status?:number}).status!==404)throw error;
+   throw new Error("Bitcoin reports this input as spent. The saved transaction could not be verified.");
+  }
  }
 }
-async function checkSponsorshipInputs(provider:OnchainProvider,parent:Transaction,child:Transaction){
+export async function checkSponsorshipInputs(provider:OnchainProvider,parent:Transaction,child:Transaction){
  // SDK bumpAnchor always creates a v3 child. Bitcoin Core's TRUC policy
  // requires a v3 unconfirmed parent and confirmed remaining inputs:
  // https://github.com/bitcoin/bitcoin/blob/master/src/policy/truc_policy.h
@@ -298,115 +172,6 @@ async function checkSponsorshipInputs(provider:OnchainProvider,parent:Transactio
  for(const [tx,start]of [[parent,0],[child,1]] as const)for(let i=start;i<tx.inputsLength;i++){
   if(!(await provider.getTxStatus(hex(tx.getInput(i).txid!))).confirmed)throw new Error("Fee sponsorship waits for the parent's ancestors and other fee inputs to confirm.");
  }
-}
-
-// The canonical recovery record owns the exact payout and fee consent. The
-// isolated worker controls use this same SDK executor; production is disabled.
-// Ancestors reuse the existing verified exit owner and reviewed fee children.
-export async function executeBitcoinDispute(o:{keys:WalletKeys;trade:Trade;packageID:string;replicas:RecoveryReplicas;intents:Pick<IntentRepository,"getLockedVtxoOutpoints">;
- provider:OnchainProvider;abort:AbortController;current:()=>void;progress:(event:ExecutorEvent)=>void;
- ancestors?:{feeWallet:OnchainWallet;records:Map<string,RecoveryHead>}}){
- const check=()=>{o.abort.signal.throwIfAborted();o.current();};
- check();
- const trade=structuredClone(o.trade),entity=`bitcoin-outcome:${trade.id}:${o.packageID}`;
- const saved=await recoveryRecord(o.keys.accountID,entity);check();
- if(!saved)throw new Error("Restore the exact signed Bitcoin dispute package before execution.");
- const record=decodeRecovery(o.keys.recovery,saved.event,saved.parts),value=record.payload.package as BitcoinDisputePackage;
- if(record.entity!==entity||record.revision!==1||record.parent!==null||record.payload.kind!=="bitcoin-dispute-delivery"||recoveryDigest(value)!==o.packageID)
-  throw new Error("Bitcoin dispute recovery binding differs.");
- const verified=await bitcoinDisputeVerification(trade,value),summary=verified.summary;check();
- if(tradeIdentity(o.keys,trade.id).actor!==participant(trade,payoutExecutor(trade)).actor)
-  throw new Error("Only the designated trader can approve this Bitcoin dispute execution.");
- const parent=raw(value.parent),child=raw(value.child),locks=details(trade).locks;
- const roots=new Map(value.materials.flatMap(material=>[
-  ...Object.entries(material.roots),...readExitPackage(material).steps.flatMap(step=>step.kind==="bump"?[[step.parentTxid,step.parentHex] as const]:[]),
- ]));
- // Reconcile the exact accepted payout before preserving ancestors. Their
- // consumption by this payout is progress, not a generic escrow exit conflict.
- const observed=await verified.observe(o.provider,check);check();
- if(observed.state==="conflict")throw new Error("Bitcoin dispute inputs are spent by a conflicting transaction.");
- if(observed.state==="confirmed")return {summary,observation:observed};
- const authority=async(transactions:readonly Transaction[])=>{
-  const inputs=new Set(transactions.flatMap(tx=>Array.from({length:tx.inputsLength},(_,i)=>{const input=tx.getInput(i);return `${hex(input.txid!)}:${input.index}`;})));
-  const blocked=await disputeInputReservations({...o,trade,current:check});check();
-  if(blocked.some(point=>inputs.has(`${point.txid}:${point.vout}`)))throw new Error("Bitcoin dispute inputs are reserved by another saved SDK or Ark operation.");
- };
- await o.replicas.checkpoint(saved.event,saved.parts);check();
- await acknowledgeRecovery(o.keys.accountID,entity,saved.event.id);check();
- if(!observed.parentPresent&&o.ancestors){
-  const retained=await retainedPreparation(o.keys,trade);check();const approved=retained?.p.ancestors,authorization=verifyBitcoinAuthorization(trade);
-  if(!approved||retained.p.child!==value.child||!sameRecoveryValue(approved,authorization.ancestors)||authorization.child!==value.child||authorization.operation!==parent.id)throw new Error("Restore the exact ancestor fee review before unrolling.");
-  for(const material of value.materials)await executeVerifiedExit({account:o.keys.accountID,key:o.keys.recovery,replicas:o.replicas,material,feeWallet:o.ancestors.feeWallet,provider:o.provider,abort:o.abort,
-   feeRate:value.feeRate,maxFee:approved.feeSats,feeBudget:approved.budget,feeReview:approved.children,records:o.ancestors.records,authority:async transactions=>{
-    check();const graph=readExitPackage(material);
-    await authority(transactions??[...Object.values(material.roots),...graph.steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])].map(raw));
-   },progress:o.progress},readExitPackage(material));
-  check();
- }else if(!observed.parentPresent&&value.materials.some(material=>readExitPackage(material).steps.length))throw new Error("Approve the exact ancestor unrolling fees first.");
- let additionalMaturityAnnounced=false;
- const provider=new Proxy(o.provider,{get(target,name){
-  if(name==="broadcastTransaction")return async(...transactions:string[])=>{
-   check();
-   if(transactions.length===1&&transactions[0]===value.parent)transactions=[value.parent,value.child];
-   // One decision pass may use several outputs of the same root. Discard all
-   // observations after this dispatch; retries must read current chain state.
-   const statuses=new Map<string,ReturnType<OnchainProvider["getTxStatus"]>>(),raws=new Map<string,ReturnType<OnchainProvider["getRawTransaction"]>>();
-   const pass=new Proxy(target,{get(source,key){
-    if(key==="getTxStatus")return (id:string)=>{let read=statuses.get(id);if(!read){read=source.getTxStatus(id);statuses.set(id,read);}return read;};
-    if(key==="getRawTransaction")return (id:string)=>{let read=raws.get(id);if(!read){read=source.getRawTransaction(id);raws.set(id,read);}return read;};
-    const member=Reflect.get(source,key,source);return typeof member==="function"?member.bind(source):member;
-   }});
-   if(!(transactions.length===2&&transactions[0]===value.parent&&transactions[1]===value.child||transactions.length===1&&transactions[0]===value.child))
-    throw new Error("Bitcoin dispute execution must retain its exact parent and fee child.");
-   const rate=await target.getFeeRate();check();
-   if(typeof rate!=="number"||!Number.isFinite(rate)||rate<1||rate>value.feeRate)
-    throw new Error("The saved Bitcoin dispute fee needs a fresh review; no replacement was submitted.");
-   const tip=await target.getChainTip();check();
-   if(!Number.isSafeInteger(tip.height)||tip.height<1||!Number.isSafeInteger(tip.time)||tip.time<1)
-    throw new Error("Bitcoin dispute maturity authority is incomplete.");
-   for(const lock of locks){
-    const status=await pass.getTxStatus(lock.txid);check();
-    if(!status.confirmed||!Number.isSafeInteger(status.blockHeight)||status.blockHeight!<1||
-      !Number.isSafeInteger(status.blockTime)||status.blockTime!<1||tip.time<status.blockTime!+details(trade).delay){
-     if(!additionalMaturityAnnounced){additionalMaturityAnnounced=true;o.progress({stepIndex:0,kind:"sweep",status:"waiting_csv",txid:parent.id,forVtxos:locks.map(lock=>`${lock.txid}:${lock.vout}`)});check();}
-     throw new Error("non-final: Original Bitcoin escrows must be confirmed and CSV-mature before settlement.");
-    }
-    if(hex(await pass.getRawTransaction(lock.txid))!==roots.get(lock.txid))throw new Error("Bitcoin dispute escrow root differs from its verified package.");
-    check();
-   }
-   await checkSponsorshipInputs(pass,parent,child);check();
-   if(transactions.length===1&&!(await pass.getTxStatus(parent.id)).confirmed)
-    throw new Error("The saved Bitcoin fee child requires its exact confirmed parent.");
-   await checkBitcoinInputs(provider,parent);await checkBitcoinInputs(provider,child,parent);
-   await authority(transactions.map(raw));check();
-   await checkRetainedBitcoinInputs(o.keys.accountID,o.keys.recovery,value.feeAddress,[parent,child]);check();
-   return target.broadcastTransaction(...transactions);
-  };
-  if(["getTxStatus","getRawTransaction","getTxOutspends","getChainTip"].includes(String(name)))return async(...args:unknown[])=>{
-   check();
-   try{const result=await (Reflect.get(target,name,target) as Function).apply(target,args);check();return result;}
-   catch(error){check();if((error as {status?:number}).status!==404)o.abort.abort(error);throw error;}
-  };
-  const member=Reflect.get(target,name,target);return typeof member==="function"?member.bind(target):member;
- }});
- const points=locks.map(lock=>`${lock.txid}:${lock.vout}`);
- const plan:import("@arkade-os/sdk").ExitPackage={version:1,mode:"funded",network:CHAIN.sdk,createdAt:0,
-  feeRate:value.feeRate,sweepAddress:value.feeAddress,totals:{txCount:2,totalFeeSats:value.feeSats,fundingRequiredSats:0,recoveredSats:0},
-  vtxos:locks.map((lock,index)=>({outpoint:points[index],value:lock.value})),steps:[]};
- // Reuse the SDK's CSV continuation and interruption lifecycle. The guarded
- // sweep dispatches the exact approved 1P1C package; a second SDK phase checks
- // the child independently even when its parent had already confirmed.
- for(const steps of [[{kind:"sweep" as const,vtxo:points[0],txid:parent.id,hex:value.parent,dependsOnTxid:locks[0].txid,delay:{type:"seconds" as const,value:details(trade).delay}}],
-  [{kind:"broadcast" as const,txid:child.id,hex:value.child}]]){
-  for await(const event of new UnilateralExit.Executor({...plan,steps},provider,{signal:o.abort.signal,pollIntervalMs:2000})){
-   check();o.progress(event);if(event.status==="failed")throw new Error(event.reason??"Bitcoin dispute execution paused.");
-  }
- }
- const observation=await verified.observe(provider,check);check();
- if(observation.state!=="confirmed")throw new Error("The exact Bitcoin dispute payout and fee are not independently confirmed.");
- // This is Bitcoin evidence only. It cannot retire an Ark operation, clear
- // reservations or admit the marketplace's separately verified terminal state.
- return {summary,observation};
 }
 
 // A single wallet writer may receive overlapping explicit recovery requests.
@@ -419,7 +184,7 @@ export async function feeChild(o:Options,parent:string,manual=false){
  feeReservations.set(o.account,preparation);
  let value:BitcoinBroadcast;
  try{value=await preparation;}finally{if(feeReservations.get(o.account)===preparation)feeReservations.delete(o.account);}
- const record=(await recoveryRecord(o.account,entityFor(value.packageID,raw(parent).id)))!;
+ const record=(await recoveryRecord(o.account,bitcoinJournalEntity(value.packageID,raw(parent).id)))!;
  await checkRetainedBitcoinInputs(o.account,o.key,o.feeWallet.address,[raw(value.parent),raw(value.child)]);
  o.abort.signal.throwIfAborted();
  await o.replicas.checkpoint(record.event,record.parts);await acknowledgeRecovery(o.account,record.entity,record.event.id);
@@ -435,19 +200,121 @@ function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
 async function reviewFeeBalance(records: BitcoinBroadcast[], feeWallet: OnchainWallet) {
  const reserved = reservedFeeCoins(records);
  const coins=await feeWallet.getCoins();
- return coins.reduce((balance,coin)=>{
+ const balance=coins.reduce((balance,coin)=>{
   if(reserved.has(`${coin.txid}:${coin.vout}`)) balance.reserved+=coin.value;
   else if(coin.status.confirmed) balance.confirmed+=coin.value;
   else balance.pending+=coin.value;
   return balance;
  },{confirmed:0,pending:0,reserved:0});
+ const pendingTxids=coins.filter(coin=>!coin.status.confirmed&&!reserved.has(`${coin.txid}:${coin.vout}`)).map(coin=>coin.txid);
+ return pendingTxids.length?{...balance,pendingTxids:[...new Set(pendingTxids)]}:balance;
 }
+// A quote is actionable only while the saved final payment is still possible.
+export async function sweepSpendIssue(material:ExitMaterial,provider:OnchainProvider){
+ const sweep=readExitPackage(material).steps.find(step=>step.kind==="sweep");
+ for(const input of exitInputs(material)){
+  const [parent,vout]=input.outpoint.split(":");
+  const index=Number(vout);
+  try{await provider.getTxStatus(parent);}
+  catch(error){if((error as {status?:number}).status===404)continue;throw error;}
+  const spend=(await provider.getTxOutspends(parent))[index];
+  if(!spend)throw new Error("Bitcoin could not verify the saved output. Check again before continuing.");
+  if(!spend.spent||(sweep&&spend.txid===sweep.txid))continue;
+  if(spend.txid)return {message:"This output is already spent by another transaction. The saved payment cannot be sent. Keep your remaining fee balance.",txid:spend.txid};
+  if(sweep)try{await provider.getTxStatus(sweep.txid);continue;}
+  catch(error){if((error as {status?:number}).status!==404)throw error;}
+  const finder=provider as OnchainProvider & {findSpender?:(id:string,index:number)=>Promise<string|undefined>};
+  const spender=await finder.findSpender?.(parent,index);
+  if(sweep&&spender===sweep.txid)continue;
+  if(spender)return {message:"Another transaction spent this output. Adding fees cannot complete this recovery.",txid:spender};
+  return {message:"Bitcoin reports this output as spent. The explorer could not identify the spender or verify your saved payment. Check the output before adding fees.",txid:parent};
+ }
+}
+// A retained Ark output can already have been replaced by an Ark settlement
+// before its Bitcoin ancestry is published. Offline recovery still uses Bitcoin.
+export async function settledArkIssue(material:ExitMaterial,arkURL:string,signal:AbortSignal,provider:OnchainProvider){
+ if(material.kind!=="exit"||material.source==="boarding"||material.claim)return;
+ const url=new URL("v1/indexer/vtxos",arkURL.replace(/\/?$/,"/"));
+ url.searchParams.set("outpoints",material.outpoint);
+ try{
+  const response=await fetch(url,{signal:AbortSignal.any([signal,AbortSignal.timeout(3000)])});
+  if(!response.ok)return;
+  const body=await response.json();
+  for(const coin of body.vtxos??[]){
+   if(coin.outpoint?.txid+":"+coin.outpoint?.vout===material.outpoint&&coin.script===material.script&&Number(coin.amount)===material.value&&
+      coin.isSpent===true&&/^[0-9a-f]{64}$/.test(coin.settledBy)){
+    const sweep=readExitPackage(material).steps.find(step=>step.kind==="sweep");
+    if(sweep)try{await provider.getTxStatus(sweep.txid);return;}catch(error){if((error as {status?:number}).status!==404)throw error;}
+    return {message:"Ark reports that this saved output was already settled. Check your current Ark wallet balance before selecting another output.",txid:coin.settledBy};
+   }
+  }
+ }catch(error){if(signal.aborted)throw error;}
+}
+export async function quoteExitFees(material:ExitMaterial,provider:OnchainProvider,rate:number,records:BitcoinBroadcast[],manualParent?:string,availableCoinCount=1){
+ const pkg=readExitPackage(material),retained=packageFees(records,material);
+ const parents=new Map(pkg.steps.flatMap(step=>step.kind==="bump"?[[step.parentTxid,step.parentHex] as const]:[]));
+ if(manualParent && material.roots[manualParent])parents.set(manualParent,material.roots[manualParent]);
+ // Include one possible top-up input. The SDK caps an anchor child at 1000 vB.
+ const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput();
+ let childSize=0;
+ for(let i=0;i<Math.max(2,availableCoinCount+1);i++){
+  const size=Number(estimator.addKeySpendInput(true).vsize().value);
+  if(size>1000)break;
+  childSize=size;
+ }
+ const history=new Map<string,"broadcast"|"confirmed">();
+ async function observed(id:string){
+  try{
+   const status=await provider.getTxStatus(id);
+   history.set(id,status.confirmed?"confirmed":"broadcast");
+   return status;
+  }catch(error){if((error as {status?:number}).status!==404)throw error;}
+ }
+ for(const record of retained){
+  await observed(raw(record.parent).id);
+  await observed(raw(record.child).id);
+ }
+ let remaining=0,count=0;
+ for(const [id,encoded] of parents){
+  if(manualParent && id!==manualParent || retained.some(record=>raw(record.parent).id===id))continue;
+  const status=await observed(id);
+  if(status && (status.confirmed || !manualParent))continue;
+  const tx=raw(encoded);
+  const size=tx.isFinal?tx.vsize:tx.unsignedTx.length+Math.ceil(tx.inputsLength*17);
+  remaining+=Math.ceil(rate*(size+childSize));count++;
+ }
+ const retainedFee=retained.reduce((total,record)=>total+record.fee,0);
+ return {remaining,count,limit:retainedFee+remaining,retained:retainedFee,transactions:Array.from(history,([txid,status])=>({txid,status}))};
+}
+
 export async function readBitcoinFees(account: string, key: Uint8Array, wallet: OnchainWallet) {
   const records = await feeRecords(account, key, wallet.address);
   return {
     sponsorships: feeSponsorships(records),
+    records,
+    availableCoinCount:async()=>{
+      const reserved=reservedFeeCoins(records);
+      return (await wallet.getCoins()).filter(coin=>coin.status.confirmed&&!reserved.has(`${coin.txid}:${coin.vout}`)).length;
+    },
     balance: () => reviewFeeBalance(records, wallet).catch(() => undefined),
   };
+}
+
+// Quote one new Taproot deposit plus the largest available coins. The pinned
+// SDK keeps at least 546 sats as change and limits the fee child to 1000 vB.
+export function estimateFeeTopUp(parentVsize:number,anchor:number,feeRate:number,confirmed:number[]){
+ const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput().addKeySpendInput(true);
+ const coins=[...confirmed].sort((a,b)=>b-a);
+ let available=0, best=Infinity;
+ for(let i=0;i<=coins.length;i++){
+  const size=Number(estimator.vsize().value);
+  if(size>1000)break;
+  const fee=Math.ceil(Math.max(feeRate,OnchainWallet.MIN_FEE_RATE)*(parentVsize+size));
+  // A standard Taproot deposit must itself be at least 330 sats.
+  best=Math.min(best,Math.max(330,fee+546-anchor-available));
+  if(i<coins.length){available+=coins[i];estimator.addKeySpendInput(true);}
+ }
+ return best;
 }
 
 async function prepareFeeChild(o:Options,parent:string,manual=false){
@@ -461,7 +328,7 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
    .find(value=>(value.kind==="escrow"||value.kind==="exit")&&value.outpoint===shared.outpoint&&packageIDFor(value as ExitMaterial)===shared.packageID);
   if(!original)throw new Error("Restore the original shared-root fee package before execution.");material=original as ExitMaterial;
  }
- const packageID=packageIDFor(material),entity=entityFor(packageID,id),saved=await recoveryRecord(account,entity);let value:BitcoinBroadcast;
+ const packageID=packageIDFor(material),entity=bitcoinJournalEntity(packageID,id),saved=await recoveryRecord(account,entity);let value:BitcoinBroadcast;
  if(walletFees.some(value=>raw(value.parent).id===id&&value.packageID!==packageID))
   throw new Error("Bitcoin recovery already retains a fee child for this parent. Keep its exact package; replacement is not authorized.");
  if(saved){
@@ -479,10 +346,13 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
   // Uncertain and unsent children retain their reservations across restoration.
   const reserved=reservedFeeCoins(walletFees);
   const eligible=Object.create(o.feeWallet) as OnchainWallet;
+  let confirmedCoins:number[]=[],pendingTxids:string[]=[];
   let confirmedSats = 0, pendingSats = 0, reservedSats = 0;
   eligible.getCoins = async () => {
    const coins = await o.feeWallet.getCoins();
    const available = coins.filter(coin => !reserved.has(`${coin.txid}:${coin.vout}`));
+   pendingTxids=[...new Set(available.filter(coin=>!coin.status.confirmed).map(coin=>coin.txid))];
+   confirmedCoins=available.filter(coin=>coin.status.confirmed).map(coin=>coin.value);
    confirmedSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? coin.value : 0), 0);
    pendingSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? 0 : coin.value), 0);
    reservedSats = coins.reduce((sum, coin) => sum + (reserved.has(`${coin.txid}:${coin.vout}`) ? coin.value : 0), 0);
@@ -491,8 +361,13 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
   let original:string,child:string;
   try{[original,child]=await eligible.bumpAnchor(parent,o.feeRate);}
   catch(error){
-   if(error instanceof Error&&error.message==="Insufficient funds")
-    throw new Error(`Insufficient funds for the Bitcoin network fee. Available: ${confirmedSats} confirmed sats. Awaiting confirmation: ${pendingSats} sats. Reserved for saved fee transactions: ${reservedSats} sats. ${pendingSats ? "Wait for the pending payment to confirm, then retry." : "Send a separate Bitcoin payment to the fee funding address shown here. Once it confirms, retry."} Use the same saved output and fee budget.`);
+   if(error instanceof Error&&error.message==="Insufficient funds"){
+    const tx=raw(parent);
+    const anchor=Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).find(output=>hex(output.script!)===hex(P2A.script));
+    if(!anchor)throw error;
+    const topUp=estimateFeeTopUp(tx.vsize,Number(anchor.amount),o.feeRate,confirmedCoins);
+    throw Object.assign(new Error(`Insufficient funds for the Bitcoin network fee. Available: ${confirmedSats} confirmed sats. Awaiting confirmation: ${pendingSats} sats. Reserved for saved fee transactions: ${reservedSats} sats. ${pendingSats ? "Wait for the pending payment to confirm, then retry." : "Send a separate Bitcoin payment to the fee funding address shown here. Once it confirms, retry."} Use the same saved output and fee budget.`),{feeShortfall:{confirmed:confirmedSats,pending:pendingSats,reserved:reservedSats,topUp,pendingTxids},allocatedFees:packageFees(walletFees,material).reduce((sum,record)=>sum+record.fee,0)});
+   }
    throw error;
   }
   if(original!==parent)throw new Error("SDK fee child changed its saved parent.");
@@ -669,7 +544,7 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
  return {packages,fixedFees,budget,totalFee:fixedFees+packages.reduce((sum,value)=>sum+value.fee,0)};
 }
 export async function executeSavedExit(o:Options){return executeVerifiedExit(o,await verifyExitGraph(o.material));}
-async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPackage){
+export async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPackage){
  const {account,key,replicas,material,provider,abort}=o;
  if(pkg.sweepAddress!==o.feeWallet.address||pkg.mode!=="graph"||pkg.network!==CHAIN.sdk||!Number.isSafeInteger(o.maxFee)||o.maxFee<0||!Number.isFinite(o.feeRate)||o.feeRate<1)
   throw new Error("Bitcoin recovery needs its exact wallet destination, fee rate and explicit fee limit.");
@@ -698,6 +573,18 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  // fee cap just because an earlier parent has since confirmed.
  const retained=packageFees(await feeRecords(account,key,pkg.sweepAddress),material);
  if(retained.reduce((sum,value)=>sum+value.fee,0)>o.maxFee)throw new Error("Saved Bitcoin recovery fee children exceed this fee budget.");
+ // A resumed, confirmed ordinary sweep needs no ancestor replay or fee bump.
+ const savedSweep=pkg.steps.find(step=>step.kind==="sweep");
+ if(material.kind==="exit" && !lightning && savedSweep){
+  let confirmed=false;
+  try{confirmed=(await provider.getTxStatus(savedSweep.txid)).confirmed;}
+  catch(error){if((error as {status?:number}).status!==404)throw error;}
+  if(confirmed){
+   abort.signal.throwIfAborted();
+   await o.authority();
+   return {preserved:false,fees:retained.reduce((sum,value)=>sum+value.fee,0)};
+  }
+ }
  const manualFees=retained.filter(value=>value.sponsorship&&o.sponsorships?.includes(raw(value.child).id));
  if(new Set(o.sponsorships).size!==(o.sponsorships?.length??0)||manualFees.length!==(o.sponsorships?.length??0))throw new Error("Fee sponsorship approval differs from the exact saved children.");
  // Saved sweeps have fixed signatures/fees. Check them against the current
@@ -735,14 +622,8 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  if(rootSteps.length)await check();
  // Check known targets before waiting for CSV as well as at dispatch. An
  // already-spent output must not look like an immature output being checked.
- for(const input of exitInputs(material)){
-  let targetExists=false;
-  try{await provider.getTxStatus(input.outpoint.split(":")[0]);targetExists=true;}catch(error){if((error as {status?:number}).status!==404)throw error;}
-  if(targetExists){
-   const [id,index]=input.outpoint.split(":"),spend=(await provider.getTxOutspends(id))[Number(index)],sweep=pkg.steps.find(step=>step.kind==="sweep");
-   if(!spend||spend.spent&&(material.kind==="escrow"||sweep?.kind!=="sweep"||spend.txid!==sweep.txid))throw new Error("Bitcoin recovery output is already spent by another transaction.");
-  }
- }
+ const spendIssue=await sweepSpendIssue(material,provider);
+ if(spendIssue)throw Object.assign(new Error(spendIssue.message),{spendIssue});
  if(lightning?.kind==="claim"){
   const sweep=pkg.steps.find(step=>step.kind==="sweep")!;
   try{await provider.getTxStatus(sweep.txid);}catch(error){
@@ -751,11 +632,45 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
   }
  }
  const unspent=(tx:Transaction,parent?:Transaction)=>checkBitcoinInputs(provider,tx,parent);
+ let feeFailure:unknown;
  const feeWallet:ExitFeeWallet={async bumpAnchor(parent){
-  const value=await feeChild(o,parent);approved.set(raw(parent).id,value);return [parent,value.child];
+  try {
+   const value=await feeChild(o,parent);
+   approved.set(raw(parent).id,value);
+   return [parent,value.child];
+  } catch(error) {
+   feeFailure=error;
+   throw error;
+  }
  }};
+ let lastTip: Awaited<ReturnType<OnchainProvider["getChainTip"]>> | undefined;
+ let waiting: ExecutorEvent | undefined;
+ function reportWait(event: ExecutorEvent) {
+  const remainingMinutes = event.maturesAtTime !== undefined && lastTip
+   ? Math.max(0, Math.ceil((event.maturesAtTime - lastTip.time) / 60)) : undefined;
+  const remainingBlocks = event.maturesAtHeight !== undefined && lastTip
+   ? Math.max(0, event.maturesAtHeight - lastTip.height) : undefined;
+  o.progress({...event, remainingMinutes, remainingBlocks});
+ }
+ const observations=new Map<string,boolean>();
  const guarded=new Proxy(provider,{get(target,name){
-  if(name==="getTxStatus")return async(id:string)=>{try{return await provider.getTxStatus(id);}catch(error){if((error as {status?:number}).status!==404)abort.abort(error);throw error;}};
+  if(name==="getChainTip")return async()=>{
+   const tip=await provider.getChainTip();
+   const changed=tip.height!==lastTip?.height || tip.time!==lastTip?.time;
+   lastTip=tip;
+   if(waiting && changed)reportWait(waiting);
+   return tip;
+  };
+  if(name==="getTxStatus")return async(id:string)=>{
+   try{
+    const status=await provider.getTxStatus(id);
+    if((!status.confirmed && !observations.has(id)) || (status.confirmed && observations.get(id)===false)){
+     observations.set(id,status.confirmed);
+     o.progress({stepIndex:-1,kind:"broadcast",status:status.confirmed?"confirmed":"broadcast",txid:id});
+    }
+    return status;
+   }catch(error){if((error as {status?:number}).status!==404)abort.abort(error);throw error;}
+  };
   if(name==="broadcastTransaction")return async(...transactions:string[])=>{
    await check();
    const first=raw(transactions[0]),sweep=pkg.steps.find(step=>step.kind==="sweep"&&step.txid===first.id);
@@ -788,7 +703,9 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
    // All awaited maturity, fee, spend-status and authority checks precede the
    // first public disclosure. Saved bytes/replica ACKs never prove disclosure.
    if(sweep?.kind==="sweep")lightning?.beforeBroadcast(bitcoinTime);
-   return provider.broadcastTransaction(...transactions);
+   const result=await provider.broadcastTransaction(...transactions);
+   for(const encoded of transactions)o.progress({stepIndex:-1,kind:sweep?"sweep":"bump",status:"broadcast",txid:raw(encoded).id});
+   return result;
   };
   const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
  }});
@@ -808,14 +725,24 @@ async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPa
  // Only this explicit executor reads Bitcoin. No observer is attached that
  // could make routine Ark reconciliation depend on a Bitcoin/coordinator read.
  const executor=new UnilateralExit.Executor({...pkg,steps:[...rootSteps,...pkg.steps],feeRate:o.feeRate},guarded,{feeWallet,signal:abort.signal,pollIntervalMs:2000});
- for await(const event of executor){o.progress(event);if(event.status==="failed")throw new Error(event.reason??"Bitcoin recovery paused.");}
+ for await(const event of executor){
+  waiting=event.status==="waiting_csv" ? event : undefined;
+  if(waiting)reportWait(waiting);
+  else o.progress(event);
+  if(event.status==="failed")throw feeFailure ?? new Error(event.reason??"Bitcoin recovery paused.");
+ }
  await check();
  // Escrow packages end at the unchanged contract, never at a seller refund.
- for(const input of exitInputs(material)){
-  const [id,index]=input.outpoint.split(":"),target=await provider.getTxStatus(id);
-  if(!target.confirmed)throw new Error("Bitcoin recovery output has not confirmed.");
-  const spend=(await provider.getTxOutspends(id))[Number(index)],sweep=pkg.steps.find(step=>step.kind==="sweep");
-  if(!spend||material.kind==="escrow"&&spend.spent||material.kind==="exit"&&(!spend.spent||sweep?.kind!=="sweep"||spend.txid!==sweep.txid))throw new Error("Bitcoin recovery output is already spent by a different transaction.");
+ if(material.kind==="exit"){
+  const sweep=pkg.steps.find(step=>step.kind==="sweep");
+  if(!sweep || !(await provider.getTxStatus(sweep.txid)).confirmed)
+   throw new Error("The saved Bitcoin payment has not confirmed. Check again to resume.");
+ }else for(const input of exitInputs(material)){
+  const [id,index]=input.outpoint.split(":");
+  if(!(await provider.getTxStatus(id)).confirmed)throw new Error("Bitcoin recovery output has not confirmed.");
+  const spend=(await provider.getTxOutspends(id))[Number(index)];
+  if(!spend)throw new Error("Bitcoin output spend status is unavailable. Check again to resume.");
+  if(spend.spent)throw new Error("Bitcoin recovery output is already spent by a different transaction.");
  }
  return {preserved:material.kind==="escrow",fees:packageFees(await feeRecords(account,key,pkg.sweepAddress),material).reduce((sum,value)=>sum+value.fee,0)};
 }
@@ -830,13 +757,13 @@ export function bitcoinRecoveryReview(
 }
 
 export function savedBitcoinOutput(material: ExitMaterial, kind: string, sponsorships: SavedFeeSponsorship[] = []): RecoveryOutput {
-  const {steps} = readExitPackage(material);
+  const {steps,sweepAddress} = readExitPackage(material);
   const sweep = steps.find(step => step.kind === "sweep");
   const sweepFee = sweep ? material.value - Number(raw(sweep.hex).getOutput(0).amount) : 0;
   const savedFees = sponsorships.filter(value => value.outpoint === material.outpoint);
   const packageID = savedFees.length ? packageIDFor(material) : undefined;
   return {
-    outpoint: material.outpoint, kind, value: material.value, sweepFee,
+    outpoint: material.outpoint, kind, value: material.value, sweepFee, sweepAddress, sweepTxid:sweep?.txid,
     feeParents: feeSponsorshipParents(material, steps),
     sponsorships: savedFees.filter(value => value.packageID === packageID),
   };

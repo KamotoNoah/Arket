@@ -33,6 +33,9 @@ for(const width of [1440,390])test(`current Bitcoin award inspection, encrypted 
   return route.abort();
  });
  try{
+  // Inspect an existing package after the coordinator opened this exact ruling.
+  f.data.bitcoinRecoveryRuling=f.data.ruling!.command.command_id;
+  f.trade.details=JSON.stringify(f.data);
   f.trade.state="adjudicating";await network.installTrade(f.trade);
   await page.goto(network.url+"/#admin");
   await loginFixtureAdmin(page,network.arbiterKey);
@@ -73,13 +76,14 @@ for(const width of [1440,390])test(`current Bitcoin award inspection, encrypted 
    try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction("members","readwrite");tx.objectStore("members").put(member);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },f.sellerMember);
   await receiver.reload();await unlockWallet(receiver);await openSavedTrade(receiver,f.trade.id);
+  await receiver.getByRole("button",{name:"Review onchain payout",exact:true}).click();
   await openDisclosure(receiver,"Bitcoin recovery package");
   await receiver.getByLabel("Encrypted Bitcoin dispute package",{exact:true}).setInputFiles({name:"delivery.json",mimeType:"application/json",buffer:content});
-  await expect(receiver.getByText("The recovery file is saved. Bitcoin dispute payments are not enabled.",{exact:true})).toBeVisible();
+  await expect(receiver.getByText("Your wallet verified and saved the recovery file.",{exact:true})).toBeVisible();
   await expect(receiver.getByRole("button",{name:"Continue saved action",exact:true})).toHaveCount(0);
   await expect(receiver.getByText("Loading the signed conversation…",{exact:true})).toHaveCount(0);
   expect(chatReads).toBe(0);
-  await receiver.getByText("The recovery file is saved. Bitcoin dispute payments are not enabled.",{exact:true}).scrollIntoViewIfNeeded();
+  await receiver.getByText("Your wallet verified and saved the recovery file.",{exact:true}).scrollIntoViewIfNeeded();
   await uiCapture(receiver,`bitcoin-dispute/${width}`,"recipient-saved",true);
   await uiReflow(receiver,`bitcoin-dispute/${width}`,"recipient");
   expect(network.calls.submitArk).toBe(0);expect(network.calls.finalizeArk).toBe(0);expect(network.calls.register).toBe(0);expect(network.calls.bitcoinBroadcast).toBe(0);expect(errors).toEqual([]);

@@ -1,4 +1,5 @@
 import { useState, useRef, useLayoutEffect, useEffect } from "react";
+import { CHAIN } from "../deployment";
 import { wallet } from "./client";
 import type { WalletState } from "./types";
 import { sats } from "../protocol";
@@ -36,6 +37,8 @@ export function BitcoinRecovery({
 }) {
   const [selected, setSelected] = useState(""),
     [maxFee, setMaxFee] = useState("10000");
+  const [feeAction,setFeeAction]=useState<"execute"|"sponsor">();
+  const [activity,setActivity]=useState("");
   const [parent, setParent] = useState("");
   const [approved, setApproved] = useState(false),
     [busy, setBusy] = useState(false),
@@ -66,48 +69,68 @@ export function BitcoinRecovery({
   const groups = groupOrder.filter((group) =>
     packages.some((item) => groupFor(item) === group),
   );
-  const selectedOutput = packages.find((item) => item.outpoint === selected);
+  const selectedOutput = packages.find((item) => item.outpoint === (selected || recovery?.outpoint));
   const activeGroup = selectedOutput ? groupFor(selectedOutput) : groups[0];
   const visible = packages.filter((item) => groupFor(item) === activeGroup);
   const output = selectedOutput ?? visible[0];
+  const ordinary = output?.kind === "exit";
+  const active = recovery?.outpoint === output?.outpoint;
+  const transactions = active ? recovery?.transactions ?? [] : [];
+  const pendingTransactions = transactions.filter(tx=>tx.status==="broadcast");
+  const confirmedTransactions = transactions.filter(tx=>tx.status==="confirmed");
+  const transactionURL = CHAIN.bitcoinURL.replace(/\/api$/, "")+"/tx/";
+  const completed = ordinary && active && recovery?.phase === "done";
+  const [attempted, setAttempted] = useState("");
+  const resume = ordinary && (attempted === output.outpoint || (active && recovery?.phase === "paused"));
   const issue =
     error ||
     (recovery?.outpoint === output?.outpoint ? recovery?.error : undefined);
+  const [reviewFunds, setReviewFunds] = useState(false);
+  const choosing = ordinary && !reviewFunds && !running && !completed;
+  const fundingNeeded = reviewFunds && ordinary && recovery?.feeShortfall?.outpoint === output.outpoint;
+  const [copyStatus, setCopyStatus] = useState("");
+  const feeAddress = recovery?.feeAddress && (
+    <div>
+      <p>Bitcoin fee funding address</p>
+      <code aria-label="Bitcoin fee funding address">{recovery.feeAddress}</code>
+    </div>
+  );
+
+  async function requestFees(action:"execute"|"sponsor"){
+    const quoteParent=action==="sponsor" ? parent || output?.feeParents?.[0] : undefined;
+    setFeeAction(undefined);
+    if(await run("quote",quoteParent))setFeeAction(action);
+  }
   async function run(
-    action: "review" | "discover" | "prepare" | "sponsor" | "execute" | "stop",
+    action: "quote" | "review" | "prepare" | "sponsor" | "execute" | "stop", quoteParent?:string,
   ) {
     const session = state.sessionActor;
+    setActivity(action==="quote"?"Checking the remaining transactions and their fees…":"Checking saved recovery files…");
     const isCurrent = () => live.current && current.current === session;
-    focusReview.current = action === "review" || action === "discover";
+    focusReview.current = (action === "review" && !reviewFunds);
     if (output) setSelected(output.outpoint);
+    if (action === "prepare" || action === "execute") setReviewFunds(true);
+    if (action === "execute" && output) setAttempted(output.outpoint);
     setBusy(true);
     setError("");
     if (
       action === "review" ||
       action === "prepare" ||
-      action === "sponsor" ||
-      action === "discover"
+      action === "sponsor"
     )
       setApproved(false);
     try {
-      if (action === "discover") {
-        await wallet.receiveBitcoin(false);
-        if (!isCurrent()) return;
-        await wallet.discover();
-        if (!isCurrent()) return;
-        setSelected("");
-        await wallet.bitcoinRecovery("review", relays);
-      } else
         await wallet.bitcoinRecovery(
           action,
           relays,
           output?.outpoint,
-          maxFee,
-          output?.feeParents?.includes(parent)
+          ordinary && feeAction && recovery?.quote ? String(recovery.quote.limit) : maxFee,
+          action==="quote" ? quoteParent : output?.feeParents?.includes(parent)
             ? parent
             : output?.feeParents?.[0],
           output?.sponsorships?.map((value) => value.child),
         );
+      return isCurrent();
     } catch (e) {
       if (isCurrent())
         setError(e instanceof Error ? e.message : "Bitcoin recovery paused.");
@@ -115,25 +138,15 @@ export function BitcoinRecovery({
       if (isCurrent()) setBusy(false);
     }
   }
-  return (
-    <Section
-      title="Recover to Bitcoin"
-      label="Independent Bitcoin recovery"
-      description="Use saved recovery files to recover funds on Bitcoin. The Ark provider is not required. Bitcoin fees and confirmations still apply."
-    >
+  const toolsPanel = (<>
       <div className="action-row">
-        <Button
+        <Button variant="primary"
           disabled={busy || running || relays.some((url) => !url)}
           onClick={() => void run("review")}
         >
           Review Bitcoin recovery files
         </Button>
-        <Button
-          disabled={busy || running || relays.some((url) => !url)}
-          onClick={() => void run("discover")}
-        >
-          Find Bitcoin deposits
-        </Button>
+
       </div>
       <Disclosure title="Recovery limits">
         <p>
@@ -154,22 +167,77 @@ export function BitcoinRecovery({
           refund or dispute payment, each trader can recover their own outputs.
         </p>
       </Disclosure>
+  </>);
+  return (
+    <Section
+      title="Unilateral Exit to Onchain"
+      label="Unilateral Exit to Onchain"
+      description={recovery ? undefined : "Move your Ark funds to a Bitcoin address controlled by your wallet recovery phrase. You can do this even if the Ark provider is offline."}
+    >
+      {(!recovery || (ordinary && !running && !completed)) && <p className="caption">
+        Allow time for several Bitcoin transactions to confirm, then a required waiting period.
+        On {CHAIN.sdk==="bitcoin" ? "mainnet this delay is normally about 7 days" : "Mutinynet this delay is normally about 35 minutes"} for a standard wallet exit.
+        It starts after the transaction creating your output confirms. Your final payment also needs a confirmation.
+      </p>}
+      {ordinary && <p className="caption">{completed ? "Recovery complete" : choosing ? "Step 1 of 3 · Choose funds" : running ? "Step 3 of 3 · Bitcoin confirmation" : "Step 2 of 3 · Network fees"}</p>}
+      {fundingNeeded && recovery && (
+        <div className="recovery-funding" role="region" aria-label="Recovery network fee">
+          <h3>{recovery.feeBalance?.pending ? "Waiting for your fee payment" : "Add Bitcoin for the network fee"}</h3>
+          <p>{recovery.feeBalance?.pending
+            ? `${sats(String(recovery.feeBalance.pending))} sats are awaiting confirmation. Check the balance after the payment confirms.`
+            : recovery.feeBalance && recovery.feeBalance.confirmed === recovery.feeShortfall?.confirmed
+              ? `Send ${sats(String(recovery.feeShortfall.topUp))} sats to the fee address below. This top-up includes your current balance in the calculation and allows for the remaining approved fees. Check the balance after it confirms.`
+              : "Check the fee balance before sending another payment."}</p>
+          {recovery.feeBalance && <p>Available for fees: <strong>{sats(String(recovery.feeBalance.confirmed))} sats</strong></p>}
+          {feeAddress}
+          <p className="caption">The wallet needs enough for the network fee and at least 546 sats to return as change. That change stays yours.</p>
+          {recovery.feeAddress && <a href={CHAIN.bitcoinURL.replace(/\/api$/, "") + "/address/" + recovery.feeAddress} target="_blank" rel="noreferrer">View fee payments on Bitcoin</a>}
+          <div className="action-row">
+            {recovery.feeAddress && <Button onClick={async()=>{
+              try {await navigator.clipboard.writeText(recovery.feeAddress!);setCopyStatus("Address copied");}
+              catch {setCopyStatus("Select the address above and copy it.");}
+            }}>Copy fee address</Button>}
+            <Button variant="primary" disabled={busy} onClick={()=>void run("review")}>Check fee balance</Button>
+          </div>
+          {error && <Notice tone="danger">{error}</Notice>}
+          {!error && !recovery.feeBalance && <Notice tone="caution">The fee balance couldn’t be verified. Check again before sending another payment.</Notice>}
+          <span role="status">{copyStatus}</span>
+          <Button disabled={busy} onClick={()=>{setReviewFunds(false);setApproved(false);}}>Back to funds</Button>
+        </div>
+      )}
+      {!recovery && !busy && toolsPanel}
       {busy && (
         <p className="loading-status" role="status">
-          Checking Bitcoin recovery…
+          {activity}
         </p>
       )}
-      {recovery && (
+      {recovery?.feeBalance?.pendingTxids?.map(txid=><p key={txid}><a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+txid} target="_blank" rel="noreferrer">Fee deposit awaiting confirmation · {txid.slice(0,10)}…</a></p>)}
+      {active && recovery?.phase==="waiting" && output && <p><a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+output.outpoint.split(":")[0]} target="_blank" rel="noreferrer">View the transaction that starts the Bitcoin waiting period</a></p>}
+
+      {feeAction && recovery?.quote && ordinary && active && <div className="recovery-funding" role="region" aria-label="Approve Bitcoin fees">
+        <h3>Approve Bitcoin fees</h3>
+        <p>Up to <strong>{sats(String(recovery.quote.remaining))} sats</strong> in new fees for {recovery.quote.count} remaining fee-paying transactions at {recovery.feeRate} sat/vB.</p>
+        {!!recovery.quote.retained && <p>Previously allocated fees: {sats(String(recovery.quote.retained))} sats.</p>}
+        <p>The final payment has a fixed fee of {output.sweepFee} sats, already deducted from the amount you receive.</p>
+        {recovery.feeBalance && recovery.quote.count>0 && recovery.quote.remaining+546>recovery.feeBalance.confirmed && <>
+          <p>Estimated funding for the remaining steps: {sats(String(Math.max(330,recovery.quote.remaining+546-recovery.feeBalance.confirmed)))} additional sats, including change. {recovery.feeBalance.pending ? "An incoming payment is pending. Wait for confirmation before adding more." : "You can fund this address before continuing."}</p>{feeAddress}
+        </>}
+        <div className="action-row"><Button onClick={()=>setFeeAction(undefined)}>Back</Button>
+        <Button variant="primary" disabled={busy} onClick={()=>{void run(feeAction);setFeeAction(undefined);}}>Approve and continue</Button></div>
+      </div>}
+      {recovery && !feeAction && (
         <div className="recovery-workspace">
-          <dl className="value-list">
+          {!ordinary && <dl className="value-list">
             <div>
               <dt>Available to spend in your Ark wallet</dt>
               <dd>{balanceKnown ? `${sats(state.availableSats!)} sats` : "Balance unverified"}</dd>
             </div>
-          </dl>
-          <p className="caption">Trade escrow stays locked. Saved Bitcoin outputs are recovery records and may include funds already spent.</p>
-          <p role="status">{recovery.stage}</p>
-          {packages.length > 0 && (
+          </dl>}
+          {!ordinary && <p className="caption">Saved Bitcoin outputs are recovery records and may include funds already spent.</p>}
+          {!fundingNeeded && !choosing && !output?.blocked && <p role="status">{completed ? "Recovery complete. Bitcoin confirmed your payment." :
+            ordinary && active && recovery.phase === "paused" ? "Recovery paused. Previously sent transactions remain on Bitcoin." :
+            ordinary && recovery.stage === "Review the saved output and additional Bitcoin fee budget." ? (resume ? "Your saved recovery is ready to continue." : "Review the destination before continuing.") : recovery.stage}</p>}
+          {(!ordinary || choosing) && (groups.length > 1 || (!ordinary && groups.length > 0)) && (
             <Field label="Recovery purpose">
               <select
                 value={activeGroup}
@@ -202,7 +270,8 @@ export function BitcoinRecovery({
           )}
           {output && (
             <>
-              <Field label="Saved Bitcoin output">
+              {ordinary && !fundingNeeded && <h3>{completed ? "Bitcoin received" : choosing ? "Which funds do you want to recover?" : running ? (recovery.phase==="waiting" ? "Waiting for the Bitcoin delay" : "Your wallet is working through the exit") : "Review your payment"}</h3>}
+              {(!ordinary || choosing) && <Field label="Saved Bitcoin output">
                 <select
                   ref={selection}
                   value={output.outpoint}
@@ -219,24 +288,38 @@ export function BitcoinRecovery({
                       {value.kind.startsWith("lightning-")
                         ? value.kind.replace("lightning-", "Lightning ")
                         : purpose(value)}{" "}
-                      · {value.outpoint.slice(0, 8)}…{value.outpoint.slice(-8)}
+                      {visible.length > 1 && `· ${value.outpoint.slice(0, 8)}…${value.outpoint.slice(-8)}`}
                     </option>
                   ))}
                 </select>
-              </Field>
+              </Field>}
+              {choosing && !output.blocked && <>
+                <p>Next, you’ll see how much you’ll receive and approve a network fee limit.</p>
+                <Button variant="primary" onClick={()=>setReviewFunds(true)}>Continue</Button>
+              </>}
               {output.kind === "escrow" && (
                 <Notice tone="caution">
                   This saved output holds {sats(String(output.value))} sats in trade escrow.
                   Recovering it to Bitcoin keeps the trade contract in place. Available to withdraw from this output: 0 sats.
                 </Notice>
               )}
-              <Disclosure title="Full Bitcoin output ID">
+              {ordinary && !output.blocked && !choosing && !fundingNeeded && !running && output.sweepAddress && <dl className="value-list">
+                <div><dt>{completed ? "Amount received" : "Amount after the recovery fee"}</dt><dd>{sats(String(output.value - (output.sweepFee ?? 0)))} sats</dd></div>
+                <div><dt>Your Bitcoin destination</dt><dd><code>{output.sweepAddress}</code></dd></div>
+              </dl>}
+              {ordinary && !output.blocked && !choosing && !fundingNeeded && !running && <Disclosure title="How to spend the recovered Bitcoin">
+                <p>This saved payment returns Bitcoin to the address above. To spend it after confirmation, restore your Arket recovery phrase privately in a Bitcoin wallet that supports this network and single-signature Taproot (BIP86). Select account 0 and verify that the first receiving address matches the address above.</p>
+                <p>Derivation path: <code>{CHAIN.sdk==="bitcoin"?"m/86′/0′/0′/0/0":"m/86′/1′/0′/0/0"}</code>. Use {CHAIN.sdk==="bitcoin"?"Bitcoin mainnet":"Mutinynet"}.</p>
+              </Disclosure>}
+              {completed && output.sweepTxid && <a href={CHAIN.bitcoinURL.replace(/\/api$/, "") + "/tx/" + output.sweepTxid} target="_blank" rel="noreferrer">View transaction</a>}
+              {(!ordinary || choosing) && <Disclosure title="Technical details">
                 <code>{output.outpoint}</code>
-              </Disclosure>
+              </Disclosure>}
               {output?.blocked && (
-                <Notice tone="danger">{output.blocked}</Notice>
+                <Notice tone="danger">{output.blocked} {output.spendCheckTxid&&<a href={transactionURL+output.spendCheckTxid} target="_blank" rel="noreferrer">View Bitcoin transaction</a>}</Notice>
               )}
-              {!output.blocked && (
+              {ordinary && output.blocked && reviewFunds && <Button onClick={()=>{setReviewFunds(false);setApproved(false);}}>Back to funds</Button>}
+              {!choosing && !fundingNeeded && !output.blocked && !completed && !(ordinary && running) && (
                 <>
                   {output?.kind === "boarding" ? (
                     <div className="recovery-step">
@@ -269,7 +352,7 @@ export function BitcoinRecovery({
                   ) : (
                     <dl className="value-list">
                       <div>
-                        <dt>Saved sweep fee</dt>
+                        <dt>{ordinary ? "Recovery transaction fee" : "Saved sweep fee"}</dt>
                         <dd>{sats(String(output?.sweepFee ?? 0))} sats</dd>
                       </div>
                     </dl>
@@ -289,35 +372,8 @@ export function BitcoinRecovery({
                     </Notice>
                   )}
                   <div className="recovery-step">
-                    <h3>Fund Bitcoin network fees</h3>
-                    <dl className="value-list">
-                      <div><dt>Confirmed Bitcoin available for fees</dt><dd>{recovery.feeBalance ? `${sats(String(recovery.feeBalance.confirmed))} sats` : "Balance unverified"}</dd></div>
-                      {!!recovery.feeBalance?.pending && <div><dt>Awaiting confirmation</dt><dd>{sats(String(recovery.feeBalance.pending))} sats</dd></div>}
-                      {!!recovery.feeBalance?.reserved && <div><dt>Reserved by saved fee transactions</dt><dd>{sats(String(recovery.feeBalance.reserved))} sats</dd></div>}
-                    </dl>
-                    {recovery.feeBalance?.confirmed === 0 && (
-                      <Notice tone="caution">{recovery.feeBalance.pending ? "Wait for the incoming Bitcoin payment to confirm." : "To prepare a new sponsorship, send Bitcoin on-chain to the fee funding address below."} Then refresh the fee balance.</Notice>
-                    )}
-                    <Button disabled={busy || running} onClick={() => void run("review")}>Refresh fee balance</Button>
-
-                    <p>
-                      Recovery can use confirmed Bitcoin at the address below to
-                      pay for parent transactions. The fee limit caps spending.
-                      Increasing it adds no funds.
-                    </p>
-                    {recovery.feeAddress && (
-                      <>
-                        <p>Bitcoin fee funding address</p>
-                        <code aria-label="Bitcoin fee funding address">
-                          {recovery.feeAddress}
-                        </code>
-                        <p className="caption">
-                          Current estimate: {recovery.feeRate} sat/vB. Saved
-                          sweep bytes and fees remain unchanged.
-                        </p>
-                      </>
-                    )}
-                    <Field label="Maximum additional Bitcoin fees (sats)">
+                    {ordinary ? <p>You’ll see the estimated fees before any transactions are sent.</p> : <h3>Fund Bitcoin network fees</h3>}
+                    {!ordinary && <Field label="Maximum additional Bitcoin fees (sats)">
                       <input
                         inputMode="numeric"
                         value={maxFee}
@@ -327,7 +383,30 @@ export function BitcoinRecovery({
                           setApproved(false);
                         }}
                       />
-                    </Field>
+                    </Field>}
+                    <details className="disclosure" key={output.outpoint} open={ordinary ? undefined : true}>
+                      <summary>Fee balance and advanced options</summary>
+                      <div className="disclosure-content">
+                    <dl className="value-list">
+                      <div><dt>Confirmed Bitcoin available for fees</dt><dd>{recovery.feeBalance ? `${sats(String(recovery.feeBalance.confirmed))} sats` : "Balance unverified"}</dd></div>
+                      {!!recovery.feeBalance?.pending && <div><dt>Awaiting confirmation</dt><dd>{sats(String(recovery.feeBalance.pending))} sats</dd></div>}
+                      {!!recovery.feeBalance?.reserved && <div><dt>Reserved by saved fee transactions</dt><dd>{sats(String(recovery.feeBalance.reserved))} sats</dd></div>}
+                    </dl>
+                    {recovery.feeBalance?.confirmed === 0 && (
+                      <Notice tone="caution">{recovery.feeBalance.pending ? "Wait for the incoming Bitcoin payment to confirm." : "If extra fees are needed, send Bitcoin to the fee funding address below."} Then refresh the fee balance.</Notice>
+                    )}
+                    <Button disabled={busy || running} onClick={() => void run("review")}>Refresh fee balance</Button>
+
+                    <p>
+                      Your wallet may need extra Bitcoin to confirm earlier transactions.
+                      Set the most you’re willing to spend on these extra fees below.
+                    </p>
+                    {ordinary && (recovery.feeBalance?.confirmed ?? 0) > 0
+                      ? <Disclosure title="Add Bitcoin for fees">{feeAddress}</Disclosure>
+                      : feeAddress}
+                    {recovery.feeRate !== undefined && <p className="caption">
+                      Estimated network fee rate: {recovery.feeRate} sat/vB.
+                    </p>}
                     {!!output?.feeParents?.length && (
                       <Disclosure title="Sponsor a parent transaction (optional)">
                         <Field label="Bitcoin parent to sponsor">
@@ -352,7 +431,7 @@ export function BitcoinRecovery({
                         </Field>
                         <Button
                           disabled={busy || running || !!output.blocked}
-                          onClick={() => void run("sponsor")}
+                          onClick={() => ordinary ? void requestFees("sponsor") : void run("sponsor")}
                         >
                           Prepare fee sponsorship
                         </Button>
@@ -394,38 +473,41 @@ export function BitcoinRecovery({
                         ))}
                       </div>
                     )}
+                      </div>
+                    </details>
                   </div>
-                  <label className="checkbox-field">
+                  {!ordinary && <label className="checkbox-field">
                     <input
                       type="checkbox"
                       checked={approved}
                       disabled={busy || running}
                       onChange={(event) => setApproved(event.target.checked)}
                     />
-                    I approve this recovery transaction and the maximum network
-                    fee shown. A deadline alone does not permit payment of
-                    locked trade funds.
-                  </label>
+                    I approve this recovery transaction and the additional fee limit shown.
+                    {output.kind === "escrow" && " A deadline alone does not permit payment of locked trade funds."}
+                  </label>}
                   <div className="action-row">
+                    {ordinary && <Button disabled={busy} onClick={()=>{setReviewFunds(false);setApproved(false);}}>Back</Button>}
                     <Button
                       variant="primary"
                       disabled={
                         busy ||
                         running ||
-                        !approved ||
+                        (!ordinary && !approved) ||
                         !output ||
                         output.needsPreparation ||
                         !!output.blocked
                       }
-                      onClick={() => void run("execute")}
+                      onClick={() => ordinary ? void requestFees("execute") : void run("execute")}
                     >
-                      {output.kind === "escrow" ? "Move locked escrow to Bitcoin" : "Execute saved Bitcoin exit"}
+                      {output.kind === "escrow" ? "Move locked escrow to Bitcoin" : ordinary ? (resume ? "Resume recovery" : "Start Bitcoin recovery") : "Execute saved Bitcoin exit"}
                     </Button>
                   </div>
                 </>
               )}
             </>
           )}
+          {ordinary && running && recovery.phase!=="waiting" && <p>Keep this wallet open. It will continue automatically as Bitcoin confirms each transaction.</p>}
           {running && (
             <Button disabled={busy} onClick={() => void run("stop")}>
               Pause Bitcoin recovery
@@ -433,7 +515,15 @@ export function BitcoinRecovery({
           )}
         </div>
       )}
-      {issue && <Notice tone="danger">{issue}</Notice>}
+      {transactions.length > 0 && <Disclosure title={`Bitcoin transactions (${transactions.length})`}>
+        <p>{confirmedTransactions.length} confirmed · {pendingTransactions.length} sent, awaiting a confirmation update</p>
+        {transactions.map(tx=><p key={tx.txid}><a target="_blank" rel="noreferrer" href={transactionURL+tx.txid}>{tx.status==="confirmed"?"Confirmed":"Sent"} · {tx.txid.slice(0,10)}…</a></p>)}
+      </Disclosure>}
+      {recovery?.partialDeposits && !error && <p role="status">Some deposit addresses could not be checked. Saved recovery files are still available. Use Find Bitcoin deposits to retry.</p>}
+      {recovery && (!ordinary || choosing || completed) && <Disclosure title="Recovery tools">{toolsPanel}</Disclosure>}
+      {issue && issue!==output?.blocked && !fundingNeeded && <Notice tone="danger">{ordinary && issue === "Failed to fetch"
+        ? "Your wallet couldn’t reach a recovery service. Check your connection and try again with the same saved funds."
+        : issue}</Notice>}
     </Section>
   );
 }

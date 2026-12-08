@@ -54,9 +54,12 @@ export function helpMarkdown(): Plugin {
         intro: plainText(intro),
         passages: body.flatMap(block => block.type === "list" ? block.items.map(plainText) : [plainText(block)]).filter(Boolean),
         html: marked.parser(body).replace(
-          /<p>(<img src="\/assets\/help\/screens\/[^"]+" alt="([^"]*)"[^>]*>)<\/p>/g,
-          (_, image: string, label: string) =>
-            `<details class="guide-screen"><summary>View screen · ${label}</summary>${image.replace("<img ", '<img loading="lazy" ')}</details>`,
+          /(?:<p>)?<img src="(\/assets\/help\/[^"]+)" alt="([^"]*)"[^>]*>(?:<\/p>)?/g,
+          (markup: string, path: string, label: string) => {
+            const image = markup.replace(/^<p>|<\/p>$/g, "");
+            const summary = path.startsWith("/assets/help/screens/") ? "View screen" : "View illustration";
+            return `<details class="guide-screen"><summary>${summary} · ${label}</summary><template>${image}</template></details>`;
+          },
         ),
       };
       return `export default ${JSON.stringify(guide)}`;

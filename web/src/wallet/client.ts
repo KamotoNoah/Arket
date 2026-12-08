@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";
 import {readLockMinutes,reloadTicket,savedSession,writeLockMinutes,type LockMinutes} from "./reload-session";
-import { FinancialBusy,WalletPaymentPending,FinancialPending,PublishRefusal,RecoveryFailure,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
+import { FinancialBusy,WalletPaymentPending,FinancialPending,PublishRefusal,RecoveryFailure,recoveryMessage,type RecoveryIssue,type WalletCommand,type WalletReply,type WalletState,type TorRoute } from "./types";
 export const reconciling=(error:unknown)=>error instanceof FinancialPending;
 function download(name:string,blob:Blob){
   const url=URL.createObjectURL(blob);
@@ -152,7 +152,7 @@ function prepare(): Promise<void> {
   const restoreFailed=(error:unknown)=>{
     if(!current()||!state.marketRecoveryRequired)return;
         const issue=error instanceof RecoveryFailure?error.issue:{kind:"invalid" as const};
-        const message=issue.kind==="unavailable"
+        const message=issue.kind==="check_failed"||issue.kind==="bitcoin_unavailable"?recoveryMessage(issue):issue.kind==="unavailable"
           ?"Arket could not restore saved trades because a backup service is unavailable. Try again when it reconnects."
           :issue.kind==="incomplete"
             ?"Account history couldn't be verified. Use your original recovery services or a device with saved records."
@@ -436,7 +436,7 @@ export const wallet = {
   conversion:(action:"review"|"send"|"cancel"|"inspect",id?:string)=>rpc({method:"conversion",action,id}),
   withdrawal:(command:Omit<Extract<WalletCommand,{method:"withdrawal"}>,"method">)=>rpc({method:"withdrawal",...command}),
   escrowRenewal:(trade:import("../protocol").Trade,reviewID?:string)=>rpc({method:"escrowRenewal",trade,reviewID}),
-  bitcoinRecovery:(action:"review"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[])=>rpc({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships}),
+  bitcoinRecovery:(action:"review"|"quote"|"prepare"|"sponsor"|"execute"|"stop",relays:string[],outpoint?:string,maxFee?:string,parent?:string,sponsorships?:string[])=>rpc({method:"bitcoinRecovery",action,relays,outpoint,maxFee,parent,sponsorships}),
   prepareExits: () => rpc({ method: "prepareExits" }),
   send: (address:string,amount:string) => rpc({method:"send",address,amount}),
   resumePayment: (id:string) => rpc({method:"resumePayment",id}),

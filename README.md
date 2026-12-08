@@ -81,7 +81,9 @@ Use Mutinynet test sats and simulate fiat payments.
 
 ### Installed app packages
 
-The **Installed apps** workflow builds a Windows installer, a macOS disk image, and an unsigned iPhone IPA. Select one platform or all three in GitHub Actions. Supply the public web deployment’s `service.json` and a native descriptor with the same Mutinynet coordinator key, externally reachable WSS Direct relays, and Tor routes. All selected packages embed the same validated assets. Windows and macOS bundle the Arti executable. The iPhone build embeds the Rust Arti library from RoboSats Exp. and requires iOS 17 or newer. Sign the IPA before installing it on a device.
+Run **Actions → Installed apps → Run workflow** and choose one platform or `all`. Each selected platform produces separate Mainnet and Mutinynet downloads. The outputs are an arm64 Android APK, Linux x86-64 executable tarball, Windows installer, macOS disk image, and unsigned iPhone IPA (iOS 17+, requires signing). Each download includes the source commit and SHA-256 checksum.
+
+Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. Include the public `treasuryDescriptor` in the native descriptor when the coordinator uses indexed fee addresses. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
 
 ### Payment windows and maker deposits
 

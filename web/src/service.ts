@@ -1,4 +1,4 @@
-import {webRelease,releaseDescriptor,requireReleaseIdentity} from "./release";
+import {releaseIdentity,webRelease,releaseDescriptor,requireReleaseIdentity} from "./release";
 import {ARKET_RUMOR_KIND, matchesRumor, rumorTags, type MessageType} from "./arket-rumor";
 import {timings} from "./wallet/timings";
 import {relayHints,retryDelay,noteServiceRelayActivity,verifyRelayDeployment} from "./wallet/recovery";
@@ -285,7 +285,7 @@ export class CoordinatorChannel{
  private pendingBytes=0;
  private assembly=new ServiceAssembly();private stop?:ReturnType<typeof relayHints>;private closed=false;session?:string;
  constructor(readonly connection:ServiceConnection,readonly pool:SimplePool=new ServicePool({enablePing:false,enableReconnect:false}),private readonly ownsPool=true,torRoute?:(ready:boolean)=>void){
-  if(webRelease)requireReleaseIdentity(connection,webRelease);
+  if(releaseIdentity)requireReleaseIdentity(connection,releaseIdentity);
   if(connection.network!==NETWORK||(connection.coordinator??"arket-local-v1")!==COORDINATOR||!/^[0-9a-f]{64}$/.test(connection.service)||connection.relays.length<1||connection.relays.length>3)throw new Error("Invalid service connection.");
   for(const url of connection.relays){
     verifyRelayDeployment(new URL(url));

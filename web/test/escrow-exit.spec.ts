@@ -24,6 +24,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     const ark=await arkFixture(context,phrase,100),routes=await escrowExitRoutes(context,fixture);
     await configureRecovery(page,[a.url,b.url]);
     await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
+    await openDisclosure(page,"Payment recovery details");
     await openDisclosure(page,"Escrow-preserving packages");
     const upload=page.getByLabel("Prepare escrow recovery from saved trade terms",{exact:true});
     const file=(request=fixture.request)=>({name:"escrow.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(request))});
@@ -68,6 +69,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     await restored.route("https://mutinynet.arkade.sh/**",async route=>{arkRequests++;await route.abort();});
     await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
     // Saved material needs no SDK session, even after a fresh phrase restore.
+    await openDisclosure(peer,"Payment recovery details");
     await openDisclosure(peer,"Escrow-preserving packages");
     await peer.getByLabel("Prepare escrow recovery from saved trade terms",{exact:true}).setInputFiles(file());
     await expect(peer.getByText("Escrow-preserving recovery saved on both backups.",{exact:true})).toBeVisible();
@@ -75,7 +77,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     let verifierLoads=0;
     await restored.route(/\/(?:exit-verify\.wasm|wasm_exec\.js)$/,async route=>{verifierLoads++;await route.abort();});
     b.disconnectOnRead=true;
-    await openSettingsSection(peer,"advanced");
+    await openSettingsSection(peer,"recovery");
     const download=peer.waitForEvent("download");
     await peer.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await (await download).createReadStream(),chunks:Buffer[]=[];
@@ -128,7 +130,7 @@ test("phrase recovery verifies and independently downloads the escrow saved insi
     // post-finalization graph, re-verify scripts or need either participant.
     b.disconnectOnRead=true;
     await context.route("https://mempool.mutinynet.arkade.sh/**",async()=>{throw new Error("download must stay independent");});
-    await openSettingsSection(page,"advanced");
+    await openSettingsSection(page,"recovery");
     const download=page.waitForEvent("download");
     await page.getByRole("button",{name:"Download Bitcoin recovery"}).click();
     const stream=await(await download).createReadStream(),chunks:Buffer[]=[];

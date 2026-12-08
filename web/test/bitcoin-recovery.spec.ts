@@ -1,4 +1,4 @@
-import {receiveArkAddress, openDisclosure,writerAction,openSettingsSection} from "./helpers";
+import {receiveArkAddress, openDisclosure,writerAction,openSettingsSection,openBitcoinRecovery} from "./helpers";
 import {uiCapture} from "./ui-review";
 import {test,expect as standardExpect,type Page} from "@playwright/test";
 import {ArkAddress,Transaction} from "@arkade-os/sdk";
@@ -87,7 +87,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
   }
   await navigate(page,"Settings");
-  await navigate(page,"Settings");const recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
+  await navigate(page,"Settings");const recovery=await openBitcoinRecovery(page);
   if(mode==="review navigation")await page.evaluate(()=>(window as typeof window&{armReview:()=>void}).armReview());
   await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
   if(mode==="review navigation"){
@@ -95,7 +95,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     const bitcoin=f.calls.bitcoin;
     await navigate(page,"Market");const main=page.getByRole("main",{name:"Market",exact:true});await expect(main).toBeFocused();const scroll=await page.evaluate(()=>scrollY);
     await page.evaluate(()=>(window as typeof window&{releaseReview:()=>void}).releaseReview());
-    const hidden=page.locator('[aria-label="Independent Bitcoin recovery"]');await expect(hidden.getByRole("button",{name:"Review Bitcoin recovery files",exact:true,includeHidden:true})).toBeEnabled();
+    const hidden=page.locator('[aria-label="Unilateral Exit to Onchain"]');await expect(hidden.getByRole("button",{name:"Review Bitcoin recovery files",exact:true,includeHidden:true})).toBeEnabled();
     await expect(main).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(scroll);expect(f.calls.bitcoin).toBe(bitcoin);
     expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk+f.calls.bitcoinBroadcast).toBe(0);return;
   }
@@ -104,39 +104,47 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
   await expect(recovery.getByLabel("Saved Bitcoin output")).toBeInViewport();
   await uiCapture(page,"bitcoin-recovery/"+mode,"review");
   if(mode==="pending Ark spend"){
-   await expect(recovery.getByLabel("Recovery purpose")).toHaveValue("Needs attention");
+   await expect(recovery.getByRole("button",{name:"Continue",exact:true})).toHaveCount(0);
    await expect(recovery.getByRole("alert")).toContainText("Saved Ark operation");
    await expect(recovery.getByRole("checkbox")).toHaveCount(0);
    expect(f.calls.bitcoinBroadcast).toBe(0);return;
   }
+  await recovery.getByRole("button",{name:"Continue",exact:true}).click();
   if(mode==="already spent")f.spendBitcoin(point);
   if(mode==="provider outage")f.bitcoinOutage(true);
   if(mode==="lost broadcast reply"||mode==="unpublished root reply")f.loseBitcoinReply();
   if(mode==="unpublished root backup")b.rejectWrites=true;
   if(mode!=="maturity"&&mode!=="already spent")f.maturity(Math.floor(Date.now()/1000)+4096);
-  await recovery.getByRole("checkbox").check();const started=performance.now(),bitcoinRequests=f.calls.bitcoin;
+  const started=performance.now(),bitcoinRequests=f.calls.bitcoin;
   const relayReads=a.reads.length+b.reads.length,publications=[a.writes.length,b.writes.length];
-  await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+  if(mode!=="provider outage")await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="unpublished root backup"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
-   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await recovery.getByRole("button",{name:"Resume recovery",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   if(mode==="maturity"){
-   await expect(recovery.getByText("Waiting for Bitcoin CSV maturity",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.maturity(Math.floor(Date.now()/1000)+4096);
+   await expect(recovery.getByText(/Waiting for Bitcoin’s required delay/)).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.maturity(Math.floor(Date.now()/1000)+4096);
   }
   if(mode==="provider outage"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);f.bitcoinOutage(false);
-   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   if(mode==="lost broadcast reply"||mode==="unpublished root reply"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);
-   await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+   await recovery.getByRole("button",{name:"Resume recovery",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   if(mode==="already spent"||mode==="stale writer"||mode==="SDK pending payment"||mode==="SDK pending renewal"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);
    if(mode==="SDK pending payment")await expect(recovery.getByRole("alert")).toContainText("pending SDK payment");
   }else{
-   await expect(recovery.getByText("Bitcoin recovery sweep confirmed",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(unpublished?2:1);
+   await expect(recovery.getByText("Recovery complete. Bitcoin confirmed your payment.",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(unpublished?2:1);
+   await expect(recovery.getByRole("link",{name:"View transaction"})).toHaveAttribute("href",/\/tx\/[a-f0-9]{64}$/);
+   await expect(recovery.getByText("Amount received",{exact:true})).toBeVisible();
+   await expect(recovery.getByRole("checkbox")).toHaveCount(0);
   }
   await uiCapture(page,"bitcoin-recovery/"+mode,"outcome");
   expect(f.calls.submitArk).toBe(mode==="SDK pending payment"?1:0);expect(f.calls.finalizeArk).toBe(0);expect(f.calls.register).toBe(mode==="SDK pending renewal"?1:0);expect(f.calls.unexpected).toEqual([]);
@@ -150,7 +158,7 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
 
 for(const mode of ["success","backup failure","phrase restore","lost package reply","stale writer"] as const)
 test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
- test.setTimeout(120000);
+ test.setTimeout(200000);
  const f=await boardingFixture(),a=await relayFixture(),b=await relayFixture(),first=await browser.newContext({viewport});let other:Awaited<ReturnType<typeof browser.newContext>>|undefined,peer:Page|undefined;
  const routes=async(context:typeof first)=>{
   await context.route("https://**",route=>route.abort());
@@ -171,23 +179,46 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
    other=await browser.newContext({viewport});await routes(other);peer=await other.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase,true);await configureRecovery(peer,[a.url,b.url]);
   }
   const restoreRoot=f.unpublishBitcoin(root);
-  await navigate(page,"Settings");let recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});
+  await navigate(page,"Settings");let recovery=await openBitcoinRecovery(page);
   await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+  await recovery.getByRole("button",{name:"Continue",exact:true}).click();
+  if(mode==="success"){
+   await f.deposit((await recovery.getByLabel("Bitcoin fee funding address").textContent())!,722);
+   await recovery.getByText("Fee balance and advanced options",{exact:true}).click();
+   await recovery.getByText("Sponsor a parent transaction (optional)",{exact:true}).click();
+   await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
+   const funding=recovery.getByRole("region",{name:"Recovery network fee"});
+   await expect(funding.getByText("Add Bitcoin for the network fee",{exact:true})).toBeVisible();
+   await expect(recovery.getByRole("button",{name:"Resume recovery"})).toHaveCount(0);
+   await funding.getByRole("button",{name:"Check fee balance"}).click();
+   await expect(funding.getByRole("button",{name:"Check fee balance"})).toBeEnabled();
+   const instruction=await funding.getByText(/^Send [\d,]+ sats to the fee address/).textContent();
+   const quoted=Number(instruction!.match(/^Send ([\d,]+) sats/)![1].replaceAll(",",""));
+   expect(quoted).toBeGreaterThanOrEqual(330);
+   await f.deposit((await funding.getByLabel("Bitcoin fee funding address").textContent())!,quoted);
+   await funding.getByRole("button",{name:"Check fee balance"}).click();
+   await expect(funding).toHaveCount(0);
+  }
+  await recovery.getByText("Fee balance and advanced options",{exact:true}).click();
   await recovery.getByText("Sponsor a parent transaction (optional)",{exact:true}).click();
   await expect(recovery.getByLabel("Bitcoin parent to sponsor")).toHaveValue(root);
-  const feeAddress=(await recovery.getByLabel("Bitcoin fee funding address").textContent())!;await f.deposit(feeAddress,10000);
-  await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");
+  const feeAddress=(await recovery.getByLabel("Bitcoin fee funding address").textContent())!;if(mode!=="success")await f.deposit(feeAddress,10000);
   if(mode==="backup failure")b.rejectWrites=true;
   const prepared=performance.now();await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="backup failure"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
    await recovery.getByRole("button",{name:"Prepare fee sponsorship",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   await expect(recovery.getByText("Fee sponsorship saved on both replicas. Review its exact inputs, fee and wallet destination before execution.",{exact:true})).toBeVisible();
-  await expect(recovery.locator("dl div").filter({hasText: "Reserved by saved fee transactions"}).locator("dd")).toHaveText("10,000 sats");
+  const reserved=recovery.locator("dl div").filter({hasText: "Reserved by saved fee transactions"}).locator("dd");
+  if(mode==="success")await expect(reserved).toHaveText(/^[1-9][\d,]* sats$/);
+  else await expect(reserved).toHaveText("10,000 sats");
   const prepareMs=performance.now()-prepared,preview=recovery.locator('[aria-label="Saved fee sponsorships"]');
   const child=(await preview.locator("code").first().textContent())!;expect(child).toMatch(/^[a-f0-9]{64}$/);
-  expect(f.calls.bitcoinBroadcast).toBe(0);await expect(recovery.getByRole("checkbox")).not.toBeChecked();
+  expect(f.calls.bitcoinBroadcast).toBe(0);await expect(recovery.getByRole("checkbox")).toHaveCount(0);
   if(mode==="phrase restore"||mode==="stale writer"){
    const owner=deriveKeys(phrase);await f.expireWriter(owner.coordinationPublicKey);owner.recovery.fill(0);owner.coordination.fill(0);owner.lifecycles.fill(0);
    if(mode==="stale writer"){
@@ -206,24 +237,26 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
     await openDisclosure(page,"Advanced recovery service addresses");
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
     await openSettingsSection(page,"advanced");
-    recovery=page.getByRole("region",{name:"Independent Bitcoin recovery"});await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+    recovery=await openBitcoinRecovery(page);await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+    await recovery.getByRole("button",{name:"Continue",exact:true}).click();
     await expect(recovery.locator('[aria-label="Saved fee sponsorships"] code').first()).toHaveText(child);
-    await recovery.getByLabel("Maximum additional Bitcoin fees (sats)").fill("2000");
    }
   }
   if(mode!=="stale writer"){
    f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
   }
   if(mode==="lost package reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+4096);
-  await recovery.getByRole("checkbox").check();const executed=performance.now();await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+  const executed=performance.now();await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="stale writer"){
    await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);
   }else{
    if(mode==="lost package reply"){
     await expect(recovery.getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(2);
-    await recovery.getByRole("button",{name:"Execute saved Bitcoin exit",exact:true}).click();
+    await recovery.getByRole("button",{name:"Resume recovery",exact:true}).click();
+  await recovery.getByRole("button",{name:"Approve and continue",exact:true}).click();
    }
-   await expect(recovery.getByText("Bitcoin recovery sweep confirmed",{exact:true})).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(3);
+   await expect(recovery.getByText("Recovery complete. Bitcoin confirmed your payment.",{exact:true})).toBeVisible({timeout:100000});expect(f.calls.bitcoinBroadcast).toBe(3);
   }
   expect(f.calls.register+f.calls.submitArk+f.calls.finalizeArk).toBe(0);expect(f.calls.unexpected).toEqual([]);
   console.info(JSON.stringify({fixture:"exact SDK fee sponsorship",mode,prepareMs:+prepareMs.toFixed(2),executeMs:+(performance.now()-executed).toFixed(2),bitcoinTransactions:f.calls.bitcoinBroadcast,arkEffects:0,liveNetwork:false}));

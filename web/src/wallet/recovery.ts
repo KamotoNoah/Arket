@@ -302,9 +302,14 @@ export function terminalRecoveryRecord(record:RecoveryRecord) {
 }
 // Equal imported packages are immutable documents, not terminal receipts. Their
 // content-addressed namespace cannot retire an operation or release inputs.
-function immutableBitcoinDisputeRecord(record:RecoveryRecord){
+export const recoveryDigest = (payload: Record<string, unknown>) =>
+  hex(sha256(new TextEncoder().encode(JSON.stringify(payload))));
+function immutableRecoveryDocument(record:RecoveryRecord){
+ if(record.revision!==1||record.parent!==null)return false;
+ if(record.entity.startsWith("exit:")&&(record.payload.kind==="exit"||record.payload.kind==="escrow"))
+   return record.entity===`exit:${recoveryDigest(record.payload)}`;
  const pkg=record.payload.package as Record<string,unknown>|undefined;
- return record.revision===1&&record.parent===null&&record.payload.kind==="bitcoin-dispute-delivery"&&pkg?.format==="arket.bitcoin-dispute.v1"&&
+ return record.payload.kind==="bitcoin-dispute-delivery"&&pkg?.format==="arket.bitcoin-dispute.v1"&&
   record.entity===`bitcoin-outcome:${pkg.trade}:${hex(sha256(new TextEncoder().encode(JSON.stringify(pkg))))}`;
 }
 
@@ -335,7 +340,7 @@ export function recoveryHeads(
         // retain both ciphertexts but select one head. Effect-bearing records,
         // changed facts and mutable histories still reject competing events.
         const previous=seen.get(other)?.record;
-        if(!(terminalRecoveryRecord(record)||immutableBitcoinDisputeRecord(record))||JSON.stringify(previous)!==JSON.stringify(record))
+        if(!(terminalRecoveryRecord(record)||immutableRecoveryDocument(record))||JSON.stringify(previous)!==JSON.stringify(record))
           throw new RecoveryFailure("invalid","Recovery fork detected. Spending remains locked.");
       }
       children.set(parent, event.id);
@@ -784,7 +789,7 @@ export class RecoveryReplicas {
             },
           });
           if (finished) subscription.close("arket-read-finished");
-      } catch {finish(new Error("Recovery relay is unavailable."));}};
+      } catch {finish(new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay));}};
       subscribe();
     });
   }
@@ -987,6 +992,13 @@ export class RecoveryReplicas {
       for (const [id, event] of result.value) events.set(id, event);
     return { events, results, urls };
   }
+  // A mutable context may start at revision one only after every configured
+  // source has answered. A read used for offline exits cannot establish absence.
+  async readContext(key:Uint8Array,entity:string){
+    const {events,results}=await this.history(key);
+    for(const result of results)if(result.status==="rejected")throw result.reason;
+    return recoveryHeads(key,events.values()).get(entity);
+  }
   // Independent Bitcoin recovery reads authenticated material without repair,
   // spending authority, a coordinator call or an Ark provider. Either replica
   // or locally retained material can suffice; this never certifies completeness.
@@ -1032,7 +1044,9 @@ export class RecoveryReplicas {
     const results = settled.slice(0,this.relays.length).flatMap(result => result.status === "fulfilled" ? [result.value] : []);
     // Validate the entire union BEFORE repairing either replica. This includes
     // local heads and pending events, so stale devices cannot overwrite a fork.
-    const heads = recoveryHeads(key,events.values());
+    let heads:Map<string,RecoveryHead>;
+    try{heads=recoveryHeads(key,events.values());}
+    catch(error){throw error instanceof RecoveryFailure?error:new RecoveryFailure("invalid");}
     await validate?.(heads);
     for (const event of [...events.values()].sort((a, b) => a.created_at - b.created_at))
       this.remember(event);

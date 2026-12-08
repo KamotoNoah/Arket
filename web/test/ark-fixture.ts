@@ -115,11 +115,11 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
       beforeRoot=()=>{if(skip-->0)return Promise.resolve();entered();return gate;};
       return {started,release(){beforeRoot=undefined;release();}};
     },
-    addCoin(amount=21000) {
+    addCoin(amount=21000,createdAt=Math.floor(Date.now()/1000)) {
       const tx=new Transaction({version:2});tx.addInput({txid:"02".repeat(32),index:coins.length});
       tx.addOutput({script:script.pkScript,amount:BigInt(amount)});roots.set(tx.id,tx);
       const added={...coin,amount:String(amount),outpoint:{txid:tx.id,vout:0},commitmentTxids:[tx.id],
-        createdAt:String(Math.floor(Date.now()/1000)),isSpent:false,isSwept:false,isUnrolled:false,spentBy:"",settledBy:"",arkTxid:""};
+        createdAt:String(createdAt),isSpent:false,isSwept:false,isUnrolled:false,spentBy:"",settledBy:"",arkTxid:""};
       coins.push(added);return added;
     },
     async hint(added=coin,count=1,spent=false) {

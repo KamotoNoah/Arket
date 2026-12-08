@@ -32,11 +32,12 @@ import (
 )
 
 type Participant struct {
-	Actor      string `json:"actor"`
-	Key        string `json:"key"`
-	Chat       string `json:"chat"`
-	Address    string `json:"address"`
-	Appearance string `json:"appearance,omitempty"`
+	Actor          string `json:"actor"`
+	Key            string `json:"key"`
+	Chat           string `json:"chat"`
+	Address        string `json:"address"`
+	BitcoinAddress string `json:"bitcoinAddress"`
+	Appearance     string `json:"appearance,omitempty"`
 }
 type Lock struct {
 	Role   string `json:"role"`
@@ -226,6 +227,7 @@ type PaymentOption struct {
 }
 
 type TradeDetails struct {
+	BitcoinRecoveryRuling   string                             `json:"bitcoinRecoveryRuling,omitempty"`
 	PaymentOptions          []PaymentOption                    `json:"paymentOptions"`
 	DirectFunding           *wire.DirectFundingTerms           `json:"directFunding,omitempty"`
 	FundingDeadline         int64                              `json:"fundingDeadline,omitempty"`
@@ -446,6 +448,9 @@ func Key(s string) (*btcec.PublicKey, error) {
 	return schnorr.ParsePubKey(b)
 }
 func ValidPerson(p Participant, operator string) bool {
+	if _, err := bitcoinAwardScript(p.BitcoinAddress); err != nil {
+		return false
+	}
 	if !ValidKey(p.Actor) || !ValidKey(p.Chat) {
 		return false
 	}

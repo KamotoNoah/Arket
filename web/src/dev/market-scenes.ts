@@ -44,7 +44,7 @@ export function labDraft(terms:OfferTerms,at:number):Trade{
 }
 
 const bytes=(value:string)=>sha256(new TextEncoder().encode(value));
-const person=(seed:string):Participant=>({actor:hex(bytes(seed+":actor")),key:hex(bytes(seed+":key")),chat:hex(bytes(seed+":chat")),address:"lab-not-a-payment-address",appearance:hex(bytes(seed+":portrait"))});
+const person=(seed:string):Participant=>({actor:hex(bytes(seed+":actor")),key:hex(bytes(seed+":key")),chat:hex(bytes(seed+":chat")),address:"lab-not-a-payment-address",bitcoinAddress:"lab-not-a-payment-address",appearance:hex(bytes(seed+":portrait"))});
 export function marketDataset(selection:LabSelection){
   const trades:Trade[]=[],actors:Record<string,string>={},payments:WalletActivity[]=[];
   const count=selection.scenario==="empty"?0:selection.count,rate=labRate("USD",LAB_TIME);

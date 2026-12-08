@@ -143,7 +143,7 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
     await unlockWallet(receiver);
     await openSavedTrade(receiver, f.trade.id);
     await openDisclosure(receiver, "Bitcoin recovery package");
-    await expect(receiver.getByText("The platform's relay delivery was verified and saved automatically. Bitcoin dispute payments are not enabled.", { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(receiver.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible({ timeout: 30000 });
     await uiCapture(receiver, "relay-delivery/1440", "relay-saved", true);
     expect(network.calls.bitcoinBroadcast).toBe(0);
     expect(network.calls.submitArk).toBe(0);
@@ -155,7 +155,7 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
       for (const event of [...relay.records.values()].filter(event => event.kind === 1059))
         relay.publish(event);
     await receiver.waitForTimeout(3000);
-    await expect(receiver.getByText("The platform's relay delivery was verified and saved automatically. Bitcoin dispute payments are not enabled.", { exact: true })).toBeVisible();
+    await expect(receiver.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible();
     expect(deliveryWrites()).toEqual(relayWrites);
     // Saving the canonical package also queues its ordinary encrypted backup.
     // Attribute that independent outbox work instead of calling it a resend.
@@ -393,7 +393,7 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
     }
     await openSavedTrade(page, f.trade.id);
     await openDisclosure(page, "Bitcoin recovery package");
-    await expect(page.getByText("The platform's relay delivery was verified and saved automatically. Bitcoin dispute payments are not enabled.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible();
     await uiCapture(page, "relay-delivery/390", "phone-saved", true);
     // One delivery subscription per relay and session, bounded.
     for (const relay of [a, b]) {

@@ -65,7 +65,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     await expect(code).toHaveText(/^bitcoin:tb1p/);
     await f.deposit((await code.textContent())!.split("?")[0],value);
     await expect.poll(()=>f.calls.finalize,{timeout:30000}).toBe(1);
-   }else await f.fundVirtual(ArkAddress.decode((await code.textContent())!).pkScript,value);
+   }else await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await code.textContent())!)).pkScript,value);
    await page.keyboard.press("Escape");
    await expect(page.locator("[data-wallet-balance]")).toContainText(value.toLocaleString("en-US"));await navigate(page,"Market");
   }

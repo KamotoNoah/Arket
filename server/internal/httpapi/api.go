@@ -35,6 +35,7 @@ type API struct {
 	Hub                       *Hub
 	Origin                    string
 	Fixture                   bool
+	IsolatedRecoveryRelays    bool
 	BitcoinDisputesAcceptance bool
 
 	// FixtureOnlyClockOffset shifts the coordinator's business clock in

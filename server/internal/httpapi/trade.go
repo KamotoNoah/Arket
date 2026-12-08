@@ -614,7 +614,7 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		d.Released = nil
 		d.Preparation = nil
 	case "accept_ruling":
-		if p.BitcoinSelection && !a.BitcoinDisputesAcceptance {
+		if p.BitcoinSelection && (!a.BitcoinDisputesAcceptance || d.Ruling == nil || d.BitcoinRecoveryRuling != d.Ruling.Command.CommandId) {
 			reject("Bitcoin dispute authorization is disabled.")
 			return
 		}
@@ -845,8 +845,6 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		}
 
 	case "bitcoin":
-		// Acceptance-only controls: the ordinary preview and production service
-		// cannot issue Bitcoin dispute signatures.
 		if !a.BitcoinDisputesAcceptance || !market.RulingUsesBitcoin(t, d) || d.Bitcoin != nil || t.State != "disputed" || d.Released != nil || d.Preparation != nil || d.Payout != nil || !market.ValidKey(recoveryAccount) || market.Role(t, c.Actor) != market.Executor(d) || p.Bitcoin == nil || market.ValidateBitcoinSettlement(t, d, *p.Bitcoin) != nil {
 			reject("Bitcoin dispute authorization is disabled or differs from its exact fee review.")
 			return

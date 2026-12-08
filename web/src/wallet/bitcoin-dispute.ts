@@ -1,3 +1,4 @@
+import {DisputeDeliveryStorageError} from "./relay-delivery";
 import {CSVMultisigTapscript,P2A,SingleKey,Transaction,TxWeightEstimator,getNetwork,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {ed25519} from "@noble/curves/ed25519.js";
@@ -28,7 +29,7 @@ export type BitcoinDisputeSummary={parent:string;child:string;feeSats:number;poo
 export type BitcoinDisputeObservation={state:"pending"|"confirmed"|"conflict";parentPresent:boolean;childPresent:boolean;parentConfirmed:boolean;childConfirmed:boolean};
 export type BitcoinDisputeDelivery={format:"arket.bitcoin-dispute-delivery.v1";trade:string;generation:string;ruling:string;
  recipient:string;digest:string;ciphers:string[];signature:string};
-export class DisputeDeliveryStorageError extends Error {}
+export {DisputeDeliveryStorageError} from "./relay-delivery";
 const bytes=(value:string)=>{
  if(typeof value!=="string"||!value.length||value.length%2||!/^[a-f0-9]+$/.test(value))throw new Error("Bitcoin dispute package contains invalid bytes.");
  return unhex(value);
@@ -50,7 +51,16 @@ function scope(trade:Trade){
  if(approved.outputsLength!==outputs.length+1||outputs.some((out,i)=>approved.getOutput(i).amount!==out.amount||hex(approved.getOutput(i).script!)!==hex(out.script))||
   approved.getOutput(outputs.length).amount!==0n||hex(approved.getOutput(outputs.length).script!)!==hex(P2A.script))
   throw new Error("Bitcoin dispute awards differ from the platform's exact signed settlement.");
- return {d,executor,outputs};
+ const bitcoinOutputs=outputs.map(output=>{
+  if(!output.owner)return output;
+  const address=participant(trade,output.owner,d).bitcoinAddress;
+  const tx=new Transaction();
+  tx.addOutputAddress(address,output.amount,getNetwork(CHAIN.sdk));
+  const script=tx.getOutput(0).script!;
+  if(script.length!==34||script[0]!==0x51||script[1]!==32)throw new Error("Invalid signed Bitcoin payout address.");
+  return {...output,script};
+ });
+ return {d,executor,outputs:bitcoinOutputs};
 }
 export const bitcoinDisputeFeeBytes=(value:Pick<BitcoinDisputePackage,"trade"|"generation"|"ruling"|"parent"|"child"|"feeSats"|"feeRate"|"feeAddress">)=>
  encode(["arket.bitcoin-dispute-fee.v1",NETWORK,COORDINATOR,value.trade,value.generation,value.ruling,value.parent,value.child,value.feeSats,value.feeRate,value.feeAddress]);

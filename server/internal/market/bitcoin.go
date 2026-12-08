@@ -65,6 +65,54 @@ func BitcoinTransaction(encoded string) (*btcwire.MsgTx, error) {
 	return tx, nil
 }
 
+func bitcoinAwardScript(address string) ([]byte, error) {
+	params, _ := deployment.BitcoinNetwork(Network)
+	decoded, err := btcutil.DecodeAddress(address, params)
+	taproot, ok := decoded.(*btcutil.AddressTaproot)
+	if err != nil || !ok || !taproot.IsForNet(params) {
+		return nil, errors.New("invalid Bitcoin award address")
+	}
+	return txscript.PayToAddrScript(taproot)
+}
+
+func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
+	if d.Outcome != "dispute" || d.Allocation == nil {
+		return nil, errors.New("missing dispute allocation")
+	}
+	outputs, err := PayoutOutputs(t, d)
+	if err != nil {
+		return nil, err
+	}
+	amounts, err := AllocateContributions(d.Locks, *d.Allocation)
+	if err != nil {
+		return nil, err
+	}
+	index := 0
+	for i, role := range []string{"buyer", "seller"} {
+		person := Person(t, d, role)
+		consent := d.TakerConsent
+		action := wire.TradeCommandAction("match")
+		if role == string(t.MakerRole) {
+			consent = &d.MakerConsent
+			action = "draft"
+		}
+		var terms TradePayload
+		if consent == nil || consent.Command.TradeId != t.Id || consent.Command.Action != action || consent.Command.Actor != person.Actor || consent.Command.Network != Network || consent.Command.Coordinator != Coordinator || !Verify(person.Actor, consent.Signature, TradeCommandBytes(consent.Command)) || json.Unmarshal([]byte(consent.Command.Payload), &terms) != nil || terms.Person == nil || *terms.Person != person {
+			return nil, errors.New("Bitcoin award differs from participant consent")
+		}
+		if amounts[i] == 0 {
+			continue
+		}
+		script, err := bitcoinAwardScript(person.BitcoinAddress)
+		if err != nil {
+			return nil, err
+		}
+		outputs[index].PkScript = script
+		index++
+	}
+	return outputs, nil
+}
+
 // Verify the designated peer's exact PSBT before the SDK arbiter identity adds
 // its share. This recomputes the same original CSV leaf and every output.
 func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement) error {
@@ -92,7 +140,7 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 		return invalid
 	}
 	tx := packet.UnsignedTx
-	expected, err := PayoutOutputs(t, d)
+	expected, err := bitcoinAwardOutputs(t, d)
 	if err != nil || tx.Version != 3 || tx.LockTime != 0 || len(tx.TxIn) != 3 || len(tx.TxOut) != len(expected)+1 {
 		return invalid
 	}

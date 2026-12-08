@@ -23,7 +23,7 @@ import {
   type Submit,
 } from "../wallet/psbt";
 import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
-import {webRelease} from "../release";
+import {releaseIdentity} from "../release";
 import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
 import {ESCROW_RESERVE,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
@@ -41,7 +41,17 @@ export type RulingApprovers="buyer"|"seller"|"either";
 export const approverRoles=(choice?:RulingApprovers):("buyer"|"seller")[]=>choice==="either"?["buyer","seller"]:choice==="buyer"||choice==="seller"?[choice]:[];
 export type TradeMember={protocol:"arket.market.v1";coordinator:{network:typeof NETWORK;authority:string};
   id:string;generation:string;actor:string;address:string;type?:"default"|"delegate";descriptor:string;params:Record<string,string>};
-export type Participant={actor:string;key:string;chat:string;address:string;appearance?:string};
+export type Participant={actor:string;key:string;chat:string;address:string;bitcoinAddress:string;appearance?:string};
+// Both records contain only scalar JSON fields. The signature covers the
+// original command bytes, while stored JSON objects can reorder their keys.
+export function sameSignedFields(left:unknown,right:unknown):boolean{
+  if(left===right)return true;
+  if(!left||!right||typeof left!=="object"||typeof right!=="object"||Array.isArray(left)||Array.isArray(right))return false;
+  const keys=Object.keys(left);
+  return keys.length===Object.keys(right).length&&keys.every(key=>
+    Object.hasOwn(right,key)&&Reflect.get(left,key)===Reflect.get(right,key));
+}
+
 export type LockedOutput={role:EscrowBinding["role"];txid:string;vout:number;value:number;script:string};
 export function sameEscrowLocks(candidate: unknown, locks: readonly LockedOutput[]): boolean {
   return Array.isArray(candidate) && candidate.length === locks.length &&
@@ -72,7 +82,7 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
   earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
-  approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
+  bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
   retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
   cancellationState?:"matched"|"funded"|"payment_sent";
   funding?:Record<string,{operation:string;locks:LockedOutput[]|null;admittedAt?:number}>;
@@ -336,8 +346,8 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(p.swift?.currency!==d.swift?.currency||p.swift?.route!==d.swift?.route||p.swift?.hours!==d.swift?.hours)
       throw new Error("The signed SWIFT route differs.");
     if(Number(p.window??0)!==Number(d.window??0))throw new Error("Financial trade changed its signed settlement policy.");
-    if(JSON.stringify(p.person)!==JSON.stringify(person)||action==="draft"&&(p.generation!==d.generation||p.principal!==trade.maximum_sats||p.fiat!==trade.maximum_fiat_minor||p.makerRole!==trade.maker_role||p.minimum!==trade.minimum_sats||p.minimumFiat!==d.minimumFiat||JSON.stringify(p.rate)!==JSON.stringify(d.rate))||
-      action==="match"&&(p.principal!==trade.principal_sats||p.fiat!==trade.fiat_minor||JSON.stringify(p.rate)!==JSON.stringify(d.acceptedRate)))
+    if(!person.bitcoinAddress||!sameSignedFields(p.person,person)||action==="draft"&&(p.generation!==d.generation||p.principal!==trade.maximum_sats||p.fiat!==trade.maximum_fiat_minor||p.makerRole!==trade.maker_role||p.minimum!==trade.minimum_sats||p.minimumFiat!==d.minimumFiat||!sameSignedFields(p.rate,d.rate))||
+      action==="match"&&(p.principal!==trade.principal_sats||p.fiat!==trade.fiat_minor||!sameSignedFields(p.rate,d.acceptedRate)))
       throw new Error("Financial trade terms differ from signed participant consent.");
   }
   // A matched trade carries the coordinator's authenticated match stamp:
@@ -401,7 +411,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       !schnorr.verify(unhex(timing.signature),sha256(timingProofBytes(trade.id,d.generation,timing)),unhex(d.arbiter)))
       throw new Error("The platform's payment window could not be verified.");
   }
-  const descriptor=webRelease?.treasuryDescriptor;
+  const descriptor=releaseIdentity?.treasuryDescriptor;
   let expectedFee=options?.feeAddress;
   if(d.feeIndex!==undefined){
     if(!descriptor || !Number.isSafeInteger(d.feeIndex) || d.feeIndex<0 || d.feeIndex>=0x80000000) throw new Error("Invalid treasury allocation.");

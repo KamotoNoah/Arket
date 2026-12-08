@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 import {Transaction} from "@arkade-os/sdk";
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {sealBitcoinDispute,retainBitcoinDispute} from "./bitcoin-dispute";
-import {executeBitcoinDispute} from "./bitcoin-recovery";
+import {executeBitcoinDispute} from "./bitcoin-dispute-execution";
 import {localRecovery,recoveryDigest} from "./recovery-store";
 import {RecoveryReplicas} from "./recovery";
 import {relayFixture} from "../../test/relay-fixture";

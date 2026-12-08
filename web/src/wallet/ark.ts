@@ -130,7 +130,7 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
   // Resolve coordinator-advertised /relay for installed profiles.
   const installedRelay=import.meta.env?.MODE==="native"?defaultCoordinatorRelay():undefined;
   Object.assign(walletNetwork,{fundingWindows:config.fundingWindows,paymentWindows:config.paymentWindows??[],url:config.arkURL,signer:config.signer,bitcoinURL:config.bitcoinURL,fixture,
-    bitcoinDisputesAcceptance:NETWORK==="mutinynet"&&["127.0.0.1","localhost","[::1]"].includes(self.location.hostname)&&config.bitcoinDisputesAcceptance===true,
+    bitcoinDisputesAcceptance:config.bitcoinDisputesAcceptance===true,
     executorURL:fixture?fixtureExecutor:CHAIN.executorURL,
     boardingEnabled:config.boardingEnabled===true,lightningEnabled:config.lightningEnabled===true,
     arbiter:config.arbiter??"",feeAddress:config.feeAddress??"",
@@ -857,6 +857,25 @@ export async function connectArk(
     // Reads are exposed only for explicit discovery/receiving. Routine
     // balance and send use Ark-only public methods; mutations remain guarded.
     const explorer = new EsploraProvider(walletNetwork.bitcoinURL);
+    // HD discovery probes many boarding addresses at once. Pace only its read
+    // burst and retain the SDK's full gap window and failure reporting.
+    let discoveryReads:Promise<void>|undefined;
+    function addressRead<T>(read:()=>Promise<T>):Promise<T>{
+      if(!discoveryReads)return read();
+      const result=discoveryReads.then(async()=>{
+        try{return await read();}
+        catch(error){
+          const failure=error as {name?:string;status?:number;retryAfterMs?:number};
+          if(failure?.name!=="FetchError" && failure?.status!==429)throw error;
+          const delay=failure.retryAfterMs??1500;
+          if(delay>10000)throw error;
+          await new Promise(resolve=>setTimeout(resolve,delay));
+          return read();
+        }
+      });
+      discoveryReads=result.then(()=>{},()=>{});
+      return result;
+    }
     const executorURL = walletNetwork.executorURL;
     const executorProvider = executorURL ? new RestExecutorProvider(executorURL) : undefined;
     if (executorProvider) {
@@ -877,8 +896,8 @@ export async function connectArk(
       arkProvider: provider,
       indexerProvider: indexer,
       onchainProvider: { ...arkOnly,
-        getCoins: explorer.getCoins.bind(explorer),
-        getTransactions: explorer.getTransactions.bind(explorer),
+        getCoins: address=>addressRead(()=>explorer.getCoins(address)),
+        getTransactions: address=>addressRead(()=>explorer.getTransactions(address)),
         getRawTransaction: explorer.getRawTransaction.bind(explorer),
         getTxStatus: explorer.getTxStatus.bind(explorer),
         getMedianTimePast: explorer.getMedianTimePast.bind(explorer),
@@ -929,8 +948,11 @@ export async function connectArk(
         const provider = `${walletNetwork.url}|${walletNetwork.signer}|${executorURL ?? ""}`;
         if (!force && await walletDiscoveryComplete(actor, provider)) return;
         const current = () => spending?.current?.() ?? true;
-        if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current);
-        else await wallet.restore();
+        discoveryReads=Promise.resolve();
+        try{
+          if (executorProvider) await restoreExecutorFunds(wallet, executorProvider, current);
+          else await wallet.restore();
+        }finally{discoveryReads=undefined;}
         if (!current()) throw new Error("Wallet session changed during discovery.");
         await walletDiscoveryComplete(actor, provider, true);
       },

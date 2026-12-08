@@ -81,7 +81,7 @@ export function selectionQuery(value:LabSelection) {
 }
 
 const publicKey = (n:number) => hex(schnorr.getPublicKey(new Uint8Array(32).fill(n)));
-const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),address:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
+const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),address:"lab-preview-not-a-payment-address",bitcoinAddress:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
 export const LAB_PEOPLE = {buyer:person(1),seller:person(2)};
 const rateKey=new Uint8Array(32).fill(9);
 export function labRate(currency="USD",now=Date.now()):ExchangeRate {

@@ -3,24 +3,21 @@ import {IDBFactory} from "fake-indexeddb";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
- DefaultContractHandler,identityDescriptor,OnchainWallet,Transaction,UnilateralExit,ChainTxType,SingleKey,VtxoScript,
+import {InMemoryIntentRepository,OnchainWallet,Transaction,SingleKey,VtxoScript,
  MultisigTapscript,CSVMultisigTapscript,buildOffchainTx,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
 import {bitcoinCoreFixture} from "./bitcoin-core-fixture";
 import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
-import {arkFixtureInfo} from "./ark-fixture";
 import {arkOnly} from "../src/wallet/ark";
 import {deriveKeys} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
-import {participant,checkpointTrade,details} from "../src/trade/model";
+import {participant,checkpointTrade} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
 import {sealBitcoinDispute,retainBitcoinDispute} from "../src/wallet/bitcoin-dispute";
-import {executeBitcoinDispute,executeSavedExit} from "../src/wallet/bitcoin-recovery";
+import {executeBitcoinDispute} from "../src/wallet/bitcoin-dispute-execution";
 import {RecoveryReplicas,decodeRecovery,terminalRecoveryRecord} from "../src/wallet/recovery";
 import {queueRecovery,recoveryDigest,recoveryRecord,saveRecovery} from "../src/wallet/recovery-store";
 import {localFinancialReservations} from "../src/wallet/financial";
 import {financialPSBT} from "../src/wallet/psbt";
-import {installTradeMember} from "../src/wallet/trade";
 import {relayFixture} from "./relay-fixture";
 import {offchainFixture} from "./offchain-fixture";
 
@@ -30,11 +27,11 @@ void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exi
 const bytes=(value:string)=>Uint8Array.from(Buffer.from(value,"hex"));
 const gate=()=>{let resolve!:()=>void;return {promise:new Promise<void>(done=>resolve=done),resolve:()=>resolve()};};
 
-test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restore and SDK-owned award recovery",{timeout:120000},async t=>{
+test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restore and direct onchain spend",{timeout:120000},async t=>{
  const node=await bitcoinCoreFixture();if(!node){t.skip("Set ARKET_BITCOIND to the pinned isolated Bitcoin Core 29.2 binary.");return;}
  const a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
- const previousDB=indexedDB,previousFetch=fetch;let wallet:Wallet|undefined,restored:ReturnType<typeof deriveKeys>|undefined;
- let payoutAbort=new AbortController();const recoveryAbort=new AbortController();
+ const previousDB=indexedDB,previousFetch=fetch;let restored:ReturnType<typeof deriveKeys>|undefined;
+ let payoutAbort=new AbortController();
  let intents=new InMemoryIntentRepository();
  let fixture:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined;
  globalThis.fetch=async()=>{throw new Error("External transport disabled in isolated Bitcoin settlement acceptance.");};
@@ -59,7 +56,7 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   const before=await localFinancialReservations(f.buyer.accountID,f.buyer.recovery);
   assert.equal(before.length,1);assert.equal(terminalRecoveryRecord(decodeRecovery(f.buyer.recovery,saved.event,saved.parts)),false);
   const candidates=new Set([f.parent.id,f.child.id]),broadcasts:string[][]=[];
-  let loseReply=true,recovering=false;const observedPending=gate(),sweepSubmitted=gate();
+  let loseReply=true,recovering=false;const observedPending=gate();
   const read=async(id:string)=>{
    try{return await node.rpc("getrawtransaction",id,true);}
    catch(error){if(/No such mempool or blockchain transaction/.test(String(error)))throw Object.assign(Error("Missing fixture transaction"),{status:404});throw error;}
@@ -82,7 +79,7 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
    async broadcastTransaction(...raws){
     broadcasts.push(raws);const result=raws.length===2?await node.rpc("submitpackage",raws):await node.rpc("sendrawtransaction",raws[0]);
     if(raws.length===2){assert.equal(result.package_msg,"success",JSON.stringify(result));if(loseReply){loseReply=false;throw Error("Accepted Bitcoin package reply lost");}}
-    else sweepSubmitted.resolve();
+
     return Transaction.fromRaw(bytes(raws[0])).id;
    },
   };
@@ -111,43 +108,30 @@ test("isolated Bitcoin dispute: exact settlement, lost reply, fresh relay restor
   for(const [index,award]of result.summary.awards.entries())assert.equal(Math.round((await node.rpc("gettxout",result.summary.parent,index)).value*1e8),award.sats);
   assert.equal(trade.state,"disputed");assert.deepEqual(await localFinancialReservations(restored.accountID,restored.recovery),before);
 
-  // Recover the buyer's exact SDK-owned award after its own CSV delay, using
-  // only the fresh recipient identity. No peer, arbiter or operator signs.
-  const parent=Transaction.fromRaw(bytes(value.parent)),output=parent.getOutput(0),person=participant(trade,"buyer"),operator=details(trade).operator;
-  const params=DefaultContractHandler.serializeParams({pubKey:await restored.bitcoin.xOnlyPublicKey(),serverPubKey:bytes(operator),csvTimelock:{type:"seconds",value:2048n}});
-  assert.equal(hex(DefaultContractHandler.createScript(params).pkScript),hex(output.script!));
-  const coin={txid:parent.id,vout:0,value:Number(output.amount),script:hex(output.script!),createdAt:new Date(),status:{confirmed:true},isSpent:false,isSwept:false,isPreconfirmed:false,isUnrolled:true,commitmentTxIds:[parent.id]};
-  const ark=new class extends RestArkProvider{override async getInfo(){return {...arkFixtureInfo(),signerPubkey:"02"+operator,unilateralExitDelay:2048n} as unknown as Awaited<ReturnType<RestArkProvider["getInfo"]>>;}}("https://fixture.invalid");
-  const indexer=new class extends RestIndexerProvider{
-   override async getVtxos(){return {vtxos:[coin]};}
-   override async getVtxoChain(){return {chain:[{txid:parent.id,type:ChainTxType.COMMITMENT,expiresAt:String(Math.floor(Date.now()/1000)+86400),spends:[]}]};}
-   override async subscribeForScripts(){return "fixture";}override async unsubscribeForScripts(){}override async *getSubscription(){}
-  }("https://fixture.invalid");
-  wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:restored.bitcoin,walletMode:"hd",settlementConfig:false,arkProvider:ark,indexerProvider:indexer,onchainProvider:provider,
-   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:intents}});
-  await installTradeMember(wallet,restored,{protocol:"arket.market.v1",coordinator:{network:"mutinynet",authority:details(trade).arbiter},id:trade.id,generation:value.generation,
-   actor:person.actor,address:person.address!,params,descriptor:await identityDescriptor(restored.bitcoin)});
-  const feeWallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",provider),plan=await UnilateralExit.prepare({wallet,onchainWallet:feeWallet,networkName:"mutinynet",mode:"graph",vtxos:[{txid:coin.txid,vout:coin.vout}],sweepAddress:feeWallet.address,feeRate:1});
-  assert.equal(plan.steps.length,1);const sweep=plan.steps[0];assert.equal(sweep.kind,"sweep");if(sweep.kind!=="sweep")throw Error("Missing SDK sweep");
-  candidates.add(sweep.txid);
-  const material={kind:"exit" as const,outpoint:`${coin.txid}:0`,script:coin.script,value:coin.value,package:JSON.stringify(plan),roots:{[parent.id]:value.parent}};
-  const exit=await queueRecovery(restored.accountID,restored.recovery,`exit:${coin.txid}:0`,material,false);await replicas.checkpoint(exit.event,exit.parts);
-  await mature();
-  const recovery=executeSavedExit({account:restored.accountID,key:restored.recovery,replicas,material,feeWallet,provider,abort:recoveryAbort,feeRate:1,maxFee:0,authority:async()=>{},progress:()=>{}});
-  // Mine from the provider's accepted sweep, not a fabricated completion flag.
-  await Promise.race([sweepSubmitted.promise,recovery.then(()=>{throw Error("Recovery completed before its sweep was submitted.");})]);
+  // Sign from the restored phrase, using the confirmed output as the sole coin.
+  const parent=Transaction.fromRaw(bytes(value.parent)),output=parent.getOutput(0);
+  const destination=participant(trade,"seller").bitcoinAddress;
+  const buyerWallet=await OnchainWallet.create(restored.bitcoin,"mutinynet",{...provider,
+   async getCoins(address){
+    assert.equal(address,participant(trade,"buyer").bitcoinAddress);
+    return [{txid:parent.id,vout:0,value:Number(output.amount),status:{confirmed:true}}];
+   },
+  });
+  assert.equal(hex(output.script!),hex(buyerWallet.onchainP2TR.script!));
+  const sent=await buyerWallet.send({address:destination,amount:60000,feeRate:1});
   await node.rpc("generatetoaddress",1,node.miner);
-  await recovery;assert.equal(broadcasts.length,2);
-  const swept=await node.rpc("gettxout",sweep.txid,0);assert.ok(swept.confirmations>0);
-  assert.equal(Math.round(swept.value*1e8),coin.value-plan.totals.totalFeeSats);
+  const payment=await node.rpc("getrawtransaction",sent,true);
+  assert.ok(payment.confirmations>0);
+  assert.equal(payment.vin.length,1);
+  assert.equal(payment.vin[0].txid,parent.id);
+  assert.equal(payment.vin[0].vout,0);
+  const sellerOutput=new Transaction();sellerOutput.addOutputAddress(destination,60000n,buyerWallet.network);
+  assert.ok(payment.vout.some((out:{value:number;scriptPubKey:{hex:string}})=>
+   out.scriptPubKey.hex===hex(sellerOutput.getOutput(0).script!)&&Math.round(out.value*1e8)===60000));
   assert.equal((await recoveryRecord(restored.accountID,pending))!.event.id,originalPending.event.id);
-  assert.equal(terminalRecoveryRecord(decodeRecovery(restored.recovery,saved.event,saved.parts)),false);
-  t.diagnostic(JSON.stringify({fixture:"Core 29.2 network-disabled dispute settlement",packageSubmissions:1,repeatSubmissions:0,recoveredAfterLostReply:true,
-   escrowInputs:3,confirmedAwards:result.summary.awards,feeSats:value.feeSats,ownedRecoveryFeeSats:plan.totals.totalFeeSats,
-   freshSigner:true,confirmedOwnedRecovery:true,retainedArkReservations:before.length,marketCompletion:false,productionEnabled:false}));
  }finally{
-  payoutAbort.abort();recoveryAbort.abort();
-  await wallet?.dispose();fixture?.close();restored?.recovery.fill(0);restored?.coordination.fill(0);restored?.lifecycles.fill(0);
+  payoutAbort.abort();
+  fixture?.close();restored?.recovery.fill(0);restored?.coordination.fill(0);restored?.lifecycles.fill(0);
   replicas.close();await a.close();await b.close();await node.close();globalThis.indexedDB=previousDB;globalThis.fetch=previousFetch;
  }
 });

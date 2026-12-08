@@ -1,12 +1,12 @@
 import { finalizeEvent, type Event } from "nostr-tools/pure";
 import { NETWORK, type Trade } from "../protocol";
 import { details, participant, roleOf, type TradeMember } from "../trade/model";
-import { all, read } from "../trade/storage";
-import { DisputeDeliveryStorageError, retainBitcoinDispute, type BitcoinDisputeDelivery } from "./bitcoin-dispute";
+import { read } from "../trade/storage";
+import type { BitcoinDisputeDelivery } from "./bitcoin-dispute";
 import { tradeActor, tradeChatKey, tradeIdentity, type WalletKeys } from "./keys";
 import { decodeRecovery, type RecoveryReplicas } from "./recovery";
 import { recoveryRecord, recoveryRecordKeys } from "./recovery-store";
-import { assembleDelivery, DeliveryAssembly, unwrapDeliveryWrap } from "./relay-delivery";
+import { DisputeDeliveryStorageError, assembleDelivery, DeliveryAssembly, unwrapDeliveryWrap } from "./relay-delivery";
 
 type ReplicaRoutes = Pick<RecoveryReplicas, "relays" | "watchDeliveries">;
 type Route = { trade: string; arbiter: string };
@@ -57,13 +57,14 @@ export class DisputeDeliveries {
     if (!this.active()) throw new Error("Wallet session changed.");
   };
 
-  watching(trade: Trade["id"]) {
-    for (const route of this.routes.values()) if (route.trade === trade) return true;
-    return false;
+  private invited = new Set<string>();
+
+  include(trade: string) {
+    this.invited.add(trade);
   }
 
   refresh(replicas: ReplicaRoutes): Promise<void> {
-    if (!this.active()) return Promise.resolve();
+    if (!this.active() || !this.invited.size) return Promise.resolve();
     this.requested = replicas;
     this.refreshAgain = true;
     return this.refreshing ??= this.installRequested();
@@ -86,11 +87,11 @@ export class DisputeDeliveries {
   }
 
   private async install(replicas: ReplicaRoutes) {
-    const members = await all<TradeMember>("members");
+    const members = await Promise.all(Array.from(this.invited, id => read<TradeMember>("members", id)));
     if (!this.active() || this.requested !== replicas) return;
     const routes = new Map<string, Route>();
     for (const member of members) {
-      if (member.protocol !== "arket.market.v1" || member.coordinator.network !== NETWORK || !member.coordinator.authority) continue;
+      if (!member || member.protocol !== "arket.market.v1" || member.coordinator.network !== NETWORK || !member.coordinator.authority) continue;
       const identity = tradeIdentity(this.keys, member.id);
       if (member.actor === identity.actor)
         routes.set(identity.chatPublicKey, { trade: member.id, arbiter: member.coordinator.authority });
@@ -168,6 +169,8 @@ export class DisputeDeliveries {
       member.actor !== participant(trade, role).actor || member.address !== participant(trade, role).address ||
       member.coordinator.network !== NETWORK || member.coordinator.authority !== d.arbiter)
       throw new MissingTradeContext();
+    const {retainBitcoinDispute} = await import("./bitcoin-dispute");
+    this.guard();
     return (await retainBitcoinDispute(trade, delivery, this.keys, this.guard)).summary;
   }
 

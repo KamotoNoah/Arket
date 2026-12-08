@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
 	"reflect"
 	"testing"
@@ -9,7 +10,7 @@ import (
 func TestLiveDisputeAcceptanceKeepsPinnedProvidersAndLocalRecovery(t *testing.T) {
 	api := &API{BitcoinDisputesAcceptance: true, Service: &ServiceChannel{Connection: wire.ServiceConnection{Relays: []string{"ws://127.0.0.1:8296", "ws://127.0.0.1:8297"}}}}
 	config := api.walletNetworkCall()
-	if config.Fixture || config.BitcoinDisputesAcceptance == nil || !*config.BitcoinDisputesAcceptance || config.ArkURL != "https://mutinynet.arkade.sh" || config.BitcoinURL != "https://mempool.mutinynet.arkade.sh/api" ||
+	if config.Fixture || config.BitcoinDisputesAcceptance == nil || !*config.BitcoinDisputesAcceptance || config.ArkURL != deployment.ArkURL || config.BitcoinURL != deployment.BitcoinURL ||
 		config.RecoveryRelays == nil || !reflect.DeepEqual(*config.RecoveryRelays, api.Service.Connection.Relays) {
 		t.Fatal("live acceptance changed providers or selected public recovery")
 	}

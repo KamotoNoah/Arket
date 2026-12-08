@@ -248,6 +248,9 @@ test("bounded collection retains explicit escrow targets across trade hints and 
   assert.equal(f.calls.roots,5);assert.equal(statuses,5,"a later batch observes the provider again");
   await assert.rejects(collector.flush([{...requests[0],txid:"ff".repeat(32)}]),/signed ancestors/);
   await collector.flush(requests); // Unrelated failed capture cannot gate these saved graphs.
+  const throttled={async getTxStatus(){throw Object.assign(new Error("Too many requests"),{status:429});}};
+  await assert.rejects(verifyExitMaterial(original[1],undefined,throttled),
+    (error:unknown)=>(error as {issue?:{kind:string}}).issue?.kind==="bitcoin_unavailable");
   const corrupt=structuredClone(original[1]);corrupt.value++;
   await assert.rejects(verifyExitMaterial(corrupt,undefined,exitCollectionReader(reader,()=>true)),/match/);
   t.diagnostic(JSON.stringify({fixture:"three distinct escrow outputs, shared Bitcoin root",graphs:3,before:{rawReads:3,statusReads:3},after:{rawReads:1,statusReads:1},identicalGraphs:true,financialEffects:0}));

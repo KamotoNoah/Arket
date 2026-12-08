@@ -1,8 +1,8 @@
 import type {components} from "./api.gen";
 type Network=components["schemas"]["DeploymentNetwork"];
-type ReleaseIdentity={network:Network;coordinator:string;service:string};
+type ReleaseIdentity={network:Network;coordinator:string;service:string;treasuryDescriptor?:string};
 type WebProxyPreview=ReleaseIdentity&{backupAuthRelay?:string};
-export type WebRelease={origin:string;treasuryDescriptor?:string}&ReleaseIdentity;
+export type WebRelease={origin:string}&ReleaseIdentity;
 
 // Replaced at build time in both the browser and worker bundles.
 declare const __ARKET_WEB_RELEASE__:WebRelease|null;
@@ -16,6 +16,9 @@ const browserLocation=globalThis.location;
 // retaining the build-time coordinator pin in both the page and its worker.
 export const webRelease:WebRelease|null=fixedRelease??(proxyPreview&&browserLocation?.protocol==="https:"
   ?{...proxyPreview,origin:browserLocation.origin}:null);
+
+declare const __ARKET_NATIVE_IDENTITY__:ReleaseIdentity|null;
+export const releaseIdentity=webRelease ?? (typeof __ARKET_NATIVE_IDENTITY__==="undefined"?null:__ARKET_NATIVE_IDENTITY__);
 
 function validReleaseIdentity(value:ReleaseIdentity){
   return ["mutinynet","mainnet"].includes(value.network)&&
@@ -58,8 +61,8 @@ export function backupAuthTags(tags:string[][],origin=browserLocation?.origin,ca
   return relay.href===appRelay.href?[...tags,["relay",canonical]]:tags;
 }
 
-export function requireReleaseIdentity(descriptor:components["schemas"]["ServiceConnection"],release:WebRelease){
-  if(descriptor.network!==release.network||descriptor.coordinator!==release.coordinator||descriptor.service!==release.service)
+export function requireReleaseIdentity(descriptor:components["schemas"]["ServiceConnection"],release:ReleaseIdentity){
+  if(descriptor.network!==release.network||(descriptor.coordinator??"arket-local-v1")!==release.coordinator||descriptor.service!==release.service)
     throw new Error("The coordinator identity differs from this Arket release.");
 }
 

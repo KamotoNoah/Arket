@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ArrowLeft, ChevronRight, Search, X } from "lucide-react";
-import { Brand } from "../ui/Brand";
 import { Button } from "../ui/controls";
 import { byID, searchGuides, topicGuides, topics, type Guide } from "./library";
 import { returnToArket } from "./navigation";
@@ -20,6 +19,7 @@ function GuideDirectory({ query, setQuery, heading }: {
 }) {
   const input = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLUListElement>(null);
+  const [showArt, setShowArt] = useState(false);
   const searching = Boolean(query.trim());
   const matches = searching ? searchGuides(query) : [];
   function clearSearch() {
@@ -43,8 +43,13 @@ function GuideDirectory({ query, setQuery, heading }: {
           {query && <button type="button" onClick={clearSearch} aria-label="Clear search"><X aria-hidden="true" /></button>}
         </form>
       </div>
-      <img className="help-market-art" src="/assets/help/market-ark.webp" width="960" height="480"
-        alt="A fox opens a little market stall aboard an ark while an otter looks on." />
+      <details className="guide-screen help-directory-art" onToggle={event => {
+        if (event.currentTarget.open) setShowArt(true);
+      }}>
+        <summary>View market illustration</summary>
+        {showArt && <img className="help-market-art" src="/assets/help/market-ark.webp" width="960" height="480"
+        alt="A fox opens a little market stall aboard an ark while an otter looks on." />}
+      </details>
     </div>
     <p className="sr-only" role="status" aria-atomic="true">{searching
       ? `${matches.length} matching ${matches.length === 1 ? "guide" : "guides"}` : ""}</p>
@@ -71,8 +76,16 @@ export default function HelpCenter({ route }: { route: string }) {
   useLayoutEffect(() => {
     const surface = dialog.current!;
     const priorTitle = document.title;
+    const revealImage = (event: Event) => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+      const template = details.querySelector("template");
+      if (template) template.replaceWith(template.content);
+    };
+    surface.addEventListener("toggle", revealImage, true);
     surface.showModal();
     return () => {
+      surface.removeEventListener("toggle", revealImage, true);
       surface.close();
       document.title = priorTitle;
       document.querySelector<HTMLElement>("[data-help-trigger]")?.focus({ preventScroll: true });
@@ -88,7 +101,7 @@ export default function HelpCenter({ route }: { route: string }) {
     onCancel={event => { event.preventDefault(); returnToArket(); }}>
     <header className="help-bar"><div>
       <a className="help-brand" href="#help" aria-label="Arket Help Center home" onClick={() => setQuery("")}>
-        <Brand /><span>Help Center</span>
+        Arket<span>Help Center</span>
       </a>
       <Button variant="quiet" onClick={returnToArket}><ArrowLeft aria-hidden="true" />Return to Arket</Button>
     </div></header>

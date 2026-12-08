@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from "react";
+import {CHAIN} from "../deployment";
 import type {Trade} from "../protocol";
 import {details,participant,rulingDigest} from "../trade/model";
 import {TradeSigningReview} from "../trade/SigningReview";
@@ -105,7 +106,7 @@ export function BitcoinDisputeInspection({trade}:{trade:Trade}){
  }
  return <Disclosure title="Bitcoin dispute package">
   <div className="form-stack">
-   <p>Inspect a signed payout and prepare an encrypted copy for either trader. Bitcoin dispute execution is not enabled.</p>
+   <p>Inspect a signed payout and prepare an encrypted copy for either trader. Each trader verifies the signed package before use.</p>
    <Field label="Signed Bitcoin dispute package"><input type="file" accept=".json,application/json" onChange={event=>{const file=event.target.files?.[0];event.target.value="";if(file)void inspect(file);}} /></Field>
    {busy&&<p className="loading-status" role="status">Checking the recovery file…</p>}
    {summary&&<><p role="status">{observation?.state==="confirmed"?"Bitcoin confirms this payout and its network fee.":observation?.state==="conflict"?"An input was spent by another transaction. Keep all recovery records; this package cannot establish settlement.":"The signatures and amounts match the ruling. Bitcoin payment is not confirmed."}</p><Fee value={summary}/>
@@ -137,18 +138,18 @@ export function BitcoinDisputeImport({trade,deliver,relay,probe,execution}:{trad
   <p>Save the platform's encrypted recovery file for this trade. Saving the file does not move funds.</p>
   <Field label="Encrypted Bitcoin dispute package"><input type="file" accept=".json,application/json" onChange={event=>{const file=event.target.files?.[0];event.target.value="";if(file)void receive(file);}} /></Field>
   {busy&&<p className="loading-status" role="status">Verifying and saving your package…</p>}
-  {(relay?.status==="saved"||retained)&&<Notice tone="positive">The platform's relay delivery was verified and saved automatically. Bitcoin dispute payments are not enabled.</Notice>}
+  {(relay?.status==="saved"||retained)&&<Notice tone="positive">Your wallet verified and saved the signed payment received from the platform.</Notice>}
   {relay?.status==="pending"&&<p role="status" className="caption">A relay delivery is arriving. Its parts are being verified before anything is saved.</p>}
   {relay?.status==="failed"&&<Notice tone="caution">{relay.note??"A relay delivery could not be verified."}</Notice>}
   {relay?.status==="incomplete"&&<p role="status" className="caption">Stored relay deliveries could not be fully checked yet. Any saved package stays saved; the search retries after reconnecting.</p>}
-  {summary&&<><Notice tone="positive">The recovery file is saved. Bitcoin dispute payments are not enabled.</Notice><Fee value={summary}/></>}
+  {summary&&<><Notice tone="positive">Your wallet verified and saved the recovery file.</Notice><Fee value={summary}/></>}
   {duplicate&&!summary&&<Notice tone="positive">This exact package is already saved. Its signatures and reservations are preserved.</Notice>}
   {error&&<Notice tone="danger">{error}</Notice>}
  </div></Disclosure>{execution&&<BitcoinDisputeExecution trade={trade} {...execution}/>}</>;
 }
 
 // The existing dialog/values/status system answers one question: which exact
-// awards and separate Bitcoin fees am I authorizing? Isolated acceptance only.
+// awards and separate Bitcoin fees am I authorizing?
 function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state:WalletState;action:typeof import("./client").wallet.bitcoinDispute;onTrade:(trade:Trade)=>void}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[open,setOpen]=useState(false),selection=useRef(0);
  const current=state.bitcoinDispute?.trade===trade.id?state.bitcoinDispute:undefined,review=current?.review;
@@ -168,10 +169,11 @@ function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state
   finally{if(version===selection.current)setBusy(false);}
  }
  const running=current?.phase==="running"||current?.phase==="waiting";
- return <Disclosure title="Bitcoin settlement · isolated acceptance"><div className="form-stack">
-  <p>Settle the signed ruling on Bitcoin. Production activation is disabled.</p>
-  {!current?.packageID&&<Button disabled={busy||running} onClick={()=>void run("review")}>{busy?"Preparing exact fees…":"Review Bitcoin settlement"}</Button>}
+ return <Disclosure title="Onchain dispute settlement"><div className="form-stack">
+  <p>Choosing Bitcoin selects you to carry out the ruling. You’ll review the fees before signing. After broadcast, Bitcoin confirmations and required delays can take time. Keep this wallet open to continue automatically.</p>
+  {!current?.packageID&&<Button disabled={busy||running} onClick={()=>void run("review")}>{busy?"Preparing exact fees…":"Choose Bitcoin and review fees"}</Button>}
   {current?.stage&&<p role="status" className={running?"loading-status":undefined}>{current.stage}</p>}
+  {current?.txid&&<a href={CHAIN.bitcoinURL.replace(/\/api$/, "")+"/tx/"+current.txid} target="_blank" rel="noreferrer">View transaction on Bitcoin</a>}
   {current?.packageID&&<div className="action-row">
    {!running&&current.phase!=="done"&&<Button variant="primary" disabled={busy} onClick={()=>void run("execute")}>{current.phase==="paused"?"Resume saved Bitcoin payment":"Broadcast approved payment"}</Button>}
    {running&&<Button onClick={()=>void run("stop")}>Pause recovery</Button>}
@@ -188,6 +190,10 @@ function BitcoinDisputeExecution({trade,state,action,onTrade}:{trade:Trade;state
    <div><dt>Escrow unrolling network fees</dt><dd>{review.ancestorFeeSats.toLocaleString()} sats</dd></div>
    <div><dt>Total separate Bitcoin fee</dt><dd>{review.totalFeeSats.toLocaleString()} sats</dd></div>
   </dl><p>Network fees come from your separate Bitcoin fee inputs. The awards stay unchanged. Signing saves this exact payment; broadcasting is a separate step.</p>
+  {review.awards.filter(award=>award.sats>0&&(award.owner==="buyer"||award.owner==="seller")).map(award=>{
+   const role=award.owner as "buyer"|"seller",address=participant(trade,role).bitcoinAddress;
+   return address&&<div key={role}><p>{role==="buyer"?"Buyer":"Seller"} Bitcoin payout address</p><code>{address}</code></div>;
+  })}
   <Disclosure title="Fee change destination"><code>{review.feeAddress}</code></Disclosure>
   {error&&<Notice tone="danger">{error}</Notice>}</div>}
  </Dialog></Disclosure>;
