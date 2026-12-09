@@ -1867,6 +1867,7 @@ export function tradeSession(s:Session){
     if(action==="cancel"||action==="refund")return cooperativeRefund(trade,member,action);
     if(action==="withdraw")return withdrawListing(trade,member);
     if(action==="release")return releasePayment(trade,member);
+    if(action!=="sync")throw new Error("Unknown settlement action.");
     const resume=()=>sync(trade,member,false,remaining);
     return ["releasing","withdrawing","refunding"].includes(trade.state)?measured(keys.accountID,trade.id,"release resumption",resume):resume();
   }

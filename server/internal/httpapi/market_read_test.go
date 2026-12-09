@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestHubCoalescesPrivateAndPublicChanges(t *testing.T) {
@@ -60,5 +62,28 @@ func TestActiveSnapshotsPageByBytes(t *testing.T) {
 	}
 	if count != 5 {
 		t.Fatalf("read %d trades", count)
+	}
+}
+
+func TestReadinessNeedsRecentRelayEchoAndDatabase(t *testing.T) {
+	db, _ := setup(t)
+	a := API{Store: db}
+	request := httptest.NewRequest("GET", "/readyz", nil)
+	status := func() int { w := httptest.NewRecorder(); a.ready(w, request); return w.Code }
+	if status() != 503 {
+		t.Fatal("ready without a channel")
+	}
+	a.Service = &ServiceChannel{}
+	a.Service.readiness.lastEcho.Store(time.Now().Add(-time.Minute).Unix())
+	if status() != 503 {
+		t.Fatal("stale relay echo accepted")
+	}
+	a.Service.readiness.lastEcho.Store(time.Now().Unix())
+	if status() != 200 {
+		t.Fatal("healthy dependencies refused")
+	}
+	db.Pool.Close()
+	if status() != 503 {
+		t.Fatal("ready after losing database")
 	}
 }

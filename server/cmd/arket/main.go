@@ -342,11 +342,12 @@ func main() {
 		if path == "" && *arbiterKey != "" {
 			path = *arbiterKey + ".service"
 		}
-		_, e := api.StartServiceChannel(ctx, path, relays)
+		channel, e := api.StartServiceChannel(ctx, path, relays)
 		if e != nil {
 			slog.Error("service channel unavailable", "error", e)
 			os.Exit(1)
 		}
+		go channel.MonitorReadiness(ctx)
 	}
 	srv := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", srv.Addr)
@@ -356,7 +357,6 @@ func main() {
 	}
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
-	go api.Service.MonitorReadiness(ctx)
 	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)
 	go api.MonitorBitcoinHandoffs(ctx)
