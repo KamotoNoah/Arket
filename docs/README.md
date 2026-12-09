@@ -12,8 +12,7 @@ For help using the app, open **Help → Help Center** or read [Your first trade]
 [ARCHITECTURE.md](../ARCHITECTURE.md) describes product boundaries and policy.
 The code and pinned manifests give the exact formats and limits.
 
-Traders can settle a ruling through Ark. The app can deliver
-a Bitcoin recovery package, but direct Bitcoin dispute execution remains disabled in normal services.
+Traders can settle a ruling through Ark. The coordinator operator can open Bitcoin recovery for a specific unsettled ruling on either network. The eligible trader reviews and authorizes the Bitcoin payout.
 
 ## Record browser performance
 

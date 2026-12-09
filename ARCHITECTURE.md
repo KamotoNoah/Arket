@@ -152,7 +152,7 @@ reservations.
 | Observer read coalescing, matched follow-up and post-observation retention | `web/src/trade/market-reads.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
-| Current-policy Bitcoin dispute verification and delivery | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/operator-delivery.ts`, `web/src/wallet/dispute-deliveries.ts`; execution remains disabled |
+| Current-policy Bitcoin dispute verification and delivery | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/operator-delivery.ts`, `web/src/wallet/dispute-deliveries.ts`; operator authorization is per ruling |
 | Shared Bitcoin script/graph verifier | `server/internal/bitcoin`; saved exits, dispute packages and independently observed settlement |
 | Range, bond and allocation policy | `web/src/trade/terms.ts`, `web/src/trade/model.ts`, `server/internal/market` |
 | Operator dashboard and signed case review | `web/src/trade/Arbiter.tsx`, `server/internal/httpapi/arbiter.go` |
@@ -481,8 +481,7 @@ shared trade stays `refunding` until all contributors' returns are observed.
 
 ### Dispute allocation, approval and activity
 
-Ordinary Ark arbitration is enabled for eligible escrows; Bitcoin dispute execution remains
-disabled. The allocation editor has separate percentage rows for `principal`, `maker_bond`
+Ordinary Ark arbitration is enabled for eligible escrows. The coordinator operator can open Bitcoin recovery for a specific unsettled ruling on either network. The allocation editor has separate percentage rows for `principal`, `maker_bond`
 and `taker_bond`, each totaling 10,000 basis points across buyer, seller and arbiter.
 Calculate exact sats per contribution using largest remainders with buyer/seller/arbiter
 tie order, then sum each recipient's amounts (the arbiter sum is the entire arbitration
@@ -491,9 +490,7 @@ fee; omit zero outputs and enforce the 330-sat dust minimum on final aggregated 
 A ruling may permit `buyer`, `seller` or `either` trader to approve. The first valid
 `accept_ruling` commits its selected executor and role-specific spending bundle under the
 trade-row lock (`arket.ruling-selection.v1`) before any participant signature or provider
-effect. The isolated Bitcoin preparation flow binds `bitcoinSelection: true` in
-`accept_ruling` and is rejected by normal services while Bitcoin dispute execution is
-disabled.
+effect. Bitcoin preparation binds `bitcoinSelection: true` in `accept_ruling` and checks the operator authorization against the current ruling ID.
 
 Opening a dispute also signs a zero-fee `DisputeRefresh` (`register` intent proof and
 `SIGHASH_ALL | SIGHASH_ANYONECANPAY` partial forfeit PSBTs) over the three paired escrow
@@ -691,13 +688,13 @@ verification, maturity and fee consent:
 
 ### Bitcoin dispute packages, swept-escrow limit and Nostr delivery
 
-- **Bitcoin dispute packages (execution disabled).** The operator can inspect a
+- **Bitcoin dispute packages.** The operator can inspect a
   current-policy `arket.bitcoin-dispute.v1` package and deliver an authenticated,
   recipient-encrypted `BitcoinDisputeDelivery` (`arket.bitcoin-dispute-delivery.v1`) by
   file or relay (`web/src/wallet/bitcoin-dispute.ts`). The shared Go `txscript` verifier
   (`server/internal/bitcoin`, compiled to WASM via TinyGo for the worker) checks every
-  graph, transaction and fee child. Normal services reject Bitcoin dispute execution;
-  `-isolated-bitcoin-disputes` restricts execution to a dedicated numeric-loopback
+  graph, transaction and fee child. The operator opens recovery per ruling on either network.
+  `-isolated-bitcoin-disputes` selects isolated relay routes for a dedicated loopback
   Mutinynet acceptance runtime (`server/internal/httpapi/bitcoin.go`). Moreover, the
   provider's checkpoint reclaim branch has its own CSV clock once its source confirms,
   which VTXO expiry and the marketplace payment window do not extend.

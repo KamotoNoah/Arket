@@ -333,8 +333,7 @@ authentication, the worker signs with that recipient's existing trade chat key
 on a separate connection and filter. It never authenticates several trades
 with one wallet identity; connection/IP metadata can still correlate activity.
 
-Normal Bitcoin dispute execution remains disabled even though this delivery
-path works. See [the contract guide's limits](../CONTRACTS.md#10-what-is-enabled-and-what-remains-limited).
+Bitcoin execution requires the coordinator operator to open recovery for the current ruling and the eligible trader to select it. See [the contract guide's limits](../CONTRACTS.md#10-what-is-enabled-and-what-remains-limited).
 
 Source: [operator-delivery.ts](../web/src/wallet/operator-delivery.ts),
 [relay-delivery.ts](../web/src/wallet/relay-delivery.ts),

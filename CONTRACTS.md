@@ -378,7 +378,7 @@ Source: [market transitions](server/internal/market/transition.go),
 | Unilateral cancellation before payment readiness | Cancelling participant and arbiter sign only that participant's inputs. The peer later signs their own return with the arbiter. | The cancelling trader loses their confirmed deposit, half to the peer and half to the coordinator. The odd satoshi goes to the peer. Sale principal returns intact. Neither return needs the other trader's signature. |
 | Cooperative cancellation | Both participants sign the exact returns. The transaction must satisfy the actual scripts of the observed deposits, including any still-unpaired maker deposit. | The observed funds return to their original owners. Pending funding is reconciled first. |
 | Ordinary Ark dispute | The arbitrator signs the exact ruling. The first permitted trader whose approval commits explicitly accepts and signs. That selected trader + A + P spend the fully paired escrows. | The exact award outputs exist in Ark. The absent trader's signature and recovery acknowledgement are not required. |
-| Direct Bitcoin dispute | Separate reviewed authorization, signatures, fees, graph verification and Bitcoin execution are required. | Bitcoin confirmation of the exact payout. This execution remains disabled in the normal product. |
+| Direct Bitcoin dispute | Separate reviewed authorization, signatures, fees, graph verification and Bitcoin execution are required. | Bitcoin confirmation of the exact payout. |
 
 ### Spend-path audit
 
@@ -416,7 +416,7 @@ bond a delayed Maker + A path, and paired outputs delayed B + S, B + A, and
 S + A paths. Those leaves authorize signers after the delay; they do not require
 the Ark payout destinations. A leaf's existence does not prove that Arket has the
 material and supported provider path to execute the Bitcoin spend. The direct
-Bitcoin dispute executor is not enabled in the normal product.
+Bitcoin dispute executor requires the operator to open recovery for that ruling.
 
 Cooperative cancellation does not require overlapping sessions: the buyer supplies
 their refund signature with their own request or acceptance. The second accepted
@@ -579,9 +579,7 @@ Source: [SDK connection](web/src/wallet/ark.ts),
 
 ## 10. What is enabled and what remains limited
 
-Ordinary Ark arbitration remains enabled for eligible escrows. Bitcoin
-dispute-package verification, storage and delivery exist, but normal Bitcoin
-dispute execution remains disabled.
+Ordinary Ark arbitration remains enabled for eligible escrows. On both networks, the operator can open Bitcoin recovery for the current unsettled ruling. An eligible trader selects the Bitcoin branch and hands the verified payout to the coordinator.
 
 The separate swept-escrow investigation proved provider acceptance of a
 registration, not payout settlement. After a lost registration reply, the

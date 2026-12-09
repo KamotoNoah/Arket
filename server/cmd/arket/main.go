@@ -57,7 +57,7 @@ func validateLocal(addr, origin, web string) error {
 }
 
 // An explicit local acceptance run may use real Mutinynet providers. It does
-// not enable the feature in ordinary services or the development coordinator.
+// not change the per-ruling authorization required in ordinary services.
 func validateIsolatedAcceptance(addr, origin, key, relays string, fixture bool) error {
 	host, port, err := net.SplitHostPort(addr)
 	n, portError := strconv.Atoi(port)
@@ -273,7 +273,9 @@ func main() {
 	}
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
 		ExpectedServicePubKey: *servicePin}
-	api.BitcoinDisputesAcceptance = *disputeAcceptance
+	// The operator opens this path for one unsettled ruling. The executor
+	// still has to select Bitcoin and supply the verified handoff.
+	api.BitcoinDisputesAcceptance = !*fixture
 	api.IsolatedRecoveryRelays = *disputeAcceptance
 	if api.BitcoinDisputesAcceptance {
 		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}

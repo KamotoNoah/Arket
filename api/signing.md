@@ -349,7 +349,7 @@ arket.ruling-selection.v1|coordinator|network|policy|tradeID|generation|rulingDi
 Here each digest is SHA-256 of canonical trade-command bytes followed by its raw
 signature. The selected role, signed claim and selection proof are retained in
 financial checkpoints. An unaccepted participant signature, lost reply or timeout
-cannot select or replace a branch. Bitcoin dispute execution remains disabled.
+cannot select or replace a branch. Bitcoin selection also requires operator authorization bound to the current ruling.
 
 If an accepted Ark payout needs renewed escrow and has no writer operation or
 payout preparation, the selected trader can sign `renew_escrow` for the current
