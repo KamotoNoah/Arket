@@ -8,7 +8,9 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
@@ -77,9 +79,28 @@ func validateIsolatedAcceptance(addr, origin, key, relays string, fixture bool) 
 	return nil
 }
 
+// Set by the public package build. Local builds continue to accept operator flags.
+var packagedDescriptor string
+
+type packageIdentity struct {
+	Network            string
+	Coordinator        string
+	Origin             string
+	Service            string
+	TreasuryDescriptor string
+}
+
 func main() {
+	var pin packageIdentity
+	if packagedDescriptor != "" {
+		raw, err := base64.StdEncoding.DecodeString(packagedDescriptor)
+		if err != nil || json.Unmarshal(raw, &pin) != nil || pin.Network != deployment.Network || pin.Coordinator != deployment.Coordinator || !httpapi.ValidBrowserOrigin(pin.Origin) || !strings.HasPrefix(pin.Origin, "https://") || !market.ValidKey(pin.Service) {
+			slog.Error("invalid packaged deployment identity")
+			os.Exit(2)
+		}
+	}
 	addr := flag.String("addr", "127.0.0.1:8195", "local listen address")
-	origin := flag.String("origin", "", "optional fixed browser origin; default follows request host (Vite: http://127.0.0.1:8195)")
+	origin := flag.String("origin", pin.Origin, "optional fixed browser origin; default follows request host (Vite: http://127.0.0.1:8195)")
 	web := flag.String("web", "../web/dist", "built frontend directory")
 	fixture := flag.Bool("fixture", false, "seed two simulated listings on an isolated database")
 
@@ -96,13 +117,17 @@ func main() {
 	backupRelayProxy := flag.String("backup-relay-proxy", "", "optional HTTP proxy target for the second local relay")
 	tlsCert := flag.String("tls-cert", "", "HTTPS certificate")
 	tlsKey := flag.String("tls-key", "", "HTTPS private key")
-	servicePin := flag.String("service-pubkey", "", "expected public key of the service signing file")
+	servicePin := flag.String("service-pubkey", pin.Service, "expected public key of the service signing file")
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
-	descriptor := flag.String("treasury-descriptor", "", "public BIP86 receive descriptor")
+	descriptor := flag.String("treasury-descriptor", pin.TreasuryDescriptor, "public BIP86 receive descriptor")
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
 	showProfile := flag.Bool("release-profile", false, "print the compiled network and coordinator identity and exit")
 	flag.Parse()
+	if packagedDescriptor != "" && (*origin != pin.Origin || *servicePin != pin.Service || *descriptor != pin.TreasuryDescriptor || *fixture || *disputeAcceptance) {
+		slog.Error("configuration differs from the packaged deployment")
+		os.Exit(2)
+	}
 	if *showProfile {
 		fmt.Println(deployment.Network, deployment.Coordinator)
 		return

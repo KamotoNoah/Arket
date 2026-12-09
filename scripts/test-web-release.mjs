@@ -26,6 +26,9 @@ try{
     execFileSync("sha256sum",["--check",archive+".tar.gz.sha256"],{cwd:".local"});
     execFileSync("tar",["-xzf",join(process.cwd(),".local",archive+".tar.gz"),"-C",dir]);
     assert.equal(execFileSync(join(dir,archive,"arket"),["-release-profile"],{encoding:"utf8"}).trim(),name+" "+profile.coordinator);
+    for(const mismatch of [["-origin",name==="mainnet"?profiles.mutinynet.origin:profiles.mainnet.origin],["-service-pubkey","00".repeat(32)],["-fixture"]]){
+      assert.throws(()=>execFileSync(join(dir,archive,"arket"),["-release-profile",...mismatch],{stdio:"pipe"}));
+    }
     webDirs[name]=join(dir,archive,"web");
   }
   const previewDir=join(dir,"proxy-preview");

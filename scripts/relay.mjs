@@ -42,9 +42,11 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const config=v.config??resolve(v.db,'strfry.conf');mkdirSync(resolve(v.db),{recursive:true});mkdirSync(dirname(resolve(config)),{recursive:true});
  writeFileSync(config,relayConfig({db:resolve(v.db),port,bind:v.bind,policy:resolve(v.policy),serviceURL:v['service-url']}));
  if(v['config-only'])process.exit(0);
- const child=spawn(v.binary,['--config',resolve(config),'relay'],{stdio:'inherit'});
+ // Stock strfry can exit before logging from deeply nested qualification checkouts.
+ const binary=v.binary.includes('/')?resolve(v.binary):v.binary;
+ const child=spawn(binary,['--config',resolve(config),'relay'],{stdio:'inherit',cwd:'/'});
  for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child.kill(signal));
- const exited=new Promise(resolve=>{child.once('error',()=>resolve(1));child.once('exit',(code,signal)=>resolve(code??(signal?1:0)));});
+ const exited=new Promise(resolve=>{child.once('error',error=>{console.error(error.message);resolve(1);});child.once('exit',(code,signal)=>resolve(code??(signal?1:0)));});
  let ready=false;
  for(let attempt=0;attempt<50&&!ready;attempt++){
   if(child.exitCode!==null)break;

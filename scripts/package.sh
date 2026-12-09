@@ -10,6 +10,7 @@ export GOCACHE="${GOCACHE:-$artifacts/go-build-cache}" GOMODCACHE="${GOMODCACHE:
 export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
 # Use the browser pin to select and check the coordinator in this archive.
 build_tags=()
+link_flags="-w"
 suffix=""
 if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
   network=$(node -p 'JSON.parse(process.env.ARKET_WEB_RELEASE).network')
@@ -18,6 +19,9 @@ if [[ -n ${ARKET_WEB_RELEASE:-} ]]; then
     mutinynet) ;;
     *) echo "Unknown release network" >&2; exit 1 ;;
   esac
+  # Base64 keeps the public descriptor a single linker argument.
+  pin=$(node -p 'Buffer.from(process.env.ARKET_WEB_RELEASE).toString("base64")')
+  link_flags+=" -X main.packagedDescriptor=$pin"
   suffix="-$network"
 fi
 npm run build
@@ -26,13 +30,14 @@ staging=$(mktemp -d .local/package.XXXXXX)
 trap 'rm -rf "$staging"' EXIT
 name="arket-$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')-$(go env GOOS)-$(go env GOARCH)$suffix"
 mkdir -p "$staging/$name/bin"
-(cd server && go build "${build_tags[@]}" -trimpath -ldflags=-w -o "../$staging/$name/bin/arket" ./cmd/arket)
+(cd server && go build "${build_tags[@]}" -trimpath -ldflags="$link_flags" -o "../$staging/$name/bin/arket" ./cmd/arket)
 if [[ -n "$suffix" ]]; then
   expected=$(node -p 'const p=JSON.parse(process.env.ARKET_WEB_RELEASE); p.network+" "+p.coordinator')
   [[ $("$staging/$name/bin/arket" -release-profile) == "$expected" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
 fi
 cp web/admin-case.cjs "$staging/$name/admin-case.cjs"
 cp -R web/dist "$staging/$name/web"
+node scripts/package-js-notices.mjs "$staging/$name/JS-NOTICES.txt"
 node scripts/package-go-notices.mjs "$staging/$name/GO-NOTICES.txt" "${build_tags[@]}"
 cp LICENSE "$staging/$name/LICENSE"
 cp web/src/ui/animals/LICENSE "$staging/$name/ARK-ANIMALS-LICENSE"
