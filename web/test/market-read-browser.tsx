@@ -396,3 +396,44 @@ export async function chatReadProbe(){
   return {unrelated,hidden,reopened,gap,whileHeld,afterHeld,keptHistory};
  }finally{resume();await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
 }
+
+export async function staleMakerProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ wallet.lock();
+ const base=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"}).trade;
+ const listed:Trade={...base,state:"listed",revision:"3",event_seq:"12"};
+ const matched:Trade={...base,state:"matched",revision:"4",event_seq:"15"};
+ const recent=deferred(),detail=deferred();
+ let reads=0,market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void;
+ wallet.tradeIDs=async()=>({tradeIDs:[]});wallet.authorizeTrade=async()=>base.maker;
+ wallet.tradeObserved=async()=>({});wallet.cacheTrades=async()=>{};
+ wallet.watchMarket=(_after,change,state)=>{hint=change;state();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+  let result:unknown={},status=200;
+  if(operation==="authenticate")result={actor:"maker"};
+  if(operation==="snapshot"){
+   const p=payload as {recent?:boolean;listed?:boolean};
+   result={trades:p.recent?[await recent.promise]:p.listed?[]:[listed],cursor:"12"};
+  }
+  if(operation==="trade"){
+   if(++reads===1){status=429;result={message:"Busy"};}
+   else result=await detail.promise;
+  }
+  return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status,payload:JSON.stringify(result)};
+ };
+ function Screen(){market=useMarket("maker");return <p>{market.selected?.state}</p>;}
+ const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+ try{
+  await act(async()=>root.render(<Screen/>));
+  await until(()=>market.selected?.state==="listed"&&!!hint).catch(()=>{throw Error("Initial selection: "+market.error+" "+market.selected?.state);});
+  await act(async()=>hint({kind:"trade_changed",trade_id:base.id,revision:"4"}));
+  await until(()=>market.privateError==="Busy").catch(()=>{throw Error("Throttle: "+market.error+" reads="+reads);});
+  for(let i=0;i<100&&reads<2;i++)await act(()=>new Promise<void>(done=>setTimeout(done,20)));
+  if(reads!==2)throw Error("Detail refresh did not retry");
+  const open=market.readSavedTrade(base.id,"15");
+  await act(async()=>recent.resolve(matched));
+  await until(()=>host.textContent==="matched").catch(()=>{throw Error("Room: "+host.textContent+" list="+market.activityTrades[0]?.state+" error="+market.error);});
+  await act(async()=>detail.resolve(matched));
+  return {opened:(await open).revision,reads,room:host.textContent};
+ }finally{await act(async()=>root.unmount());host.remove();}
+}

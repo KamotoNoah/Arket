@@ -82,3 +82,14 @@ test("only the visible conversation catches up, including a hint during a held r
   expect(result).toEqual({unrelated:0,hidden:0,reopened:{reads:1,latest:true},gap:{reads:1,latest:true},whileHeld:1,afterHeld:2,keptHistory:true});
  }finally{await server.close();}
 });
+
+test("maker room catches up during a throttled read and notification navigation joins the retry",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {staleMakerProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return staleMakerProbe();});
+  expect(result).toEqual({opened:"4",reads:2,room:"matched"});
+ }finally{await server.close();}
+});

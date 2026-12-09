@@ -226,7 +226,7 @@ function App() {
   }
   async function openTradeUpdate(event:import("./trade/update-view").TradeUpdate,current:()=>boolean){
     const navigation=navigationVersion.current,session=identity.sessionActor;
-    const trade=await market.readSavedTrade(event.trade_id);
+    const trade=await market.readSavedTrade(event.trade_id,event.action==="chat"?undefined:event.seq);
     if(current()&&sessionRef.current===session&&navigationVersion.current===navigation){
       openTrade(trade);
       market.updates.mark(event);

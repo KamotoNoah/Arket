@@ -41,7 +41,12 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const publicDisplay=useRef<Trade[]|undefined>(undefined);
   const [savedListings,setSavedListings]=useState(savedPublicListings);
   const [trades, setTrades] = useState<Trade[]>([]);
-  const [selected, setSelected] = useState<Trade>();
+  const [selection, setSelected] = useState<Trade>();
+  const selected=useMemo(()=>{
+    if(!selection)return undefined;
+    const owned=trades.find(row=>row.id===selection.id);
+    return owned?mergeTrades([selection],[owned])[0]:selection;
+  },[selection,trades]);
   const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined);
   const [error, setError] = useState("");
   const [authenticationError,setAuthenticationError]=useState("");
@@ -60,6 +65,14 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const accountScope=useRef({actor,recoveryRevision});
   if(accountScope.current.actor!==actor||accountScope.current.recoveryRevision!==recoveryRevision)accountScope.current={actor,recoveryRevision};
   const scope=accountScope.current;
+  const detailRequests=useMemo(()=>new Map<string,Promise<Trade>>(),[scope]);
+  function readDetail(id:string){
+    const pending=detailRequests.get(id);
+    if(pending)return pending;
+    const work=request<Trade>("trade",{id}).finally(()=>detailRequests.delete(id));
+    detailRequests.set(id,work);
+    return work;
+  }
   const previousActor=useRef<string|undefined>(undefined);
   const pageReader=useRef<((scope:Scope,reset?:boolean)=>Promise<void>)|undefined>(undefined);
   const detailReader=useRef<((trade:Trade)=>Promise<void>)|undefined>(undefined);
@@ -182,7 +195,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       failed:(key,error)=>{
         if(!key.startsWith("updates:"))setError(error instanceof Error?error.message:"Could not refresh this trade.");
         if(error instanceof RequestError&&error.status===401)setReconnect(n=>n+1);
-        return !(error instanceof RequestError)||error.status>=500;
+        return !(error instanceof RequestError)||error.status===408||error.status===429||error.status>=500;
       },
       recovered:key=>{if(!key.startsWith("updates:"))setError("");},
     });
@@ -194,7 +207,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           const value=await (target.kind==="recent"?request<T>("snapshot",{recent:true})
             :target.kind==="updateHeads"?request<T>("changes",{heads:target.ids})
             :target.kind==="listing"?request<T>("listing",{id:target.id})
-            :request<T>("trade",target.kind==="recipient"?{id:target.id,summary:true}:{id:target.id}));
+            :target.kind==="recipient"?request<T>("trade",{id:target.id,summary:true}):readDetail(target.id) as Promise<T>);
           if(current())await apply(value);
         }catch(error){
           if(!current()||satisfied())return;
@@ -514,10 +527,15 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const ownActor=useCallback((trade:Trade)=>actors.current.get(trade.id),[]);
   return {
     updates,
-    readSavedTrade:async(id:string)=>{
+    readSavedTrade:async(id:string,through?:string)=>{
       const known=trades.find(trade=>trade.id===id);
-      if(known)return known;
-      const trade=await request<Trade>("trade",{id});
+      if(known&&(!through||known.details&&BigInt(known.event_seq??0)>=BigInt(through)))return known;
+      let trade=await readDetail(id);
+      if(through&&BigInt(trade.event_seq??0)<BigInt(through)){
+        if(accountScope.current!==scope||!alive.current)throw new Error("Wallet session changed.");
+        trade=await readDetail(id);
+        if(BigInt(trade.event_seq??0)<BigInt(through))throw new Error("Trade update is still loading.");
+      }
       if(!alive.current||accountScope.current!==scope)throw new Error("Wallet session changed.");
       upsert(trade);
       return trade;
@@ -544,8 +562,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       if(closedTrade(chosen)&&!chosen.details)void detailReader.current?.(chosen);
     },
     error:authenticationError||publicError||privateError||streamError||error,
-    publicError,
-    privateError,
+    publicError:publicError||error,
+    privateError:privateError||error,
     connectionError:authenticationError||streamError,
     connected:currentSession&&connected,
     ready:currentSession&&ready,
