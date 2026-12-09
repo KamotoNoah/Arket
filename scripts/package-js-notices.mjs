@@ -10,7 +10,7 @@ for(const [dir,entry] of Object.entries(lock.packages)){
   let metadata;
   try{metadata=JSON.parse(readFileSync(join(dir,"package.json"),"utf8"));}
   catch(error){if(entry.optional&&error.code==="ENOENT")continue;throw error;}
-  notices.push(metadata.name+" "+metadata.version+" — "+(metadata.license??"No license declared in package metadata"));
+  notices.push(metadata.name+" "+metadata.version+(metadata.license?" — "+metadata.license:""));
   const files=readdirSync(dir,{withFileTypes:true}).filter(f=>f.isFile()&&/^(licen[sc]e|unlicense|copying|notice)([.-]|$)/i.test(f.name));
   for(const file of files.sort((a,b)=>a.name.localeCompare(b.name)))notices.push(readFileSync(join(dir,file.name),"utf8"));
 }
