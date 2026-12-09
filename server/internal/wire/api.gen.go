@@ -311,6 +311,7 @@ type Challenge struct {
 // Change defines model for Change.
 type Change struct {
 	Kind     ChangeKind   `json:"kind"`
+	Listing  *Trade       `json:"listing,omitempty"`
 	Revision Decimal      `json:"revision"`
 	TradeId  string       `json:"trade_id"`
 	Update   *TradeUpdate `json:"update,omitempty"`
@@ -400,6 +401,15 @@ type FundingWindowPolicy struct {
 type FundingWindows struct {
 	Instant FundingWindowPolicy `json:"instant"`
 	Other   FundingWindowPolicy `json:"other"`
+}
+
+// ListingDisplay defines model for ListingDisplay.
+type ListingDisplay struct {
+	Appearance  *string  `json:"appearance,omitempty"`
+	Methods     []string `json:"methods"`
+	MinimumFiat *string  `json:"minimumFiat,omitempty"`
+	PremiumBps  *int     `json:"premiumBps,omitempty"`
+	PublicUntil *int64   `json:"publicUntil,omitempty"`
 }
 
 // PaymentMethodPolicy defines model for PaymentMethodPolicy.
@@ -619,21 +629,22 @@ type Trade struct {
 	Details *string `json:"details,omitempty"`
 
 	// EventAt Time of the latest committed trade transition
-	EventAt          *string        `json:"event_at,omitempty"`
-	EventSeq         *Decimal       `json:"event_seq,omitempty"`
-	FiatCurrency     string         `json:"fiat_currency"`
-	FiatMinor        Decimal        `json:"fiat_minor"`
-	Fixture          bool           `json:"fixture"`
-	Id               string         `json:"id"`
-	Maker            string         `json:"maker"`
-	MakerBondSats    Decimal        `json:"maker_bond_sats"`
-	MakerFeeSats     Decimal        `json:"maker_fee_sats"`
-	MakerRole        TradeMakerRole `json:"maker_role"`
-	MaximumFiatMinor *Decimal       `json:"maximum_fiat_minor,omitempty"`
-	MaximumSats      *Decimal       `json:"maximum_sats,omitempty"`
-	MinimumSats      *Decimal       `json:"minimum_sats,omitempty"`
-	PolicyId         string         `json:"policy_id"`
-	PrincipalSats    Decimal        `json:"principal_sats"`
+	EventAt          *string         `json:"event_at,omitempty"`
+	EventSeq         *Decimal        `json:"event_seq,omitempty"`
+	FiatCurrency     string          `json:"fiat_currency"`
+	FiatMinor        Decimal         `json:"fiat_minor"`
+	Fixture          bool            `json:"fixture"`
+	Id               string          `json:"id"`
+	ListingDisplay   *ListingDisplay `json:"listing_display,omitempty"`
+	Maker            string          `json:"maker"`
+	MakerBondSats    Decimal         `json:"maker_bond_sats"`
+	MakerFeeSats     Decimal         `json:"maker_fee_sats"`
+	MakerRole        TradeMakerRole  `json:"maker_role"`
+	MaximumFiatMinor *Decimal        `json:"maximum_fiat_minor,omitempty"`
+	MaximumSats      *Decimal        `json:"maximum_sats,omitempty"`
+	MinimumSats      *Decimal        `json:"minimum_sats,omitempty"`
+	PolicyId         string          `json:"policy_id"`
+	PrincipalSats    Decimal         `json:"principal_sats"`
 
 	// RecipientRecovery Authenticated summary locators for read-only recipient recovery; never execution authority.
 	RecipientRecovery *RecipientRecovery `json:"recipient_recovery,omitempty"`

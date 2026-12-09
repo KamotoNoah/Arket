@@ -369,6 +369,10 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
               }
             };
             if(change.kind==="listing_removed")remove();
+            else if(change.listing?.id===change.trade_id&&change.listing.revision===change.revision&&
+              change.listing.state==="listed"&&change.listing.listing_display&&!change.listing.details){
+              if(!hasRevision("listing",change.trade_id,BigInt(change.revision)))listing(change.listing);
+            }
             else void refresh<Trade>({kind:"listing",id:change.trade_id},listing,remove,BigInt(change.revision));
           }
           else if(change.kind==="chat_changed"){
@@ -479,6 +483,23 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       reads.close();
     };
   }, [reconnect, actor, recoveryRevision, transportReady]);
+  const selectedListing=chatVisible&&selected?.listing_display&&!selected.details?selected:undefined;
+  useEffect(()=>{
+    if(!selectedListing||!actor||session?.actor!==actor)return;
+    let live=true;
+    const {id,revision}=selectedListing;
+    setOpeningTrade(id);
+    void request<Trade>("listing",{id}).then(full=>{
+      if(!live)return;
+      if(full.id!==id||full.state!=="listed"||BigInt(full.revision)<BigInt(revision))throw new Error("Offer changed. Open its latest listing.");
+      setSelected(old=>old?.id===id?mergeTrades([old],[full])[0]:old);
+    }).catch(error=>{
+      if(!live)return;
+      if(error instanceof RequestError&&error.status===404)removeListing(id,revision);
+      setError(error instanceof Error?error.message:"Could not open this offer.");
+    }).finally(()=>{if(live)setOpeningTrade(old=>old===id?undefined:old);});
+    return ()=>{live=false;setOpeningTrade(old=>old===id?undefined:old);};
+  },[selectedListing,actor,session,reconnect]);
   const currentSession=!!actor&&session?.actor===actor;
   // Locally known trades are displayable as soon as the device cache or the
   // saved membership is read; live reads and the stream still need the session.

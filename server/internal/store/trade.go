@@ -290,7 +290,15 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					next.EventSeq = &sequence
 				}
 				if e == nil && (current.State == "listed" || next.State == "listed") {
-					_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,state) VALUES ('listing_changed',$1,$2,NULL,CASE WHEN $3 THEN 'removed' END)`, next.Id, next.Revision, next.State != "listed")
+					var listing *wire.Trade
+					if next.State == "listed" {
+						summary, err := listingSummary(next)
+						if err != nil {
+							return Result{}, err
+						}
+						listing = &summary
+					}
+					_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,state,listing) VALUES ('listing_changed',$1,$2,NULL,CASE WHEN $3 THEN 'removed' END,$4)`, next.Id, next.Revision, next.State != "listed", listing)
 				}
 			}
 			if e != nil {

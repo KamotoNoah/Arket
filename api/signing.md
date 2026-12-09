@@ -199,8 +199,7 @@ ID fails. Signature/domain validation happens before looking up results.
 
 Snapshots return a decimal cursor from the same PostgreSQL snapshot as their
 entities. Authenticated Nostr changes reads resume with `after` set to the last
-committed sequence. `listing_changed` is a public hint containing
-only trade ID and revision. A `listing_removed` hint carries the same fields and removes that revision from the public book. The `trade_changed` event is visible only to participants.
+committed sequence. `listing_changed` includes the public listing summary captured at that revision. Public snapshots use the same summary. Opening the offer fetches its full terms. A `listing_removed` hint carries the trade ID and revision and removes that revision from the public book. The `trade_changed` event is visible only to participants.
 Clients fetch the affected state. There is no event pruning in this slice; a
 cursor ahead of the database emits `reset`, requiring new snapshots.
 

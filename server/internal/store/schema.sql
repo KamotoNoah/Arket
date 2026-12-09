@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS arket_v1.events (
  action text,
  command_id text,
  state text,
+ listing jsonb,
  -- NULL audience means a public listing hint; participant IDs never enter it.
  audience text[],
  UNIQUE (trade_id, revision, kind)

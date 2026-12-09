@@ -76,7 +76,7 @@ function offerDisplay(trade:Trade){
   let view=displays.get(trade);
   if(!view){
     const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
-    view={minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
+    view=trade.listing_display?{...trade.listing_display,reserved:true}:{minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
       discardedAt:d.discardedAt,reserved:!!d.locks?.length||!!Object.keys(d.funding??{}).length,
       methods:d.paymentMethods??[],appearance:d.maker?.appearance};
     displays.set(trade,view);

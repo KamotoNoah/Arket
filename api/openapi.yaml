@@ -406,6 +406,16 @@ components:
         coordinator: { type: string }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         fixture: { type: boolean }
+    ListingDisplay:
+      type: object
+      additionalProperties: false
+      required: [methods]
+      properties:
+        methods: { type: array, items: { type: string } }
+        appearance: { type: string }
+        minimumFiat: { type: string }
+        premiumBps: { type: integer }
+        publicUntil: { type: integer, format: int64 }
     Trade:
       type: object
       additionalProperties: false
@@ -449,6 +459,7 @@ components:
         event_at: { type: string, description: Time of the latest committed trade transition, when available }
         event_seq: { $ref: "#/components/schemas/Decimal" }
         details: { type: string, description: "Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material" }
+        listing_display: { $ref: "#/components/schemas/ListingDisplay" }
         recipient_recovery: { $ref: "#/components/schemas/RecipientRecovery" }
     RecipientRecovery:
       type: object
@@ -604,6 +615,7 @@ components:
         kind: { type: string, enum: [listing_changed, listing_removed, trade_changed, chat_changed] }
         trade_id: { type: string }
         revision: { $ref: "#/components/schemas/Decimal" }
+        listing: { $ref: "#/components/schemas/Trade" }
         update: { $ref: "#/components/schemas/TradeUpdate" }
     TradeUpdate:
       type: object

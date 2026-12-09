@@ -333,6 +333,14 @@ export interface components {
             network: components["schemas"]["DeploymentNetwork"];
             fixture: boolean;
         };
+        ListingDisplay: {
+            methods: string[];
+            appearance?: string;
+            minimumFiat?: string;
+            premiumBps?: number;
+            /** Format: int64 */
+            publicUntil?: number;
+        };
         Trade: {
             id: string;
             revision: components["schemas"]["Decimal"];
@@ -361,6 +369,7 @@ export interface components {
             event_seq?: components["schemas"]["Decimal"];
             /** @description Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material */
             details?: string;
+            listing_display?: components["schemas"]["ListingDisplay"];
             recipient_recovery?: components["schemas"]["RecipientRecovery"];
         };
         /** @description Authenticated summary locators for read-only recipient recovery; never execution authority. */
@@ -474,6 +483,7 @@ export interface components {
             kind: "listing_changed" | "listing_removed" | "trade_changed" | "chat_changed";
             trade_id: string;
             revision: components["schemas"]["Decimal"];
+            listing?: components["schemas"]["Trade"];
             update?: components["schemas"]["TradeUpdate"];
         };
         TradeUpdate: {

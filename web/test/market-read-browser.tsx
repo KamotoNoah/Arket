@@ -303,8 +303,8 @@ export async function marketReadProbe(){
   recipientRows=undefined;marketPage=undefined;marketRows=[listed];
   wallet.tradeIDs=async()=>({tradeIDs:[]});
   function Viewer(){
-    const view=useMarket("public-viewer");
-    return <span data-offers={view.listings.length}/>;
+    const view=useMarket("public-viewer",undefined,true);
+    return <button data-offers={view.listings.length} data-open={!!view.selected?.details} onClick={()=>view.select(view.listings[0])}/>;
   }
   const watchOffset=watches.length;
   await act(async()=>root.render(Array.from({length:100},(_,i)=><Viewer key={i}/>)));
@@ -314,12 +314,16 @@ export async function marketReadProbe(){
   await flush();
   samples.push({fixture:"public market viewers",removed:host.querySelectorAll('[data-offers="0"]').length,listingReads:calls.filter(c=>c.operation==="listing").length-beforeRemoval});
   current={...listed,revision:"62"};
+  const summary={...current,details:undefined,listing_display:{methods:["cash"]}};
   const beforePublish=calls.length,started=performance.now();
-  await act(async()=>{for(const w of watches.slice(watchOffset))w.hint({kind:"listing_changed",trade_id:listed.id,revision:"62"});});
+  await act(async()=>{for(const w of watches.slice(watchOffset))w.hint({kind:"listing_changed",trade_id:listed.id,revision:"62",listing:summary});});
   await until(()=>host.querySelectorAll('[data-offers="1"]').length===100);
   const publicReads=calls.slice(beforePublish).filter(c=>c.operation==="listing");
   console.info("Listing publication",publicReads.length,"reads",Math.round(performance.now()-started),"ms");
   samples.push({fixture:"public market publication",listingReads:publicReads.length});
+  await act(async()=>host.querySelector("button")!.click());
+  await until(()=>!!host.querySelector('[data-open="true"]'));
+  samples.push({fixture:"open public listing",listingReads:calls.slice(beforePublish).filter(c=>c.operation==="listing").length});
   return samples;
  }catch(error){throw new Error(String(error)+JSON.stringify({samples,screen:host.textContent,error:market.error,account,calls:calls.slice(-5)}));}
  finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}

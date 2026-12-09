@@ -78,6 +78,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, pendingTakesSchema); err != nil {
 		return err
 	}
+	var listingColumn bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='arket_v1.events'::regclass AND attname='listing' AND NOT attisdropped)`).Scan(&listingColumn); err != nil {
+		return err
+	}
+	if !listingColumn {
+		if _, err = tx.Exec(ctx, `ALTER TABLE arket_v1.events ADD COLUMN listing jsonb`); err != nil {
+			return err
+		}
+	}
 	var followUpReady bool
 	if err = tx.QueryRow(ctx, `SELECT to_regprocedure('arket_v1.escrow_follow_up_due(text)') IS NOT NULL
 		AND to_regclass('arket_v1.trades_follow_up_due') IS NOT NULL`).Scan(&followUpReady); err != nil {
@@ -195,6 +204,30 @@ func scanTradeRecord(row pgx.Row, extra ...any) (wire.Trade, error) {
 	}
 	return t, nil
 }
+
+// Public book rows carry display fields only. Opening one reads the current signed listing.
+func listingSummary(t wire.Trade) (wire.Trade, error) {
+	var d struct {
+		MinimumFiat    *string
+		PremiumBps     *int
+		PublicUntil    *int64
+		PaymentMethods []string
+		Maker          struct{ Appearance *string }
+	}
+	if t.Details != nil {
+		if err := json.Unmarshal([]byte(*t.Details), &d); err != nil {
+			return wire.Trade{}, err
+		}
+	}
+	if d.PaymentMethods == nil {
+		d.PaymentMethods = []string{}
+	}
+	return wire.Trade{Id: t.Id, Revision: t.Revision, State: t.State, MakerRole: t.MakerRole, Maker: t.Maker,
+		PrincipalSats: t.PrincipalSats, MinimumSats: t.MinimumSats, MaximumSats: t.MaximumSats, MaximumFiatMinor: t.MaximumFiatMinor,
+		FiatCurrency: t.FiatCurrency, FiatMinor: t.FiatMinor, PolicyId: t.PolicyId, Fixture: t.Fixture,
+		MakerBondSats: t.MakerBondSats, TakerBondSats: t.TakerBondSats, MakerFeeSats: t.MakerFeeSats, TakerFeeSats: t.TakerFeeSats,
+		ListingDisplay: &wire.ListingDisplay{MinimumFiat: d.MinimumFiat, PremiumBps: d.PremiumBps, PublicUntil: d.PublicUntil, Methods: d.PaymentMethods, Appearance: d.Maker.Appearance}}, nil
+}
 func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, after string, history bool, through string) (wire.Snapshot, error) {
 	out := wire.Snapshot{Trades: []wire.Trade{}}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -243,6 +276,12 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 		t, e := scanTrade(rows)
 		if e != nil {
 			return out, e
+		}
+		if listed {
+			t, e = listingSummary(t)
+			if e != nil {
+				return out, e
+			}
 		}
 		out.Trades = append(out.Trades, t)
 	}
@@ -309,7 +348,7 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 	rows, err := s.Pool.Query(ctx, `WITH grants AS (SELECT ARRAY(SELECT actor FROM arket_v1.session_actors WHERE token_hash=$2) AS actors),
  page AS (SELECT e.*,g.actors FROM arket_v1.events e CROSS JOIN grants g
  WHERE seq>$1 AND seq<=$3 AND (audience IS NULL OR audience && g.actors) ORDER BY seq LIMIT 100)
- SELECT e.seq::text,CASE WHEN e.kind='listing_changed' AND e.state='removed' THEN 'listing_removed' ELSE e.kind END,e.trade_id,e.revision::text,`+updateColumns+`
+ SELECT e.seq::text,CASE WHEN e.kind='listing_changed' AND e.state='removed' THEN 'listing_removed' ELSE e.kind END,e.trade_id,e.revision::text,e.listing,`+updateColumns+`
  FROM page e JOIN arket_v1.trades t ON t.id=e.trade_id ORDER BY e.seq`, after, sessionHash, through)
 	if err != nil {
 		return nil, err
@@ -319,7 +358,7 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 	for rows.Next() {
 		var e Event
 		var update tradeUpdateRow
-		dest := []any{&e.Seq, &e.Change.Kind, &e.Change.TradeId, &e.Change.Revision}
+		dest := []any{&e.Seq, &e.Change.Kind, &e.Change.TradeId, &e.Change.Revision, &e.Change.Listing}
 		if err = rows.Scan(append(dest, update.dest()...)...); err != nil {
 			return nil, err
 		}

@@ -65,7 +65,8 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"missing recipient check remains retryable",summaryReads:2,detailReads:0,errorCleared:true},
    {fixture:"full reply during recipient recovery check",detailReads:0,workerMessages:1},
    {fixture:"public market viewers",removed:100,listingReads:0},
-   {fixture:"public market publication",listingReads:100},
+   {fixture:"public market publication",listingReads:0},
+   {fixture:"open public listing",listingReads:1},
   ]);
  }finally{await server.close();}
 });

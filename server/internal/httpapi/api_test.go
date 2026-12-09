@@ -381,11 +381,14 @@ func TestLazyHistoryPaginationAndPublicListingBoundary(t *testing.T) {
 					t.Fatal("duplicate or moved pagination boundary", trade.Id)
 				}
 				seen[trade.Id] = true
+				if view.listed && (trade.Details != nil || trade.ListingDisplay == nil) {
+					t.Fatal("public snapshot must contain display fields only")
+				}
 				if view.want == 125 && trade.Details != nil {
 					t.Fatal("history eagerly returned signed material")
 				}
 			}
-			if view.want == 125 && len(body) > 100000 {
+			if (view.listed || view.want == 125) && len(body) > 100000 {
 				t.Fatal("history summary response included large details")
 			}
 			if page.Next == nil {
