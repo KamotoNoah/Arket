@@ -191,6 +191,7 @@ func (b *serviceAssembly) add(author nostr.PubKey, p servicePart) ([]byte, error
 // One configured channel on the existing application. Partial requests and
 // response buffers are bounded, transient transport state, never a command log.
 type ServiceChannel struct {
+	readiness       relayReadiness
 	Connection      wire.ServiceConnection
 	secret          nostr.SecretKey
 	api             *API
@@ -398,6 +399,13 @@ func (s *ServiceChannel) run(ctx context.Context) {
 			s.metrics.verified.Add(1)
 			if err != nil {
 				continue
+			}
+			if author == s.secret.Public() {
+				expected := s.readiness.expected.Load()
+				if expected != nil && part.Count == 1 && part.Group == *expected && serviceDigest(part.Text) == *expected && s.readiness.expected.CompareAndSwap(expected, nil) {
+					s.readiness.lastEcho.Store(time.Now().Unix())
+					continue
+				}
 			}
 			s.mu.Lock()
 			raw, err := s.assembly.add(author, part)
@@ -651,12 +659,13 @@ func (s *ServiceChannel) yieldToReplies(ctx context.Context) {
 func (s *ServiceChannel) notify(ctx context.Context) {
 	wake, stop := s.api.Hub.subscribe()
 	defer stop()
+	var audience []string
 	for {
 		s.yieldToReplies(ctx)
 		after := ""
 		for ctx.Err() == nil {
 			sqlAt := time.Now()
-			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after)
+			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 AND ($2::text[] IS NULL OR token_hash IN (SELECT token_hash FROM arket_v1.session_actors WHERE actor=ANY($2))) GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after, audience)
 			if err != nil {
 				break
 			}
@@ -689,7 +698,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 			filtered := recipients[:0]
 			for _, r := range recipients {
 				r.seen = s.seen[r.key]
-				if hasActive && (r.seen.IsZero() || now.Sub(r.seen) > 10*time.Minute) && r.expires.Before(recentSessionCutoff) {
+				if len(audience) == 0 && hasActive && (r.seen.IsZero() || now.Sub(r.seen) > 10*time.Minute) && r.expires.Before(recentSessionCutoff) {
 					continue
 				}
 				filtered = append(filtered, r)
@@ -742,7 +751,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-wake:
+		case audience = <-wake:
 		}
 	}
 }

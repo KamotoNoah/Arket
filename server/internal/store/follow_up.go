@@ -27,9 +27,9 @@ func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
 		), events AS (
 		INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state)
 		SELECT 'chat_changed',id,nextval('arket_v1.events_seq_seq'),ARRAY[maker,taker],clock_timestamp(),
-		       details::jsonb->>'arbiter','escrow_follow_up',state FROM flagged RETURNING 1
+		       details::jsonb->>'arbiter','escrow_follow_up',state FROM flagged RETURNING audience
 		)
-		SELECT pg_notify('arket_v1_events','') WHERE EXISTS (SELECT 1 FROM events)`, now)
+		SELECT pg_notify('arket_v1_events',array_to_string(audience,' ')) FROM events`, now)
 	return err
 }
 

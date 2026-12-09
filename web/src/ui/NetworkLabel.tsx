@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { verifiedStartupNetwork } from "../release";
 import { NETWORK } from "../deployment";
 import { Button } from "./controls";
 
 export function NetworkLabel({ administration = false }: { administration?: boolean }) {
   if (NETWORK === "mainnet") return null;
+  if (verifiedStartupNetwork === "mutinynet") return <span className="environment-label" role="status">{administration && "Administration · "}Mutinynet</span>;
   return <VerifiedNetworkLabel administration={administration}/>;
 }
 

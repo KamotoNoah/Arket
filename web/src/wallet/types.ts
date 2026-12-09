@@ -159,6 +159,8 @@ export type WalletState = {
   };
 };
 export type LightningDetails=Pick<WalletState,"lightning"|"lightningSend">;
+export type TradeActionRequest = Omit<Extract<WalletCommand,{method:"tradeAction"}>,"method">;
+
 export type WalletCommand =
  | {method:"lock"|"lockForRestart"}
  | {method:"yieldWriter";account:string}

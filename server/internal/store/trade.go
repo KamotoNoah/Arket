@@ -304,7 +304,10 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			if e != nil {
 				return Result{}, e
 			}
-			if _, e = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); e != nil {
+			if chat == nil && (current.State == "listed" || next.State == "listed") {
+				audience = nil
+			}
+			if _, e = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',coalesce(array_to_string($1::text[],' '),''))`, audience); e != nil {
 				return Result{}, e
 			}
 			out = result(200, wire.Receipt{CommandId: c.CommandId, Trade: next})
@@ -1064,7 +1067,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	stamp := at.UTC().Format(time.RFC3339Nano)
 	updated.EventAt = &stamp
 	updated.EventSeq = &sequence
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',array_to_string($1::text[],' '))`, audience); err != nil {
 		return wire.Trade{}, err
 	}
 	return updated, tx.Commit(ctx)

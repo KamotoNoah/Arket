@@ -339,7 +339,7 @@ function ReadyTradeRoom({
     const scope = syncScope.current;
     const isAlive = () => scope.mounted && syncScope.current === scope && current.current.id === scope.id && recovery.current.sessionActor === scope.session;
     void wallet
-      .tradeAction(trade, "sync")
+      .tradeAction({trade, action:"sync"})
       .then((reply) => {
         if(!isAlive())return;
         attempt.current = 0;
@@ -472,9 +472,10 @@ function ReadyTradeRoom({
         return;
       }
       const reply = review?.action==="match"
-        ? await wallet.tradeAction(current.current,action,review.choice.appearance,before.fiat_minor,review.terms.acceptedRate,review.choice.method,undefined,
-          acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined)
-        : await wallet.tradeAction(before,action,undefined,undefined,undefined,undefined,fundingClosure);
+        ? await wallet.tradeAction({trade:current.current,action,appearance:review.choice.appearance,fiat:before.fiat_minor,
+            rate:review.terms.acceptedRate,paymentMethod:review.choice.method,
+            acceptedDescription:acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined})
+        : await wallet.tradeAction({trade:before,action,fundingClosure});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
       const failure =

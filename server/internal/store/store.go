@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"time"
@@ -40,6 +41,25 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{Pool: p}, nil
+}
+
+// Expiry is enforced on use. Keep cleanup work bounded independently of login traffic.
+func (s *Store) CleanExpiredSessions(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		_, err := s.Pool.Exec(ctx, `WITH stale AS (
+          DELETE FROM arket_v1.challenges WHERE nonce IN (SELECT nonce FROM arket_v1.challenges WHERE expires_at<now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)
+        ) DELETE FROM arket_v1.sessions WHERE token_hash IN (SELECT token_hash FROM arket_v1.sessions WHERE expires_at<now()-interval '1 hour' ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("session cleanup failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // CheckDeployment is read-only and precedes schema creation and fixture seeding.
@@ -244,6 +264,7 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
  WHERE r.key=ANY($1) AND coalesce(r.value->>'observed','')<>'')))`
 	where := `(maker=ANY($1) OR taker=ANY($1)) AND NOT (` + closed + `)`
 	args := []any{actors, after}
+	from := "arket_v1.trades"
 	columns := tradeColumns
 	if history {
 		where = `(maker=ANY($1) OR taker=ANY($1)) AND (` + closed + `)`
@@ -254,6 +275,9 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 		columns = tradeFields + `, CASE WHEN state='refunding' THEN details ELSE NULL::text END`
 	}
 	if listed {
+		from += " CROSS JOIN LATERAL (SELECT details::jsonb AS d OFFSET 0) AS listing"
+		columns = tradeFields + `,jsonb_build_object('minimumFiat',d->'minimumFiat','premiumBps',d->'premiumBps',
+            'publicUntil',d->'publicUntil','paymentMethods',d->'paymentMethods','maker',jsonb_build_object('appearance',d#>'{maker,appearance}'))::text`
 		where = `state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`
 		args = []any{after}
 		where += ` AND id > $1`
@@ -267,11 +291,12 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	// IDs are immutable: state/revision changes cannot move a pagination boundary.
 	// This is an entity list, not a timestamped payment ledger.
 	where += ` AND NOT (state='draft' AND (coalesce((details::jsonb->>'discardedAt')::bigint,0)>0 OR (coalesce((details::jsonb->>'draftExpiresAt')::bigint,0)>0 AND (details::jsonb->>'draftExpiresAt')::bigint<=extract(epoch from clock_timestamp()) AND coalesce(jsonb_array_length(details::jsonb->'locks'),0)=0 AND coalesce(details::jsonb->'funding','{}'::jsonb)='{}'::jsonb))) AND ` + currentTrades
-	rows, err := tx.Query(ctx, `SELECT `+columns+` FROM arket_v1.trades WHERE `+where+` ORDER BY id LIMIT 51`, args...)
+	rows, err := tx.Query(ctx, `SELECT `+columns+` FROM `+from+` WHERE `+where+` ORDER BY id LIMIT 51`, args...)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
+	pageBytes := 0
 	for rows.Next() {
 		t, e := scanTrade(rows)
 		if e != nil {
@@ -283,8 +308,21 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 				return out, e
 			}
 		}
+		if !listed {
+			encoded, err := json.Marshal(t)
+			if err != nil {
+				return out, err
+			}
+			if pageBytes+len(encoded) > 4<<20 && len(out.Trades) > 0 {
+				last := out.Trades[len(out.Trades)-1].Id
+				out.Next = &last
+				break
+			}
+			pageBytes += len(encoded)
+		}
 		out.Trades = append(out.Trades, t)
 	}
+	rows.Close()
 	if err = rows.Err(); err != nil {
 		return out, err
 	}

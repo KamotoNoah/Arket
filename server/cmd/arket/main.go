@@ -13,6 +13,7 @@ import (
 	"fiatjaf.com/nostr"
 	"fiatjaf.com/nostr/nip19"
 	"flag"
+	"fmt"
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/joho/godotenv"
@@ -100,7 +101,12 @@ func main() {
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	descriptor := flag.String("treasury-descriptor", "", "public BIP86 receive descriptor")
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
+	showProfile := flag.Bool("release-profile", false, "print the compiled network and coordinator identity and exit")
 	flag.Parse()
+	if *showProfile {
+		fmt.Println(deployment.Network, deployment.Coordinator)
+		return
+	}
 	if strings.HasPrefix(*adminKey, "npub1") {
 		prefix, value, err := nip19.Decode(*adminKey)
 		if err != nil || prefix != "npub" {
@@ -242,7 +248,7 @@ func main() {
 	}
 	api := &httpapi.API{AdminWebDir: *web, AdminKey: *adminKey, Store: db, Hub: hub, Origin: *origin, Fixture: *fixture, FixtureOnlyClockOffset: *fixtureClockOffset, Ark: observer, Offchain: transport,
 		ExpectedServicePubKey: *servicePin}
-	api.BitcoinDisputesAcceptance = !*fixture || *disputeAcceptance
+	api.BitcoinDisputesAcceptance = *disputeAcceptance
 	api.IsolatedRecoveryRelays = *disputeAcceptance
 	if api.BitcoinDisputesAcceptance {
 		api.Bitcoin = &bitcoin.Observer{URL: deployment.BitcoinURL}
@@ -325,6 +331,8 @@ func main() {
 	}
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
+	go api.Service.MonitorReadiness(ctx)
+	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)
 	go api.MonitorBitcoinHandoffs(ctx)
 	served := make(chan error, 1)

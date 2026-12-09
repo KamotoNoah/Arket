@@ -94,14 +94,14 @@ test("foreground retry with the exact signed take rejects an invalid receipt and
  try{
   await writeCommand(saved,()=>{});
   const status=async()=>(await all<SavedCommand>("commands")).find(row=>row.id===saved.id)?.status;
-  assert.equal(await session.action(trade,"match"),trade);
+  assert.equal(await session.action({trade:trade,action:"match"}),trade);
   assert.equal(await status(),"pending");
   const differentConsent={...signed,signature:"another signature"};
   const differentTrade={...trade,details:JSON.stringify({...details(trade),takerConsent:differentConsent})};
-  await assert.rejects(session.action(differentTrade,"match"),/Recover the exact take submission/);
+  await assert.rejects(session.action({trade:differentTrade,action:"match"}),/Recover the exact take submission/);
   assert.equal(await status(),"pending");
   available=true;
-  await assert.rejects(session.action(trade,"match"));
+  await assert.rejects(session.action({trade:trade,action:"match"}));
   assert.equal(await status(),"pending");
   assert.deepEqual(calls,["take","take","take"]);
  }finally{session.close();}
@@ -153,7 +153,7 @@ test("background and foreground resume the original Take through financial admis
   // the same exact submit record and cannot construct a replacement Take.
   const trade={id:"00000002-0000-4000-8000-000000000001",revision:"1",
     details:JSON.stringify({directFunding:{fundingWindow:3600}})} as Trade;
-  await assert.rejects(session.action(trade,"match"),/Recover the exact take submission/);
+  await assert.rejects(session.action({trade:trade,action:"match"}),/Recover the exact take submission/);
   assert.deepEqual(reads,["01".repeat(32),"02".repeat(32),"02".repeat(32)]);
   t.mock.timers.tick(60000);await retry;assert.equal(reads[3],"01".repeat(32));
  }finally{release();await earlier;session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
@@ -920,20 +920,20 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
 
  try{
   if(mode==="tampered pairing reply"){
-   await assert.rejects(session.action(currentTrade,"sync"),/template|differ/);
+   await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/template|differ/);
    assert.equal(tradePayoutCalls,0,"corrupted pairing PSBT must never be signed or submitted");
    assert.equal(completeCalls,0);
    assert.equal(payoutCalls,0);
    return;
   }
   if(mode==="tampered complete lock"){
-   await assert.rejects(session.action(currentTrade,"sync"),/Financial paired deposit differs/);
+   await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/Financial paired deposit differs/);
    assert.equal(tradePayoutCalls,1);
    assert.equal(completeCalls,1);
    assert.equal(payoutCalls,0,"corrupted completion lock must never receive buyer payout signature");
    return;
   }
-  await assert.rejects(session.action(currentTrade,"sync"),/Simulated network disconnect/);
+  await assert.rejects(session.action({trade:currentTrade,action:"sync"}),/Simulated network disconnect/);
   assert.equal(failedOnce,true);
  if(mode==="disconnect during payout"){
   const previous=[...journal.operations.values()];
@@ -951,7 +951,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   }]])});
   for(const op of previous)journal.operations.set(op.id,op);
  }
-  const resumed=await session.action(currentTrade,"sync");
+  const resumed=await session.action({trade:currentTrade,action:"sync"});
   assert.equal(resumed.state,"funded");
   assert.ok(details(resumed).payout,"recovered trade must have verified buyer payout");
   assert.equal(pairBondCalls,1,"pair_bond must not be repeated");
@@ -1113,16 +1113,16 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
    await session.chat(f.trade);
    assert.equal(lockReads,1);
    missingLock=true;
-   await assert.rejects(session.action(f.trade,"release"),/exact funding is not currently eligible/);
+   await assert.rejects(session.action({trade:f.trade,action:"release"}),/exact funding is not currently eligible/);
    assert.equal(lockReads,2);
    assert.equal(releaseCommands+preparedCommands+completeCommands,0);
    return;
   }
   if(mode==="lost reply"||mode==="missing receipt"){
    trade={...f.trade,state:"payment_sent"};
-   await assert.rejects(session.action(trade,"release"),/Fixture lost release reply/);
-  }else if(fresh)trade=await session.action({...f.trade,state:"payment_sent"},"release");
-  const result=await session.action(trade,"sync");
+   await assert.rejects(session.action({trade:trade,action:"release"}),/Fixture lost release reply/);
+  }else if(fresh)trade=await session.action({trade:{...f.trade,state:"payment_sent"},action:"release"});
+  const result=await session.action({trade:trade,action:"sync"});
   if(mode==="missing receipt"){
    assert.equal(result.state,"payment_sent");
    assert.equal(releaseCommands,1);
@@ -1172,7 +1172,7 @@ test("an attempted take with an idle writer resumes the saved operation",async()
   journal:{invalidateFinalize(){},operations:new Map(),saved:async()=>submit,phase:async()=>({record:{dispatch:{state:"attempted"}}}),observe:async()=>false},
   reservationsKnown:()=>true,progress(){},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
  try{
-  await assert.rejects(session.action(trade,"match"),/Checking your saved contribution/);
+  await assert.rejects(session.action({trade:trade,action:"match"}),/Checking your saved contribution/);
   assert.deepEqual(resumed,[operation]);
  }finally{session.close();}
 });

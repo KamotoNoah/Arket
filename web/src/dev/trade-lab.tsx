@@ -93,7 +93,7 @@ function TradePreview() {
       await pause();const d=details(current);
       return {trade:{...current,revision:String(BigInt(current.revision)+1n),details:JSON.stringify({...d,evidence:{...d.evidence,[actorFor(current)]:labCommand("evidence",actorFor(current),{statement,chatDisclosure})}})}};
     },
-    tradeAction:async(current,action,appearance,fiat,rate,paymentMethod,fundingClosure)=>{
+    tradeAction:async({trade:current,action,appearance,fiat,rate,paymentMethod,fundingClosure})=>{
       if(action==="sync"){
         if(initial.scene==="service-outage")throw new Error("The trade service could not be reached. Your saved operation is retained.");
         if(initial.scene==="outcome-unknown")throw new FinancialPending("Waiting for provider confirmation. The exact saved operation and its inputs are retained.");

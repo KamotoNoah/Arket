@@ -36,6 +36,7 @@ export default defineConfig(({mode}) => {
     preview: { host: "127.0.0.1", port: 8195, strictPort: true },
     server: { host: "127.0.0.1", port: 8195, strictPort: true, proxy: { "/service.json": "http://127.0.0.1:8086" } },
     build: {
+      license: {fileName:"licenses/browser-dependencies.md"},
       outDir: "dist", emptyOutDir: true,
       rolldownOptions: { input: {
         app: fileURLToPath(new URL("./index.html", import.meta.url)),

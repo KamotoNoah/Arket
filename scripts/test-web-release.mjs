@@ -5,18 +5,28 @@ import {join} from "node:path";
 import {execFileSync} from "node:child_process";
 import {chromium} from "@playwright/test";
 
-const profiles={
+const profiles=process.env.ARKET_RELEASE_PROFILES?JSON.parse(process.env.ARKET_RELEASE_PROFILES):{
   mutinynet:{origin:"https://mutynynet.market.example",network:"mutinynet",coordinator:"arket-local-v1",service:"34".repeat(32)},
-  mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-test",service:"12".repeat(32)},
+  mainnet:{origin:"https://market.example",network:"mainnet",coordinator:"arket-mainnet-v1",service:"12".repeat(32)},
 };
 const proxyPreview={network:"mutinynet",coordinator:"arket-local-v1",service:profiles.mutinynet.service};
 const dir=await mkdtemp(join(tmpdir(),"arket-web-release-"));
+const webDirs={};
 let browser;
 try{
-  for(const profile of Object.values(profiles)){
-    execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",join(dir,profile.network)],{
-      env:{...process.env,ARKET_WEB_RELEASE:JSON.stringify(profile)},stdio:"pipe",
-    });
+  for(const name of ["mutinynet","mainnet"]){
+    const profile=profiles[name];
+    assert.equal(profile.network,name);
+    const env={...process.env,ARKET_WEB_RELEASE:JSON.stringify(profile)};
+    delete env.ARKET_WEB_PROXY_PREVIEW;
+    execFileSync("bash",["scripts/package.sh"],{env,stdio:"inherit"});
+    const version=JSON.parse(await readFile("package.json","utf8")).version;
+    const target=execFileSync("go",["env","GOOS","GOARCH"],{encoding:"utf8"}).trim().split(/\s+/).join("-");
+    const archive=`arket-${version}-${target}-${name}`;
+    execFileSync("sha256sum",["--check",archive+".tar.gz.sha256"],{cwd:".local"});
+    execFileSync("tar",["-xzf",join(process.cwd(),".local",archive+".tar.gz"),"-C",dir]);
+    assert.equal(execFileSync(join(dir,archive,"arket"),["-release-profile"],{encoding:"utf8"}).trim(),name+" "+profile.coordinator);
+    webDirs[name]=join(dir,archive,"web");
   }
   const previewDir=join(dir,"proxy-preview");
   execFileSync("node_modules/.bin/vite",["build","--config","web/vite.config.ts","--outDir",previewDir],{
@@ -49,7 +59,7 @@ try{
           return route.fulfill({json:descriptor});
         }
         try{
-          await route.fulfill({path:join(dir,name,url.pathname==="/"? "index.html":url.pathname)});
+          await route.fulfill({path:join(webDirs[name],url.pathname==="/"? "index.html":url.pathname)});
         }catch{await route.abort();}
       });
       try{

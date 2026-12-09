@@ -14,7 +14,7 @@ import type {WalletReply} from "../wallet/types";
 
 export type OfferAction="pause"|"resume"|"discard";
 export type AvailabilityState={action:OfferAction;pending:boolean;unknown?:boolean;error?:string};
-type AvailabilityActions={tradeAction:(trade:Trade,action:OfferAction)=>Promise<WalletReply>};
+type AvailabilityActions={tradeAction:(request:{trade:Trade;action:OfferAction})=>Promise<WalletReply>};
 export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:Trade)=>void,scope?:string,
   retained:NonNullable<WalletReply["pendingAvailability"]>=[]){
   const [rows,setRows]=useState<Record<string,AvailabilityState>>({});
@@ -27,7 +27,7 @@ export function useOfferAvailability(actions:AvailabilityActions,onTrade:(trade:
     if(active.current.has(key))return;
     active.current.add(key);setRows(old=>({...old,[trade.id]:{action,pending:true}}));
     try{
-      const result=await current.current.actions.tradeAction(trade,action);
+      const result=await current.current.actions.tradeAction({trade,action});
       if(lifetime.current!==session)return;
       if(result.trade)current.current.onTrade(result.trade);
       const saved=result.pendingAvailability?.find(row=>row.id===trade.id);

@@ -524,6 +524,7 @@ export class CoordinatorChannel{
      attempt=0;
      onState();
     }while(again&&owned());
+    if(owned())retry=setTimeout(wake,5*60_000);
    }catch(error){
     if(!owned())return;
     onState(error instanceof Error?error:new Error("Market updates unavailable."));

@@ -775,6 +775,49 @@ const admission=commandAdmission({
   sdkBusy:()=>!!(connection?.batchActive()||connection?.wallet.isTransactionBusy()),
   deferTrade:deferTradeSync,
 });
+async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeStart"|"tradeAction"|"tradeChat"|"tradeEvidence"|"escrowRenewal"}>):Promise<WalletReply>{
+  if(!keys||!financialJournal)throw new Error("Unlock your wallet before opening this trade.");
+  if(!connection)await handle({method:"connect"});
+  const owner=keys;
+  if(!owner)throw new Error("Wallet session changed.");
+  try{
+    if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};
+    if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
+    if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
+    if(command.method==="tradeChat")return command.text===undefined
+      ? {messages:await trades().chat(command.trade,false,command.after,command.admissionOnly)}
+      : {chatSaved:await trades().sendChat(command.trade,command.text)};
+    if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
+    const trade=await trades().action(command);
+    if(keys===owner){
+      if(owner&&command.action==="release"&&trade.state==="releasing")tradeFollowUpFor(owner,state.sessionActor).observe(trade);
+      else tradeQueue?.update(trade);
+      if(state.tradeFeedback?.[trade.id]?.error)
+        recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,trade});
+    }
+    return {trade};
+  }catch(error){
+    if(keys===owner&&command.method==="tradeAction"&&error instanceof PairingObservationPending){
+      awaitPairing(owner,error);
+      return {trade:error.trade};
+    }
+    if(keys===owner&&error instanceof WalletPaymentPending)state={...state,ordinaryCheckNeeded:true};
+    const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
+    if(keys===owner&&command.method==="tradeAction"&&!(error instanceof FinancialBusy)){
+      recordTradeProgress({id:command.trade.id,stage:feedback?.stage??"Checking your trade",funding:feedback?.funding,pending:false,
+        blocked:tradeProgressBlock(error),
+        error:walletErrorMessage(error)??"The next trade step couldn’t be verified. Your saved records are intact."});self.postMessage({state});
+    }
+    throw error;
+  }finally{
+    if(keys===owner){
+      const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
+      if(feedback?.pending)recordTradeProgress({...feedback,pending:false});
+      state={...state,timings:{...timings}};self.postMessage({state});
+    }
+  }
+}
+
 async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"resume"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
   if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
@@ -1057,45 +1100,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     }
   }
   if(command.method==="tradeStart"||command.method==="tradeAction"||command.method==="tradeChat"||command.method==="tradeEvidence"||command.method==="escrowRenewal"){
-    if(!financialJournal)throw new Error("Unlock your wallet before opening this trade.");
-    if(!connection)await handle({method:"connect"});
-    const owner=keys;
-    try{
-      if(command.method==="tradeStart")return {trade:await trades().start(command.terms)};
-      if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
-      if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
-      if(command.method==="tradeChat")return command.text===undefined
-        ? {messages:await trades().chat(command.trade,false,command.after,command.admissionOnly)}
-        : {chatSaved:await trades().sendChat(command.trade,command.text)};
-      if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
-      const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure,command.acceptedDescription);
-      if(keys===owner){
-        if(owner&&command.action==="release"&&trade.state==="releasing")tradeFollowUpFor(owner,state.sessionActor).observe(trade);
-        else tradeQueue?.update(trade);
-        if(state.tradeFeedback?.[trade.id]?.error)
-          recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,trade});
-      }
-      return {trade};
-    }catch(error){
-      if(keys===owner&&command.method==="tradeAction"&&error instanceof PairingObservationPending){
-        awaitPairing(owner,error);
-        return {trade:error.trade};
-      }
-      if(keys===owner&&error instanceof WalletPaymentPending)state={...state,ordinaryCheckNeeded:true};
-      const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
-      if(keys===owner&&command.method==="tradeAction"&&!(error instanceof FinancialBusy)){
-        recordTradeProgress({id:command.trade.id,stage:feedback?.stage??"Checking your trade",funding:feedback?.funding,pending:false,
-          blocked:tradeProgressBlock(error),
-          error:walletErrorMessage(error)??"The next trade step couldn’t be verified. Your saved records are intact."});self.postMessage({state});
-      }
-      throw error;
-    }finally{
-      if(keys===owner){
-        const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
-        if(feedback?.pending)recordTradeProgress({...feedback,pending:false});
-        state={...state,timings:{...timings}};self.postMessage({state});
-      }
-    }
+    return handleTradeCommand(command);
   }
   if(command.method==="recoverOrdinary"){
     if(!connection)await handle({method:"connect"});

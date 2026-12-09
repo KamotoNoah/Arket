@@ -294,12 +294,12 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
         return false;
       });
       try{
-        assert.deepEqual(await session.action(current,"sync"),current);
+        assert.deepEqual(await session.action({trade:current,action:"sync"}),current);
         assert.equal((await read<SavedCommand>("commands",saved.id))?.status,"pending");
       }finally{hideReceipt();}
       const recoveryStart=performance.now();
       const observations=f.calls.coordinatorVtxos;
-      const results=await Promise.all([session.action(current,"sync"),session.action(current,"sync")]);
+      const results=await Promise.all([session.action({trade:current,action:"sync"}),session.action({trade:current,action:"sync"})]);
       for(const result of results)assert.deepEqual(result,current);
       console.log(JSON.stringify({fixture:"winner recovery",makerRole,swept,elapsedMs:Math.round(performance.now()-recoveryStart),
         arkObservations:f.calls.coordinatorVtxos-observations,statusReads:f.serviceCalls.slice(requests).filter(call=>call.takePhase==="status").length-1}));
@@ -340,7 +340,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.ok(combinedSaved);
       assert.deepEqual(combinedSaved.receipt,recovered.receipt);
       assert.deepEqual(combinedSaved.transport,refreshedAttempt);
-      assert.deepEqual(await session.action(displayed,"sync"),displayed);
+      assert.deepEqual(await session.action({trade:displayed,action:"sync"}),displayed);
       assert.deepEqual(f.serviceCalls.slice(combinedStart).map(call=>call.operation),["trade"]);
       assert.deepEqual([f.calls.submitArk,f.calls.finalizeArk],before);
     }finally{session.close();Object.assign(walletNetwork,previous);}
@@ -429,7 +429,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
           connection:{wallet:restored.wallet},journal,standing:{reject:async()=>{}},progress(){},capture(){},refresh:async()=>{},
         } as unknown as Parameters<typeof tradeSession>[0]);
         try{
-          await session.action(current,"sync");
+          await session.action({trade:current,action:"sync"});
           assert.equal((await read<SavedCommand>("commands",tradeCommandSlot(recovered.command)))?.status,"rejected");
         }finally{session.close();}
         const receipt=await returnCall<{returned:string;commitment:string}>(exact);

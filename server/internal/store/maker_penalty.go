@@ -72,7 +72,7 @@ func (s *Store) SaveMakerPenalty(ctx context.Context, id, operation, final strin
 	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,'maker_penalty',$5)`, id, t.Revision, []string{t.Maker, *t.Taker}, d.Arbiter, t.State); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',$1)`, t.Maker+" "+*t.Taker); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

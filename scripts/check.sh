@@ -53,4 +53,5 @@ npm run package
 # and competing funded takes with independent escrow returns.
 node --experimental-eventsource --import tsx --test --test-concurrency=2 web/test/swept-recovery.ts web/test/sdk-maintenance.ts web/test/bitcoin-dispute-execution.ts web/test/direct-take.ts
 npm run test:browser
+node scripts/test-web-release.mjs
 kill -0 "$relay_pid" # Stock strfry must survive; Go race checks cover Go clients/application.

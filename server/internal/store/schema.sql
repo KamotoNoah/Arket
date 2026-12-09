@@ -113,6 +113,9 @@ CREATE TABLE IF NOT EXISTS arket_v1.session_actors (
  actor text NOT NULL,
  PRIMARY KEY (token_hash, actor)
 );
+CREATE INDEX IF NOT EXISTS session_actors_by_actor ON arket_v1.session_actors(actor,token_hash);
+CREATE INDEX IF NOT EXISTS challenges_by_expiry ON arket_v1.challenges(expires_at);
+CREATE INDEX IF NOT EXISTS sessions_by_expiry ON arket_v1.sessions(expires_at);
 CREATE TABLE IF NOT EXISTS arket_v1.wallet_writers (
  key text PRIMARY KEY,
  device text NOT NULL,

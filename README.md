@@ -78,6 +78,8 @@ Arket’s own code is licensed under the [GNU Affero General Public License v3.0
 
 Use Mutinynet test sats and simulate fiat payments.
 
+Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay round trip and database availability. Direct Bitcoin dispute execution requires the isolated Mutinynet acceptance configuration. Funded mainnet settlement and exit recovery still require separate pilot qualification.
+
 
 ### Installed app packages
 

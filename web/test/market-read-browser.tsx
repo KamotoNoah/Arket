@@ -25,7 +25,7 @@ export async function tradeFailureProbe(){
  const trade={...fixture.trade,details:JSON.stringify(terms)};
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},
-  tradeAction:async(_trade,action)=>{calls.push(action);throw new Error("Financial trade: fixture refusal");},
+  tradeAction:async({action})=>{calls.push(action);throw new Error("Financial trade: fixture refusal");},
   tradeChat:async()=>({messages:[]}),
  };
  const availability={state:()=>undefined,change:async()=>{}};
@@ -67,7 +67,7 @@ export async function offerAvailabilityProbe(){
  const fixture=labFixture({scene:"paused",maker:"seller",viewer:"seller"});
  const trade=fixture.trade,calls:OfferAction[]=[];
  const pendingAvailability=[{id:trade.id,action:"pause" as const,revision:String(BigInt(trade.revision)-1n)}];
- const actions={tradeAction:async(_trade:Trade,action:OfferAction):Promise<WalletReply>=>{
+ const actions={tradeAction:async({action}:{trade:Trade;action:OfferAction}):Promise<WalletReply>=>{
    calls.push(action);
    return action==="resume"?{pendingAvailability}:{trade};
  }};

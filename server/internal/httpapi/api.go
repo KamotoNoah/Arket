@@ -158,6 +158,7 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 	if a.AdminKey != "" {
 		a.mountAmber(mux)
 	}
+	mux.HandleFunc("GET /readyz", a.ready)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write([]byte("ok\n"))
@@ -243,9 +244,7 @@ func (a *API) Handler(frontend http.Handler) http.Handler {
 }
 func (a *API) challengeCall(ctx context.Context) (wire.Challenge, *applicationError) {
 	nonce := randomToken()
-	_, err := a.Store.Pool.Exec(ctx, `WITH stale AS (DELETE FROM arket_v1.challenges WHERE expires_at<now()),
- gone AS (DELETE FROM arket_v1.sessions WHERE expires_at<now()-interval '1 hour')
- INSERT INTO arket_v1.challenges(nonce,expires_at) VALUES ($1,now()+interval '2 minutes')`, nonce)
+	_, err := a.Store.Pool.Exec(ctx, `INSERT INTO arket_v1.challenges(nonce,expires_at) VALUES ($1,now()+interval '2 minutes')`, nonce)
 	if err != nil {
 		return wire.Challenge{}, internalError(err)
 	}

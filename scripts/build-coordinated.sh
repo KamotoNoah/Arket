@@ -39,7 +39,7 @@ test -x /usr/bin/arti || { echo 'Linux Tor requires /usr/bin/arti.' >&2; exit 1;
 [[ -x "${ARKET_ANDROID_ARTI:-}" ]] || { echo 'Set ARKET_ANDROID_ARTI to the bundled Android Arti executable.' >&2; exit 1; }
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}" "${NDK_HOME:?Set NDK_HOME to the installed Android NDK}"
 
-cp -- "$qualified"/arket-*.tar.gz{,.sha256} "$qualified/COMMIT" "$stage/output/"
+cp -- "$qualified"/arket-*-linux-amd64.tar.gz{,.sha256} "$qualified/COMMIT" "$stage/output/"
 export ARKET_NATIVE_OUTPUT_DIR="$stage/output"
 bash "$snapshot/scripts/native-linux.sh" "$stage/linux.json"
 bash "$snapshot/scripts/native-android.sh" "$stage/android.json" "$signing"

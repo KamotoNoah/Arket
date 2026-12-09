@@ -425,14 +425,16 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         setReady(true);
         const failed=new Set<string>(),ids=[...priority];
         activeGrants=(async()=>{
-          // Load after each priority batch, even if an individual grant failed.
+          // Show the first authorized trades promptly, then reconcile the complete set.
           // This active pass never enumerates history. The bounded recent
           // projection below grants at most ten additional personas.
           for(let offset=0;offset<Math.max(1,ids.length)&&!disposed;offset+=4){
             const batch=ids.slice(offset,offset+4),results=await grantBatch(batch);
             results.forEach(result=>{if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));});
             if(disposed)return;
-            await loadPage("active",true);if(disposed)return;setOwnReady(true);
+            if(offset===0||offset+4>=ids.length){
+              await loadPage("active",true);if(disposed)return;setOwnReady(true);
+            }
           }
         })();
         await activeGrants;if(disposed)return;

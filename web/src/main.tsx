@@ -188,7 +188,7 @@ function App() {
         verifyRate(terms.rate,readTradeDetails(offerRevision.trade).arbiter,true);
       }
       if(offerRevision&&!offerRevision.discarded){
-        const result=await wallet.tradeAction(offerRevision.trade,"discard");
+        const result=await wallet.tradeAction({trade:offerRevision.trade,action:"discard"});
         if(sessionRef.current!==session)return;
         if(result.trade)market.upsert(result.trade);
         if(result.availabilityFailure||!result.trade||!readTradeDetails(result.trade).discardedAt)

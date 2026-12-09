@@ -78,9 +78,11 @@ export async function releaseDescriptor(base:string,release:WebRelease){
   return descriptor;
 }
 
+export let verifiedStartupNetwork:ReleaseIdentity["network"]|undefined;
+
 export async function verifyWalletStartup(base:string){
   if(webRelease){
-    await releaseDescriptor(base,webRelease);
+    verifiedStartupNetwork=(await releaseDescriptor(base,webRelease)).network;
     return;
   }
   const url=new URL(base);

@@ -191,7 +191,7 @@ test("a reordered maker record still permits wallet funding and renewal of a nea
  } as unknown as Parameters<typeof tradeSession>[0]);
 
  try{
-  const locked=await session.action(currentTrade,"lock");
+  const locked=await session.action({trade:currentTrade,action:"lock"});
   assert.equal(claims,1,"near-expiry lease must be renewed proactively before locking principal");
   assert.equal(fundTradeCalls,1);
   assert.equal(details(locked).locks.length,3);
