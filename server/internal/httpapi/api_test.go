@@ -225,7 +225,7 @@ func participantEvent(t *testing.T, db *store.Store, tradeID, actor string) {
 	if _, err = tx.Exec(ctx, `UPDATE arket_v1.trades SET state='matched',taker=$2,revision=revision+1 WHERE id=$1`, tradeID, actor); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience) VALUES ('listing_changed',$1,2,NULL),('trade_changed',$1,2,ARRAY[$2])`, tradeID, actor); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,state) VALUES ('listing_changed',$1,2,NULL,'removed'),('trade_changed',$1,2,ARRAY[$2],NULL)`, tradeID, actor); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
@@ -262,7 +262,7 @@ func TestParticipantEventsAndDurableReplay(t *testing.T) {
 		if actor == a {
 			want = 2
 		}
-		if len(page.Events) != want {
+		if len(page.Events) != want || page.Events[0].Change.Kind != wire.ListingRemoved || page.Events[0].Change.Update != nil {
 			t.Fatal("event visibility changed", len(page.Events), want)
 		}
 	}

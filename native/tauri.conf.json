@@ -9,7 +9,7 @@
     "withGlobalTauri": true,
     "security": {
       "capabilities": [
-        { "identifier": "connection", "windows": ["connection"], "permissions": ["allow-connection-choice", "allow-set-connection", "allow-device-vault"] },
+        { "identifier": "connection", "windows": ["connection"], "permissions": ["allow-connection-choice", "allow-set-connection", "allow-device-vault", "allow-share-payment-request"] },
         { "identifier": "android-tor-progress", "platforms": ["android"], "windows": ["connection"], "permissions": ["allow-tor-progress"] },
         { "identifier": "wallet-connection", "windows": ["main"], "permissions": ["allow-connection-choice", "allow-set-connection", "allow-tor-progress", "allow-leave-wallet"] }
       ],

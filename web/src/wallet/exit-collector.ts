@@ -141,9 +141,10 @@ export class ExitCollector {
           const destination = await (this.destination ??= OnchainWallet.create(this.wallet.identity, CHAIN.sdk, this.wallet.onchainProvider).then(wallet => wallet.address));
           const pending = [...this.dirty];
           let retrying = false;
+          const siblings=new Map<string,string[]>();
           let reader:ReturnType<typeof exitCollectionReader>;
           for (let index = 0; index < pending.length; index++) {
-            if(index%16===0)reader=exitCollectionReader(this.wallet.onchainProvider,()=>!this.stopped&&this.allowed());
+            if(index%16===0){siblings.clear();reader=exitCollectionReader(this.wallet.onchainProvider,()=>!this.stopped&&this.allowed());}
             const point = pending[index], entry = this.outputs.get(point);
             if (!entry) continue;
             const coin = entry.coin;
@@ -170,8 +171,8 @@ export class ExitCollector {
               } else {
                 this.publish({ ...this.counts(), collecting: true });
                 const value=entry.request
-                  ?await prepareEscrowExit(this.wallet,entry.request,reader!,destination)
-                  :await prepareExitMaterial(this.wallet,coin as NormalizedExtendedVirtualCoin,reader!);
+                  ?await prepareEscrowExit(this.wallet,entry.request,reader!,destination,siblings)
+                  :await prepareExitMaterial(this.wallet,coin as NormalizedExtendedVirtualCoin,reader!,siblings);
                 if(entry.request)await verifyExitMaterial(value,undefined,reader!);
                 if (this.stopped || !this.allowed()) return;
                 if (this.outputs.get(point) !== entry) continue;

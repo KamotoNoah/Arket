@@ -20,7 +20,7 @@ import {
   type WalletKeys
 } from "./keys";
 import {walletLockName, walletLockWaitMs, decryptPhrase, encryptPhrase, openReload, sealReload, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding, type VaultEnvelope } from "./vault";
-import { installVault, loadVault, loadWalletSettings, loadReplicas,receivingEnabled,delegationEnabled,completeDiscovery,reservationRestorePending,deviceScope,offerPresets,tradeUpdateRead,cachedTrades,cachedActivity,saveWalletSnapshot } from "./storage";
+import { installVault, loadVault, loadWalletSettings, loadReplicas,receivingEnabled,delegationEnabled,completeDiscovery,reservationRestorePending,deviceScope,offerPresets,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
 import { type RecoveryReplicas, validateReplicas, decodeRecovery } from "./recovery";
 import { RecoveryReaders } from "./recovery-readers";
 import { RecoveryOutbox } from "./recovery-outbox";
@@ -1065,7 +1065,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       if(command.method==="escrowRenewal")return trades().sponsoredRenewal(command.trade,command.reviewID);
       if(command.method==="tradeEvidence")return {trade:await trades().evidence(command.trade,command.statement,command.chatDisclosure)};
       if(command.method==="tradeChat")return command.text===undefined
-        ? {messages:await trades().chat(command.trade,false,command.after)}
+        ? {messages:await trades().chat(command.trade,false,command.after,command.admissionOnly)}
         : {chatSaved:await trades().sendChat(command.trade,command.text)};
       if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
       const trade=await trades().action(command.trade,command.action,command.appearance,command.fiat,command.rate,command.paymentMethod,command.fundingClosure,command.acceptedDescription);
@@ -1759,7 +1759,10 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
             const previous=state.receiving;
             if(next.error)next={...next,pendingSats:previous?.pendingSats??"0"};
             if(next.stage==="Waiting for Bitcoin"&&previous?.stage==="Bitcoin conversion completed")next={...next,stage:previous.stage};
-            if(previous?.pendingSats===next.pendingSats&&previous.stage===next.stage&&previous.error===next.error)return;
+            if(next.deposits===undefined&&next.pendingSats!=="0")next={...next,deposits:previous?.deposits};
+            const sameDeposits=next.deposits===previous?.deposits||next.deposits?.length===previous?.deposits?.length&&
+              next.deposits?.every((coin,i)=>coin.outpoint===previous?.deposits?.[i].outpoint&&coin.confirmed===previous.deposits[i].confirmed);
+            if(sameDeposits&&previous?.pendingSats===next.pendingSats&&previous.stage===next.stage&&previous.error===next.error)return;
             state={...state,receiving:{address:previous?.address,...next}};self.postMessage({state});
           },
           conversionChanged:next=>{
@@ -1826,6 +1829,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
         });
       withdrawals=withdrawal;
       observation?.close();
+      const cacheSnapshot=walletSnapshotWriter(guard);
       const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[]}),
         ({coins:_,...snapshot})=>{
           if(observation!==observed)return;
@@ -1833,9 +1837,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
           activityChanged();
           state={...state,...snapshot,connected:true,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
             bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
-          void saveWalletSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
+          cacheSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
             reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
-            pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum},guard).catch(()=>{});
+            pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum});
           startWalletMaintenance();
           self.postMessage({state});
           if(state.renewal?.reason==="outcome")void active.maintenancePending().then(pending=>{
@@ -1962,6 +1966,7 @@ self.onmessage = (
         self.postMessage({id,result:{recipientRecoveryRequired:required}});return;
       }
       const trade=command.trade;
+      if(trade.state==="matched")trading?.observeMatch(trade);
       observeTrade(trade);
       if(trade.state==="matched"||trade.state==="disputed"||trade.state==="releasing"||tradeQueue||needsEscrowRenewal(trade)){
         const persona=tradeActor(owner,trade.id);

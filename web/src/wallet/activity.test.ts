@@ -1,3 +1,4 @@
+import {walletSnapshotWriter} from "./storage";
 import {toAtomicDecimal} from "@arkade-os/swap";
 import type {WalletActivity} from "./activity";
 import {celebratable} from "./activity-presentation";
@@ -590,4 +591,22 @@ test("only an observed Ark or Lightning payment may celebrate",()=>{
   assert.equal(celebratable(row({status:"prepared"})),false);
   assert.equal(celebratable(row({status:"submitted"})),false);
   assert.equal(celebratable(row({status:"refunded"})),false);
+});
+
+test("wallet display cache coalesces duplicate writes and retries the latest failed write",async()=>{
+  const writes:string[]=[];
+  const failures:((error:Error)=>void)[]=[];
+  const cache=walletSnapshotWriter(()=>{},snapshot=>{
+    writes.push(snapshot.availableSats!);
+    return new Promise<void>((_,reject)=>failures.push(reject));
+  });
+  const snapshot={accountID:"alice",availableSats:"1200"};
+  cache(snapshot);cache({...snapshot});
+  const newer={...snapshot,availableSats:"1100"};
+  cache(newer);
+  failures[0](new Error("old write failed"));await Promise.resolve();
+  cache(newer);
+  failures[1](new Error("latest write failed"));await Promise.resolve();
+  cache(newer);
+  assert.deepEqual(writes,["1200","1100","1100"]);
 });

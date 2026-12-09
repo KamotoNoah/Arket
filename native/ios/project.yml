@@ -14,6 +14,7 @@ targets:
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       GENERATE_INFOPLIST_FILE: YES
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_NSCameraUsageDescription: Scan a payment QR code to fill in the recipient.
       SWIFT_VERSION: '5.0'
       SWIFT_OBJC_BRIDGING_HEADER: App/arti_mobile.h
       LIBRARY_SEARCH_PATHS: $(SRCROOT)/tor-native/target/aarch64-apple-ios/release

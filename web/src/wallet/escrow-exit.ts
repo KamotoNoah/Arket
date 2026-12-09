@@ -148,7 +148,7 @@ export class SpentEscrowOutput extends Error {
   constructor(){super("The exact escrow output is already spent. Its saved recovery records are retained.");}
 }
 export async function prepareEscrowExit(wallet: Wallet, request: EscrowExitRequest,
-  reader: OnchainProvider, destination: string): Promise<EscrowExitMaterial> {
+  reader: OnchainProvider, destination: string, siblings?:Map<string,string[]>): Promise<EscrowExitMaterial> {
   const { txid, vout, value } = request, script = escrowOutput(request);
   const observed=await wallet.indexerProvider.getVtxos({outpoints:[{txid,vout}]});
   const [coin]=observed.vtxos;
@@ -157,18 +157,21 @@ export async function prepareEscrowExit(wallet: Wallet, request: EscrowExitReque
   if(observed.vtxos.length!==1 || observed.page && observed.page.current<observed.page.total || !coin ||
     coin.txid!==txid || coin.vout!==vout || coin.script!==script || coin.value!==value || coin.isSpent || coin.assets?.length)
     throw new Error("Recovery exit output differs from the exact escrow terms.");
-  const {transactions,roots}=await captureExitAncestors(wallet,{txid,vout},reader);
+  const {transactions,roots}=await captureExitAncestors(wallet,{txid,vout},reader,siblings);
   return assembleEscrowExit(request,destination,transactions,roots);
 }
 
-export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:string;vout:number},reader:OnchainProvider) {
+export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:string;vout:number},reader:OnchainProvider,siblings?:Map<string,string[]>) {
   const resolver=createExitChainResolver({indexer:exitIndexer(wallet.indexerProvider),repository:wallet.virtualTxRepository});
   const chain=await resolver.getVtxoChain({txid,vout});
   if(!chain.length || chain.length>512 || new Set(chain.map(tx=>tx.txid)).size!==chain.length ||
     chain.some(tx=>!["INDEXER_CHAINED_TX_TYPE_COMMITMENT","INDEXER_CHAINED_TX_TYPE_TREE","INDEXER_CHAINED_TX_TYPE_ARK","INDEXER_CHAINED_TX_TYPE_CHECKPOINT"].includes(tx.type)))
     throw new Error("Recovery exit dependency chain is incomplete or too large.");
   const virtual=chain.filter(tx=>tx.type!=="INDEXER_CHAINED_TX_TYPE_COMMITMENT");
-  const encoded=virtual.length ? await resolver.getVirtualTxs(virtual.map(tx=>tx.txid)) : [];
+  const ids=virtual.map(tx=>tx.txid);
+  const key=siblings&&JSON.stringify(ids);
+  const cached=key&&siblings?.get(key);
+  const encoded=cached||(ids.length?await resolver.getVirtualTxs(ids):[]);
   const pending=new Map<string,Transaction>();
   for(const psbt of encoded) {
     const tx=Transaction.fromPSBT(fromBase64(psbt));
@@ -177,6 +180,12 @@ export async function captureExitAncestors(wallet:Wallet,{txid,vout}:{txid:strin
     pending.set(tx.id,tx);
   }
   if(pending.size!==virtual.length) throw new Error("Recovery exit is missing signed ancestors.");
+  // Keep only the last complete response during a collection group. Each
+  // outpoint still resolves its own chain and verifies its exact signed graph.
+  if(siblings&&key&&!cached){
+    siblings.clear();
+    if(encoded.reduce((n,tx)=>n+tx.length,0)<=2_000_000)siblings.set(key,encoded);
+  }
   // Live chain pages can omit older parents which getVirtualTxs still serves.
   // Close those exact PSBT dependencies before interpreting a missing parent
   // as Bitcoin. No coin selection, new signatures or alternative recovery path.

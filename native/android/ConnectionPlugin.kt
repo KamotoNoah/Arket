@@ -26,6 +26,20 @@ class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
     private val vault = DeviceVault(activity)
 
     @Command
+    fun sharePaymentRequest(invoke: Invoke) = activity.runOnUiThread {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, invoke.getArgs().getString("text"))
+        }
+        try {
+            activity.startActivity(android.content.Intent.createChooser(send, null))
+            invoke.resolve()
+        } catch (_: android.content.ActivityNotFoundException) {
+            invoke.reject("Sharing unavailable")
+        }
+    }
+
+    @Command
     fun deviceVault(invoke: Invoke) = vault.run(invoke)
 
     @Command

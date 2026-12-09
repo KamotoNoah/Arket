@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { UnilateralExit, Transaction, deserializeExitPackage, createExitChainResolver, type IndexerProvider } from "@arkade-os/sdk";
-import { prepareEscrowExit, validateEscrowExit, exitIndexer } from "./escrow-exit";
+import { captureExitAncestors, prepareEscrowExit, validateEscrowExit, exitIndexer } from "./escrow-exit";
 import { readExitPackage } from "./exit";
 import { escrowExitFixture } from "../../test/escrow-exit-fixture";
 import { arkOnly } from "./ark";
@@ -93,4 +93,11 @@ test("exit collection closes an older signed parent omitted by the provider's an
  assert.equal(readExitPackage(material).steps.length,2);
  assert.equal(f.calls.virtual,2);
  assert.equal(f.calls.roots,1,"a virtual parent is never mistaken for a Bitcoin root");
+});
+
+test("sibling output captures share signed transaction reads while checking both chains",async()=>{
+  const f=await escrowExitFixture(), siblings=new Map<string,string[]>();
+  for(const vout of [0,1])await captureExitAncestors(f.wallet,{txid:f.request.txid,vout},f.reader,siblings);
+  assert.equal(f.calls.chains,2);
+  assert.equal(f.calls.virtual,1);
 });

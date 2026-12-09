@@ -7,6 +7,7 @@ fn main() {
             "connection_choice",
             "set_connection",
             "device_vault",
+            "share_payment_request",
             "tor_progress",
             "leave_wallet",
         ]),

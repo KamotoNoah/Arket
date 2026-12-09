@@ -471,7 +471,7 @@ export interface components {
         };
         Change: {
             /** @enum {string} */
-            kind: "listing_changed" | "trade_changed" | "chat_changed";
+            kind: "listing_changed" | "listing_removed" | "trade_changed" | "chat_changed";
             trade_id: string;
             revision: components["schemas"]["Decimal"];
             update?: components["schemas"]["TradeUpdate"];

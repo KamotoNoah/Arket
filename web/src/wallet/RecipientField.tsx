@@ -16,8 +16,13 @@ function Camera({onRead,onError,onClose}:{onRead:(value:string)=>void;onError:()
     void (async()=>{
       try{
         const API=barcode();
-        if(!API)throw new Error("QR scanning unavailable");
-        const detector=new API({formats:["qr_code"]});
+        const formats=await API?.getSupportedFormats().catch(():string[]=>[]);
+        const detector=API&&formats?.includes("qr_code")?new API({formats:["qr_code"]}):undefined;
+        const decode=detector?undefined:(await import("jsqr")).default;
+        const canvas=decode?document.createElement("canvas"):undefined;
+        const context=canvas?.getContext("2d",{willReadFrequently:true});
+        if(closed)return;
+        let lastRead=-Infinity;
         stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false});
         if(closed){stop();return;}
         video.current!.srcObject=stream;
@@ -25,9 +30,21 @@ function Camera({onRead,onError,onClose}:{onRead:(value:string)=>void;onError:()
         const read=async()=>{
           if(closed)return;
           try{
-            const codes=await detector.detect(video.current!);
+            const source=video.current!;
+            let value:string|undefined;
+            if(source.readyState>=2&&performance.now()-lastRead>=120){
+              lastRead=performance.now();
+              if(detector)value=(await detector.detect(source))[0]?.rawValue;
+              else if(canvas&&context&&decode&&source.videoWidth&&source.videoHeight){
+                const scale=Math.min(1,800/Math.max(source.videoWidth,source.videoHeight));
+                canvas.width=Math.max(1,Math.round(source.videoWidth*scale));
+                canvas.height=Math.max(1,Math.round(source.videoHeight*scale));
+                context.drawImage(source,0,0,canvas.width,canvas.height);
+                value=decode(context.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height)?.data;
+              }
+            }
             if(closed)return;
-            if(codes[0]?.rawValue){stop();onRead(codes[0].rawValue);return;}
+            if(value){stop();onRead(value);return;}
             frame=requestAnimationFrame(()=>void read());
           }catch{if(!closed){stop();onError();}}
         };
@@ -50,11 +67,8 @@ export function RecipientField({value,onChange,onBlur,readOnly,newLightning}:{va
   const mounted=useRef(true);
   useEffect(()=>{
     mounted.current=true;
-    let active=true;
-    const API=barcode();
-    if(API&&navigator.mediaDevices)
-      void API.getSupportedFormats().then(formats=>{if(active)setCanScan(formats.includes("qr_code"));},()=>{});
-    return ()=>{active=false;mounted.current=false;};
+    setCanScan(typeof navigator.mediaDevices?.getUserMedia==="function");
+    return ()=>{mounted.current=false;};
   },[]);
   function accept(text:string){
     setScanning(false);setError("");onChange(text.trim());input.current?.focus({preventScroll:true});

@@ -601,7 +601,7 @@ components:
       additionalProperties: false
       required: [kind, trade_id, revision]
       properties:
-        kind: { type: string, enum: [listing_changed, trade_changed, chat_changed] }
+        kind: { type: string, enum: [listing_changed, listing_removed, trade_changed, chat_changed] }
         trade_id: { type: string }
         revision: { $ref: "#/components/schemas/Decimal" }
         update: { $ref: "#/components/schemas/TradeUpdate" }

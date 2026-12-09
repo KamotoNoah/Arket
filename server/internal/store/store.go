@@ -309,7 +309,7 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 	rows, err := s.Pool.Query(ctx, `WITH grants AS (SELECT ARRAY(SELECT actor FROM arket_v1.session_actors WHERE token_hash=$2) AS actors),
  page AS (SELECT e.*,g.actors FROM arket_v1.events e CROSS JOIN grants g
  WHERE seq>$1 AND seq<=$3 AND (audience IS NULL OR audience && g.actors) ORDER BY seq LIMIT 100)
- SELECT e.seq::text,e.kind,e.trade_id,e.revision::text,`+updateColumns+`
+ SELECT e.seq::text,CASE WHEN e.kind='listing_changed' AND e.state='removed' THEN 'listing_removed' ELSE e.kind END,e.trade_id,e.revision::text,`+updateColumns+`
  FROM page e JOIN arket_v1.trades t ON t.id=e.trade_id ORDER BY e.seq`, after, sessionHash, through)
 	if err != nil {
 		return nil, err

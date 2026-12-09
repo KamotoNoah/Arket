@@ -29,6 +29,7 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
  test.setTimeout(120000);
  const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]);relays[2].rejectWrites=true;
  const f=await boardingFixture({recoveryRelays:relays.map(r=>r.url)}),contexts=await Promise.all([browser.newContext(),browser.newContext()]);
+ await Promise.all(contexts.map(observeWallet));
  const pages=await Promise.all(contexts.map(c=>c.newPage()));let phase='setup';
  const trace:{phase:string;at:number;operation:string;action?:string;event:string}[]=[];
  f.serviceHook(async(request,event)=>{if(event==='request'||event==='reply'){const payload=JSON.parse(request.payload);trace.push({phase,at:Date.now(),operation:request.operation,action:payload.command?.action??payload.authorization?.command?.action,event});}});
@@ -51,9 +52,26 @@ for(const role of ['buyer','seller'] as const)test(`matched timing and confirmed
   if(role==='seller'){phase='secure trade';chatFrom=await approve(maker,/^Lock [\d,]+ sats$/);}
   await expect(taker.getByRole('region',{name:'Chat',exact:true})).toBeVisible({timeout:30000});
   const chatReadyMs=Date.now()-chatFrom;
-  console.info(JSON.stringify({fixture:'publish responsiveness',role,baseline:!!process.env.ARKET_RESPONSIVE_BASELINE,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
   expect(details(await f.trade(id)).locks).toHaveLength(3);
+  const buyer=role==='buyer'?maker:taker,seller=role==='seller'?maker:taker;
+  const paid=buyer.getByRole('button',{name:/^I've sent /});
+  await expect(paid).toBeEnabled({timeout:30000});
+  const paymentReadyMs=Date.now()-acceptedAt;
+  const matchRequests=trace.filter(t=>(t.phase==='accept'||t.phase==='secure trade')&&t.event==='request').length;
+  phase='payment and release';
+  await paid.click();
+  await buyer.getByRole('button',{name:'Confirm payment sent',exact:true}).click();
+  await seller.getByRole('button',{name:'Release Bitcoin',exact:true}).click();
+  const release=seller.getByRole('dialog').getByRole('button',{name:'Confirm payment and release'});
+  await release.evaluate(el=>el.addEventListener('click',()=>Object.assign(window,{releaseAt:Date.now()}),{once:true}));
+  await release.click();
+  const releaseAt=await seller.evaluate(()=>(window as any).releaseAt as number);
+  await expect.poll(async()=>Number((await walletState(buyer))?.availableSats),{timeout:30000}).toBeGreaterThan(300000);
+  const releaseToBuyerBalanceMs=Date.now()-releaseAt;
+  expect(f.calls.submitArk).toBe(role==='buyer'?4:5);
+  expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
+  console.info(JSON.stringify({fixture:'publish responsiveness',role,baseline:!!process.env.ARKET_RESPONSIVE_BASELINE,paymentReadyMs,matchRequests,releaseToBuyerBalanceMs,publishMs,contributionMs,chatReadyMs,publishedAt,acceptedAt,chatFrom,trace:trace.filter(t=>t.phase!=='setup'),publish,accept,makerAccept,submits:f.calls.submitArk,finalizes:f.calls.finalizeArk,live:false}));
  }finally{await Promise.all(contexts.map(c=>c.close()));await f.close();await Promise.all(relays.map(r=>r.close()));}
 });
 

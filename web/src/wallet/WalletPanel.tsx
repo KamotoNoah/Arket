@@ -44,7 +44,7 @@ import {
 
 import { BitcoinWithdrawal } from "./BitcoinWithdrawal";
 import type {PaymentDestination} from "./destination";
-import { DefaultReceiveCode, ReceiveCode } from "./ReceiveCode";
+import { DefaultReceiveCode, ReceiveCode, ReceiveFeedback } from "./ReceiveCode";
 import {LightningReceipt,LightningReceiveDetails,LightningSendDetails} from "./LightningReceipt";
 import {LnurlPayment} from "./LnurlPayment";
 import {RecipientField} from "./RecipientField";
@@ -1414,6 +1414,7 @@ export function WalletPanel({
                 ? "Receive Bitcoin into Ark"
                 : "Receive with Lightning"}
           </h3>
+          {receive&&<ReceiveFeedback key={state.accountID} state={state}/>}
           {receiveRail !== "default" && <p>
             {receiveRail === "ark"
               ? "Share this code with someone sending from an Ark wallet. Both wallets must use the same network."

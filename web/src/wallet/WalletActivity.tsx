@@ -1,3 +1,4 @@
+import {showReceiveReceipts} from "./receive-observations";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { wallet } from "./client";
 import {ActivityRow,ActivityReceipt,type Confirmation} from "./ActivityView";
@@ -111,6 +112,7 @@ export function WalletActivity({
     }
     const fresh = settled.filter((row) => !settledBefore.current!.has(row.id));
     for (const row of fresh) settledBefore.current!.add(row.id);
+    if(visible&&fresh.length&&showReceiveReceipts(state.accountID,fresh))return;
     // A burst is one batch of provider work, not one payment: stay quiet.
     if (visible && fresh.length === 1)
       setSplash({

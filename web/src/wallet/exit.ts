@@ -284,7 +284,7 @@ export async function savedOwnedExit(account: string, key: Uint8Array, coin: Pic
   return existing.saved;
 }
 
-export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtendedVirtualCoin, reader=wallet.onchainProvider) {
+export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtendedVirtualCoin, reader=wallet.onchainProvider,siblings?:Map<string,string[]>) {
   if (coin.assets?.length) throw new Error("Recovery of asset-bearing outputs is unsupported.");
   const [contract] = await collectContracts(wallet.contractRepository, { script: coin.script });
   if (!contract || !ownedContractHandler(contract.type,contract.params)) throw new Error("Recovery of trade contracts requires their complete exit authorization.");
@@ -292,7 +292,7 @@ export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtend
   const onchain = await OnchainWallet.create(wallet.identity, CHAIN.sdk, view.onchainProvider);
   // Reuse the same signed closure as finalize/Lightning collection. The SDK's
   // full graph preparer omits ConditionWitness on old HTLC claim ancestors.
-  const {transactions,roots}=await captureExitAncestors(wallet,coin,view.onchainProvider);
+  const {transactions,roots}=await captureExitAncestors(wallet,coin,view.onchainProvider,siblings);
   const value=await prepareSavedOwnedExit(wallet,coin,transactions,roots,onchain.address);
   await verifyExitMaterial(value,undefined,reader); // Full graph verification precedes the first save/publication.
   return value;

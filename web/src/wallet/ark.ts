@@ -77,6 +77,7 @@ import {walletErrorMessage} from "./command-admission";
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
+  renewing?:()=>void;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
   payout?: (id:string,trade:Trade)=>Promise<Trade|undefined|void>;
 };
@@ -662,6 +663,7 @@ export class PinnedArkProvider extends RestArkProvider {
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
+          execution.renewing?.();
           await this.maintenance!.prepareTradeFunds(decision.points,decision.threshold,scope);
         }catch(error){
           if(error instanceof RenewalPaused&&error.reason==="provider"){

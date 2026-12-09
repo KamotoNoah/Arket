@@ -108,7 +108,7 @@ export type WalletState = {
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
   executorURL?:string;
-  receiving?:{address?:string;pendingSats:string;stage:string;error?:string};
+  receiving?:{deposits?:{outpoint:string;value:number;confirmed:boolean}[];address?:string;pendingSats:string;stage:string;error?:string};
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
     review?:import("./sdk-maintenance").ConversionReview;error?:string;unsubmitted?:true;
     pending?:{id:string;gross:string}[]};
@@ -209,7 +209,7 @@ export type WalletCommand =
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
   | {method:"tradeAction";trade:import("../protocol").Trade;action:"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
-  | {method:"tradeChat";after?:string;trade:import("../protocol").Trade;text?:string}
+  | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDisputeDelivery";trade:import("../protocol").Trade;delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery}
   | {method:"bitcoinDisputeState";trade:string}

@@ -206,7 +206,7 @@ function ReadyTradeRoom({
     [chatDisclosure, setChatDisclosure] = useState<"all" | "none">("all"),
     [candidateAppearance, setCandidateAppearance] = useState(freshPersonaAppearance);
   const [chatEpoch, setChatEpoch] = useState<string>();
-  const history=useMemo(()=>({cursor:undefined as string|undefined,loaded:false}),[conversationScope]);
+  const history=useMemo(()=>({cursor:undefined as string|undefined,loaded:false,revision:-1,tick:-1,connected:false}),[conversationScope]);
   const chatReady = chatEpoch === chatScope;
   const recovery = useRef(state);
   recovery.current = state;
@@ -375,6 +375,7 @@ function ReadyTradeRoom({
   },[chatWork]);
   useEffect(() => {
     if(!chatView){
+      history.revision=-1;
       chatWork.again=false;
       clearTimeout(chatWork.timer);chatWork.timer=undefined;
       return;
@@ -387,12 +388,15 @@ function ReadyTradeRoom({
     const showing=()=>working()&&chatView!==undefined&&currentChatView.current===chatView;
     clearTimeout(chatWork.timer);chatWork.timer=undefined;
     chatWork.running=true;chatWork.again=false;
+    const admissionOnly=history.loaded&&!d.dispute&&history.revision===chatRevision&&history.tick===chatTick&&history.connected===state.connected;
     void wallet
-      .tradeChat(trade,d.dispute?undefined:history.cursor)
+      .tradeChat(trade,d.dispute?undefined:history.cursor,admissionOnly)
       .then((reply) => {
         if(!working())return;
         chatWork.attempt=0;
         if(!showing())return;
+        if(admissionOnly){setChatEpoch(chatScope);setChatError("");return;}
+        history.revision=chatRevision;history.tick=chatTick;history.connected=state.connected;
         const rows=reply.messages??[],confirmed=new Set(rows.map(row=>row.id));
         const append=history.loaded&&!d.dispute;
         history.loaded=true;

@@ -25,7 +25,8 @@ if (!tag || !tag.includes('android:usesCleartextTraffic="${usesCleartextTraffic}
 }
 const secured = tag.replace(/\s+android:(?:allowBackup|fullBackupContent|dataExtractionRules|networkSecurityConfig|roundIcon)="[^"]*"/g, "")
   .replace("<application", '<application android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/arket_no_backup"'+networkSecurity);
-const manifest = source.replace(tag, () => secured);
+const manifest = source.replace(tag, () => (source.includes('android.permission.CAMERA') ? '' :
+  '<uses-permission android:name="android.permission.CAMERA"/><uses-feature android:name="android.hardware.camera" android:required="false"/>\n    ') + secured);
 writeFileSync(path, manifest.includes('android.permission.USE_BIOMETRIC') ? manifest : manifest.replace(secured, () =>
   `<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    ${secured}`));
 const excluded = ["root", "file", "database", "sharedpref", "external", "device_root",

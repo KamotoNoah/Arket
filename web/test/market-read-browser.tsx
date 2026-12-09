@@ -217,6 +217,9 @@ export async function marketReadProbe(){
   samples.push({fixture:"paused listing resists delayed pages and receipts",afterPage,afterReconnect:market.listings.some(value=>value.id===listed.id),available:market.listingAvailable(listed.id),revision:market.trades[0]?.revision});
   current={...listed,revision:"62"};await act(async()=>market.upsert(current));await flush();
   samples.push({fixture:"resume restores the same listing",listed:market.listings.some(value=>value.id===listed.id),revision:market.listings[0]?.revision});
+  const removalReads=calls.filter(c=>c.operation==="listing").length;
+  await act(async()=>hint({kind:"listing_removed",trade_id:current.id,revision:"63"}));await flush();
+  samples.push({fixture:"public removal",listed:market.listings.some(t=>t.id===current.id),listingReads:calls.filter(c=>c.operation==="listing").length-removalReads});
   const offerPage=Array.from({length:50},(_,index)=>({...current,id:`page-offer-${String(index).padStart(2,"0")}`}));
   const compare=String.prototype.localeCompare;let comparisons=0;
   marketRows=[];marketPage=Promise.resolve({trades:[],cursor:"0",next:undefined});
@@ -296,6 +299,27 @@ export async function marketReadProbe(){
    releaseRecipient();await until(()=>!market.checking);await flush();
    samples.push({fixture:"full reply during recipient recovery check",detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices});
   }finally{releaseRecipient();}
+  await act(async()=>root.render(null));
+  recipientRows=undefined;marketPage=undefined;marketRows=[listed];
+  wallet.tradeIDs=async()=>({tradeIDs:[]});
+  function Viewer(){
+    const view=useMarket("public-viewer");
+    return <span data-offers={view.listings.length}/>;
+  }
+  const watchOffset=watches.length;
+  await act(async()=>root.render(Array.from({length:100},(_,i)=><Viewer key={i}/>)));
+  await until(()=>watches.length===watchOffset+100&&host.querySelectorAll('[data-offers="1"]').length===100);
+  const beforeRemoval=calls.filter(c=>c.operation==="listing").length;
+  await act(async()=>{for(const w of watches.slice(watchOffset))w.hint({kind:"listing_removed",trade_id:listed.id,revision:"61"});});
+  await flush();
+  samples.push({fixture:"public market viewers",removed:host.querySelectorAll('[data-offers="0"]').length,listingReads:calls.filter(c=>c.operation==="listing").length-beforeRemoval});
+  current={...listed,revision:"62"};
+  const beforePublish=calls.length,started=performance.now();
+  await act(async()=>{for(const w of watches.slice(watchOffset))w.hint({kind:"listing_changed",trade_id:listed.id,revision:"62"});});
+  await until(()=>host.querySelectorAll('[data-offers="1"]').length===100);
+  const publicReads=calls.slice(beforePublish).filter(c=>c.operation==="listing");
+  console.info("Listing publication",publicReads.length,"reads",Math.round(performance.now()-started),"ms");
+  samples.push({fixture:"public market publication",listingReads:publicReads.length});
   return samples;
  }catch(error){throw new Error(String(error)+JSON.stringify({samples,screen:host.textContent,error:market.error,account,calls:calls.slice(-5)}));}
  finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}

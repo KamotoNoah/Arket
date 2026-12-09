@@ -11,6 +11,7 @@ import (
 const (
 	ChatChanged    ChangeKind = "chat_changed"
 	ListingChanged ChangeKind = "listing_changed"
+	ListingRemoved ChangeKind = "listing_removed"
 	TradeChanged   ChangeKind = "trade_changed"
 )
 

@@ -112,7 +112,17 @@ export type CachedNetworkConfig = {
   origin: string;
   config: import("../api.gen").components["schemas"]["WalletNetwork"];
 };
-export async function saveWalletSnapshot(snapshot: CachedWalletSnapshot,current=()=>{}): Promise<void> {
+export function walletSnapshotWriter(current:()=>void,save=saveWalletSnapshot){
+  let latest:{encoded:string}|undefined;
+  return (snapshot:CachedWalletSnapshot)=>{
+    const encoded=JSON.stringify(snapshot);
+    if(latest?.encoded===encoded)return;
+    const write={encoded};
+    latest=write;
+    void save(snapshot,current).catch(()=>{if(latest===write)latest=undefined;});
+  };
+}
+async function saveWalletSnapshot(snapshot: CachedWalletSnapshot,current=()=>{}): Promise<void> {
   const db = await vaultDatabase();
   try {
     current();

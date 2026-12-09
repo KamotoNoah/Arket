@@ -1,4 +1,6 @@
-import { useState } from "react";
+import {watchReceipts} from "./receive-observations";
+import type {WalletActivity} from "./activity";
+import {useEffect,useRef,useState} from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy } from "lucide-react";
 import { Button, Field, Notice } from "../ui/controls";
@@ -42,6 +44,17 @@ export function ReceiveCode({
 }) {
   const [copied, setCopied] = useState(""),
     [failed, setFailed] = useState(false);
+  const [shareError,setShareError]=useState(false);
+  const shell=(globalThis as {arketAndroidShell?:boolean;__TAURI__?:{core:{invoke:(command:string,args:object)=>Promise<void>}}});
+  const nativeShare=shell.arketAndroidShell?shell.__TAURI__?.core:undefined;
+  const canShare=!!nativeShare||typeof navigator.share==="function"&&(!navigator.canShare||navigator.canShare({text:value}));
+  async function share(){
+    setShareError(false);
+    try{
+      if(nativeShare)await nativeShare.invoke("share_payment_request",{text:value});
+      else await navigator.share({text:value});
+    }catch(error){if(!(error instanceof DOMException&&error.name==="AbortError"))setShareError(true);}
+  }
   return (
     <div className="payment-code">
       <div className="receive-symbol"><QRCodeSVG
@@ -78,6 +91,8 @@ export function ReceiveCode({
           ? `${label[0].toUpperCase()+label.slice(1)} copied`
           : `Copy ${label}`}
       </Button>
+      {canShare&&<Button onClick={()=>void share()}>Share {label}</Button>}
+      {shareError&&<p role="status">Sharing is unavailable. Use Copy instead.</p>}
       {failed && (
         <Notice tone="danger">
           Could not copy. Select the {label} above to copy it.
@@ -85,4 +100,23 @@ export function ReceiveCode({
       )}
     </div>
   );
+}
+
+export function ReceiveFeedback({state}:{state:WalletState}){
+  const [rows,setRows]=useState<WalletActivity[]>([]);
+  const initialConversion=useRef(state.conversion?.phase==="completed"?state.conversion.id:undefined);
+  useEffect(()=>watchReceipts((account,fresh)=>{
+    if(account!==state.accountID)return false;
+    const incoming=fresh.filter(row=>row.direction==="in");
+    if(!incoming.length)return false;
+    setRows(old=>[...old,...incoming.filter(row=>!old.some(previous=>previous.id===row.id))]);
+    return true;
+  }),[state.accountID]);
+  const conversion=state.conversion;
+  return <div role="status" aria-live="polite">
+    {rows.map(row=><p key={row.id}>{row.amount.toLocaleString()} sats received via {row.kind==="Ark transfer"?"Ark":"Lightning"}.</p>)}
+    {state.receiving?.deposits?.map(coin=><p key={coin.outpoint}>{coin.value.toLocaleString()} sats detected on Bitcoin · {coin.confirmed?"confirmed, awaiting conversion":"waiting for confirmation"}.</p>)}
+    {conversion?.phase==="completed"&&conversion.id!==initialConversion.current&&conversion.review&&
+      <p>{Number(conversion.review.net).toLocaleString()} sats converted into Ark.</p>}
+  </div>;
 }

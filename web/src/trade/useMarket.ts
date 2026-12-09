@@ -234,7 +234,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     };
     const listing=(trade:Trade)=>{
       applyListings([trade]);
-      if(publicDisplay.current){
+      if(listingAvailable(trade.id)&&publicDisplay.current){
         const prior=publicDisplay.current.find(row=>row.id===trade.id);
         if(!prior||BigInt(prior.revision)<=BigInt(trade.revision)){
           publicDisplay.current=[trade,...publicDisplay.current.filter(row=>row.id!==trade.id)].slice(0,50);
@@ -360,14 +360,16 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         stopStream=wallet.watchMarket(market.cursor,change=>{
           if(disposed||accountScope.current!==scope)return;
           if(updatesEnabled&&change.update)updateBatch.push(change.update);
-          if(change.kind==="listing_changed"){
-            void refresh<Trade>({kind:"listing",id:change.trade_id},listing,()=>{
+          if(change.kind==="listing_changed"||change.kind==="listing_removed"){
+            const remove=()=>{
               removeListing(change.trade_id,change.revision);
-              if(publicDisplay.current){
+              if(publicDisplay.current?.some(row=>row.id===change.trade_id&&BigInt(row.revision)<=BigInt(change.revision))){
                 publicDisplay.current=publicDisplay.current.filter(row=>row.id!==change.trade_id||BigInt(row.revision)>BigInt(change.revision));
                 savePublicListings(publicDisplay.current);
               }
-            },BigInt(change.revision));
+            };
+            if(change.kind==="listing_removed")remove();
+            else void refresh<Trade>({kind:"listing",id:change.trade_id},listing,remove,BigInt(change.revision));
           }
           else if(change.kind==="chat_changed"){
             if(change.trade_id===visibleChat())chatHint=change.trade_id;

@@ -301,11 +301,13 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       }
       await dispatchGuard();
       // The SDK can fall back to device time; effects cannot.
-      await chainTip().catch(error=>{
+      const tipCheck=chainTip().catch(error=>{
         guard();
         if(scope)throw new RenewalPaused("provider","Couldn’t check the Bitcoin chain for this renewal.");
         throw error;
       });
+      const [,renewalInfo]=await Promise.all([tipCheck,scope?provider.getInfo().catch(()=>{throw new RenewalPaused("provider","The provider could not quote this renewal.");}):undefined]);
+      guard();
       if(!params?.inputs?.length||!params.outputs?.length)throw new Error("SDK maintenance needs exact selected inputs and a wallet destination.");
       if(withdrawal&&settlementBinding(params)!==withdrawal.binding)throw new Error("Financial withdrawal changes its exact approved inputs or outputs.");
       const locked=new Set((await repository.getLockedVtxoOutpoints()).map(p=>`${p.txid}:${p.vout}`));
@@ -354,7 +356,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         throw new RenewalPaused("fee","This maintenance would deduct a fee. Automatic maintenance permits zero fees; nothing was submitted.");
       }
       if(scope){
-        const info=await provider.getInfo().catch(()=>{throw new RenewalPaused("provider","The provider could not quote this renewal.");});
+        const info=renewalInfo!;
         const fees=info.fees?.intentFee;
         if(!fees || !params.inputs.every(isVirtualCoin))
           throw new RenewalPaused("provider","The provider could not quote this renewal.");
@@ -450,6 +452,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         guard();if(!options.receiving())return [];
         const eligible=inputs.some(coin=>coin.status.confirmed&&!expired.includes(coin)&&!unknown.includes(coin));
         options.boardingChanged?.({pendingSats:inputs.reduce((sum,coin)=>sum+BigInt(coin.value),0n).toString(),
+          deposits:inputs.map(coin=>({outpoint:`${coin.txid}:${coin.vout}`,value:Number(coin.value),confirmed:coin.status.confirmed})),
           stage:!inputs.length?conversionView?.value.phase==="completed"?"Bitcoin conversion completed":"Waiting for Bitcoin":
             conversionView?.value.phase==="paused"&&conversionView.value.id&&inputs.every(coin=>conversionView!.inputs.has(`${coin.txid}:${coin.vout}`))?"Bitcoin conversion is waiting for provider confirmation":eligible?"Waiting for automatic conversion":
             unknown.length?"Waiting for Bitcoin maturity information":inputs.some(coin=>coin.status.confirmed)?"Bitcoin deposit needs recovery":"Waiting for Bitcoin confirmation"});

@@ -53,6 +53,7 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"pending notifications and account replacement",workerMessages:3,latestRevision:"53"},
    {fixture:"paused listing resists delayed pages and receipts",afterPage:false,afterReconnect:false,available:false,revision:"61"},
    {fixture:"resume restores the same listing",listed:true,revision:"62"},
+   {fixture:"public removal",listed:false,listingReads:0},
    {fixture:"offer results while private membership is held",loaded:true,privateReady:false},
    {fixture:"50 row offer snapshot",comparisons:49,offers:50},
    {fixture:"private trades ready while public refresh is held",loaded:true,offers:50,privateReady:true},
@@ -63,6 +64,8 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"recipient summary cannot hide other pending work",detailReads:1,workerMessages:1},
    {fixture:"missing recipient check remains retryable",summaryReads:2,detailReads:0,errorCleared:true},
    {fixture:"full reply during recipient recovery check",detailReads:0,workerMessages:1},
+   {fixture:"public market viewers",removed:100,listingReads:0},
+   {fixture:"public market publication",listingReads:100},
   ]);
  }finally{await server.close();}
 });

@@ -243,6 +243,16 @@ async fn set_connection(
 }
 
 #[tauri::command]
+async fn share_payment_request(text: String, window: WebviewWindow, plugin: State<'_, Proxy>) -> Result<(), &'static str> {
+    if text.is_empty() || text.len() > 65536 || !window.url().is_ok_and(|url|
+        url.origin().ascii_serialization() == ORIGIN && matches!(url.path(), "/" | "/index.html")) {
+        return Err("Invalid payment request.");
+    }
+    plugin.0.run_mobile_plugin_async("sharePaymentRequest", serde_json::json!({"text": text}))
+        .await.map_err(|_| "Sharing unavailable.")
+}
+
+#[tauri::command]
 async fn device_vault(
     action: String,
     binding: String,
@@ -273,7 +283,7 @@ pub fn run() {
             app.manage(Proxy(api.register_android_plugin("org.arket.wallet","ConnectionPlugin")?));
             Ok(())
         }).build())
-        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,device_vault,tor_progress,leave_wallet])
+        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,share_payment_request,device_vault,tor_progress,leave_wallet])
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             fs::create_dir_all(&directory)?;
