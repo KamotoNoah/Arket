@@ -1,25 +1,19 @@
 # Back up your wallet and trades
 
-Before switching devices, save your twelve recovery words and the original backup service addresses. The words recover your keys. Arket uses the addresses to find encrypted records of unfinished trades.
+Keep your twelve recovery words and your backup service addresses somewhere private. The words give you control of your Bitcoin. The addresses tell Arket where to look for encrypted copies of saved trades and payments.
 
-## What should I keep?
+## What do I need to save?
 
-Keep the twelve recovery words in order, offline and private. To view them again, open **Settings → Backup & recovery → View recovery phrase** and enter your wallet password.
+In **Settings → Backup & recovery**, choose **View recovery phrase** and enter your wallet password. Write down the words in order and keep them offline. Anyone with the words can spend your funds. Keep them out of trade chats and dispute statements.
 
-In that same settings section, open **Advanced recovery service addresses**. Copy the addresses exactly as shown and keep them with your backup.
+In the same settings section, open **Advanced recovery service addresses**. Copy the original addresses exactly and keep them with your words. The password unlocks this device. On another device, you choose a new password.
 
-![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
+## What does the cloud icon mean?
 
-Keep your original device while a payment or trade is unfinished, especially if backup copies are still pending.
+Open the cloud in the top bar to see which backup services received copies. If a copy is pending, leave the wallet connected or choose **Retry pending copies**. An archive check confirms that Arket can read backup records. To find out whether someone was paid, check the payment in **Activity**.
 
-## What does the cloud mean?
+## Before you leave this device
 
-Open the cloud in the top bar to see which encrypted backup copies have arrived. If any are pending, check your connection and choose **Retry pending copies** when available. In Settings, **Recovery backups** shows which locations have copies. An archive check confirms the backup records. To check a payment, open its receipt.
+**Lock wallet** lets you come back with your password. **Log out** removes the saved sign-in from this browser. You’ll need your recovery phrase to sign in again.
 
-![Backup copies and their status](../../../../public/assets/help/screens/backup-status-details.webp)
-
-## Locking, logging out and moving
-
-**Lock wallet** keeps the encrypted sign-in on this device. **Log out** removes that sign-in and keeps saved recovery records. Make sure you can read your phrase before logging out or changing devices. On a new device follow [Restore a wallet](../problems/restore.md).
-
-![Another device](../../../../public/assets/help/screens/settings-another-device.webp)
+If you’re [moving to a new device](../problems/restore.md), keep the old one and its app or browser data until your unfinished trades and payments show up on the new one.

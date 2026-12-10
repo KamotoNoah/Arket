@@ -1,33 +1,17 @@
-# Restore a wallet
+# Moving to a new device
 
-On a new device, your recovery words bring back your keys. If you’ve used the wallet in Arket, restore the account to recover its saved trade records as well.
+If you’ve used this wallet with Arket before, choose Restore an Arket account in the restore wizard. Arket uses your recovery phrase to find your keys and checks your saved trades before you can spend funds they might need.
 
-## I used this wallet in Arket
+## Before you switch
 
-1. Choose **Restore wallet** on a device or browser profile with no wallet set up. Under **What are you restoring?**, select **Restore an Arket account**.
+If you still have the original device, [save your recovery words and backup service addresses](../wallet/backups.md). Keep the old wallet data until you can see your balance and unfinished trades on the new device. The old device may have the only copy of a payment that hasn’t finished backing up.
 
-   Enter the words in order. Set a new device password of at least twelve characters and select **Restore my wallet**.
+## My balance or trades are missing
 
-   ![Recovery words and new device password](../../../../public/assets/help/screens/onboarding-restore.webp)
+**Funds found so far** means the wallet is still looking. You can browse in the meantime. If recovery pauses, open **Settings → Backup & recovery**, check the service addresses against your original ones and choose **Retry account recovery** when it appears.
 
-2. You can browse while Arket looks for funds and saved trades. Funds that may belong to an unfinished trade stay reserved during the check.
+**Import an ordinary wallet** is for a compatible wallet used exclusively outside Arket. That option skips the records that tell Arket which funds an unfinished trade has reserved.
 
-   ![Recovering home](../../../../public/assets/help/screens/account-restore-recovering-home.webp)
+## I lost my phone or forgot my password
 
-3. If a check pauses, open **Settings → Backup & recovery**. Check the backup service addresses against the ones you saved and retry the unfinished check.
-
-   ![The backup service addresses](../../../../public/assets/help/screens/settings-recovery-ready.webp)
-
-Keep the original device and its data until you find your unfinished trades and payments. It may still hold signed records missing from your backups.
-
-## I only used this wallet outside Arket
-
-**Import an ordinary wallet** looks for compatible wallet funds through the provider. It skips Arket trade recovery and may miss existing trade reservations. Choose this option only for a wallet used exclusively outside Arket.
-
-![Ordinary import confirmed](../../../../public/assets/help/screens/onboarding-ordinary-import-confirmed.webp)
-
-## I forgot the device password
-
-If you have the recovery words, follow the Arket restore steps on another device or in a fresh browser profile. Keep the old profile intact while you verify the restored balance and trades. Revealing the phrase in Settings requires the device password, even if you normally unlock with biometrics.
-
-![Locked](../../../../public/assets/help/screens/onboarding-locked.webp)
+If you have your recovery words, use the restore wizard on another device or in a fresh browser profile. You can set a new password there. Reading the words from the original wallet requires its password, even if you use biometrics to unlock it.

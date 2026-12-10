@@ -1,31 +1,20 @@
-# Your first trade
+# Before your first trade
 
-Open an offer to check its price, deposit and payment window before accepting.
+Arket is a Bitcoin wallet with a market where you can buy from or sell to another person. The buyer pays the seller using the method on the offer. While that payment takes place, a contract called escrow holds the Bitcoin.
 
-## Before you start
+## Why do I need a deposit to buy Bitcoin?
 
-[Set up a wallet](create-wallet.md) and [receive some sats](../wallet/receive.md). A sat is one hundred-millionth of a bitcoin. Buyers also need sats up front for the deposit.
+You'll need an Arket wallet with some sats in it, even if you're buying Bitcoin. A sat is the smallest unit of Bitcoin. There are 100 million sats in one bitcoin. Each trader puts down a deposit as a commitment to follow through. Either can lose sats by backing out after a match. The seller also puts up the Bitcoin for sale.
 
-## From offer to receipt
+For example, to take a seller's offer for 100,000 sats, you need 5,000 sats for your deposit, plus the money you'll pay the seller. You can [receive sats in your wallet](../wallet/receive.md) before choosing an offer.
 
-1. On **Home**, choose **Buy Bitcoin** or **Sell Bitcoin**. Open an offer in your currency that accepts your payment method.
+## What happens after we match?
 
-   ![The wallet balance and market shortcuts](../../../../public/assets/help/screens/onboarding-empty-home.webp)
+1. Both of you lock your deposits. The seller locks the Bitcoin for sale. This can take a little time if the person who posted the offer is away.
+2. Once the payment step opens, the buyer gets the seller's payment details in the trade chat, pays using the agreed method and marks the payment as sent.
+3. The seller checks their account and releases the Bitcoin. The buyer receives the purchase, and each trader gets their deposit back after the [trading fee](../market/deposits-fees.md).
 
-2. Choose the amount and payment method. Check the price, deposit, fee and time allowed before you accept.
+[Find an offer that fits](../market/find-offer.md). If you've already picked one, open the guide for your side of the trade.
 
-   ![Terms before accepting](../../../../public/assets/help/screens/buyer-offer-review.webp)
-
-3. Open the match in **Your trades**. If the room is waiting for the person who listed the offer, you can come back later. Wait for the payment step before paying.
-
-   ![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
-
-4. Confirm the payment details in chat. The buyer pays using the agreed method and reports sending the payment. The seller checks receipt and approves the Bitcoin release.
-
-   ![The conversation after funding](../../../../public/assets/help/screens/buyer-funded-chat.webp)
-
-5. Find your receipt in the room or under **Activity → Trade history**. It shows the payout and how much of your deposit came back.
-
-   ![The completed payout](../../../../public/assets/help/screens/buyer-release-observed.webp)
-
-[Buy Bitcoin](../market/buy.md) and [Sell Bitcoin](../market/sell.md) show the steps for each trader. [How Arket works](../how/behind-a-trade.md) explains who signs to release the funds.
+- [Buy Bitcoin](../market/buy.md)
+- [Sell Bitcoin](../market/sell.md)

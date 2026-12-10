@@ -1,21 +1,17 @@
-# Send a wallet payment
+# Send Bitcoin to another wallet
 
-Your wallet can pay an address or invoice. If you’re paying a seller for a market trade, open the room under Trades for the agreed payment method.
+Ask the recipient for a payment request, then open Send on Home. If you’re buying Bitcoin from someone on the market, you’ll pay them using the method in your trade room.
 
-1. Choose **Send** on **Home**. Paste the address, payment request or Lightning invoice. Check that the request uses the same network as your wallet.
+## Check where the payment will go
 
-   ![Entering a payment destination](../../../../public/assets/help/screens/send-empty.webp)
+Paste the request into **Recipient**, or use **Scan** if you have their QR code. If the request offers several methods, choose one the recipient can accept. An invoice may already specify how many sats to send.
 
-2. Choose a method if the request offers several. Enter the amount in sats unless the invoice already sets it.
+- **Ark** sends sats to another Ark wallet.
+- **Bitcoin** withdraws sats from Ark to the recipient’s on-chain address. The review shows the network fee and total cost.
+- **Lightning** can pay a Lightning invoice, Lightning address or LNURL when your provider supports it. For a Lightning address or LNURL, choose an amount within the limits shown. Check the invoice amount and quoted fee before you pay.
 
-   ![Choosing a payment method](../../../../public/assets/help/screens/send-explicit-choice.webp)
+Compare the destination and the amount with the recipient’s request before confirming. The total cost is what comes out of your wallet.
 
-3. Check the destination, amount, fee and total before confirming. When you send to an on-chain address, your wallet withdraws the Bitcoin from Ark.
+## Find the receipt
 
-   ![Checking the Ark payment total](../../../../public/assets/help/screens/send-ark-review.webp)
-
-4. Open **Activity → Wallet payments** to check the result. A submitted payment may still be waiting for confirmation.
-
-   ![Receipt](../../../../public/assets/help/screens/sender-receipt.webp)
-
-If the connection drops after approval, [check the original payment](../problems/pending.md) before doing anything else. Sending again could pay the recipient twice.
+Open **Activity → Wallet payments** and select the payment. If the app closed or you lost the connection after confirming, [check that same payment](../problems/pending.md). Sending a replacement could pay the recipient twice.

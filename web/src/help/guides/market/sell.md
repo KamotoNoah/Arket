@@ -1,25 +1,21 @@
 # Sell Bitcoin
 
-Keep enough sats in your wallet for the sale and your deposit. Only approve the release once you’ve received the agreed payment.
+You'll need enough sats for the Bitcoin you're selling and for your deposit. Make sure you can sign in to the account where the buyer will pay you. You’ll check it before releasing the Bitcoin.
 
-1. On **Home**, select **Sell Bitcoin** and open a buyer’s offer. Choose the amount and payment method, then check the price and timers.
+## Lock the Bitcoin for sale
 
-   ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
+On **Home**, choose **Sell Bitcoin** and [open a buyer's offer](find-offer.md). Select an amount and payment method you can accept. Review the price, payment window and instructions. When you confirm, your wallet locks the sale amount and your deposit together.
 
-2. Review the total you’re locking. It includes both your deposit and the Bitcoin the buyer will receive.
+If someone took an offer you posted, your deposit is already locked. Open the match in **Your trades** before the funding deadline. Choose the button showing how many sats to lock. The review shows the existing deposit moving into the trade and the extra sats needed for the sale. Choose **Confirm and secure trade** when the amounts look right.
 
-   ![The deposit and funding total](../../../../public/assets/help/screens/seller-deposit-review.webp)
+## Give the buyer your payment details
 
-3. Open the room in **Your trades**. When the payment step opens, send the buyer the details they need for the agreed payment method in chat.
+Use the chat in the trade room to tell the buyer where to pay. A message that the buyer has paid is your cue to check the account you agreed to use.
 
-   ![The conversation after funding](../../../../public/assets/help/screens/seller-funded-chat.webp)
+## When is it safe to release?
 
-4. When the buyer reports payment, check that you received the agreed amount. If you only have a screenshot or a message, keep the Bitcoin in escrow and [review your options](../problems/cancel-dispute.md).
+Check that the full amount in the agreed currency has arrived in your account. If the transfer is pending or all you've received is a screenshot, keep the Bitcoin locked. Use chat to clear up a difference, or [open a dispute](../problems/cancel-dispute.md) if you can't resolve it.
 
-   ![The buyer’s payment report](../../../../public/assets/help/screens/seller-payment-reported.webp)
+![The trade room says the buyer reported paying $100.00 USD and shows the Release Bitcoin button.](../../../../public/assets/help/screens/seller-payment-check.webp "The buyer has marked this payment as sent. Check your payment account before choosing Release Bitcoin.")
 
-5. Choose **Release Bitcoin**, then review **Confirm payment and release**. Your receipt shows the sale amount and the deposit returned after fees.
-
-   ![The completed payout](../../../../public/assets/help/screens/seller-release-observed.webp)
-
-If you [publish a sell offer](create-offer.md) yourself, only the deposit is locked at publication. After a match, choose **Secure trade** to move your deposit into the trade and supply the Bitcoin for sale.
+Once you've received the payment and the buyer has marked it as sent, choose **Release Bitcoin**. Read the review and select **Confirm payment and release** to send the Bitcoin to the buyer. Your [receipt](trade-updates.md) shows how much of your deposit came back after the fee.

@@ -1,25 +1,23 @@
 # Buy Bitcoin
 
-You’ll need sats for a deposit even when you’re buying. The seller’s offer shows how much to lock and how much Bitcoin you’ll receive.
+You'll pay the seller using the method on the offer. You’ll also need some sats in Arket for a deposit, even if this is your first purchase.
 
-1. On **Home**, select **Buy Bitcoin**. Filter by currency and payment method, then open a seller’s offer.
+## Choose an offer and lock your deposit
 
-   ![Offers on the market](../../../../public/assets/help/screens/390-listed-offers.webp)
+From **Home**, choose **Buy Bitcoin** and [find a seller's offer](find-offer.md). Pick your amount and payment method. Check how much Bitcoin you'll receive, the deposit and the time allowed for payment. Read any instructions from the seller. The final confirmation shows exactly how many sats you're locking.
 
-2. Choose an amount and one of the payment methods. Check the price, deposit, fee and time allowed. Accepting makes you the taker.
+![A buyer reviews a 5,000-sat deposit and a 24-hour payment window before accepting.](../../../../public/assets/help/screens/buyer-lock-review.webp "Locking your deposit accepts the offer. Wait for the payment step before paying the seller.")
 
-   ![Terms before accepting](../../../../public/assets/help/screens/buyer-offer-review.webp)
+If you already posted your own buy offer, open the match in **Your trades** and unlock your wallet. It can move your existing offer deposit into this trade automatically.
 
-3. Approve the deposit and open the match in **Your trades**. Wait for the payment step. Both deposits and the Bitcoin for sale must be locked first.
+## When should I pay?
 
-   ![The buyer’s deposit while waiting for the seller](../../../../public/assets/help/screens/buyer-deposit-observed.webp)
+Wait until the room has finished checking the locked Bitcoin and the **I've sent** button is available. You may be able to chat while you're waiting for the seller to fund the trade. Keep your payment on hold until the room is ready.
 
-4. Use chat to confirm the seller’s payment details. After you pay using the agreed method, select **I've sent** followed by the amount and currency shown on the button. Check the amount and choose **Confirm payment sent**. The seller checks receipt before releasing the Bitcoin.
+Use the details your seller shares in chat and check the amount and currency against the room. Make the payment in the agreed app or account. Then choose **I've sent** and **Confirm payment sent** in Arket. This tells the seller to check their account.
 
-   ![The conversation after funding](../../../../public/assets/help/screens/buyer-funded-chat.webp)
+## Where's my Bitcoin?
 
-5. Look for **Bitcoin received**. Your receipt shows the purchase and the return of your deposit after fees. It stays in **Activity → Trade history**.
+After the seller confirms receipt and releases the Bitcoin, the room shows **Bitcoin received**. Your purchase and your deposit after fees are ready to spend. You'll find the receipt in **Activity → Trade history**.
 
-   ![The completed payout](../../../../public/assets/help/screens/buyer-release-observed.webp)
-
-You can also [create a buy offer](create-offer.md). As the maker, you lock a deposit when you publish. Return to Arket after someone accepts so your wallet can move the deposit into the matched trade.
+If you've paid and the seller hasn't released the Bitcoin, leave the trade open. Check your payment status and contact the seller in chat if it's still open. If you disagree about what arrived, [see how disputes work](../problems/cancel-dispute.md).

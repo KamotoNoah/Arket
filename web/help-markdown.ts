@@ -53,16 +53,23 @@ export function helpMarkdown(): Plugin {
         title: plainText(title),
         intro: plainText(intro),
         passages: body.flatMap(block => block.type === "list" ? block.items.map(plainText) : [plainText(block)]).filter(Boolean),
-        html: marked.parser(body).replace(
-          /(?:<p>)?<img src="(\/assets\/help\/[^"]+)" alt="([^"]*)"[^>]*>(?:<\/p>)?/g,
-          (markup: string, path: string, label: string) => {
-            const image = markup.replace(/^<p>|<\/p>$/g, "");
-            const summary = path.startsWith("/assets/help/screens/") ? "View screen" : "View illustration";
-            return `<details class="guide-screen"><summary>${summary} · ${label}</summary><template>${image}</template></details>`;
-          },
-        ),
+        sections: body.filter(block => block.type === "heading" && block.depth === 2).map(plainText),
+        html: renderBody(body),
       };
       return `export default ${JSON.stringify(guide)}`;
     },
   };
+}
+
+function renderBody(body: Token[]) {
+  let section = 0;
+  return marked.parser(body)
+    .replace(/<h2>/g, () => `<h2 id="guide-section-${++section}" tabindex="-1">`)
+    .replace(
+      /<p><img src="(\/assets\/help\/[^"]+)" alt="([^"]*)"(?: title="([^"]*)")?\s*\/?><\/p>/g,
+      (_, src: string, alt: string, caption?: string) => {
+        const description = caption ? `<figcaption>${caption}</figcaption>` : "";
+        return `<figure class="guide-figure"><img src="${src}" alt="${alt}" loading="lazy" decoding="async">${description}</figure>`;
+      },
+    );
 }

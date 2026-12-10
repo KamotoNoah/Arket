@@ -1,31 +1,19 @@
 # Receive Bitcoin
 
-Open **Receive** for a unified QR. Leave the amount blank for the sender to choose, or enter the amount you want in sats. Select **Choose another QR format** to share one payment method. Check that their wallet uses the same network as yours.
+On Home, choose Receive. The person paying you can scan the QR code or use the payment request you copy. Leave the amount blank to let them choose how much to send.
 
-## From another Ark wallet
+## Which code should I share?
 
-1. From **Home**, select **Receive**, then **Ark**.
+Start with **Unified**, the code that combines the ways your wallet can receive Bitcoin. If the sender’s wallet can’t read it, ask which method they use and open **Choose another QR format**.
 
-   ![The receiving panel](../../../../public/assets/help/screens/onboarding-receive.webp)
+![The receive format selector with Unified selected and tabs for Ark, Bitcoin and Lightning.](../../../../public/assets/help/screens/receive-methods.webp "Choose one format if the sender’s wallet can’t read the unified code.")
 
-2. Share the receiving address or its QR code with the sender. Keep your recovery phrase private.
+- **Ark** lets another Ark wallet send you sats without waiting for a Bitcoin blockchain confirmation.
+- **Bitcoin** gives them a deposit address on the Bitcoin blockchain. Keep Arket open while the deposit confirms and converts into sats you can spend. If there’s a conversion fee, **Review conversion** shows how much will reach your wallet.
+- **Lightning** gives them a reusable code (LNURL) so they can enter the amount. For a one-time invoice, choose **Set an amount**, enter the sats and select **Create Lightning invoice**. Check what the sender pays and what you receive after fees. Keep the wallet open so it can collect the payment before the refund deadline.
 
-   ![The Ark receiving address](../../../../public/assets/help/screens/receive-ready.webp)
+The choices depend on your wallet’s provider. If the sender needs a method you don’t see, agree on one you both have.
 
-3. After the sender pays, check **Home** for available sats or open **Activity → Wallet payments** to find the receipt.
+## Has the payment arrived?
 
-   ![The activity history](../../../../public/assets/help/screens/390-activity.webp)
-
-## From Bitcoin or Lightning
-
-**Bitcoin** appears when on-chain receiving is available. Share the address on that tab. Your deposit may show as pending while it confirms and converts into Ark. If the conversion needs a fee, open its review to see how many sats will reach the wallet before approving.
-
-![Bitcoin receiving](../../../../public/assets/help/screens/390-bitcoin-receiving.webp)
-
-**Lightning** opens a reusable LNURL QR so the sender can choose the amount. Select **Set an amount** for a fixed-amount invoice. Enter the amount in sats and choose **Create Lightning invoice**. Give the invoice to the sender and keep the wallet open until the payment completes, before the refund deadline shown. If new invoices are unavailable, ask the sender to use a receiving method you both support.
-
-## Why does my balance look smaller?
-
-Home shows only the sats you can spend. It excludes locked deposits, funds reserved for unfinished payments and incoming funds awaiting conversion. Open the incoming payment’s details before asking the sender to pay again. See [Check a pending payment](../problems/pending.md).
-
-![Pending](../../../../public/assets/help/screens/bitcoin-conversion-pending.webp)
+Open **Activity → Wallet payments** and look for the incoming amount. If the sender has paid and you still can’t spend it, [check the payment status](../problems/pending.md) before asking them to send it again.

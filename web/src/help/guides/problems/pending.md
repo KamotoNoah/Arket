@@ -1,27 +1,21 @@
-# Check a pending payment
+# Did my payment go through?
 
-If the connection dropped after you approved a payment, reopen the original payment. Sending again could pay the recipient twice.
+If Arket closed or lost its connection after you approved a payment, reopen the original payment on Home or in Activity. The recipient may already have been paid. Check there before sending again.
 
-## For a wallet payment
+## I sent Bitcoin from my wallet
 
-1. Open the same wallet. Look on **Home** or in **Activity → Wallet payments** for the payment you approved.
+Open **Activity → Wallet payments** and find the amount you sent. The next step depends on the payment method.
 
-   ![A transfer awaiting confirmation](../../../../public/assets/help/screens/ordinary-send-pending-output-observation.webp)
+- **Ark.** Open **View payment** on Home. If you see **Waiting for payment confirmation**, choose **Check payment**. A confirmed transfer shows **Bitcoin sent**.
+- **Bitcoin withdrawal.** Open **View withdrawal**. If there’s a Bitcoin transaction ID, choose **Check Bitcoin confirmation**. If the provider still hasn’t confirmed the outcome, leave the funds reserved.
+- **Lightning.** Open the saved Lightning payment. If it paused, use **Continue saved Lightning payment** when offered. If payment fails, the details show when you can request a refund after the Bitcoin waiting period.
 
-2. Check its destination, amount and status. For an Ark transfer, choose **Check payment**. Lightning and on-chain payments show their own next steps.
+If Arket says it needs the original records, keep this device and its browser data. Clearing them could remove the record needed to check what happened. A pending backup copy has a separate meaning. [Check your backup status](../wallet/backups.md) for that message.
 
-   ![Transaction details](../../../../public/assets/help/screens/sender-transaction-details.webp)
+## Someone sent Bitcoin to me
 
-3. Leave the funds reserved while the wallet checks the payment. A pending backup copy tells you only that the backup still needs to finish.
+For an on-chain deposit marked **incoming**, keep the wallet open and check Home for **Review conversion**. The Bitcoin may still be confirming, or you may need to approve a fee before it becomes spendable. For Lightning, open the invoice in **Activity** to see how much reached your wallet.
 
-   ![Wallet activity after checking the transfer](../../../../public/assets/help/screens/ordinary-send-event-converged-empty.webp)
+## I paid someone in a market trade
 
-If a Bitcoin deposit is marked **incoming**, open its conversion details. It may be waiting for confirmation or for your review of a conversion fee. [Receive Bitcoin](../wallet/receive.md) explains how each method reaches your Ark balance.
-
-## For a market trade
-
-Reopen the room under **Your trades**. **Waiting for maker approval** means the maker’s wallet still needs to finish securing the match. When the buyer confirms **I've sent** with the amount and currency shown, the room records their payment report. The trade receipt shows when the Bitcoin payout completes and how much each trader received.
-
-![The room immediately after a match](../../../../public/assets/help/screens/buyer-matched.webp)
-
-If the payment window has passed, open [Which timer am I looking at?](timers.md) before choosing what to do next.
+Open the room under **Your trades**. If you’re the buyer and you already paid using the agreed method, report it there. The seller checks their payment account before releasing the Bitcoin. If the two of you disagree about what arrived, read [Cancel a trade or open a dispute](cancel-dispute.md).

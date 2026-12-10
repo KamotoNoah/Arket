@@ -22,7 +22,7 @@ test("Help preserves a setup draft through search, article links and browser his
   await search.fill("archive check");
   await reader.getByRole("link", { name: /Back up your wallet and trades/ }).click();
   await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
-  await reader.getByRole("link", { name: "Restore a wallet", exact: true }).click();
+  await reader.getByRole("link", { name: "moving to a new device", exact: true }).click();
   await expect(page).toHaveURL(/#help\/problems\/restore$/);
   await page.goBack();
   await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
@@ -38,40 +38,48 @@ test("Help preserves a setup draft through search, article links and browser his
 test("shared guides and illustrations work on a phone before opening a wallet", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   let walletRequests = 0;
-  const images: string[] = [];
   page.on("request", request => {
-    if (request.url().includes("/assets/help/")) images.push(request.url());
     if (new URL(request.url()).pathname === "/service.json") walletRequests++;
   });
-  await page.goto("/#help/start/animal-names");
+  await page.goto("/#help/how/behind-a-trade");
   const reader = page.getByRole("dialog", { name: "Arket Help Center" });
-  await expect(reader.getByRole("heading", { name: "Why do traders have animal names?" })).toBeVisible();
-  expect(images).toHaveLength(0);
-  await reader.getByText(/^View illustration · A red fox/).click();
-  const illustration = reader.getByRole("img", { name: /a red fox in a bow tie/i });
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Who can move the Bitcoin in escrow?");
+  const illustration = reader.getByRole("img", { name: /110,000 sats/ });
+  await illustration.scrollIntoViewIfNeeded();
   await expect.poll(() => illustration.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  await reader.getByText("View screen · The portrait in the acceptance review", { exact: true }).click();
-  const screenshot = reader.getByRole("img", { name: "The portrait in the acceptance review" });
-  await expect.poll(() => screenshot.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await reader.getByRole("combobox", { name: "Jump to a section" }).selectOption("guide-section-3");
+  await expect(reader.locator("#guide-section-3")).toBeFocused();
   await reader.getByRole("link", { name: "All guides", exact: true }).click();
-  expect(images).toHaveLength(2);
-  await reader.getByText("View market illustration", { exact: true }).click();
-  await expect.poll(() => reader.locator(".help-market-art").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await reader.getByRole("navigation", { name: "Jump to a topic" }).getByRole("button", { name: "Your wallet" }).click();
+  await expect(reader.getByRole("heading", { name: "Your wallet" })).toBeFocused();
   const search = reader.getByRole("searchbox");
+  await search.fill("Why do I need a deposit?");
+  await expect(reader.getByRole("region", { name: "Search results" }).getByRole("link").first())
+    .toHaveAttribute("href", "#help/start/first-trade");
+  await search.fill("my balance is wrong");
+  await expect(reader.getByRole("region", { name: "Search results" }).getByRole("link").first())
+    .toHaveAttribute("href", "#help/wallet/balance");
   await search.fill("SEED phrase");
-  await expect(reader.getByRole("link", { name: /Restore a wallet/ })).toBeVisible();
+  await expect(reader.getByRole("link", { name: /Moving to a new device/ })).toBeVisible();
   await search.fill("deposits fees");
   await search.press("Enter");
-  const result = reader.getByRole("link", { name: /Deposits, fees and escrow/ });
+  const result = reader.getByRole("link", { name: /How much are trade deposits and fees/ });
   await expect(result).toBeFocused();
   await result.press("Enter");
   await expect(reader.getByRole("cell", { name: "4,500" })).toBeVisible();
   expect(await reader.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.reload();
-  await expect(page).toHaveTitle("Deposits, fees and escrow · Arket Help Center");
+  await expect(page).toHaveTitle("How much are trade deposits and fees? · Arket Help Center");
   expect(walletRequests).toBe(0);
   expect(page.workers()).toHaveLength(0);
 
+  await page.goto("/#help/market/buy");
+  const capture = reader.locator("figure img");
+  await capture.scrollIntoViewIfNeeded();
+  await expect.poll(() => capture.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(reader.locator("figcaption")).toBeVisible();
+  await page.goto("/#help/start/create-wallet");
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
   await page.goto("/#help/missing-guide");
   await expect(reader.getByRole("heading", { name: "Guide unavailable" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -86,8 +94,8 @@ test("returning from a Help shortcut keeps the unlocked market and its filters",
   await premium.fill("3.5");
   await page.getByRole("button", { name: "Help", exact: true }).click();
   await page.getByRole("link", { name: "Your first trade", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Your first trade", exact: true })).toBeVisible();
-  await page.getByRole("link", { name: "Buy Bitcoin", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Before your first trade", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: /^buy Bitcoin$/i }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Arket Help Center" })).toHaveCount(0);
   await expect(page.getByRole("main", { name: "Market", exact: true })).toBeVisible();
