@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 286" width="456" height="343.2" role="img" aria-labelledby="title desc">
+  <title id="title">Where Arket’s Nostr messages go</title>
+  <desc id="desc">Your wallet sends encrypted messages through relay servers. The coordinator reads market requests. Both traders can read chat. Your wallet can read backup copies again when you restore it.</desc>
+  <style>
+    text { fill: #f2f1ed; font: 600 18px system-ui, sans-serif; }
+    .note { fill: #c9c8c4; font-weight: 400; font-size: 16px; }
+    .node { fill: #252525; stroke: #777872; }
+    .line { fill: none; stroke: #c1bfb3; stroke-width: 1.7; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 8 4 0 8z" fill="#c1bfb3"/>
+    </marker>
+  </defs>
+  <rect width="380" height="286" rx="8" fill="#18191a"/>
+  <rect class="node" x="15" y="15" width="135" height="42" rx="6"/>
+  <text x="82.5" y="42" text-anchor="middle">Your wallet</text>
+  <path class="line" d="M152 36H201" marker-end="url(#arrow)"/>
+  <rect class="node" x="205" y="15" width="160" height="42" rx="6"/>
+  <text x="285" y="42" text-anchor="middle">Nostr relays</text>
+  <path class="line" d="M285 59V73H34V247"/>
+  <path class="line" d="M34 246H63" marker-end="url(#arrow)"/>
+  <path class="line" d="M34 116H63" marker-end="url(#arrow)"/>
+  <path class="line" d="M34 181H63" marker-end="url(#arrow)"/>
+  <text x="78" y="111">Marketplace coordinator</text>
+  <text class="note" x="78" y="133">Reads your offer or match request</text>
+  <text x="78" y="176">Your trading partner</text>
+  <text class="note" x="78" y="198">Reads chat sent via the coordinator</text>
+  <text x="78" y="241">Your restored wallet</text>
+  <text class="note" x="78" y="263">Reads your saved recovery records</text>
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="358" height="232" viewBox="0 0 358 232" role="img" aria-labelledby="title desc">
+  <title id="title">Payment deadline and escrow expiry</title>
+  <desc id="desc">Both lines begin when the trade is ready to pay. The payment and chat window ends first. The escrow can outlast that window. The coordinator checks for renewal during the last 48 hours before the earliest of the three Ark outputs expires.</desc>
+  <style>
+    text { fill: #f0edef; font: 18px system-ui, sans-serif; }
+    .heading { font-size: 20px; font-weight: 650; }
+    .note { fill: #c8c5ca; font-size: 16px; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="358" height="232" rx="8" fill="#19191b"/>
+  <path d="M22 78v44m0 44v15" fill="none" stroke="#8b888d" stroke-dasharray="3 4"/>
+  <text class="heading" x="22" y="34">Payment and chat</text>
+  <text class="note" x="22" y="66">Ready to pay</text>
+  <path d="M22 79h158" stroke="#b7bdc4" stroke-width="7"/>
+  <path d="M180 72v16" stroke="#b7bdc4" stroke-width="2"/>
+  <text class="note end" x="185" y="109">Chat closes</text>
+  <text class="heading" x="22" y="157">Lifetime of the escrow</text>
+  <path d="M22 180h207" stroke="#b7bdc4" stroke-width="7"/>
+  <path d="M229 180h107" stroke="#eea96b" stroke-width="7"/>
+  <path d="M229 188v19h-12 M336 172v15" stroke="#eea96b" stroke-width="2" fill="none"/>
+  <text class="note end" x="212" y="213">48-hour renewal window</text>
+  <text class="note end" x="341" y="166">Expiry</text>
+</svg>

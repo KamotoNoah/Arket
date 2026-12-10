@@ -1,92 +1,56 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" role="img" aria-labelledby="title desc">
-  <title id="title">Release of the 110,000 sats in escrow</title>
-  <desc id="desc">Three inputs fund this release. Bear sells 100,000 sats and both traders contribute a 5,000-sat deposit. Tortoise signs first. Bear signs after receiving payment and the Ark provider co-signs. The outputs pay Tortoise 104,000 sats, Bear 4,500 sats and the platform 1,500 sats.</desc>
+  <title id="title">A 100,000-sat sale from funding to release</title>
+  <desc id="desc">The seller contributes the sale and a 5,000-sat deposit. The buyer adds 5,000 sats. At release, the buyer receives 104,000 sats, the seller receives 4,500 sats and the platform receives 1,500 sats.</desc>
   <style>
-    text { font-family: system-ui, sans-serif; fill: #bdbcc4; font-size: 16px; }
-    .box { fill: #19191b; stroke: #616168; stroke-width: 1; }
-    .wire { fill: none; stroke: #96969e; stroke-width: 1.3; stroke-linejoin: round; }
-    .value { fill: #f4f3f5; font-size: 19px; font-weight: 600; }
-    .unit { fill: #bdbcc4; font-size: 14px; font-weight: 400; }
-    .sign { fill: #f4f3f5; font-size: 17px; }
-    .compact { display: none; }
-    @media (max-width: 479px) {
-      .wide { display: none; }
-      .compact { display: inline; }
-    }
+    text { font: 16px system-ui, sans-serif; fill: #ebebed; }
+    .heading { font-size: 22px; font-weight: 650; }
+    .total { font-size: 15px; fill: #bfbdc3; }
+    .amount { text-anchor: end; font-variant-numeric: tabular-nums; }
+    .seller { fill: #b7bdc4; }
+    .buyer { fill: #eea96b; }
+    .fees { fill: #eeeddf; }
+    .connector { stroke: #a8a6ad; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .narrow { display: none; }
+    @media (max-width: 479px) { .wide { display: none; } .narrow { display: inline; } }
   </style>
   <defs>
-    <image id="bear" width="24" height="24" href="data:image/webp;base64,UklGRooEAABXRUJQVlA4IH4EAABwFgCdASooACgAPhkKhEGhBOcBbQQAYSzAE6ZQjrXyn8cPYiqz92+6uTP8686j8AbxTzAftV+s3YA8mbrQPQv8tf9jvhVn1/NT3d9jePpzN5gfNx8fmgN9m47/O/8xxgdyH/reQQjK86z/W/vXnH+kP+57gn8o/pv/F+3PwAejF+zpkGfe1P3mBbi+eAN+KBVRmwLwOPwDoltyRIui7QHwUOgbloFogaWxxWKwg6lMfiAnK3/LAoK3Uhj6gAD+//5J92zbXxEVrNJ2ywbhRiftswI805d08+0U/EE/NeQCNbX4/sSOsH/pWv+OVbsF73DXPP+VfM4lTimi+uarnS4JnR+ncGvAIU/uFllVz6FYLDecFdb/ABmn8JgKEVUfCf+xzjNrNF7Tu6VmUKxrfbvphiOAfif1O6Yh+2c4vvQH4w8eWnzmPt+37hdx2XBiC+wJiefKD/u9MnBrIugZFyFbT6Kj4I9SOCdz5TGn/+Q52mgocOlpQs2wv87zATK+3ZYtrS3i2tmXnCP8P11toFb/22JA+GIl/tdzxE3Fbb/jphXnQLP3nemqcP0eCeXoDgq2z8OGYsGKiil5Kzf4wLGdZX/IsEnp6HzCHvOa/OHhXqnpGp3D7LB63niouJBKJwmv0v9MtpAtpWwYNbK//MRgXsH3Asdfc4dn9Mn9CDm7HnxBTaDgMSEAreO8qjN//DV3PJs5X8rr3w1Xyyk4d3bF2L4EPIkhGUXKFfF6CnoF8ElxtSQZLgWq5j8FcBx4yHjCOveVUL2hp+QvbkrN7ZZ3bndRco/UN4c0pL/pSQd51aKoDxrhUjolnThVvggtJxLWAu+t3uR7J5h4kxfDVh+f+OkIph2IDlLQx2/074DLUZr65LjU+OfIdiZ2/nPS4PVupVHHOrlnUAkjtwtOReKYVg3YNizi2H96uq7Q2n6/FSSDG9q/yFahu3F1bbSV8TD1PgGzrgzfKYz9+VIXochb+x3SU+Th/Z1Uf8yx0oUocGryn++R53YN/k2+A6WGqR+iic3edk6ANWzIQAiubMoFo+gKQhxlZLjlCwUL/nzYjdcUO649omB6iSybZI+fqx6bh0+6bicfSAorOYD/lf+Q5c/IGV1/z0vnnholS/8NAoG2j7W+SxDaNI/U74lTrdodTHXXNKDR9m2JCU+wLXN/qPy6b8zd3/vE7d7bXp0k7dYBwhQQhMkM+HsDMa1Ln5aYN6CGfmHOhRja/0nu7iW6jqjymjhQzjL9BKH6kFyyOGaEjgHmTpemtYN89aFQ2bsxch6H9I09zMVjYi+z4FG5bgFyNxZ/oC017cwxGikTpfuLIBH4L8ijQ95eonUXC4iX7jU7wXfxVNi/jzsDTItvAi6WVer+rEOf36NPbArF00kJRelj3tobpDb/bf1//JNd/jlnmM6D/S1f8YqhW9yPhQ8arCLV8zm+uaxDC1JyltpxUdPm5EKZ4FidQBf7avbeDsVOon6MPnGOzCZfvx3H6mLi1AiBYe08PB+emB57hCDlHvmXai9x+fdhugAA"/>
-    <image id="tortoise" width="24" height="24" href="data:image/webp;base64,UklGRmYEAABXRUJQVlA4IFoEAABwFwCdASooACgAPhkMhEGhBHFABABhLEATplCP4vJfxA/I75IrD/a/vlwmJROwHG16keWO9TXmM/XD1hP9B+qvuP3iD0KOlG8p65b9B14c9fNAD56vVNAG/kv9c/Jj8o+MJ47/O/7t+Weqd/6bkM4zvPo/wPKn83/9H+9fAH/Jf51/rvuK8Bv7Hew/+y44FWPf7u+x0faB3GWUsc3ks85Gu60sGno7jshVBpUNsEwUDmii9hX+EtkywW632wKqWzswMycAAP7/+O/lKCX/ECZbl00ol7ctZFPZTo72Kv/+Pcn+Bfc0iyoelUEYtez8DI/FBXG4tisB1meIPhP/7BJ7x/v+ARBaYWZP/nvNDc/PLZq/AWu/+qZs2lshnfRgFT+weXPzQ38OcBZZq/f/7J78zb5f0cULAiJqoLh2I9NWK0IM8diJRzHZnh0adYMazf22imxkI+vUVrDQhSWa4J0/xbK98iWdHUSCUHHhzv6UkBzePaigfSfJ/p37WuLM9nM4U1SHI5q2fIrlf8jvcwl/vynyUpm+9Texe/kjie4b8aYTNmD/IFpyCR4j19in//EQh7xokDF/ELENn0lsHjXaeqlQffAzzmzT8LgJTpGdBLIMEcBxGmgSSBgG27eRyVNBuGjqH7kwJEgWvdKA5a0onOII2F2gzyul4is7FMDYckFWTyf9zgsZ/PTvGX8Hd/z8HmUqmP/pa6Kf85WfDvRAaAdyqJ4deFR5HlCEKa/wt3X8SdpnXsqudvXrbP0wemdq8mOzkJZi+i4O22O6DU7qlSf+cDksrqTCryk0gaIikSFFLVB1c1/3NFVv/VGGkU1iQymdIRYAZQlmNxluHYbxflEv92sS+ijbHz9D/NQfLWVr7Uw6E3nRHYt7QFj//I4PC/4uMJkkCB//sF8Kqh5NqMH8FGm41gabrG/Nssk5R6W8QhmMUqkGSAFSDmTqutvoZX44rbBy0VXs/QEuQV7h/7jod9YCbXiGIS3bXz+Ietbml7pMeEPpfitX+Rf1d8YfFcek9oq2FvM+hivDvndbDCQ68TMNmrS9wzejo8vqpGjzqntJBG0tvUvM3zDXNCGz23PViPpu9wvZ0+KW7Jr6eiOlWcyo0apEgivGUw2/atcCBIuq3P9QYjeHyOrf4t62rsn7kgpOb/j8Ri3s5kVONDzzKODMNuo+4AzI1O5NehYp1y1zKCG7XQcMeQrX+gFpQn0ffr/6S8JrzDk+A/rnSn/tt3oAuPTLtI9HTi2fRf+ghMoB/KhB4i/0a5A+RDYCPfnS5LHC9C9bc6f8VDWkqPFT87EJBR6syEceOJvgkBY02MpDyLc2BKcjzya6Eqlm3bJpyBAIg7LUt+2VIlP0Rj2p0v8TwKu1Rq9O4S482gB0WmzGN9TlN1/F64DFfhLgVIax1Hl3xj877jg/+pckN0OwkxDGjQxzsH7eRRWL/Exi+I/QrIkCqLulsZLB9t/h1f9RqFoFIAAA"/>
-    <image id="platform" width="24" height="24" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4ODAiIGhlaWdodD0iMTAyMCIgdmlld0JveD0iNDcyIDEyNSA0NDUgNTE1IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFya2V0IGZveCI+Cjx0aXRsZT5BcmtldCBmb3g8L3RpdGxlPjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9InRhaWxPcmFuZ2UiIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIwIiBncmFkaWVudFVuaXRzPSJvYmplY3RCb3VuZGluZ0JveCI+PHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI0ZEOEIyMCIgLz48c3RvcCBvZmZzZXQ9IjU1JSIgc3RvcC1jb2xvcj0iI0ZEOEIyMCIgLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNGQzhBMUYiIC8+PC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPjxnIGlkPSJhcHByb3ZlZC1mb3gtQSI+CjxwYXRoIGZpbGw9IiNGRkZGRkYiIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTSA4NjAuMDcgNTA4LjAzIEMgODcwLjkxIDUzNC45MSA4ODAuNjMgNTYzLjA2IDg5NS40MyA1ODcuOTkgQyA4OTcuNzQgNTg5LjcwIDg5OS4wNyA1OTIuNTMgOTAxLjM4IDU5NC4yNSBDIDkwMi4wMiA1OTQuMTEgOTAyLjY2IDU5My45NyA5MDMuMzAgNTkzLjg0IEMgOTAzLjUzIDU5MS41NiA5MDMuNzYgNTg5LjI4IDkwNC4wMCA1ODYuOTkgQyA5MDIuOTYgNTY4LjM5IDg5NS44NSA1NTIuMTQgODg4LjgwIDUzNS4wMCBDIDg4NS43MSA1MjcuNDggODgzLjM1IDUxNy43MiA4NzcuNTMgNTExLjc5IEMgODc0LjMxIDUwOC41MyA4NjkuNzkgNTA2LjgyIDg2Ni4wMSA1MDQuMzggQyA4NjMuNzkgNTAzLjM5IDg2MS41NyA1MDIuMzkgODU5LjM1IDUwMS4zOSBDIDg1OS4zNiA1MDEuNDkgODU5Ljk3IDUwNy4xOCA4NjAuMDcgNTA4LjAzIFogTSA1NDIuNDAgNDkyLjA1IEMgNTQwLjk4IDQ5NC4wNCA1MzkuNTYgNDk2LjA0IDUzOC4xNCA0OTguMDMgQyA1MjIuOTMgNTMyLjAyIDUwOS41MyA1NjYuNTQgNDk4LjE1IDYwMi4wMCBDIDQ5Ny45MSA2MDQuMzUgNDk3LjQ2IDYwOC43MCA0OTcuMjcgNjEwLjQ4IEMgNDk5LjQ5IDYwOC43OSA1MDEuNzEgNjA3LjEwIDUwMy45MyA2MDUuNDEgQyA1MTguOTkgNTg3LjQ0IDUyNi41NyA1NjcuNjIgNTM1LjIwIDU0Ni4wMCBDIDU0MS41MCA1MzAuMjUgNTQ4LjA4IDUxNC41NSA1NTMuNDUgNDk4LjUzIEMgNTUxLjk0IDQ5Ni45MiA1NTAuNDQgNDk1LjMwIDU0OC45MyA0OTMuNjkgQyA1NDguMjYgNDkzLjUyIDU0My40MCA0OTIuMzAgNTQyLjQwIDQ5Mi4wNSBaIE0gNzcwLjg1IDE3OC4yOSBDIDc3MC45NSAxODAuNzUgNzcxLjA4IDE4NC4zMCA3NzEuMTkgMTg3LjAwIEMgNzY5LjU3IDE5OS4wMCA3NjguMDEgMjEwLjk3IDc2Ni42OCAyMjMuMDAgQyA3NjYuMTEgMjI4LjE4IDc2NC44NCAyMzMuNzggNzY1LjQyIDIzOS4wMCBDIDc2Ni4xNCAyNDUuNDkgNzY4LjUzIDI1Mi40MiA3NjkuNjYgMjU4Ljc4IEMgNzU3LjkzIDI3MC4yNyA3NDUuMjUgMjgwLjg0IDczNi4xMyAyOTUuMDAgQyA3MjguOTcgMzA2LjEzIDcyMi44NCAzMTguNDIgNzE4LjcxIDMzMS4wMCBDIDcxNi4yMCAzMzguNjAgNzE1LjUxIDM0Ny4zNSA3MTEuOTggMzU0LjU1IEMgNzExLjE1IDM1NS4zNiA3MTAuMzEgMzU2LjE3IDcwOS40OCAzNTYuOTggQyA3MDUuNzIgMzU3LjQ5IDcwMS43OSAzNTguMDIgNjk4LjAwIDM1OC41MyBDIDY5NS41MyAzNTguMDIgNjkzLjA2IDM1Ny41MSA2OTAuNTggMzU3LjAwIEMgNjgxLjY5IDMzOC4yMCA2NzYuODggMzE3LjEzIDY2NS4xNCAyOTkuMDAgQyA2NTUuMDYgMjgzLjQzIDY0MS4wOCAyNzIuMDMgNjI4Ljg0IDI1OC44MSBDIDYzMC4wNiAyNTEuMTUgNjMyLjc3IDI0Mi44NSA2MzIuODUgMjM1LjAwIEMgNjMzLjAzIDIxOS4yMCA2MjkuMjEgMjAyLjY0IDYyNy4xMiAxODcuMDEgQyA2MjcuMTggMTg0LjgxIDYyNy4yNCAxODIuNjAgNjI3LjMwIDE4MC40MCBDIDYyOS4yMSAxODEuMTcgNjMxLjEzIDE4MS45NSA2MzMuMDUgMTgyLjczIEMgNjQyLjQ4IDE5MS4zNiA2NTEuODMgMjAwLjAwIDY2MC45OSAyMDguOTMgQyA2NjUuMTYgMjEzLjAwIDY3MC4yMyAyMTkuODUgNjc2LjAyIDIyMS42MyBDIDY4MS43MSAyMjMuMzcgNjkwLjEwIDIxOS40MSA2OTYuMDAgMjE5LjA3IEMgNzA1LjIxIDIxOC41NCA3MTQuNjYgMjIwLjQ2IDcyMy42NiAyMjEuNjIgQyA3MzkuNTIgMjA3LjYxIDc1NC4wMiAxOTEuMTQgNzcwLjg1IDE3OC4yOSBaIE0gNzgyLjk5IDE0Ny4xMCBDIDc2OC4wOCAxNTkuODIgNzUzLjM3IDE3Mi43OCA3MzkuMDAgMTg2LjExIEMgNzMzLjEyIDE5MS41NiA3MjYuOTEgMjAwLjA3IDcxOS44OCAyMDMuOTUgQyA3MTQuMDIgMjA3LjE5IDcwNi4zOSAyMDUuMDAgNzAwLjAwIDIwNS4wMSBDIDY5My43OSAyMDUuMDEgNjg1LjgyIDIwNy4yOSA2ODAuMDAgMjA0LjUxIEMgNjcyLjUwIDIwMC45MiA2NjYuMTYgMTkyLjMyIDY2MC4wMCAxODYuODIgQyA2NDUuMzkgMTczLjc4IDYzMC43MCAxNjAuODMgNjE2LjAyIDE0Ny44NiBDIDYxMy44NyAxNDYuNDggNjExLjcxIDE0NS4xMSA2MDkuNTYgMTQzLjczIEMgNjA5LjUyIDE0Ni4zOCA2MDkuNDYgMTUwLjA2IDYwOS40MSAxNTMuMDAgQyA2MTEuNDUgMTcwLjM2IDYxMy43MCAxODcuNjggNjE2LjAwIDIwNS4wMCBDIDYxNy4yMCAyMTQuMDEgNjE5Ljg1IDIyMy45MSA2MTkuNjAgMjMzLjAwIEMgNjE5LjM0IDI0Mi41NSA2MTIuMzQgMjUxLjQ1IDYxMy4yNyAyNjEuMDAgQyA2MTQuMTEgMjY5Ljc0IDYyMS4wOSAyNzIuOTMgNjI1LjU0IDI3OS41NiBDIDYyNS43MiAyODAuNzUgNjI1LjkxIDI4MS45NCA2MjYuMTAgMjgzLjEzIEMgNjA4LjI5IDMzNC42MiA1ODEuNjQgMzgzLjE1IDU2NC43NyA0MzQuODEgQyA1NjYuMjEgNDM2LjYxIDU2Ny42NSA0MzguNDAgNTY5LjA5IDQ0MC4yMCBDIDU3MS4zMiA0NDAuMzMgNTczLjU2IDQ0MC40NyA1NzUuODAgNDQwLjYwIEMgNTc3LjE1IDQzOC40MCA1NzguNTAgNDM2LjE5IDU3OS44NCA0MzMuOTkgQyA1OTguNzUgMzg4Ljc2IDYxNy4wOSAzNDMuMjggNjM2LjAwIDI5OC4wNCBDIDYzNy41MSAyOTYuMzYgNjM5LjAyIDI5NC42NyA2NDAuNTQgMjkyLjk4IEMgNjQzLjAyIDI5NC42NyA2NDUuNTEgMjk2LjM2IDY0Ny45OSAyOTguMDQgQyA2NTYuMjIgMzA3LjAwIDY2NC4xNCAzMTUuNzkgNjcwLjg1IDMyNi4wMCBDIDY3OC4zOCAzMzcuNDUgNjgzLjk5IDM0OS42NiA2OTIuMTMgMzYwLjQwIEMgNjk0Ljc1IDM2MS4yNiA2OTcuMzggMzYyLjExIDcwMC4wMCAzNjIuOTcgQyA3MDIuNjMgMzYyLjE1IDcwNS4yNiAzNjEuMzQgNzA3LjkwIDM2MC41MiBDIDcyMS4zNSAzNDQuMzQgNzAxLjg1IDM3MS42MiA3MTMuOTIgMzU0Ljc3IEMgNzIwLjY2IDM0NS4zNiA3MjQuMjIgMzMyLjkzIDczMC41NCAzMjMuMDAgQyA3MzguMDcgMzExLjE4IDc0Ny4wNCAzMDEuNDggNzU2Ljk3IDI5MS43MyBDIDc1OS4yMCAyOTAuOTUgNzYxLjQ0IDI5MC4xNyA3NjMuNjcgMjg5LjQwIEMgNzY0Ljk3IDI5MS42MCA3NjYuMjYgMjkzLjgxIDc2Ny41NSAyOTYuMDEgQyA3ODAuNDAgMzI2LjgxIDc5My42NCAzNTcuNDEgODA2Ljk5IDM4OC4wMCBDIDgxMi4yMiAzOTkuOTkgODE2LjMyIDQxNy44NyA4MjUuNDcgNDI3LjQwIEMgODI4LjY0IDQzMC42OSA4MzMuMjcgNDMyLjgwIDgzNi45OSA0MzUuMzggQyA4MzkuMTcgNDM2LjUxIDg0My40NSA0MzguNzQgODQ1LjIzIDQzOS42NyBDIDg0NC40NyA0MzcuNDQgODQzLjcxIDQzNS4yMiA4NDIuOTUgNDMyLjk5IEMgODI3LjgxIDM5OC4zMSA4MTIuNTkgMzYzLjY3IDc5Ny40MiAzMjkuMDAgQyA3OTIuNzcgMzE4LjM3IDc4OC4xNyAzMDcuNzIgNzgzLjcxIDI5Ny4wMCBDIDc4MS44MiAyOTIuNDUgNzc3LjY3IDI4Ni4wMiA3NzcuNTQgMjgxLjAyIEMgNzc3LjM1IDI3My42NSA3ODQuNjAgMjY5LjM0IDc4NS42NyAyNjIuMDAgQyA3ODcuMDUgMjUyLjQ4IDc4MC40NSAyNDMuNDYgNzgwLjA3IDIzNC4wMCBDIDc3OS43MCAyMjQuODIgNzgxLjg0IDIxNS4xMCA3ODIuOTQgMjA2LjAwIEMgNzg1LjIwIDE4Ny4zMSA3ODcuNjMgMTY4LjY1IDc5MC4yNyAxNTAuMDEgQyA3OTAuNDggMTQ3LjY5IDc5MC42OCAxNDUuMzcgNzkwLjg4IDE0My4wNSBDIDc5MC40OSAxNDIuNzggNzkwLjExIDE0Mi41MSA3ODkuNzIgMTQyLjI0IEMgNzg3LjI2IDE0My41MSA3ODUuNDUgMTQ1Ljg0IDc4Mi45OSAxNDcuMTAgWiIgLz4KPHBhdGggZmlsbD0idXJsKCN0YWlsT3JhbmdlKSIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNIDg3My41MSA0OTAuOTkgQyA4NzQuNTEgNDkzLjEyIDg3NS41MCA0OTUuMjYgODc2LjUwIDQ5Ny4zOSBDIDg0Ny4wMyA0ODYuMTggODE5LjM1IDQ3Mi43MyA3ODcuMDAgNDY5LjM1IEMgNzY1LjUwIDQ2Ny4xMCA3NDMuMzYgNDcxLjU1IDcyMy4wOSA0NzAuNzkgQyA3MjUuMDcgNDY5LjQ1IDcyNy4wNSA0NjguMTAgNzI5LjAyIDQ2Ni43NiBDIDc0NC43MiA0NTkuMjggNzYwLjM0IDQ1NS4wNSA3NzYuOTEgNDUxLjE3IEMgNzc0LjkzIDQ1MC4yNCA3NzIuOTUgNDQ5LjMyIDc3MC45OCA0NDguMzkgQyA3NTcuMjcgNDQ0LjM4IDc0My42OSA0NDIuNzEgNzI5Ljk4IDQ0MC42NiBDIDc2Ny42MiA0MjMuMTcgODE1LjQ4IDQzMy41NCA4NDcuMDAgNDU5Ljg2IEMgODU3LjY0IDQ2OC43NSA4NjUuNDUgNDc5Ljg1IDg3My41MSA0OTAuOTkgWiBNIDU5NS43OCAzNTEuMDkgQyA1ODYuNjkgMzU1LjE0IDU3Ny41NCAzNTkuMDcgNTY5LjAwIDM2NC4yNSBDIDUzNS44NSAzODQuMzQgNDk5LjYwIDQzMS43OSA1MjUuMjEgNDcxLjAwIEMgNTI5Ljg3IDQ3OC4xMyA1MzUuOTAgNDgzLjU3IDU0My4wMCA0ODguMjAgQyA1NTEuNjUgNDkzLjgzIDU2MS4xOCA0OTcuOTAgNTcxLjAwIDUwMC45NCBDIDYwMy41MSA1MTEuMDIgNjM4LjE2IDUwOC45NSA2NzEuMDAgNTAxLjU1IEMgNjk2LjQ4IDQ5NS44MSA3MjEuMDIgNDg3LjE2IDc0Ny4wMCA0ODMuNjIgQyA3OTcuMTYgNDc2LjgwIDg0NC4zMiA0ODguOTEgODg2Ljk5IDUxNS4zMyBDIDg4OS4zOSA1MTYuMjQgODkxLjIyIDUxOC4zMyA4OTMuNjIgNTE5LjI0IEMgODkzLjg4IDUxOC44NyA4OTQuMTQgNTE4LjUwIDg5NC40MCA1MTguMTMgQyA4OTMuNjMgNTE1Ljc1IDg5Mi44NiA1MTMuMzggODkyLjA5IDUxMS4wMCBDIDg4My44NSA0OTIuMTMgODc0LjE0IDQ3NC44NCA4NjAuODMgNDU5LjAwIEMgODUyLjIwIDQ0OC43NCA4NDIuNDcgNDQwLjQzIDgzMS4wMCA0MzMuNTAgQyA3OTYuODQgNDEyLjg1IDc1Ni42MCA0MTIuMzMgNzE5LjAwIDQyMi43MiBDIDY3Ny42NyA0MzQuMTQgNjM1LjA0IDQ1Ni4yMyA1OTEuMDAgNDQ5Ljc3IEMgNTg0LjMwIDQ0OC43OSA1NzcuMjggNDQ3LjQ1IDU3MS4wMCA0NDQuODQgQyA1NjYuNjYgNDQzLjA0IDU2Mi41NiA0NDAuODQgNTU5LjA2IDQzNy42NCBDIDUzNS40NyA0MTYuMTUgNTU3LjcxIDM4Mi42OCA1NzYuMDAgMzY2LjQyIEMgNTgyLjQ1IDM2MC42OCA1OTAuMDMgMzU2LjQ4IDU5Ni41OSAzNTAuOTcgQyA1OTYuMzIgMzUxLjAxIDU5Ni4wNSAzNTEuMDUgNTk1Ljc4IDM1MS4wOSBaIiAvPgo8L2c+Cjwvc3ZnPgo="/>
-    <g id="provider" fill="none" stroke="#c5c5cc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-      <path d="m12 2 8 3v6c0 5-4 8.5-8 11-4-2.5-8-6-8-11V5z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/>
+    <g id="locked">
+      <text class="heading" y="22">Into escrow</text>
+      <text class="total" y="45">110,000 sats locked</text>
+      <rect class="seller" y="58" width="239" height="13"/>
+      <rect class="seller" x="241" y="58" width="11" height="13"/>
+      <rect class="buyer" x="254" y="58" width="11" height="13"/>
+      <circle class="seller" cx="5" cy="93" r="4"/>
+      <text x="17" y="99">Bitcoin for sale</text><text class="amount" x="265" y="99">100,000</text>
+      <circle class="seller" cx="5" cy="119" r="4"/>
+      <text x="17" y="125">Seller’s deposit</text><text class="amount" x="265" y="125">5,000</text>
+      <circle class="buyer" cx="5" cy="145" r="4"/>
+      <text x="17" y="151">Buyer’s deposit</text><text class="amount" x="265" y="151">5,000</text>
     </g>
-    <g id="signers">
-      <rect class="box" width="116" height="78" rx="7" style="stroke:#a4a4ae"/>
-      <text class="sign" x="58" y="27" text-anchor="middle">Signed by</text>
-      <use href="#tortoise" x="16" y="39"/><use href="#bear" x="46" y="39"/><use href="#provider" x="76" y="39"/>
-    </g>
-    <g id="sale">
-      <use href="#bear" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">Bitcoin for sale</text>
-      <text class="value wide" x="11" y="50">100,000 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">100,000 <tspan class="unit">sats</tspan></text>
-    </g>
-    <g id="seller-deposit">
-      <use href="#bear" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">Bear’s deposit</text>
-      <text class="value wide" x="11" y="50">5,000 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">5,000 <tspan class="unit">sats</tspan></text>
-    </g>
-    <g id="buyer-deposit">
-      <use href="#tortoise" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">Your deposit</text>
-      <text class="value wide" x="11" y="50">5,000 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">5,000 <tspan class="unit">sats</tspan></text>
-    </g>
-    <g id="to-buyer">
-      <use href="#tortoise" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">To you · Tortoise</text>
-      <text class="value wide" x="11" y="50">104,000 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">104,000 <tspan class="unit">sats</tspan></text>
-    </g>
-    <g id="to-seller">
-      <use href="#bear" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">To Bear</text>
-      <text class="value wide" x="11" y="50">4,500 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">4,500 <tspan class="unit">sats</tspan></text>
-    </g>
-    <g id="fees">
-      <use href="#platform" transform="translate(11 8) scale(.82)"/>
-      <text x="37" y="24">To platform · fees</text>
-      <text class="value wide" x="11" y="50">1,500 <tspan class="unit">sats</tspan></text>
-      <text class="value compact" x="260" y="25" text-anchor="end">1,500 <tspan class="unit">sats</tspan></text>
+    <g id="released">
+      <text class="heading" y="22">At release</text>
+      <text class="total" y="45">110,000 sats paid out</text>
+      <rect class="buyer" y="58" width="249" height="13"/>
+      <rect class="seller" x="251" y="58" width="9" height="13"/>
+      <rect class="fees" x="262" y="58" width="3" height="13"/>
+      <circle class="buyer" cx="5" cy="93" r="4"/>
+      <text x="17" y="99">To the buyer</text><text class="amount" x="265" y="99">104,000</text>
+      <circle class="seller" cx="5" cy="119" r="4"/>
+      <text x="17" y="125">Back to the seller</text><text class="amount" x="265" y="125">4,500</text>
+      <circle class="fees" cx="5" cy="145" r="4"/>
+      <text x="17" y="151">Trading fees</text><text class="amount" x="265" y="151">1,500</text>
     </g>
   </defs>
   <svg class="wide" width="100%" height="100%" viewBox="0 0 660 252">
-    <rect width="660" height="252" rx="9" fill="#19191b"/>
-    <text x="10" y="26">VTXO inputs</text>
-    <text x="442" y="26">Outputs</text>
-    <path class="wire" d="M218 66h26v136h-26 M218 134h54 M388 134h54 M442 66h-27v136h27"/>
-    <g transform="translate(10 36)"><rect class="box" width="208" height="60" rx="6"/><use href="#sale"/></g>
-    <g transform="translate(10 104)"><rect class="box" width="208" height="60" rx="6"/><use href="#seller-deposit"/></g>
-    <g transform="translate(10 172)"><rect class="box" width="208" height="60" rx="6"/><use href="#buyer-deposit"/></g>
-    <g transform="translate(442 36)"><rect class="box" width="208" height="60" rx="6"/><use href="#to-buyer"/></g>
-    <g transform="translate(442 104)"><rect class="box" width="208" height="60" rx="6"/><use href="#to-seller"/></g>
-    <g transform="translate(442 172)"><rect class="box" width="208" height="60" rx="6"/><use href="#fees"/></g>
-    <use href="#signers" x="272" y="95"/>
+    <rect width="660" height="252" rx="8" fill="#19191b"/>
+    <use href="#locked" x="24" y="43"/>
+    <path class="connector" d="M310 108h37m-8-8 8 8-8 8"/>
+    <use href="#released" x="370" y="43"/>
   </svg>
-  <svg class="compact" width="100%" height="100%" viewBox="0 0 320 410">
-    <rect width="320" height="410" rx="9" fill="#19191b"/>
-    <text x="10" y="23">VTXO inputs</text>
-    <text x="36" y="256">Outputs</text>
-    <path class="wire" d="M284 51h20v156h-86 M284 94h20 M284 137h20 M102 207H16v161h20 M16 282h20 M16 325h20"/>
-    <g transform="translate(10 33)"><rect class="box" width="274" height="36" rx="6"/><use href="#sale"/></g>
-    <g transform="translate(10 76)"><rect class="box" width="274" height="36" rx="6"/><use href="#seller-deposit"/></g>
-    <g transform="translate(10 119)"><rect class="box" width="274" height="36" rx="6"/><use href="#buyer-deposit"/></g>
-    <g transform="translate(36 264)"><rect class="box" width="274" height="36" rx="6"/><use href="#to-buyer"/></g>
-    <g transform="translate(36 307)"><rect class="box" width="274" height="36" rx="6"/><use href="#to-seller"/></g>
-    <g transform="translate(36 350)"><rect class="box" width="274" height="36" rx="6"/><use href="#fees"/></g>
-    <use href="#signers" x="102" y="168"/>
+  <svg class="narrow" width="100%" height="100%" viewBox="0 0 320 410">
+    <rect width="320" height="410" rx="8" fill="#19191b"/>
+    <use href="#locked" x="27" y="20"/>
+    <path class="connector" d="M31 187v24m-6-6 6 6 6-6"/>
+    <use href="#released" x="27" y="229"/>
   </svg>
 </svg>

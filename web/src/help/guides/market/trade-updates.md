@@ -10,7 +10,7 @@ Once the room is ready for payment, the buyer pays and marks the payment as sent
 
 ## Where are my messages?
 
-Each matched trade has its own chat. Open the room to see messages from **Partner** and replies from **You**. If the chat has become read-only after the payment deadline, you can still report a payment you already sent or confirm receipt and release the Bitcoin.
+Each matched trade has its own [encrypted chat](../how/nostr.md). Open the room to see messages from **Partner** and replies from **You**. If the chat has become read-only after the payment deadline, you can still report a payment you already sent or confirm receipt and release the Bitcoin.
 
 ## Where is my receipt?
 

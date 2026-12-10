@@ -8,15 +8,33 @@ export type Guide = {
 };
 
 export const topics = [
-  { id: "basics", title: "How trading works", folders: ["start", "how"], order: ["first-trade", "animal-names", "behind-a-trade", "escrow-renewal"] },
+  { id: "basics", title: "Getting started", folders: ["start"], order: ["first-trade", "animal-names"] },
   { id: "market", title: "Buying and selling", folders: ["market"], order: ["find-offer", "buy", "sell", "deposits-fees", "create-offer", "trade-updates"] },
   { id: "wallet", title: "Your wallet", folders: ["wallet"], order: ["receive", "send", "balance", "backups", "bitcoin-exit"] },
   { id: "problems", title: "Troubleshooting", folders: ["problems"], order: ["pending", "timers", "cancel-dispute", "connection", "restore"] },
 ];
 
+export const insideArket = {
+  id: "inside-arket",
+  title: "Inside Arket",
+  articles: [
+    { id: "how/behind-a-trade", summary: "Follow the two deposits and the Bitcoin for sale from listing to release." },
+    { id: "how/signing-permissions", summary: "Read the signer and spending rules in an approval popup." },
+    { id: "how/coordinator", summary: "Where the platform can act for you, and where it needs a trader’s signature." },
+    { id: "how/escrow-renewal", summary: "Why escrow expires, what a renewal preserves and when you pay a fee." },
+    { id: "how/nostr", summary: "See who can read a market request, a trade chat or a recovery copy." },
+  ],
+};
+
 const files = import.meta.glob<Guide>("./guides/*/*.md", { eager: true, import: "default", query: "?guide" });
 const guides = Object.values(files).sort((a, b) => a.title.localeCompare(b.title, "en"));
 const byID = new Map(guides.map(guide => [guide.id, guide]));
+
+export const technicalGuides = insideArket.articles.map(({ id, summary }) => {
+  const guide = byID.get(id);
+  if (!guide) throw new Error(`Missing technical guide: ${id}`);
+  return { guide, summary };
+});
 
 export function topicGuides(topic: typeof topics[number]) {
   const order = new Map(topic.order.map((slug, index) => [slug, index]));
@@ -47,7 +65,7 @@ const index = guides.map(guide => ({
   guide,
   title: normalize(guide.title),
   sections: guide.sections.map(normalize),
-  keywords: normalize(guide.id.split("/")[1]),
+  keywords: normalize(guide.id.replace("how/", "Inside Arket technical guides ")),
   intro: normalize(guide.intro),
   passages: guide.passages.map(normalize),
 }));

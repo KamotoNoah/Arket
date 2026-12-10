@@ -101,3 +101,27 @@ test("returning from a Help shortcut keeps the unlocked market and its filters",
   await expect(page.getByRole("main", { name: "Market", exact: true })).toBeVisible();
   await expect(premium).toHaveValue("3.5");
 });
+
+test("Inside Arket connects the technical guides, their diagrams and the signature popups", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/#help");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  await reader.getByRole("link", { name: /Inside Arket/ }).click();
+  await expect(page).toHaveTitle("Inside Arket · Arket Help Center");
+  const index = reader.getByRole("region", { name: "Technical guides" });
+  await expect(index.getByRole("link")).toHaveCount(5);
+  await index.getByRole("link", { name: /trade signature/ }).click();
+  await expect(page).toHaveURL(/#help\/how\/signing-permissions$/);
+  const popups = reader.locator("article figure img");
+  await expect(popups).toHaveCount(2);
+  for (const popup of await popups.all()) {
+    await popup.scrollIntoViewIfNeeded();
+    await expect.poll(() => popup.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  }
+  await reader.getByRole("link", { name: "Inside Arket", exact: true }).click();
+  await index.getByRole("link", { name: /Nostr/ }).click();
+  await page.reload();
+  await expect(reader.getByRole("heading", { level: 1 })).toContainText("Nostr");
+  await expect(reader.locator("article figure img")).toBeVisible();
+  expect(await reader.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

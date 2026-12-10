@@ -10,7 +10,7 @@ For example, to take a seller's offer for 100,000 sats, you need 5,000 sats for 
 
 ## What happens after we match?
 
-1. Both of you lock your deposits. The seller locks the Bitcoin for sale. This can take a little time if the person who posted the offer is away.
+1. Both of you lock your deposits in [trade escrow](../how/behind-a-trade.md). The seller locks the Bitcoin for sale. This can take a little time if the person who posted the offer is away.
 2. Once the payment step opens, the buyer gets the seller's payment details in the trade chat, pays using the agreed method and marks the payment as sent.
 3. The seller checks their account and releases the Bitcoin. The buyer receives the purchase, and each trader gets their deposit back after the [trading fee](../market/deposits-fees.md).
 

@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { Brand } from "../ui/Brand";
 import { Button } from "../ui/controls";
-import { resolveGuide, searchGuides, topicGuides, topics, type Guide } from "./library";
+import { insideArket, resolveGuide, searchGuides, technicalGuides, topicGuides, topics, type Guide } from "./library";
 import { returnToArket } from "./navigation";
 import "./help.css";
 
@@ -54,6 +54,9 @@ function GuideDirectory({ query, setQuery, heading }: {
             autoComplete="off" enterKeyHint="search" onChange={event => setQuery(event.target.value)} />
           {query && <button type="button" onClick={clearSearch} aria-label="Clear search"><X aria-hidden="true" /></button>}
         </form>
+        {!searching && <a className="help-technical-link" href={`#help/${insideArket.id}`}>
+          Inside Arket · Technical guides <ArrowRight aria-hidden="true" />
+        </a>}
       </div>
       <picture className="help-directory-art">
         <source media="(min-width: 700px)" srcSet="/assets/help/market-ark.webp" />
@@ -104,6 +107,8 @@ export default function HelpCenter({ route }: { route: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [query, setQuery] = useState("");
   const guide = resolveGuide(route);
+  const technicalIndex = route === insideArket.id;
+  const title = technicalIndex ? insideArket.title : guide?.title;
 
   useLayoutEffect(() => {
     const surface = dialog.current!;
@@ -116,10 +121,10 @@ export default function HelpCenter({ route }: { route: string }) {
     };
   }, []);
   useLayoutEffect(() => {
-    document.title = guide ? `${guide.title} · Arket Help Center` : "Arket Help Center";
+    document.title = title ? `${title} · Arket Help Center` : "Arket Help Center";
     dialog.current?.scrollTo(0, 0);
     heading.current?.focus({ preventScroll: true });
-  }, [route, guide]);
+  }, [route, title]);
 
   return <dialog ref={dialog} className="help-center" aria-label="Arket Help Center"
     onCancel={event => { event.preventDefault(); returnToArket(); }}>
@@ -131,8 +136,16 @@ export default function HelpCenter({ route }: { route: string }) {
     </div></header>
     {route === "" ? <GuideDirectory query={query} setQuery={setQuery} heading={heading} /> :
       <main className="help-reader">
-        <a className="guide-back" href="#help"><ArrowLeft aria-hidden="true" />{query.trim() ? "Back to search results" : "All guides"}</a>
-        {guide ? <Article guide={guide} heading={heading} /> : <><h1 tabIndex={-1} ref={heading}>Guide unavailable</h1>
+        <nav className="help-breadcrumbs" aria-label="Guide navigation">
+          <a className="guide-back" href="#help"><ArrowLeft aria-hidden="true" />{query.trim() ? "Back to search results" : "All guides"}</a>
+          {guide?.id.startsWith("how/") && <><ChevronRight aria-hidden="true" /><a href={`#help/${insideArket.id}`}>{insideArket.title}</a></>}
+        </nav>
+        {technicalIndex ? <section className="technical-directory" aria-label="Technical guides">
+          <h1 tabIndex={-1} ref={heading}>{insideArket.title}</h1>
+          <p className="guide-intro">Follow the Bitcoin through a trade, see what your wallet signs, or find out who can read a message.</p>
+          <ul className="guide-list">{technicalGuides.map(({ guide, summary }) =>
+            <GuideLink key={guide.id} guide={guide} snippet={summary} />)}</ul>
+        </section> : guide ? <Article guide={guide} heading={heading} /> : <><h1 tabIndex={-1} ref={heading}>Guide unavailable</h1>
           <p>This link doesn’t match a guide in this version of Arket.</p></>}
       </main>}
   </dialog>;

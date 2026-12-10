@@ -10,7 +10,7 @@ In the same settings section, open **Advanced recovery service addresses**. Copy
 
 ## What does the cloud icon mean?
 
-Open the cloud in the top bar to see which backup services received copies. If a copy is pending, leave the wallet connected or choose **Retry pending copies**. An archive check confirms that Arket can read backup records. To find out whether someone was paid, check the payment in **Activity**.
+Open the cloud in the top bar to see which backup services received [encrypted copies](../how/nostr.md). If a copy is pending, leave the wallet connected or choose **Retry pending copies**. An archive check confirms that Arket can read backup records. To find out whether someone was paid, check the payment in **Activity**.
 
 ## Before you leave this device
 

@@ -4,7 +4,7 @@ You'll pay the seller using the method on the offer. You’ll also need some sat
 
 ## Choose an offer and lock your deposit
 
-From **Home**, choose **Buy Bitcoin** and [find a seller's offer](find-offer.md). Pick your amount and payment method. Check how much Bitcoin you'll receive, the deposit and the time allowed for payment. Read any instructions from the seller. The final confirmation shows exactly how many sats you're locking.
+From **Home**, choose **Buy Bitcoin** and [find a seller's offer](find-offer.md). Pick your amount and payment method. Check how much Bitcoin you'll receive, the deposit and the time allowed for payment. Read any instructions from the seller. The final confirmation shows exactly how many sats you're locking. Tap **Sign** in the diagram to [see what your signature allows](../how/signing-permissions.md).
 
 ![A buyer reviews a 5,000-sat deposit and a 24-hour payment window before accepting.](../../../../public/assets/help/screens/buyer-lock-review.webp "Locking your deposit accepts the offer. Wait for the payment step before paying the seller.")
 
