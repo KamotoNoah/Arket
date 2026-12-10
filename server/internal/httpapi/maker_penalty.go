@@ -3,7 +3,9 @@ package httpapi
 import (
 	"arket/server/internal/market"
 	"context"
+	"encoding/hex"
 	"errors"
+	"time"
 )
 
 // Retry only the immutable transaction stored when the claim was accepted.
@@ -18,11 +20,25 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if d.EarlyCancellation == nil || d.EarlyCancellation.Penalty == nil {
+	p := d.ExpiryReturn
+	if t.State == "draft" && d.Rollover != nil {
+		p = d.Rollover
+	} else if t.State == "listed" || t.State == "paused" {
+		p, err = a.TradeAuthority.PrepareExpiredReturn(ctx, t, d, a.now())
+		if err != nil {
+			return err
+		}
+		reserved, err := a.Store.ReserveExpiredReturn(ctx, t, d, p)
+		if err != nil || !reserved {
+			return err
+		}
+	} else if p == nil && d.EarlyCancellation != nil && t.State == "refunding" {
+		p = d.EarlyCancellation.Penalty
+	}
+	if p == nil {
 		return nil
 	}
-	p := d.EarlyCancellation.Penalty
-	if p.Observed || a.now() < p.At || t.State != "refunding" {
+	if p.Observed || a.now() < p.At {
 		return nil
 	}
 	if d.Arbiter != a.TradeAuthority.PublicKey {
@@ -32,6 +48,18 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 		return err
 	}
 	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
+		if d.Rollover != nil {
+			pk, err := market.ContractScript(t, d, "maker_bond")
+			if err != nil {
+				return err
+			}
+			lock := market.Lock{Role: "maker_bond", Txid: p.Operation, Vout: 0, Value: market.Bond(t, "maker_bond"), Script: hex.EncodeToString(pk)}
+			expiry, err := a.checkLocks(ctx, t, d, []market.Lock{lock}, time.Time{}, true)
+			if err != nil {
+				return err
+			}
+			return a.Store.FinishRollover(ctx, t, d, lock, expiry.Unix())
+		}
 		return a.Store.SaveMakerPenalty(ctx, id, p.Operation, "", true)
 	}
 	if p.FinalCheckpoint != "" {
@@ -58,7 +86,12 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err = a.Store.SaveMakerPenalty(ctx, id, p.Operation, signed, false); err != nil {
+	if d.Rollover != nil {
+		_, err = a.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=jsonb_set(details::jsonb,'{rollover,finalCheckpoint}',to_jsonb($3::text))::text WHERE id=$1 AND state='draft' AND details::jsonb#>>'{rollover,operation}'=$2`, id, p.Operation, signed)
+	} else {
+		err = a.Store.SaveMakerPenalty(ctx, id, p.Operation, signed, false)
+	}
+	if err != nil {
 		return err
 	}
 	return a.Offchain.FinalizeTx(ctx, p.Operation, []string{signed})

@@ -1014,14 +1014,24 @@ test("maintained Lightning runner observes both SDK outcomes without backup or w
   await payer.getByRole("button",{name:"Receive",exact:true}).click();
   await f.fundVirtual(ArkAddress.decode(receiveArkAddress((await payer.locator("[data-receive-code]").textContent())!)).pkScript,42000);
   await payer.keyboard.press("Escape");await expect(payer.locator("[data-wallet-balance]")).toContainText("42,000");
-  const rows:Record<string,unknown>[]=[],journey=runWalletJourney(receiver,payer,{rail:"lightning",amount:1000},row=>rows.push(row));
-  await expect.poll(async()=>!!(await walletState(payer)).lightningSend?.funding,{timeout:30000}).toBe(true);
-  const bill=(await walletState(receiver)).lightning!.invoice!,hash=lightningInvoice(bill).paymentHash,outgoing=f.solver.quotes.get(hash)!;
-  await f.pay(bill);
-  const preimage=Buffer.from(f.invoices.get(hash)!.preimage,"hex");
-  try{await f.claimVirtual(VHTLCV2ContractHandler.createScript(outgoing.params!),SingleKey.fromPrivateKey(f.solver.secretKey),preimage,outgoing.amount);}
-  finally{preimage.fill(0);}
-  await journey;
+  const rows:Record<string,unknown>[]=[];
+  async function settleFixturePayment(){
+    await expect.poll(async()=>!!(await walletState(payer)).lightningSend?.funding,{timeout:30000}).toBe(true);
+    const bill=(await walletState(receiver)).lightning!.invoice!,hash=lightningInvoice(bill).paymentHash,outgoing=f.solver.quotes.get(hash)!;
+    const contract=VHTLCV2ContractHandler.createScript(outgoing.params!);
+    const script=Buffer.from(contract.pkScript).toString("hex");
+    // The wallet can report funding while its Ark transfer is still finalizing.
+    await expect.poll(()=>f.coins.filter(coin=>coin.script===script&&!coin.isSpent)
+      .reduce((sum,coin)=>sum+Number(coin.amount),0),{timeout:30000}).toBe(outgoing.amount);
+    await f.pay(bill);
+    const preimage=Buffer.from(f.invoices.get(hash)!.preimage,"hex");
+    try{await f.claimVirtual(contract,SingleKey.fromPrivateKey(f.solver.secretKey),preimage,outgoing.amount);}
+    finally{preimage.fill(0);}
+  }
+  await Promise.all([
+    runWalletJourney(receiver,payer,{rail:"lightning",amount:1000},row=>rows.push(row)),
+    settleFixturePayment(),
+  ]);
   expect(writers).toBe(0);expect(f.calls.submitArk).toBe(2);expect(f.calls.finalizeArk).toBe(2);expect(f.quotes()).toBe(1);
   expect(rows.at(-1)?.clickToFeedbackMs).toEqual(expect.any(Number));
   await runWalletJourney(receiver,payer,{rail:"lightning",amount:1000,resume:true},()=>{});

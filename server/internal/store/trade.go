@@ -73,19 +73,31 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				return Result{}, err
 			}
 		}
-		d.DraftExpiresAt = time.Now().Unix() + 1800
+		if d.Rollover == nil {
+			d.DraftExpiresAt = time.Now().Unix() + 1800
+		}
 		market.PutDetails(&next, d)
 		var windowValue *int64
 		if next.TradeWindow != nil {
 			window := int64(*next.TradeWindow)
 			windowValue = &window
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details,minimum_sats,maximum_sats,maximum_fiat_minor,trade_window)
+		var inserted bool
+		if c.ExpectedRevision != "0" {
+			var payload market.TradePayload
+			if err = json.Unmarshal([]byte(c.Payload), &payload); err != nil {
+				return Result{}, err
+			}
+			inserted, err = resetReturnedOffer(ctx, tx, c, payload.RenewFrom, next, windowValue)
+		} else {
+			tag, insertErr := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details,minimum_sats,maximum_sats,maximum_fiat_minor,trade_window)
    VALUES ($1,'draft',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT DO NOTHING`, c.TradeId, next.MakerRole, c.Actor, next.PrincipalSats, next.FiatCurrency, next.FiatMinor, market.PolicyID, next.Fixture, next.Details, next.MinimumSats, next.MaximumSats, next.MaximumFiatMinor, windowValue)
+			inserted, err = tag.RowsAffected() == 1, insertErr
+		}
 		if err != nil {
 			return Result{}, err
 		}
-		if tag.RowsAffected() != 1 {
+		if !inserted {
 			out = result(409, wire.Failure{Code: "trade_exists", Message: "Trade already exists."})
 		}
 	}
@@ -542,6 +554,12 @@ func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, d market.Trade
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id) SELECT point,$2,$3,$4 FROM unnest($1::text[]) point`, points, trade, d.Generation, d.Bitcoin.Operation)
 	return err
+}
+
+func (s *Store) DisputeRevision(ctx context.Context, id, arbiter string) (string, error) {
+	var revision string
+	err := s.Pool.QueryRow(ctx, `SELECT revision::text FROM arket_v1.trades WHERE id=$1 AND details::jsonb->>'arbiter'=$2 AND details::jsonb->'dispute' IS NOT NULL`, id, arbiter).Scan(&revision)
+	return revision, err
 }
 
 func (s *Store) PublicTrade(ctx context.Context, id string) (wire.Trade, error) {

@@ -695,7 +695,7 @@ export class PinnedArkProvider extends RestArkProvider {
       const validUntil=action==="take"&&rate?takeRateDeadline(rate):undefined;
       const needsRetryTag=action==="take"&&[...this.journal()?.operations.values()??[]].some(operation=>{
         const stage=operation.stages.get("submit");
-        return operation.status==="refused"&&stage?.stage==="submit"&&stage.funding?.trade?.member.id===member.id;
+        return operation.status==="refused"&&stage?.stage==="submit"&&stage.funding?.trade?.member.id===member.id&&stage.funding.trade.member.generation===member.generation;
       });
       const retryTag=needsRetryTag?crypto.randomUUID():undefined;
       // Wallet.send enters the provider once for submit and again for finalize.

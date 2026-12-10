@@ -1,7 +1,8 @@
 import type {TradeActionRequest} from "./types";
 import {ownedContractHandler} from "./owned-contract";
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
-import {validContractDescription,type OfferTerms} from "../trade/catalog";
+import {satsForFiat,validContractDescription,type OfferTerms} from "../trade/catalog";
+import {depositSats} from "../trade/terms";
 import {verifyRate} from "../trade/rates";
 import {makerFundingPolicy} from "../trade/payment-timing";
 import {canRecoverOnchain,canSpendOffchain,collectContracts,contractSigner,Estimator,identityDescriptor,toOffchainInputFeeParams,VtxoScript} from "@arkade-os/sdk";
@@ -30,6 +31,7 @@ import {
   payoutExecutor,
   payoutPeer,
   payoutTemplate,
+  rolloverTemplate,
   roleOf,
   rulingConsent,
   rulingDigest,
@@ -605,8 +607,16 @@ export function tradeSession(s:Session){
   const memberFor=async(trade:Trade)=>{
     guard();
     verifyTerms(trade);
-    const cached=members.get(trade.id),member=cached??await read<TradeMember>("members",trade.id)??tradeMembers(journal).get(trade.id);
+    const cached=members.get(trade.id);let member=cached??await read<TradeMember>("members",trade.id)??tradeMembers(journal).get(trade.id);
     guard();
+    const d=details(trade);
+    // A restored wallet can derive the replacement escrow key from the same
+    // persona. Its recorded receiving contract must still belong to the maker.
+    if(member&&member.generation!==d.generation&&member.actor===trade.maker&&member.address===d.maker.address&&
+      JSON.parse(d.makerConsent.command.payload).renewFrom&&member.coordinator.authority===d.arbiter&&member.coordinator.network===NETWORK){
+      member={...member,generation:d.generation};
+      if((await person(member,d.maker.appearance)).key!==d.maker.key)throw new Error("Renewed deposit key differs from this wallet.");
+    }
     if(!member||member.protocol!=="arket.market.v1"||member.coordinator?.authority!==walletNetwork.arbiter||
       member.coordinator.network!==NETWORK||member.actor!==tradeActor(keys,trade.id)||member.generation!==details(trade).generation)
       throw new Error("Financial trade membership must be recovered before continuing.");
@@ -804,7 +814,7 @@ export function tradeSession(s:Session){
     return measured(keys.accountID,trade.id,action+" funding",async()=>{
     guard();s.beforeFunding();
     const savedOperation=[...journal.operations.values()].find(op=>{
-      const submit=op.stages.get("submit");return op.status!=="refused"&&submit?.stage==="submit"&&submit.funding?.trade?.member.id===trade.id&&submit.funding.trade.action===action;
+      const submit=op.stages.get("submit");return op.status!=="refused"&&submit?.stage==="submit"&&submit.funding?.trade?.member.id===trade.id&&submit.funding.trade.member.generation===member.generation&&submit.funding.trade.action===action;
     });
     if(!savedOperation&&action==="lock"&&member.actor!==trade.maker)
       throw new FinancialPending("This taker contribution has no saved operation. Its original records are retained.");
@@ -838,7 +848,7 @@ export function tradeSession(s:Session){
     if(!operation)throw new Error("Financial trade funding record is missing.");
     if(operation.status!=="observed")throw new Error("Financial trade must observe the exact saved contribution before cancellation or refund.");
     const submit=operation.stages.get("submit");
-    if(submit?.stage!=="submit"||submit.funding?.trade?.member.id!==trade.id||submit.funding.trade.action!==action)
+    if(submit?.stage!=="submit"||submit.funding?.trade?.member.id!==trade.id||submit.funding.trade.member.generation!==member.generation||submit.funding.trade.action!==action)
       throw new Error("Financial trade contribution is missing.");
     const locks=contributionLocks(id,submit,submit.funding);
     if(action==="publish")emitProgress(trade.id,"Publishing the offer…",true);
@@ -970,7 +980,7 @@ export function tradeSession(s:Session){
     }
     for(const operation of journal.operations.values()){
       const submit=operation.stages.get("submit"),contribution=submit?.stage==="submit"?submit.funding:undefined;
-      if(operation.status!=="refused"&&contribution?.trade?.member.id===trade.id&&contribution.trade.action!=="take"&&contribution.targets.some(t=>!activeLocks.some(l=>l.role===t.binding.role&&l.txid===operation.id&&l.vout===t.vout)&&
+      if(operation.status!=="refused"&&contribution?.trade?.member.id===trade.id&&contribution.trade.member.generation===member.generation&&contribution.trade.action!=="take"&&contribution.targets.some(t=>!activeLocks.some(l=>l.role===t.binding.role&&l.txid===operation.id&&l.vout===t.vout)&&
         !(t.binding.role==="maker_bond"&&Array.isArray(pairedSource)&&pairedSource.some((l:{txid:string;vout:number})=>l.txid===operation.id&&l.vout===t.vout))))
         return funding(trade,member,contribution.trade.action);
     }
@@ -1456,6 +1466,7 @@ export function tradeSession(s:Session){
     // memberFor already captured this trade for the worker's coalesced
     // recipient recovery. Its reads/saves never join this financial command.
     if(["completed","withdrawn","refunded","resolved"].includes(trade.state)){void s.refresh().catch(()=>{});return trade;}
+    if(details(trade).rollover||trade.state==="withdrawing"&&details(trade).expiryReturn)return trade;
     if(trade.state==="withdrawing"&&member.actor===trade.maker&&!details(trade).released){
       await grant(trade.id);
       const updated=await call<Trade>("trade",{id:trade.id,withdrawal_progress:true});
@@ -1796,6 +1807,37 @@ export function tradeSession(s:Session){
       }
     }
     const member=await memberFor(trade);
+    if(action==="renew_offer"){
+      const d=details(trade),rate=request.rate;
+      const direct=["listed","paused"].includes(trade.state)&&!d.outcome;
+      if(!direct&&(trade.state!=="withdrawn"||d.outcome!=="withdrawal")||trade.maker!==member.actor||trade.taker||d.taker||!d.publicUntil||Date.now()<d.publicUntil*1000||!rate||rate.currency!==trade.fiat_currency)
+        throw new Error("Renewal needs the returned deposit and a current offer price.");
+      verifyRate(rate,d.arbiter,true);
+      requireIdle(trade);
+      if(!direct)await claimStanding(trade);
+      if(!await authority(trade))throw new Error("Continue this offer on its active device.");
+      const replacement={...member,generation:crypto.randomUUID()};
+      const {payout:_priorPayout,...previous}=JSON.parse(d.makerConsent.command.payload);
+      const payload={...previous,renewFrom:d.generation,generation:replacement.generation,rate,
+        minimum:satsForFiat(d.minimumFiat,rate,d.premiumBps),principal:satsForFiat(trade.maximum_fiat_minor!,rate,d.premiumBps),
+        latestMatchAt:Math.floor(Date.now()/1000)+1800+d.publicDuration,person:await person(replacement,d.maker.appearance)};
+      if(direct){
+        if(depositSats(BigInt(payload.principal))!==BigInt(trade.maker_bond_sats))
+          throw new Error("The current price changes the deposit. Withdraw it to renew at the new price.");
+        const template=rolloverTemplate(wallet,trade,{...d,generation:replacement.generation,maker:payload.person,latestMatchAt:payload.latestMatchAt});
+        const {signer,raw}=escrowSigner(keys,member);
+        try{
+          payload.payout={signedArkTx:psbtString(await signer.sign(template.arkTx)),
+            checkpointTxs:await Promise.all(template.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),
+            pendingProof:psbtString(await signer.sign(template.proof))};
+        }finally{raw.fill(0);}
+      }
+      const draft=await post(trade,"draft",payload);
+      verifyTerms(draft);
+      if(draft.state!=="draft"||details(draft).generation!==replacement.generation)throw new Error("Renewed offer changed. Check its current terms.");
+      await remember(replacement);
+      return direct?draft:funding(draft,replacement,"publish");
+    }
     const expected=member.actor===trade.maker?details(trade).maker:details(trade).taker,
       own=await person(member,expected?.appearance);
     if(!expected||!sameSignedFields(own,expected))throw new Error("Financial trade changed this wallet's exact keys or payout destination.");

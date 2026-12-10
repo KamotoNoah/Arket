@@ -53,6 +53,7 @@ function OperatorWorkspace() {
     [caseOpen, setCaseOpen] = useState(false),
     [dashboardRevision, setDashboardRevision] = useState(0);
   const [renewalStatus,setRenewalStatus]=useState("");
+  const [renewalPending,setRenewalPending]=useState(false);
   const [approvers,setApprovers]=useState<RulingApprovers>("either");
   const [confirmation,setConfirmation]=useState<{token:string;allocation:Allocation;approvers:RulingApprovers}>();
   const submitting=useRef(false);
@@ -95,17 +96,43 @@ function OperatorWorkspace() {
     setID(selected);setBusy(true);setCaseOpen(true);setTrade(undefined);setEvidence([]);setError("");
     setConfirmation(undefined);setReviewed(false);focusResult.current=true;
     try{
-      const result:{trade:Trade;evidence:typeof evidence;renewalStatus:string}=await (await post("review",{trade:selected})).json();
+      const result:{trade:Trade;evidence:typeof evidence;renewalStatus:string;renewalPending?:boolean}=await (await post("review",{trade:selected})).json();
       if(!live.current)return;
       verifyDispute(result.trade);
       const d=details(result.trade);
       if(d.ruling)verifyRuling(result.trade);
-      setEvidence(result.evidence);setTrade(result.trade);setRenewalStatus(result.renewalStatus);
+      setEvidence(result.evidence);setTrade(result.trade);setRenewalStatus(result.renewalStatus);setRenewalPending(!!result.renewalPending);
       setApprovers(d.priorRuling&&d.approvers?d.approvers:"either");
       setDraft(allocationDraft(d.priorRuling&&d.allocation?d.allocation:returnContributions(result.trade.maker_role)));
     }catch(e){if(live.current)setError(e instanceof Error?e.message:"Could not open the case.")}
     finally{if(live.current)setBusy(false)}
   }
+  useEffect(()=>{
+    if(!caseOpen||!trade||busy||!renewalPending)return;
+    let stopped=false;
+    let timer:ReturnType<typeof setTimeout>;
+    async function check(opened:Trade){
+      try{
+        if(document.visibilityState!=="visible")return;
+        const status=await (await post("case-status",{trade:opened.id})).json();
+        if(stopped||status.revision===opened.revision)return;
+        const result=await (await post("review",{trade:opened.id})).json();
+        if(stopped)return;
+        verifyDispute(result.trade);
+        const next=details(result.trade),previous=details(opened);
+        if(next.ruling)verifyRuling(result.trade);
+        if(next.generation!==previous.generation||JSON.stringify(next.evidence)!==JSON.stringify(previous.evidence)){
+          setReviewed(false);
+          setDraft(allocationDraft(returnContributions(result.trade.maker_role)));
+        }
+        setConfirmation(undefined);
+        setEvidence(result.evidence);setTrade(result.trade);setRenewalStatus(result.renewalStatus??"");setRenewalPending(!!result.renewalPending);
+      }catch{/* A transient status read can retry while this case is visible. */}
+      finally{if(!stopped)timer=setTimeout(()=>void check(opened),8000);}
+    }
+    timer=setTimeout(()=>void check(trade),8000);
+    return ()=>{stopped=true;clearTimeout(timer);};
+  },[caseOpen,trade,busy,renewalPending]);
   async function rule(){
     if(!trade||!confirmation||confirmation.token!==currentReview.current||!reviewed||busy||submitting.current)return;
     submitting.current=true;setBusy(true);setError("");

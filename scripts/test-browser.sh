@@ -9,8 +9,19 @@ ln -sfn "$artifacts/tmp" /tmp/arket-channel-tmp
 export TMPDIR="${TMPDIR:-/tmp/arket-channel-tmp}" GOTMPDIR="${GOTMPDIR:-/tmp/arket-channel-tmp}"
 export GOCACHE="${GOCACHE:-$artifacts/go-build-cache}" GOMODCACHE="${GOMODCACHE:-$artifacts/go-mod-cache}"
 export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
+run_browser() (
+  if [[ -z "${ARKET_BOARDING_FIXTURE:-}" && "${ARKET_PARALLEL_BROWSER:-}" == 1 ]]; then
+    # Collection and workers can import the fixture simultaneously.
+    fixture_dir=$(mktemp -d "$TMPDIR/arket-browser-fixture.XXXXXX")
+    trap 'rm -rf "$fixture_dir"' EXIT
+    export ARKET_BOARDING_FIXTURE="$fixture_dir/boarding-fixture"
+    (cd server && go build -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
+  fi
+  npx playwright test --config web/playwright.config.ts "$@"
+)
 if [[ -n "${ARKET_TEST_DATABASE_URL:-}" && -n "${ARKET_SERVICE_RELAYS:-}" ]]; then
-  exec npx playwright test --config web/playwright.config.ts "$@"
+  run_browser "$@"
+  exit
 fi
 node scripts/prepare-nostr.mjs
 node scripts/prepare-strfry.mjs
@@ -53,5 +64,5 @@ until [[ -s "$relay_ready" ]]; do
   sleep 0.1
 done
 export ARKET_SERVICE_RELAYS=$(cat "$relay_ready")
-npx playwright test --config web/playwright.config.ts "$@"
+run_browser "$@"
 kill -0 "$relay_pid"

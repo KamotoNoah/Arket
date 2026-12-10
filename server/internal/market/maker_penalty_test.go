@@ -3,7 +3,9 @@ package market
 import (
 	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
+	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -54,6 +56,51 @@ func TestMakerPenaltySplitAndOperatorReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Locks = []Lock{{Role: "maker_bond", Txid: strings.Repeat("1", 64), Vout: 2, Value: 10000, Script: hex.EncodeToString(pk)}}
+	t.Run("unmatched expiry returns only the full deposit", func(t *testing.T) {
+		listing, terms := trade, d
+		pub, secret, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listing.Maker = hex.EncodeToString(pub)
+		listing.Taker = nil
+		listing.State = "listed"
+		terms.Maker.Actor = listing.Maker
+		terms.Taker = nil
+		terms.Outcome = ""
+		terms.PublicUntil = terms.LatestMatchAt
+		terms.Generation = "421f691a-3964-42f0-862e-f424d3f0b9ec"
+		terms.MatchedAt = 0
+		terms.MatchProof = nil
+		terms.EarlyCancellation = nil
+		payload, err := json.Marshal(TradePayload{Person: &terms.Maker, Generation: terms.Generation, DirectFunding: terms.DirectFunding, LatestMatchAt: terms.LatestMatchAt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := wire.TradeCommand{Actor: listing.Maker, TradeId: listing.Id, Action: "draft", Network: Network, Coordinator: Coordinator, Payload: string(payload)}
+		terms.MakerConsent = wire.SignedTradeCommand{Command: c, Signature: hex.EncodeToString(ed25519.Sign(secret, TradeCommandBytes(c)))}
+		maturity := terms.LatestMatchAt + terms.DirectFunding.FundingWindow
+		if _, err := arb.PrepareExpiredReturn(ctx, listing, terms, maturity-1); err == nil {
+			t.Fatal("authorized before maturity")
+		}
+		claim, err := arb.PrepareExpiredReturn(ctx, listing, terms, maturity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err := ParsePSBT(claim.ArkTx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recipient, _ := AddressScript(terms.Maker.Address, terms.Operator)
+		outputs := packet.UnsignedTx.TxOut
+		if len(outputs) != 2 || outputs[0].Value != terms.Locks[0].Value || string(outputs[0].PkScript) != string(recipient) || outputs[1].Value != 0 {
+			t.Fatal("wrong return")
+		}
+		terms.Maker.Address = platform.Address
+		if _, err := arb.PrepareExpiredReturn(ctx, listing, terms, maturity); err == nil {
+			t.Fatal("accepted changed destination")
+		}
+	})
 	p, err := arb.PrepareMakerPenalty(ctx, trade, d)
 	if err != nil {
 		t.Fatal(err)

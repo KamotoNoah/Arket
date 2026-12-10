@@ -577,9 +577,11 @@ func testServiceStalledWrites(t *testing.T, healthy string) {
 		channel.reads <- struct{}{}
 	}
 	input, _ := json.Marshal(map[string]any{"connection": channel.Connection})
-	run := func(script string) {
+	run := func(requestCount int, script string) {
 		t.Helper()
-		commandCtx, stopCommand := context.WithTimeout(ctx, 10*time.Second)
+		// The outer watchdog also covers Node startup and teardown. Each request
+		// enforces its own three-second deadline inside the client.
+		commandCtx, stopCommand := context.WithTimeout(ctx, 10*time.Second+time.Duration(requestCount)*3*time.Second)
 		defer stopCommand()
 		trace := `const timeline=[],mark=phase=>{if(timeline.length<256)timeline.push([Math.round(performance.now()),phase]);};
 const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
@@ -598,7 +600,7 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 			t.Log(strings.TrimSpace(string(output)))
 		}
 	}
-	run(`const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input.connection);try{const r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));if(r.status!==503)throw Error('capacity refusal missing');console.log('Healthy route received capacity refusal.');}catch(error){console.log(JSON.stringify({routes:[...c.routes.values()].map(r=>({connected:r.connection?.connected,frames:r.frames})),pool:[...c.pool.listConnectionStatus().values()]}));throw error;}finally{c.close();}`)
+	run(1, `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel}=await import('./web/src/service.ts');const c=new CoordinatorChannel(input.connection);try{const r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));if(r.status!==503)throw Error('capacity refusal missing');console.log('Healthy route received capacity refusal.');}catch(error){console.log(JSON.stringify({routes:[...c.routes.values()].map(r=>({connected:r.connection?.connected,frames:r.frames})),pool:[...c.pool.listConnectionStatus().values()]}));throw error;}finally{c.close();}`)
 	channel.mu.Lock()
 	stalledDuringAdmission := channel.routes[1].publications
 	channel.mu.Unlock()
@@ -608,7 +610,34 @@ const Native=globalThis.WebSocket;globalThis.WebSocket=class extends Native{
 	for range cap(channel.reads) {
 		<-channel.reads
 	}
-	run(`const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');const {ed25519}=await import('@noble/curves/ed25519.js');const {hex}=await import('./web/src/protocol.ts');const c=new CoordinatorChannel(input.connection),samples=[];const started=performance.now();try{for(let i=0;i<12;i++){const before=performance.now(),r=await c.send(c.prepare('configuration',{}),AbortSignal.timeout(3000));samples.push(performance.now()-before);if(r.status!==200)throw Error('healthy admission blocked');}const sk=ed25519.utils.randomSecretKey(),actor=hex(ed25519.getPublicKey(sk)),challenge=await c.call('challenge');const a=c.prepare('authenticate',{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,c.publicKey),sk))});const first=await c.send(a,AbortSignal.timeout(3000));if(first.status!==200||(await c.send(a,AbortSignal.timeout(3000))).payload!==first.payload)throw Error('exact mutation retry failed');console.log(JSON.stringify({controlReads:12,completeReadMs:samples,authenticationAndReadsMs:performance.now()-started}));}finally{c.close();console.log(JSON.stringify({completedControlReads:samples.length,elapsedMs:performance.now()-started}));}`)
+	run(15, `const input=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'));
+const {CoordinatorChannel,channelSessionBytes}=await import('./web/src/service.ts');
+const {ed25519}=await import('@noble/curves/ed25519.js');
+const {hex}=await import('./web/src/protocol.ts');
+const c=new CoordinatorChannel(input.connection),samples=[],started=performance.now();
+async function step(name,request){
+ const before=performance.now();
+ console.log('Starting',name);
+ const value=await request(AbortSignal.timeout(3000));
+ console.log('Completed',name,Math.round(performance.now()-before),'ms');
+ return value;
+}
+try{
+ for(let i=0;i<12;i++){
+  const before=performance.now();
+  const r=await step('configuration '+(i+1),signal=>c.send(c.prepare('configuration',{}),signal));
+  samples.push(performance.now()-before);
+  if(r.status!==200)throw Error('healthy admission blocked');
+ }
+ const sk=ed25519.utils.randomSecretKey(),actor=hex(ed25519.getPublicKey(sk));
+ const challenge=await step('challenge',signal=>c.call('challenge',{},signal));
+ const a=c.prepare('authenticate',{nonce:challenge.nonce,public_key:actor,signature:hex(ed25519.sign(channelSessionBytes(challenge.nonce,actor,c.publicKey),sk))});
+ const first=await step('authenticate',signal=>c.send(a,signal));
+ if(first.status!==200)throw Error('authentication failed');
+ const replay=await step('authentication replay',signal=>c.send(a,signal));
+ if(replay.status!==200||replay.payload!==first.payload)throw Error('exact mutation retry failed');
+ console.log(JSON.stringify({controlReads:12,completeReadMs:samples,authenticationAndReadsMs:performance.now()-started}));
+}finally{c.close();console.log(JSON.stringify({completedControlReads:samples.length,elapsedMs:performance.now()-started}));}`)
 	channel.mu.Lock()
 	retained, count := channel.resultBytes, len(channel.requests)
 	for _, route := range channel.routes {

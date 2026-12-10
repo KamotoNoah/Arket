@@ -14,6 +14,7 @@ export function TradeWorking({label="Trade action in progress"}:{label?:string})
 
 export function ListingClock({end,now,label="Listed",compact=false}:{end?:number;now:number;label?:string;compact?:boolean}){
   if(!end)return null;
+  if(now>=end*1000&&label!=="Draft")return <span className="listing-clock">Offer expired</span>;
   const minutes=Math.max(0,Math.ceil((end*1000-now)/60000));
   return <span className="listing-clock" role="timer" title={new Date(end*1000).toLocaleString()}>
     <Clock3 size={13} aria-hidden="true"/>{compact?<span className="sr-only">Listing time: </span>:`${label} · `}{minutes?`${formatWindow(minutes*60)} left`:"ended"}

@@ -95,6 +95,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS arket_v1.offer_cycles (
+ trade_id text NOT NULL REFERENCES arket_v1.trades(id),generation text NOT NULL,maker text NOT NULL,
+ standing_window text,snapshot jsonb NOT NULL,PRIMARY KEY(trade_id,generation))`); err != nil {
+		return err
+	}
 	if _, err = tx.Exec(ctx, pendingTakesSchema); err != nil {
 		return err
 	}

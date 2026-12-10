@@ -80,6 +80,8 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
     ancestors?:{feeSats:number;children:string[];budget:{id:string;limit:number}};
     observed?:{txid:string;blockHash:string;height:number}[]};
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
+  rollover?:{operation:string};
+  expiryReturn?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};
   earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
@@ -252,7 +254,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // copying them here also wastes the bounded recovery budget.
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,latestMatchAt:d.latestMatchAt,paymentOptions:d.paymentOptions,paymentMethods:d.paymentMethods,swift:d.swift,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
-    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,earlyCancellation:d.earlyCancellation,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
+    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
     ruling:d.ruling,approvers:d.approvers,rulingSelection:d.rulingSelection,executor:d.executor,allocation:d.allocation,rulingConsents:d.rulingConsents,bitcoin:d.bitcoin})};
@@ -473,7 +475,15 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     }else verifyRefundConsent(trade,proposed,true,d);
   }
   if(["releasing","completed","withdrawing","withdrawn"].includes(trade.state)){
-    if(d.outcome==="withdrawal"&&!d.released){
+    if(d.expiryReturn){
+      const claim=d.expiryReturn,bond=d.locks[0];
+      if(d.outcome!=="withdrawal"||trade.taker||d.taker||d.makerBondPaired||d.releaseConsent||d.released||!d.publicUntil||!d.latestMatchAt||!d.directFunding||claim.at!==d.latestMatchAt+d.directFunding.fundingWindow||d.locks.length!==1||bond.role!=="maker_bond"||BigInt(bond.value)!==BigInt(trade.maker_bond_sats)||!!claim.observed!==(trade.state==="withdrawn"))
+        throw new Error("Invalid expired offer return.");
+      const tx=financialPSBT(claim.arkTx),cp=financialPSBT(claim.checkpoint);
+      const inputs=selectedInputs({signedArkTx:claim.arkTx,checkpointTxs:[claim.checkpoint]});
+      if(tx.id!==claim.operation||tx.lockTime!==claim.at||cp.lockTime!==claim.at||inputs.length!==1||inputs[0].txid!==bond.txid||inputs[0].vout!==bond.vout||inputs[0].script!==bond.script||inputs[0].value!==BigInt(bond.value)||tx.outputsLength!==2||tx.getOutput(0).amount!==BigInt(bond.value)||hex(tx.getOutput(0).script!)!==hex(ArkAddress.decode(d.maker.address).pkScript)||tx.getOutput(1).amount!==0n||hex(tx.getOutput(1).script!)!==hex(P2A.script))
+        throw new Error("Expired offer return differs from the original deposit.");
+    }else if(d.outcome==="withdrawal"&&!d.released){
       const consent=d.releaseConsent,command=consent?.command;
       if(!command||command.action!=="withdraw"||command.actor!==trade.maker||command.trade_id!==trade.id||
         command.network!==NETWORK||command.coordinator!==COORDINATOR||
@@ -1111,6 +1121,16 @@ export function tradeInputs(value:TradeInput,parsed?:TradeDetails){
 export function payoutTemplate(wallet:Pick<Wallet,"serverUnrollScript">,value:TradeInput){
   const plan=settlementPlan(value);
   return payoutTransactions(wallet,tradeInputs(plan,plan.details),payouts(plan,plan.details));
+}
+
+export function rolloverTemplate(wallet:Pick<Wallet,"serverUnrollScript">,trade:Trade,fresh:TradeDetails){
+  const d=details(trade),bond=d.locks[0];
+  if(d.locks.length!==1||bond.role!=="maker_bond"||bond.value!==Number(trade.maker_bond_sats)||
+    bond.script!==hex(escrowContract(binding(trade,"maker_bond",d)).pkScript))
+    throw new Error("The original offer deposit differs from its signed terms.");
+  return payoutTransactions(wallet,tradeInputs(trade,d),[{
+    script:escrowContract(binding(trade,"maker_bond",fresh)).pkScript,amount:BigInt(bond.value)
+  }]);
 }
 
 export function takeReturnTemplate(wallet:Pick<Wallet,"serverUnrollScript">,candidate:Trade,payer:string,locks:LockedOutput[]){

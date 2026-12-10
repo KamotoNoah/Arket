@@ -109,7 +109,7 @@ func TestPairBondRejectsValidMakerSignatureForDifferentDestination(t *testing.T)
 			cmd := marketSDKFixture(`
 import {SingleKey} from '@arkade-os/sdk';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
-import {binding,bondPairingTrade,details} from './web/src/trade/model.ts';
+import {binding,bondPairingTrade,details,rolloverTemplate} from './web/src/trade/model.ts';
 import {escrowContract} from './web/src/wallet/contracts.ts';
 import {escrowSigner} from './web/src/wallet/trade.ts';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';
 import {hex} from './web/src/protocol.ts';
@@ -128,16 +128,22 @@ try {
  const otherLock={...d,locks:d.locks.map(lock=>({...lock,txid:lock.txid==='01'.repeat(32)?'02'.repeat(32):'01'.repeat(32)}))};
  const alternative=payoutTemplate(f.wallet,{...trade,details:JSON.stringify(otherLock)});
  const wrongBond={signedArkTx:psbtString(await signer.sign(alternative.arkTx)),checkpointTxs:await Promise.all(alternative.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),pendingProof:psbtString(await signer.sign(alternative.proof))};
- process.stdout.write(JSON.stringify({trade,checkpoint:f.checkpointTapscript,exact,wrongTaker,shortBond,wrongBond}));
+ const previous={...d,outcome:undefined,taker:undefined}, listing={...trade,state:'listed',taker:undefined,details:JSON.stringify(previous)};
+ const fresh={...previous,generation:crypto.randomUUID(),maker:{...previous.maker,key:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey())}};
+ const renewal=rolloverTemplate(f.wallet,listing,fresh);
+ const rollover={signedArkTx:psbtString(await signer.sign(renewal.arkTx)),checkpointTxs:await Promise.all(renewal.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),pendingProof:psbtString(await signer.sign(renewal.proof))};
+ process.stdout.write(JSON.stringify({trade,checkpoint:f.checkpointTapscript,exact,wrongTaker,shortBond,wrongBond,listing,fresh,rollover}));
 } finally {raw.fill(0);f.close();}`, role, authority.PublicKey)
 			raw, err := cmd.Output()
 			if err != nil {
 				t.Fatal("public SDK pairing fixture failed:", err)
 			}
 			var f struct {
-				Trade                                   wire.Trade
-				Checkpoint                              string
-				Exact, WrongTaker, ShortBond, WrongBond Submission
+				Trade                                             wire.Trade
+				Checkpoint                                        string
+				Exact, WrongTaker, ShortBond, WrongBond, Rollover Submission
+				Listing                                           wire.Trade
+				Fresh                                             TradeDetails
 			}
 			if err := json.Unmarshal(raw, &f); err != nil {
 				t.Fatal(err)
@@ -147,6 +153,17 @@ try {
 				t.Fatal(err)
 			}
 			authority.CheckpointScript = f.Checkpoint
+			previous, err := ReadDetails(f.Listing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Rollover); err != nil {
+				t.Fatal("valid rollover:", err)
+			}
+			if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Exact); err == nil {
+				t.Fatal("renewal accepted a pairing destination")
+			}
+
 			if err := ValidatePayout(f.Trade, d, f.Exact, f.Checkpoint, d.Maker.Key); err != nil {
 				t.Fatal(err)
 			}

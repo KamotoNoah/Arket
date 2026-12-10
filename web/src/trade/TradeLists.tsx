@@ -70,14 +70,14 @@ export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;a
 // they are displayed. Execution still consumes the original signed trade.
 const displays=new WeakMap<Trade,{
   minimumFiat?:string;premiumBps?:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
-  reserved:boolean;methods:string[];appearance?:string;
+  renewing?:boolean;reserved:boolean;methods:string[];appearance?:string;
 }>();
 function offerDisplay(trade:Trade){
   let view=displays.get(trade);
   if(!view){
     const d:Partial<TradeDetails>=trade.details?JSON.parse(trade.details):{};
     view=trade.listing_display?{...trade.listing_display,reserved:true}:{minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
-      discardedAt:d.discardedAt,reserved:!!d.locks?.length||!!Object.keys(d.funding??{}).length,
+      discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length,
       methods:d.paymentMethods??[],appearance:d.maker?.appearance};
     displays.set(trade,view);
   }
@@ -122,6 +122,17 @@ export type MarketFilter = {
 };
 export const defaultMarketFilter: MarketFilter = { direction: "all", currency: "", method: "", premium: "", sort: "listed" };
 
+function useOfferClock(trades:Trade[],at?:number){
+  const current=at??Date.now();
+  let next:number|undefined;
+  for(const trade of trades){
+    const display=offerDisplay(trade);
+    const end=trade.state==="draft"?display.draftExpiresAt:display.publicUntil;
+    if(end&&end*1000>current&&(next===undefined||end*1000<next))next=end*1000;
+  }
+  return useNow(at===undefined?30000:0,next);
+}
+
 export function MarketOffers({
   trades,
   actorFor,
@@ -148,7 +159,7 @@ export function MarketOffers({
   at?: number;
 }) {
   const { direction, currency, method, premium, sort } = filter;
-  const clock = useNow(at === undefined ? 30000 : 0);
+  const clock = useOfferClock(trades,at);
   const now = at ?? clock;
   const ceiling = premium === "" ? Infinity : Math.round(Number(premium) * 100);
   const filtered = direction !== "all" || !!currency || !!method || premium !== "";
@@ -281,14 +292,14 @@ export function OwnedOffers({
   trades: Trade[];
   actorFor: (trade: Trade) => string | undefined;
   onOpen: (trade: Trade) => void;
-  onClose: (trade: Trade) => void;
+  onClose: (trade: Trade, action?:"renew") => void;
   availability: OfferAvailability;
   page: ListPage;
   onMore: () => void;
   showEmpty?: boolean;
   at?: number;
 }) {
-  const clock = useNow(at === undefined ? 30000 : 0);
+  const clock = useOfferClock(trades,at);
   const now = at ?? clock;
   const [deleting, setDeleting] = useState<Trade>();
   const own = trades.filter(
@@ -381,7 +392,7 @@ export function OwnedOffers({
                   {trade.state==="listed" && view.publicUntil ? <ListingClock end={view.publicUntil} now={now}/> : <span>{offerStatus(trade, now)}</span>}
                   <strong>
                     {trade.state === "draft"
-                      ? "Deposit not locked"
+                      ? view.renewing?"Renewing offer…":"Deposit not locked"
                       : `${sats(trade.maker_bond_sats)} sats locked`}
                   </strong>
                 </div>
@@ -402,13 +413,15 @@ export function OwnedOffers({
                       Delete draft
                     </Button>
                   )}
+                  {expiredOffer(trade,now,view)&&<Button variant="quiet" disabled={state?.pending||state?.unknown}
+                    onClick={()=>onClose(trade,"renew")}>Renew offer</Button>}
                   {["listed", "paused"].includes(trade.state) && (
                     <Button
                       variant="quiet"
                       disabled={state?.pending || state?.unknown}
                       onClick={() => onClose(trade)}
                     >
-                      Close offer
+                      {expiredOffer(trade,now,view)?"Withdraw now":"Close offer"}
                     </Button>
                   )}
                 </div>

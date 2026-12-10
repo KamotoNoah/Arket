@@ -61,7 +61,7 @@ test(`service channel UI recovers from ${interruption} without reload`,async({br
  await context.addInitScript(()=>{
   const scope=window as typeof window&{serviceStates?:{code?:string;failed:boolean}[]};scope.serviceStates=[];
   const Original=Worker;
-  window.Worker=class extends Original{constructor(...args:ConstructorParameters<typeof Worker>){super(...args);this.addEventListener("message",({data})=>{if(data.serviceEvent)scope.serviceStates!.push({code:data.serviceEvent.code,failed:!!data.serviceEvent.error});});}};
+  window.Worker=class extends Original{constructor(...args:ConstructorParameters<typeof Worker>){super(...args);this.addEventListener("message",({data})=>{if(data.serviceEvent&&!data.serviceEvent.change)scope.serviceStates!.push({code:data.serviceEvent.code,failed:!!data.serviceEvent.error});});}};
  });
  const reads:{id:string;after:string}[]=[];
  let dropped:string|undefined;
@@ -83,8 +83,11 @@ test(`service channel UI recovers from ${interruption} without reload`,async({br
    await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
    secondary.resumeHandshakes();
    await expect.poll(()=>secondary.connections).toBeGreaterThanOrEqual(2);
-   const before=reads.length;f.disconnectServiceRelay();
-   await expect.poll(()=>reads.length,{timeout:15000}).toBeGreaterThan(before);
+   // The catch-up may finish through either relay. Count completed cursor
+   // reads at the worker, where both routes deliver their result.
+   const completed=()=>page.evaluate(()=>(window as typeof window&{serviceStates:{failed:boolean}[]}).serviceStates.filter(state=>!state.failed).length);
+   const before=await completed();f.disconnectServiceRelay();
+   await expect.poll(completed,{timeout:15000}).toBeGreaterThan(before);
   }else{
    await expect(page.locator("[data-application]")).toHaveAttribute("data-coordinator-connected","true");
    const logins=f.serviceCalls.filter(call=>call.operation==="authenticate").length;

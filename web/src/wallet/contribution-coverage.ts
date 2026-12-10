@@ -7,8 +7,8 @@ import {PublishRefusal, TradeFundsUnavailable} from "./types";
 
 type FundingInput = {txid:string; vout:number; value:number; expiresAt?:Date};
 
-// Keep the longest-lived selection when it works. Only search alternatives for
-// fragmented wallets or change below the operator's minimum.
+// Prefer an exact input that covers the terms. Otherwise keep the longest-lived
+// selection when its change is spendable.
 function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[], amount:number, minimumChange:number){
   const spendable=(total:number)=>total===amount||total>=amount+minimumChange;
   if(preferred.length<=50&&spendable(preferred.reduce((sum,coin)=>sum+coin.value,0)))return preferred;
@@ -52,7 +52,10 @@ export function contributionCoverage(
     const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
     const threshold=window+publicSeconds, requiredUntil=now+threshold*1000;
     if(coversWindow){
-      const coins=fundingInputs(preferred,()=>fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=requiredUntil),amount,minimumChange);
+      const eligible=()=>fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=requiredUntil);
+      const exact=fresh.find(coin=>coin.value===amount&&(coin.expiresAt?.getTime()??0)>=requiredUntil);
+      if(exact)return {coins:[exact]};
+      const coins=fundingInputs(preferred,eligible,amount,minimumChange);
       if(coins)return {coins};
     }
     if(allowRenewal&&preferred.length){

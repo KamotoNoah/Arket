@@ -52,6 +52,15 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	if operation == "case-status" {
+		revision, err := a.Store.DisputeRevision(ctx, req.Trade, a.TradeAuthority.PublicKey)
+		if err != nil {
+			http.Error(w, "Case unavailable.", 404)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"revision": revision})
+		return
+	}
 	result, failure := a.reviewCase(ctx, req.Trade)
 	if failure != nil {
 		fail(w, failure.Status, failure.Code, failure.Message)
@@ -147,7 +156,7 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	}
 	switch operation {
 	case "review":
-		writeJSON(w, 200, map[string]any{"trade": reviewed.Trade, "evidence": json.RawMessage(output), "renewalStatus": reviewed.RenewalStatus})
+		writeJSON(w, 200, map[string]any{"trade": reviewed.Trade, "evidence": json.RawMessage(output), "renewalStatus": reviewed.RenewalStatus, "renewalPending": reviewed.RenewalStatus == escrowAwaitingArk})
 	case "delivery":
 		writeJSON(w, 200, json.RawMessage(output))
 	case "ruling":

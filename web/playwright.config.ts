@@ -19,10 +19,20 @@ const artifactEnv: Record<string, string> = existsSync(artifactRoot)
     }
   : {};
 
+// These suites allocate a coordinator database, relay ports and browser
+// contexts per test. Other suites share the fixture at baseURL.
+const parallel = process.env.ARKET_PARALLEL_BROWSER === "1";
+const isolatedSpecs = ["async-trade", "early-cancel", "offer-availability", "post-match-pairing",
+  "premium", "range-market", "standing-adversity"].map(name => `**/${name}.spec.ts`);
+
 export default defineConfig({
   testDir: "./test",
   outputDir: fileURLToPath(new URL("./test-results", import.meta.url)),
-  workers: 1,
+  workers: parallel ? 2 : 1,
+  ...(parallel && {projects: [
+    {name: "shared", testIgnore: isolatedSpecs, workers: 1},
+    {name: "isolated", testMatch: isolatedSpecs},
+  ]}),
   fullyParallel: false,
   reporter: "list",
   timeout: 30_000,

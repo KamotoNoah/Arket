@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
-import {quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
+import {expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,parsePremium,premiumLabel,adjustedRate,type ExchangeRate} from "./catalog";
 import {rateBytes,takeRateUsable,verifyRate} from "./rates";
 import {hex,fiat} from "../protocol";
 import {makerPenalty,selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
@@ -198,4 +198,12 @@ test("market shows only the executable fiat interval at the quoted rate",()=>{
  assert.deepEqual(quotedOfferRange("1000","2500",rate(),0,"1250",false),{minimum:"2200",maximum:"2500"});
  assert.equal(quotedOfferRange("2199","2199",rate(),0,"1100",false),undefined);
  assert.deepEqual(quotedOfferRange("500000","500001",rate(),0,"250000",true),{minimum:"500000",maximum:"500000"});
+});
+
+test("public summaries and full offers expire at the same instant",()=>{
+ const summary={publicUntil:120};
+ for(const at of [119999,120000,120001]){
+   assert.equal(expiredOffer({state:"listed"},at,summary),at>=120000);
+   assert.equal(expiredOffer({state:"listed",details:JSON.stringify(summary)},at),at>=120000);
+ }
 });

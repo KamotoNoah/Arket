@@ -325,6 +325,29 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		result.Status, result.Body = out.Status, out.Body
 		return
 	case "draft":
+		if p.RenewFrom != "" && p.Payout != nil {
+			old, err := a.Store.PublicTrade(ctx, t.Id)
+			if err != nil {
+				reject("the expired offer is unavailable.")
+				return
+			}
+			prev, err := market.ReadDetails(old)
+			if err != nil || old.Revision != c.ExpectedRevision || prev.Generation != p.RenewFrom || old.State != "listed" && old.State != "paused" || !market.OfferExpired(prev, a.now()) || old.Maker != c.Actor || prev.Outcome != "" || len(prev.Funding) != 0 || prev.Rollover != nil || market.RetiredTradeHeld(old) {
+				reject("the expired deposit has already changed.")
+				return
+			}
+			now := a.now()
+			expiry, err := a.checkLocks(ctx, old, prev, prev.Locks, time.Time{}, false)
+			if err != nil || market.PublicationDeadline(d, now, expiry.Unix()) != now+d.PublicDuration {
+				reject("the deposit cannot cover the renewed listing. Withdraw it before renewing.")
+				return
+			}
+			d.Rollover, err = a.TradeAuthority.PrepareRollover(ctx, old, prev, t, d, *p.Payout)
+			if err != nil {
+				reject("the renewal does not move the full reviewed deposit into the new contract.")
+				return
+			}
+		}
 	case "discard", "paid", "decline", "retract", "evidence":
 		if err := market.ApplyRecordedCommand(&t, &d, signed, p, time.Now().Unix()); err != nil {
 			reject(err.Error())
@@ -990,6 +1013,11 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	if e != nil {
 		failure = internalError(e)
 		return
+	}
+	if out.Status == 200 && c.Action == "draft" && d.Rollover != nil {
+		advance, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_ = a.advanceMakerPenalty(advance, t.Id)
+		cancel()
 	}
 	timing := wire.ServiceTiming{"sdkMs": float64(sdkTime.Microseconds()) / 1000, "coordinatorMs": float64((time.Since(start) - sdkTime).Microseconds()) / 1000}
 	result.Timing, result.Status, result.Body = timing, out.Status, out.Body

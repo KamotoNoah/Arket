@@ -238,7 +238,8 @@ func (s *Store) StandingStatus(ctx context.Context, trade, actor, key string) (*
 	var archive, receipt []byte
 	err := s.Pool.QueryRow(ctx, `SELECT w.count,w.revision::text,w.closed,
  NOT EXISTS(SELECT 1 FROM arket_v1.standing_window_trades p WHERE p.window_key=w.window_key AND p.outcome IS NULL), r.result,c.result
-FROM arket_v1.standing_window_trades m JOIN arket_v1.standing_windows w USING(window_key)
+FROM (SELECT trade_id,actor,window_key FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2 AND window_key=$3
+ UNION SELECT trade_id,maker,standing_window FROM arket_v1.offer_cycles WHERE trade_id=$1 AND maker=$2 AND standing_window=$3) m JOIN arket_v1.standing_windows w USING(window_key)
 LEFT JOIN arket_v1.commands r ON r.actor=w.close_account AND r.command_id=w.close_archive AND r.status=202
 LEFT JOIN arket_v1.commands c ON c.actor=w.close_actor AND c.command_id=w.close_command AND c.status=200
 WHERE m.trade_id=$1 AND m.actor=$2 AND m.window_key=$3`, trade, actor, key).Scan(&v.Count, &v.Revision, &v.Closed, &v.Ready, &archive, &receipt)

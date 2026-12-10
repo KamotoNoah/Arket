@@ -601,8 +601,8 @@ test(`fresh phrase profile restores a ${interruption} current deposit${backups?"
     const page=await original.newPage();await page.goto(f.url);phrase=await createWallet(page);await connectWallet(page);
     await page.getByRole("button",{name:"Receive",exact:true}).click();
     const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
-    const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);
-    await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
+    await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);
+    const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
     await expect(page.locator("[data-wallet-balance]")).toContainText("30,000");
     await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(page);await confirmOffer(page);

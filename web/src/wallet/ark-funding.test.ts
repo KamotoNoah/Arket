@@ -250,6 +250,9 @@ test("trade funding requires exact or returnable change from eligible inputs",as
   const now=Date.now(),{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
   const assess=contributionCoverage(details(trade),trade.trade_window!,"publish",5000,[]);
   const coin=(value:number,days:number)=>({txid:String(value),vout:0,value,expiresAt:new Date(now+days*86400000)});
+  const consolidated=coin(5000,30);
+  const fragments=Array.from({length:9},(_,i)=>({...coin(500,31),txid:String(i)}));
+  assert.deepEqual(assess([...fragments,consolidated],now,false,330),{coins:[consolidated]});
   const first=coin(5100,30),extra=coin(400,20),exact=coin(5000,10);
   const select=(coins:typeof first[],minimum=330)=>assess(coins,now,false,minimum);
   assert.deepEqual(select([first,extra]),{coins:[first,extra]});

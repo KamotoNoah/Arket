@@ -509,7 +509,7 @@ function App() {
                     <TradeList trades={tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
                   <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
-                    onClose={trade=>{openTrade(trade);setCloseReview(crypto.randomUUID());}} availability={availability}
+                    onClose={(trade,action)=>{openTrade(trade);setCloseReview(`${trade.id}:${trade.revision}:${action??"withdraw"}:${crypto.randomUUID()}`);}} availability={availability}
                     page={activePage} onMore={()=>void market.more("active")} showEmpty={!tradesInProgress.length}/>
                 </div>:
                 route==="Activity"&&<TradeList trades={restoringTrades?[]:market.history}

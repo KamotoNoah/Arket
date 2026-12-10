@@ -175,7 +175,7 @@ function TradePreview() {
     }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
       onCreate={create} onOwnOffers={()=>nav("offers")}/>:
     surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more}
-      onClose={current=>{open(current);setCloseReview(`sample-close-${current.id}:${current.revision}`);}}/>:
+      onClose={(current,action)=>{open(current);setCloseReview(`${current.id}:${current.revision}:${action??"withdraw"}:${crypto.randomUUID()}`);}}/>:
     surface==="arbitration"?<section aria-label="Sample ruling review" className="form-stack"><Button onClick={()=>setAllocation(allocationDraft(returnContributions(initial.maker)))}>Return contributions</Button>
       <DisputeAllocation trade={rulingTrade} draft={allocation} onChange={setAllocation}/><Field label="Who may approve"><select value={permission} onChange={event=>setPermission(event.target.value as RulingApprovers)}><option value="buyer">Buyer</option><option value="seller">Seller</option><option value="either">Either trader</option></select></Field>
       <Button disabled={!reviewedAllocation} onClick={()=>setRulingReview(true)}>Review ruling</Button><RulingReview open={rulingReview} trade={rulingTrade} allocation={reviewedAllocation} approvers={permission} onBack={()=>setRulingReview(false)} onConfirm={()=>{setRulingReview(false);setNote("Sample ruling confirmed. No signature or payment was created.");}}/>

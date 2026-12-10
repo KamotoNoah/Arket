@@ -17,6 +17,7 @@
     "check:trade-consent": "tsx --test web/src/wallet/trade-consent.test.ts",
     "check:boundaries": "node --test scripts/check-boundaries.test.mjs && node scripts/check-boundaries.mjs",
     "typecheck": "npm run check:boundaries && node scripts/check-chain-profiles.mjs && tsc --noEmit -p web/tsconfig.json",
+    "test:browser:parallel": "ARKET_PARALLEL_BROWSER=1 bash scripts/test-browser.sh",
     "test:browser": "bash scripts/test-browser.sh",
     "sdk:build": "bash scripts/build-sdk-patch.sh",
     "sdk:verify": "node scripts/verify-sdk-patch.mjs",

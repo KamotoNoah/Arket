@@ -100,12 +100,12 @@ type DraftDisplay={discardedAt?:number;draftExpiresAt?:number;reserved:boolean};
 export function inactiveDraft(trade:{state:string;details?:string},now=Date.now(),parsed?:DraftDisplay):boolean {
  if(trade.state!=="draft"||!trade.details)return false;
  if(!parsed){
-  const {discardedAt,draftExpiresAt,locks,funding}=JSON.parse(trade.details);
-  parsed={discardedAt,draftExpiresAt,reserved:!!locks?.length||!!Object.keys(funding??{}).length};
+  const {discardedAt,draftExpiresAt,locks,funding,rollover}=JSON.parse(trade.details);
+  parsed={discardedAt,draftExpiresAt,reserved:!!rollover||!!locks?.length||!!Object.keys(funding??{}).length};
  }
  return !!parsed.discardedAt||!!parsed.draftExpiresAt&&now>=parsed.draftExpiresAt*1000&&!parsed.reserved;
 }
-export function expiredOffer(trade:{state:string;details?:string},now=Date.now(),parsed?:{publicUntil?:number}):boolean {
- if(!["listed","paused"].includes(trade.state)||!trade.details)return false;
- const d=parsed??JSON.parse(trade.details);return !!d.publicUntil&&now>=d.publicUntil*1000;
+export function expiredOffer(trade:{state:string;details?:string;listing_display?:{publicUntil?:number}},now=Date.now(),parsed?:{publicUntil?:number}):boolean {
+ if(!["listed","paused"].includes(trade.state))return false;
+ const d=parsed??trade.listing_display??(trade.details?JSON.parse(trade.details):undefined);return !!d?.publicUntil&&now>=d.publicUntil*1000;
 }

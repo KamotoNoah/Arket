@@ -1,8 +1,10 @@
 package market
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 
 	"arket/server/internal/wire"
@@ -30,24 +32,7 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 	if d.Arbiter != a.PublicKey || t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil || !d.EarlyCancellation.MakerTimeout || t.Taker == nil || d.Taker == nil || d.Taker.Actor != *t.Taker || d.EarlyCancellation.Consent.Command.Actor != *t.Taker || d.DirectFunding == nil || d.MakerBondPaired || d.MatchedAt > d.LatestMatchAt || d.LatestMatchAt == 0 || VerifyMatch(t.Id, d, a.PublicKey) != nil {
 		return nil, errors.New("no authorized maker timeout")
 	}
-	var bond *Lock
-	for i := range d.Locks {
-		if d.Locks[i].Role == "maker_bond" {
-			if bond != nil {
-				return nil, errors.New("duplicate maker bond")
-			}
-			bond = &d.Locks[i]
-		}
-	}
-	contract, err := Contract(t, d, "maker_bond")
-	if err != nil {
-		return nil, err
-	}
-	pk, err := ContractScript(t, d, "maker_bond")
-	if err != nil || bond == nil || bond.Value != Bond(t, "maker_bond") || hex.EncodeToString(pk) != bond.Script {
-		return nil, errors.New("maker bond differs from the signed offer")
-	}
-	compensation, platform, change, err := makerPenaltyAmounts(bond.Value, makerPenalty(t))
+	compensation, platform, change, err := makerPenaltyAmounts(Bond(t, "maker_bond"), makerPenalty(t))
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +49,41 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 			return nil, err
 		}
 		outs = append(outs, btcwire.NewTxOut(part.amount, script))
+	}
+	return a.prepareTimedBond(ctx, t, d, outs)
+}
+
+func (a *Authority) PrepareExpiredReturn(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
+	c := d.MakerConsent.Command
+	var terms TradePayload
+	if RetiredTradeHeld(t) || d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || d.DirectFunding == nil || d.LatestMatchAt <= 0 || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
+		c.TradeId != t.Id || c.Actor != t.Maker || c.Action != "draft" || c.Network != Network || c.Coordinator != Coordinator || !Verify(t.Maker, d.MakerConsent.Signature, TradeCommandBytes(c)) || json.Unmarshal([]byte(c.Payload), &terms) != nil || terms.Generation != d.Generation || terms.Person == nil || *terms.Person != d.Maker || terms.LatestMatchAt != d.LatestMatchAt || terms.DirectFunding == nil || terms.DirectFunding.FundingWindow != d.DirectFunding.FundingWindow {
+		return nil, errors.New("expired offer return differs from authorized deposit")
+	}
+	pk, err := AddressScript(d.Maker.Address, d.Operator)
+	if err != nil {
+		return nil, err
+	}
+	return a.prepareTimedBond(ctx, t, d, []*btcwire.TxOut{btcwire.NewTxOut(Bond(t, "maker_bond"), pk)})
+}
+
+func (a *Authority) prepareTimedBond(ctx context.Context, t wire.Trade, d TradeDetails, outs []*btcwire.TxOut) (*MakerPenalty, error) {
+	var bond *Lock
+	for i := range d.Locks {
+		if d.Locks[i].Role == "maker_bond" {
+			if bond != nil {
+				return nil, errors.New("duplicate maker bond")
+			}
+			bond = &d.Locks[i]
+		}
+	}
+	contract, err := Contract(t, d, "maker_bond")
+	if err != nil {
+		return nil, err
+	}
+	pk, err := ContractScript(t, d, "maker_bond")
+	if err != nil || bond == nil || bond.Value != Bond(t, "maker_bond") || hex.EncodeToString(pk) != bond.Script {
+		return nil, errors.New("maker bond differs from the signed offer")
 	}
 	scripts, err := contract.Encode()
 	if err != nil {
@@ -154,6 +174,23 @@ func (a *Authority) FinishMakerPenalty(ctx context.Context, p MakerPenalty, fina
 	if err != nil {
 		return "", err
 	}
+	if len(cp.Inputs) != 1 || len(original.Inputs) != 1 {
+		return "", errors.New("expected one maker checkpoint input")
+	}
+	// Pending replies may contain only the operator share. Restore the maker's
+	// retained signature before verifying the entire packet.
+	for _, retained := range original.Inputs[0].TaprootScriptSpendSig {
+		found := false
+		for _, returned := range cp.Inputs[0].TaprootScriptSpendSig {
+			if bytes.Equal(returned.XOnlyPubKey, retained.XOnlyPubKey) && bytes.Equal(returned.LeafHash, retained.LeafHash) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cp.Inputs[0].TaprootScriptSpendSig = append(cp.Inputs[0].TaprootScriptSpendSig, retained)
+		}
+	}
 	if err = VerifyPreparedTransaction(cp, original, a.PublicKey); err != nil {
 		return "", err
 	}
@@ -169,4 +206,31 @@ func (a *Authority) FinishMakerPenalty(ctx context.Context, p MakerPenalty, fina
 		return "", err
 	}
 	return signed, VerifyFinalCheckpoints([]string{signed}, []string{p.Checkpoint})
+}
+
+// PrepareRollover authorizes the old bond exclusively to the next maker contract.
+func (a *Authority) PrepareRollover(ctx context.Context, old wire.Trade, d TradeDetails, next wire.Trade, fresh TradeDetails, p Submission) (*MakerPenalty, error) {
+	if old.Maker != next.Maker || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Arbiter != a.PublicKey || fresh.Arbiter != d.Arbiter || fresh.Operator != d.Operator || len(d.Locks) != 1 || d.Locks[0].Role != "maker_bond" || d.Locks[0].Value != Bond(old, "maker_bond") || Bond(old, "maker_bond") != Bond(next, "maker_bond") {
+		return nil, errors.New("renewal changes the locked deposit")
+	}
+	script, err := ContractScript(next, fresh, "maker_bond")
+	if err != nil {
+		return nil, err
+	}
+	if err = validatePayout(old, d, p, a.CheckpointScript, []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, script)}, 1, "", d.Maker.Key); err != nil {
+		return nil, err
+	}
+	tx, err := ParsePSBT(p.SignedArkTx)
+	if err != nil {
+		return nil, err
+	}
+	signed, err := a.Identity.SignTransaction(ctx, p.SignedArkTx, nil)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := a.Identity.SignTransaction(ctx, p.PendingProof, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &MakerPenalty{Operation: tx.UnsignedTx.TxHash().String(), ArkTx: signed, Checkpoint: p.CheckpointTxs[0], Proof: proof}, nil
 }

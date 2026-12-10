@@ -18,7 +18,7 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
   });
   const page=await original.newPage();await page.goto(f.url);const phrase=await createWallet(page);await connectWallet(page);
   await page.getByRole('button',{name:'Receive',exact:true}).click();const address=receiveArkAddress((await page.locator('[data-receive-code]').textContent())!);
-  const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,25000);const reserved=await f.fundVirtual(ArkAddress.decode(address).pkScript,5000);
   await expect(page.locator('[data-wallet-balance]')).toContainText('30,000');
   await navigate(page,'Market');await page.locator('header.page-title').getByRole('button',{name:'Create offer',exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);
   const id=(await page.locator('[data-trade-id]').getAttribute('data-trade-id'))!;
@@ -50,8 +50,8 @@ for(const dispatched of [false,true])test(`stale authenticated backups cannot ad
   await expect(restored.getByRole('dialog')).not.toContainText('Account recovery needs attention',{timeout:30000});
   await expect(restored.getByLabel('Recipient',{exact:true})).toHaveValue(address);
   await expect(restored.getByLabel('Amount in sats',{exact:true})).toHaveValue('6000');
-  // Recovered newer reservations leave only the unrelated 5,000 sats available.
-  await expect(restored.locator('[data-wallet-balance]')).toContainText('5,000');
+  // Recovered newer reservations leave only the unrelated 25,000 sats available.
+  await expect(restored.locator('[data-wallet-balance]')).toContainText('25,000');
   await restored.getByLabel('Amount in sats',{exact:true}).fill('1000');
   await restored.getByRole('button',{name:'Review payment',exact:true}).click();
   await restored.getByRole('button',{name:'Send 1000 sats',exact:true}).click();

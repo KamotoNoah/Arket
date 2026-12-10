@@ -665,7 +665,7 @@ func (s *ServiceChannel) notify(ctx context.Context) {
 		after := ""
 		for ctx.Err() == nil {
 			sqlAt := time.Now()
-			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 AND ($2::text[] IS NULL OR token_hash IN (SELECT token_hash FROM arket_v1.session_actors WHERE actor=ANY($2))) GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after, audience)
+			rows, err := s.api.Store.Pool.Query(ctx, `SELECT transport_key, max(expires_at) FROM arket_v1.sessions WHERE expires_at>now() AND transport_key>$1 AND (COALESCE(cardinality($2::text[]),0)=0 OR token_hash IN (SELECT token_hash FROM arket_v1.session_actors WHERE actor=ANY($2))) GROUP BY transport_key ORDER BY transport_key LIMIT 32`, after, audience)
 			if err != nil {
 				break
 			}

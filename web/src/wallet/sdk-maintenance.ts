@@ -134,6 +134,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   let tradePreparation:{scope:string;params:SettleParams}|undefined;
   let approvedWithdrawal:WithdrawalPlan|undefined;
   let approvedConversion:ConversionPlan|undefined,conversionReview:ConversionPlan|undefined,reviewVersion=0;
+  let conversionSelection=0;
   let registrationEntered=false;
   let boardingRefresh:Promise<unknown>|undefined;
   // Only the selected presentation and its input scope; SDK records/exclusions
@@ -470,17 +471,23 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
   }});
-  async function reviewConversion(){
-    guard();if(work)await work.catch(()=>{});
+  async function reviewConversion(selection:number){
     guard();
+    if(work)await work.catch(()=>{});
+    guard();
+    if(selection!==conversionSelection)return;
     if(conversionView?.value.phase==="paused"&&conversionView.value.id&&!conversionView.value.pending)
       await inspectConversion(conversionView.value.id);
-    guard();if(work)await work.catch(()=>{});
-    guard();
-    const version=++reviewVersion;
-    const plan=await prepareConversion();guard();
-    if(version!==reviewVersion||work)return;
-    showReview(plan);
+    // A maintenance round can change input reservations during the read. Rebuild
+    // the preview after that round while this is still the user's selected view.
+    while(selection===conversionSelection){
+      guard();
+      if(work){await work.catch(()=>{});continue;}
+      const version=reviewVersion;
+      const plan=await prepareConversion();guard();
+      if(selection!==conversionSelection)return;
+      if(version===reviewVersion&&!work){showReview(plan);return;}
+    }
   }
   async function inspectConversion(id?:string){
     guard();if(work||conversionReview)return;
@@ -515,7 +522,9 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     withdraw:(plan:WithdrawalPlan)=>maintain(plan.params,undefined,plan),
     async conversion(action:"review"|"send"|"cancel"|"inspect",id?:string){
       guard();
-      if(action==="review")return reviewConversion();
+      // Automatic inspection on unlock is observational. Explicit commands own selection.
+      if(action!=="inspect"||id)conversionSelection++;
+      if(action==="review")return reviewConversion(conversionSelection);
       if(action==="inspect")return inspectConversion(id);
       if(action==="cancel"){
         if(registrationEntered&&attemptID||!conversionReview&&conversionView?.value.phase==="paused"&&conversionView.value.id)throw new FinancialPending("This conversion was already submitted. Its exact saved attempt must be resolved; closing a review cannot cancel it.");

@@ -305,6 +305,10 @@ func DisputeWindowOpen(d TradeDetails, now int64) bool {
 // CheckLockedTrade rechecks policy against the actual row and clock after
 // receipt replay and revision checks. No observation or network I/O runs here.
 func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c wire.TradeCommand, chat bool, lockedAt int64) wire.Failure {
+	if currentDetails.Rollover != nil && c.Action != "draft" {
+		return wire.Failure{Code: "renewal_pending", Message: "The deposit renewal is awaiting Ark confirmation."}
+	}
+
 	if c.Action == "dispute" && !DisputeWindowOpen(currentDetails, lockedAt) {
 		return wire.Failure{Code: "dispute_too_early", Message: "A dispute can open after the maker funding window ends."}
 	} else if (c.Action == "funding" || c.Action == "publish") && DraftInactive(current, currentDetails, lockedAt) {
@@ -513,7 +517,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 		maxSats, _ = SatsForFiat(p.Fiat, *p.Rate, p.PremiumBps)
 	}
 	_, validCurrency := CurrencyDecimals(p.Currency)
-	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency || mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal || !validCurrency || (!ValidPaymentMethods(p.PaymentMethods) || p.PaymentMethod != p.PaymentMethods[0] || p.PublicDuration < 3*3600 || p.PublicDuration > 86400 || p.PublicDuration%60 != 0) || c.ExpectedRevision != "0" || p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < MinPrincipal || minimum > sats || sats > 5000000 || fiat < 1 || fiat > 1000000000 || !slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
+	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency || mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal || !validCurrency || (!ValidPaymentMethods(p.PaymentMethods) || p.PaymentMethod != p.PaymentMethods[0] || p.PublicDuration < 3*3600 || p.PublicDuration > 86400 || p.PublicDuration%60 != 0) || (p.RenewFrom == "" && c.ExpectedRevision != "0" || p.RenewFrom != "" && (!ValidID(p.RenewFrom) || p.Generation == p.RenewFrom || c.ExpectedRevision == "0")) || p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < MinPrincipal || minimum > sats || sats > 5000000 || fiat < 1 || fiat > 1000000000 || !slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
 		return t, d, wire.Failure{Code: "trade_terms", Message: "Financial trade terms do not meet the market limits."}
 	}
 	t = wire.Trade{Id: c.TradeId, Revision: "1", State: "draft", MakerRole: wire.TradeMakerRole(p.MakerRole), Maker: c.Actor, PrincipalSats: p.Principal, FiatMinor: p.Fiat, FiatCurrency: p.Currency, PolicyId: PolicyID, Fixture: fixture}

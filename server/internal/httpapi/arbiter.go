@@ -178,8 +178,10 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 	return a.reviewEscrowBatch(ctx, t, d, nil)
 }
 
+const escrowAwaitingArk = "Escrow renewal is awaiting confirmation from Ark."
+
 func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, takeRefresh *market.DisputeRefresh) (wire.Trade, string, error) {
-	const observing = "Escrow renewal is awaiting confirmation from Ark. Review the case again to check progress."
+	const observing = escrowAwaitingArk
 	if a.Ark == nil {
 		return t, "Escrow funding could not be checked.", nil
 	}

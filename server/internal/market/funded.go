@@ -227,6 +227,8 @@ type PaymentOption struct {
 }
 
 type TradeDetails struct {
+	Rollover                *MakerPenalty                      `json:"rollover,omitempty"`
+	ExpiryReturn            *MakerPenalty                      `json:"expiryReturn,omitempty"`
 	BitcoinRecoveryRuling   string                             `json:"bitcoinRecoveryRuling,omitempty"`
 	PaymentOptions          []PaymentOption                    `json:"paymentOptions"`
 	DirectFunding           *wire.DirectFundingTerms           `json:"directFunding,omitempty"`
@@ -303,6 +305,7 @@ type TradeDetails struct {
 	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
+	RenewFrom        string                   `json:"renewFrom,omitempty"`
 	BitcoinHandoff   *BitcoinHandoff          `json:"bitcoinHandoff,omitempty"`
 	PaymentOptions   []PaymentOption          `json:"paymentOptions"`
 	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
