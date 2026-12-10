@@ -6,7 +6,7 @@ The coordinator runs the market. It matches offers, records what each trader app
 
 Take **I’ve sent** as an example. Your wallet signs a message naming you as the buyer, identifying the trade and reporting that you sent the payment. The coordinator can record that report. The seller still needs to check their account and [sign the Bitcoin release](signing-permissions.md).
 
-A payout signature does a different job. It commits to particular funds, amounts and destinations. The coordinator can pass that approved transaction to the Ark provider, even if the buyer has since closed the app. Changing who gets paid would require new signatures.
+The buyer’s payout signature fixes the funds, amounts and destinations. The coordinator keeps that approval. After the seller confirms receipt, their wallet adds its signature and sends the payout to the Ark provider. Changing who gets paid would require new signatures.
 
 ## Can my first deposit move while I’m away?
 

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="432" height="621" viewBox="0 0 320 460" role="img" aria-labelledby="title desc">
+  <title id="title">When signatures move the Bitcoin in a sale</title>
+  <desc id="desc">Follow three lines representing the funds in escrow. The seller locks 5,000 sats to list. The buyer locks another 5,000 sats to accept. The seller moves the original deposit to a paired output of the same value, then adds the 100,000 sats for sale. All three lines continue through the buyer’s payout signature and external payment report. Only the release spends all three inputs.</desc>
+  <style>
+    text { fill: #f3f1ee; font: 16px system-ui, sans-serif; }
+    .action { font-weight: 650; }
+    .effect { fill: #d4d1d4; }
+    .seller { stroke: #eeb387; }
+    .buyer { stroke: #b5c2d5; }
+    .sale { stroke: #e4dfba; }
+    .track { fill: none; stroke-width: 3; }
+  </style>
+  <rect width="320" height="460" rx="8" fill="#19191b"/>
+  <rect x="5" y="252" width="310" height="130" rx="5" fill="#232326"/>
+
+  <!-- Each path begins when that contribution is locked. The gap marks the
+       seller's listing output being spent and its replacement being created. -->
+  <g class="track">
+    <path class="seller" d="M240 34h15v108"/>
+    <path class="seller" d="M255 157v237q0 9 9 9h13"/>
+    <path class="buyer" d="M240 88h37v315"/>
+    <path class="sale" d="M240 210h59v184q0 9-9 9h-13"/>
+    <path stroke="#ede8df" d="M277 403v20m-5-6 5 6 5-6"/>
+  </g>
+  <circle cx="240" cy="34" r="4" fill="#eeb387"/>
+  <circle cx="240" cy="88" r="4" fill="#b5c2d5"/>
+  <path d="M250 141h10" stroke="#eeb387" stroke-width="3"/>
+  <circle cx="255" cy="157" r="4" fill="#eeb387"/>
+  <circle cx="240" cy="210" r="4" fill="#e4dfba"/>
+
+  <text class="action" x="13" y="26">Seller lists the offer</text>
+  <text class="effect" x="13" y="48">5,000 sats locked.</text>
+
+  <text class="action" x="13" y="81">Buyer accepts</text>
+  <text class="effect" x="13" y="103">Another 5,000 sats locked.</text>
+
+  <text class="action" x="13" y="135">Seller secures the trade</text>
+  <text class="effect" x="13" y="157">The listing output is spent.</text>
+  <text class="effect" x="13" y="178">Its replacement holds 5,000 sats.</text>
+
+  <text class="action" x="13" y="205">Seller funds the sale</text>
+  <text class="effect" x="13" y="227">100,000 sats join the deposits.</text>
+
+  <text class="action" x="13" y="277">Buyer signs the payout</text>
+  <text class="effect" x="13" y="299">All 110,000 sats stay locked.</text>
+  <text class="action" x="13" y="335">Buyer reports paying</text>
+  <text class="effect" x="13" y="357">Payment happens outside Arket.</text>
+  <text class="effect" x="13" y="377">All three outputs stay locked.</text>
+
+  <text class="action" x="13" y="413">Seller confirms receipt</text>
+  <text class="effect" x="13" y="435">Release spends all three outputs.</text>
+</svg>

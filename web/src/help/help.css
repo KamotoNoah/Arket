@@ -135,6 +135,12 @@
 .guide-body li::marker { color: var(--muted); }
 .guide-body a { color: var(--accent); text-decoration: underline; text-underline-offset: .16em; }
 .guide-body a:hover { color: var(--text); }
+.guide-inspection { border-bottom: 1px solid var(--border); }
+.guide-inspection summary { padding-block: var(--s3); cursor: pointer; font-weight: var(--type-weight-semibold); }
+.guide-inspection summary::marker { color: var(--faint); }
+.guide-inspection[open] { padding-bottom: var(--s4); }
+.guide-inspection[open] summary { color: var(--accent); }
+.guide-inspection p { margin-inline-start: var(--s4); }
 .guide-figure { margin: var(--s5) 0; }
 .guide-figure img { display: block; max-width: 100%; height: auto; margin-inline: auto; border-radius: var(--r1); }
 .guide-figure img[src*="/screens/"] { max-width: min(100%, 450px); margin-inline-start: 0; border: 1px solid var(--border); }

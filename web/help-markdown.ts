@@ -64,6 +64,9 @@ export function helpMarkdown(): Plugin {
 function renderBody(body: Token[]) {
   let section = 0;
   return marked.parser(body)
+    .replace(/<h3>Inspect: ([^<]+)<\/h3>([\s\S]*?)(?=<h[1-3]>|$)/g,
+      (_, label: string, content: string) =>
+        `<details class="guide-inspection"><summary>${label}</summary>${content}</details>\n`)
     .replace(/<h2>/g, () => `<h2 id="guide-section-${++section}" tabindex="-1">`)
     .replace(
       /<p><img src="(\/assets\/help\/[^"]+)" alt="([^"]*)"(?: title="([^"]*)")?\s*\/?><\/p>/g,

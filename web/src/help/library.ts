@@ -18,7 +18,8 @@ export const insideArket = {
   id: "inside-arket",
   title: "Inside Arket",
   articles: [
-    { id: "how/behind-a-trade", summary: "Follow the two deposits and the Bitcoin for sale from listing to release." },
+    { id: "how/escrow-movements", summary: "Track a 5,000-sat deposit through a sale and see where every sat ends up." },
+    { id: "how/behind-a-trade", summary: "Who signs each move, including a release, a return or a dispute payout." },
     { id: "how/signing-permissions", summary: "Read the signer and spending rules in an approval popup." },
     { id: "how/coordinator", summary: "Where the platform can act for you, and where it needs a trader’s signature." },
     { id: "how/escrow-renewal", summary: "Why escrow expires, what a renewal preserves and when you pay a fee." },

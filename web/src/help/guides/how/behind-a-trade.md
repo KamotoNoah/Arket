@@ -8,7 +8,7 @@ The buyer, the seller and Arket’s arbitrator each hold a different key. Once t
 
 The **maker** locks a deposit when posting the offer. It has its own contract because there’s no trading partner yet. The **taker** locks their deposit when accepting. If the taker is selling, their wallet also locks the Bitcoin for sale.
 
-The maker now moves their original deposit into the matched trade. The amount stays the same, but the new contract includes both traders’ keys. The maker, arbitrator and Ark provider sign this move.
+The maker now moves their original deposit into the matched trade. The new contract includes both traders’ keys. The maker, arbitrator and Ark provider sign this move. [Follow the deposit through a 100,000-sat sale](escrow-movements.md).
 
 - **If the maker is buying**, their unlocked wallet can sign the move when it sees the match.
 - **If the maker is selling**, they open the room and approve the deposit move and the Bitcoin for sale. The buyer waits until the room is ready for payment.

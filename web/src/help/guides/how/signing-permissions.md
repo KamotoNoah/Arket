@@ -18,6 +18,8 @@ To open the payment step, the buyer's wallet checks the locked funds, signs the 
 
 Arket can use that signature with the Ark provider to replace the three escrow outputs as they approach expiry. Each replacement keeps its original amount and spending rules. The signature covers only those three inputs and a fee of zero. For another free renewal your wallet needs to sign for the new outputs. If a fee comes from your wallet, you review and approve it yourself. [What happens after renewal](escrow-renewal.md).
 
+For the exact transactions behind each approval, [inspect the PSBTs for a worked sale](escrow-movements.md).
+
 ## Who approves a dispute payout?
 
 Arket signs a ruling that specifies the amounts for the buyer, the seller and any arbitration fee. That fee can be as high as the full amount in escrow, including both deposits. The ruling names who may approve it. One eligible trader must review and approve that payout before it can move. Check the recipients and amounts under **Outputs**. [How dispute decisions work](../problems/cancel-dispute.md).
