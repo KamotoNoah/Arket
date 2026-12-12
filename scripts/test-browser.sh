@@ -10,10 +10,21 @@ export TMPDIR="${TMPDIR:-/tmp/arket-channel-tmp}" GOTMPDIR="${GOTMPDIR:-/tmp/ark
 export GOCACHE="${GOCACHE:-$artifacts/go-build-cache}" GOMODCACHE="${GOMODCACHE:-$artifacts/go-mod-cache}"
 export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
 run_browser() (
+  # Keep the dispute helper adjacent to the served bundle. An isolated
+  # bundle can borrow the local helper without writing into its parent.
+  fixture_dir=$(mktemp -d "$TMPDIR/arket-browser-fixture.XXXXXX")
+  trap 'rm -rf "$fixture_dir"' EXIT
+  node scripts/build-admin-case.mjs
+  if [[ -n "${ARKET_TEST_WEB_ROOT:-}" ]]; then
+    web_root=$(realpath "$ARKET_TEST_WEB_ROOT")
+    if [[ ! -s "$(dirname "$web_root")/admin-case.cjs" ]]; then
+      ln -s "$web_root" "$fixture_dir/dist"
+      ln -s "$PWD/web/admin-case.cjs" "$fixture_dir/admin-case.cjs"
+      export ARKET_TEST_WEB_ROOT="$fixture_dir/dist"
+    fi
+  fi
   if [[ -z "${ARKET_BOARDING_FIXTURE:-}" && "${ARKET_PARALLEL_BROWSER:-}" == 1 ]]; then
-    # Collection and workers can import the fixture simultaneously.
-    fixture_dir=$(mktemp -d "$TMPDIR/arket-browser-fixture.XXXXXX")
-    trap 'rm -rf "$fixture_dir"' EXIT
+    # Build once outside the timed tests and share the executable with all workers.
     export ARKET_BOARDING_FIXTURE="$fixture_dir/boarding-fixture"
     (cd server && go build -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
   fi

@@ -199,12 +199,25 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       },
       recovered:key=>{if(!key.startsWith("updates:"))setError("");},
     });
+    // Only this observer's freshly authorized active page can suppress details.
+    // Display caches and membership hints never establish a revision.
+    let activeDetails=new Map<string,string>();
+    async function recentSnapshot<T>(){
+      if(activeDetails.size){
+        try{return await request<T>("snapshot",{recent:true,known:Object.fromEntries(activeDetails)});}
+        catch(error){
+          // Older coordinators reject unknown request fields.
+          if(!current()||!(error instanceof RequestError)||error.status!==400)throw error;
+        }
+      }
+      return request<T>("snapshot",{recent:true});
+    }
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
       const satisfied=()=>target.kind!=="recent"&&target.kind!=="updateHeads"&&revision!==undefined&&hasRevision(target.kind,target.id,revision);
       return reads.refresh(key,{revision,satisfied,load:async()=>{
         try{
-          const value=await (target.kind==="recent"?request<T>("snapshot",{recent:true})
+          const value=await (target.kind==="recent"?recentSnapshot<T>()
             :target.kind==="updateHeads"?request<T>("changes",{heads:target.ids})
             :target.kind==="listing"?request<T>("listing",{id:target.id})
             :target.kind==="recipient"?request<T>("trade",{id:target.id,summary:true}):readDetail(target.id) as Promise<T>);
@@ -277,7 +290,10 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
             for(const trade of snapshot.trades)rememberDetails(trade);
             setTrades(old=>mergeTrades(old,snapshot.trades,fresh));
             if(scope==="active"){
-              if(reset)currentActiveIDs=new Set(snapshot.trades.map(value=>value.id));
+              if(reset){
+                currentActiveIDs=new Set(snapshot.trades.map(value=>value.id));
+                activeDetails=new Map(snapshot.trades.filter(t=>t.details).slice(0,50).map(t=>[t.id,t.revision]));
+              }
               setSelected(old=>old?mergeTrades([old],snapshot.trades.filter(value=>value.id===old.id),fresh)[0]:snapshot.trades.find(value=>!["draft","listed","paused"].includes(value.state))??snapshot.trades[0]);
             }
           }
@@ -436,14 +452,17 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           ...(previousSelected&&!closedTrade(previousSelected)&&owned.has(previousSelected.id)?[previousSelected.id]:[]),
           ...[...owned].filter(id=>{const view=views.current.get(id);return view&&!closedTrade(view);})]);
         setReady(true);
-        const failed=new Set<string>(),ids=[...priority];
+        const failed=new Set<string>(),granted=new Set<string>(),ids=[...priority];
         activeGrants=(async()=>{
           // Show the first authorized trades promptly, then reconcile the complete set.
           // This active pass never enumerates history. The bounded recent
           // projection below grants at most ten additional personas.
           for(let offset=0;offset<Math.max(1,ids.length)&&!disposed;offset+=4){
             const batch=ids.slice(offset,offset+4),results=await grantBatch(batch);
-            results.forEach(result=>{if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));});
+            results.forEach((result,i)=>{
+              if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));
+              else granted.add(batch[i]);
+            });
             if(disposed)return;
             if(offset===0||offset+4>=ids.length){
               await loadPage("active",true);if(disposed)return;setOwnReady(true);
@@ -454,8 +473,12 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         // One bounded recent read uses the existing encrypted-account binding.
         // Grant only these ten personas; Home never enumerates history pages.
         await refresh<Snapshot>({kind:"recent"},async recent=>{
-          const failed=await grantHistory(recent.trades.map(trade=>trade.id));if(disposed)return;
-          const fresh=recent.trades.filter(admitTradeRead);
+          const failed=await grantHistory(recent.trades.map(trade=>trade.id).filter(id=>!granted.has(id)));if(disposed)return;
+          const fresh=recent.trades.filter(trade=>{
+            if(trade.details)return admitTradeRead(trade);
+            if(!hasRevision("detail",trade.id,BigInt(trade.revision)))throw new Error("Missing recent trade details.");
+            return false;
+          });
           if(fresh.length){
             remember(fresh);
             setTrades(old=>mergeTrades(old,fresh));

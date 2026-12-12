@@ -16,9 +16,9 @@ test("ordinary receiving profile: one SDK polling owner and no unchanged balance
  if(Array.isArray(bundle)||!("output" in bundle))throw new Error("fixture worker build failed");
  const code=bundle.output.find(item=>item.type==="chunk")!;
  if(code.type!=="chunk")throw new Error("fixture worker missing");
- const workerFile=new URL("../dist/worker-maintenance-profile.js",import.meta.url);
- await writeFile(workerFile,code.code);
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
+ const workerFile=f.webFile("worker-maintenance-profile.js");
+ await writeFile(workerFile,code.code);
  await context.route("https://**",route=>route.abort());
  await context.addInitScript(()=>{
   (window as any).profilePhases=[];

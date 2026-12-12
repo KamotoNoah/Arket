@@ -12,8 +12,8 @@ test("relay startup defers absent routes during held configuration without retir
  const bundle=await build({configFile:false,logLevel:"silent",build:{write:false,minify:false,target:"esnext",rollupOptions:{input:resolve("web/test/relay-profile-worker.ts"),output:{inlineDynamicImports:true}}}}).finally(()=>{if(nodeEnv===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=nodeEnv;});
  if(Array.isArray(bundle)||!("output" in bundle))throw new Error("Fixture worker build failed.");
  const chunk=bundle.output.find(item=>item.type==="chunk");if(!chunk||chunk.type!=="chunk")throw new Error("Fixture worker missing.");
- const file=new URL("../dist/worker-relay-profile.js",import.meta.url);await writeFile(file,chunk.code);
  const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage();
+ const file=f.webFile("worker-relay-profile.js");await writeFile(file,chunk.code);
  const blocked=f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="configuration")return false;});
  await context.route("https://**",route=>route.abort());
  await context.addInitScript(()=>{

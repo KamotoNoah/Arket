@@ -370,6 +370,11 @@ export async function withLockedWalletForRestart(restart:()=>Promise<void>){
 }
 
 export const wallet = {
+  warmUnlock() {
+    // Start only the module. No wallet command or credential leaves the form.
+    if(nativeTor||worker||state.status!=="locked"||loggingOut||restarting)return;
+    try{worker=start();}catch{/* Submit will retry through the normal error path. */}
+  },
   retryTorRelay() {
     if (nativeTor) worker?.postMessage({ command: { method: "retryTorRelay" } satisfies WalletCommand });
   },

@@ -262,6 +262,8 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await confirmTradeAction(maker,/^Lock [\d,]+ sats$/);
   try{await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});}
   catch(error){await test.info().attach("ruling-readiness",{body:JSON.stringify({state:(await f.trade(id)).state,calls:f.calls,trace:await trace(taker)}),contentType:"application/json"});throw error;}
+  // Chat can open while the trade is still matched, before the disclosure exists.
+  await expect(taker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
   await confirmTradeAction(taker,"Open dispute");
   await expect.poll(async()=>(await f.trade(id)).state).toBe("disputed");
   await taker.getByLabel("Statement for the platform").fill("Please review the agreed payment and return each exact award.");

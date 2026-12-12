@@ -38,7 +38,7 @@ test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with re
   const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900};
   const options={viewport,isMobile:!!process.env.ARKET_UI_PHONE,hasTouch:!!process.env.ARKET_UI_PHONE};
   const makerContext=await browser.newContext(options),takerContext=await browser.newContext(options);
-  const receiptFile=new URL("../dist/worker-chat-receipts.js",import.meta.url);
+  const receiptFile=f.webFile("worker-chat-receipts.js");
   const terminalWrites:{id:string;transport:boolean;status:string}[]=[];
   if(receiptProbe){
     await writeFile(receiptFile,workerFaultScript(`const put=IDBObjectStore.prototype.put;let failFirstChat=true;

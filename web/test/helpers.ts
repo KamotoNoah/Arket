@@ -61,8 +61,10 @@ export async function readRecoveryPhrase(page: Page) {
   await page.getByRole("button", { name: "Hide phrase", exact: true }).click();
   return phrase;
 }
-export async function createWallet(page: Page) {
-  await page.getByRole("button",{name:"Create wallet",exact:true}).waitFor();
+const onboardingTimeoutMs = 15_000;
+
+export async function createWallet(page: Page, settings=true) {
+  await page.getByRole("button",{name:"Create wallet",exact:true}).waitFor({timeout:onboardingTimeoutMs});
   await uiCapture(page,"onboarding","arrival");
   await page
     .getByRole("button", { name: "Create wallet", exact: true })
@@ -77,7 +79,7 @@ export async function createWallet(page: Page) {
   await page.getByRole("button",{name:"Save and open wallet",exact:true}).click();
   await expect(page.getByRole("region", { name: "Ark wallet" })).toBeVisible();
   await uiCapture(page,"onboarding","empty-home");
-  await openSettings(page);
+  if(settings)await openSettings(page);
   return phrase;
 }
 export async function unlockWallet(page: Page, settings=true) {
@@ -167,7 +169,7 @@ export async function configureRecovery(page:Page,relays:string[]){
 export async function restoreWallet(page: Page, phrase: string,ordinaryOnly=false) {
   await page
     .getByRole("button", { name: "Restore wallet", exact: true })
-    .click();
+    .click({timeout:onboardingTimeoutMs});
   await uiCapture(page,"onboarding","restore");
   if(ordinaryOnly){
     await page.getByLabel("What are you restoring?",{exact:true}).selectOption("ordinary");

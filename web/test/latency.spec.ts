@@ -1,0 +1,108 @@
+import {test,expect} from "@playwright/test";
+import {ArkAddress} from "@arkade-os/sdk";
+import {boardingFixture} from "./boarding-fixture";
+import {relayFixture} from "./relay-fixture";
+import {createWallet,receiveArkAddress,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,reviewFundedTake,confirmFundedTake,openSavedTrade} from "./helpers";
+
+test("fresh publication and verified conversation reuse across trade switches",async({browser})=>{
+  test.setTimeout(120000);
+  const relays=await Promise.all([relayFixture(),relayFixture()]);
+  const fixture=await boardingFixture({recoveryRelays:relays.map(r=>r.url)});
+  const contexts=await Promise.all([browser.newContext(),browser.newContext()]);
+  const [maker,seller]=await Promise.all(contexts.map(c=>c.newPage()));
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  let holdChat=false;
+  let makerChannel:string|undefined;
+  const reads:string[]=[];
+  const known=new Map<string,string[]>();
+  fixture.serviceHook(async(request,phase)=>{
+    if(phase!=="request")return;
+    const payload=JSON.parse(request.payload);
+    if(request.operation==="snapshot"&&payload.recent)known.set(request.reply,Object.keys(payload.known??{}));
+    if(request.operation==="chat"&&holdChat){
+      if(request.reply!==makerChannel)return;
+      reads.push(payload.after?"suffix":"full");
+      await gate;
+    }
+  });
+  try{
+    for(const page of [maker,seller]){
+      await page.goto(fixture.url);
+      await createWallet(page,false);
+      await page.getByRole("button",{name:"Receive",exact:true}).click();
+      const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+      await page.keyboard.press("Escape");
+      await fixture.fundVirtual(ArkAddress.decode(address).pkScript,300000);
+      await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
+    }
+    const ids:string[]=[];
+    for(let i=0;i<2;i++){
+      await navigate(maker,"Market");
+      await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
+      await prepareOfferReview(maker,{role:"buyer"});
+      await confirmOffer(maker);
+      const start=fixture.serviceCalls.length;
+      await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
+      const room=maker.locator("[data-trade-state]");
+      await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
+      ids.push((await room.getAttribute("data-trade-id"))!);
+      const writes=fixture.serviceCalls.slice(start).filter(r=>r.operation==="writer").map(r=>r.action);
+      expect(writes.filter(action=>action==="claim"||action==="status")).toEqual(["claim"]);
+      expect(fixture.calls.submitArk).toBe(i+1);
+      expect(fixture.calls.finalizeArk).toBe(i+1);
+    }
+    const [other,id]=ids;
+    await navigate(seller,"Market");
+    await seller.locator(`[data-offer-id="${id}"]`).click();
+    await reviewFundedTake(seller);
+    await confirmFundedTake(seller);
+    await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+    await expect(maker.getByLabel("Message",{exact:true})).toBeEnabled();
+    const send=async(text:string)=>{
+      await seller.getByLabel("Message",{exact:true}).fill(text);
+      const reply=fixture.waitCommand("chat");
+      await seller.locator(".chat-compose button[type=submit]").click();
+      await reply;
+      await expect(seller.locator(".chat-message.is-own").filter({hasText:text}).locator("small")).toHaveText("You");
+    };
+    await send("first verified message");
+    const first=maker.getByText("first verified message",{exact:true});
+    await expect(first).toBeVisible();
+    known.clear();
+    const hold=fixture.holdVtxoReadAfter(0);
+    try{
+      await maker.reload();
+      await hold.entered;
+      await expect(maker.locator(".trade-chat-area")).toBeVisible();
+      await expect(maker.getByText(/Reconnect your wallet to continue securing/)).toHaveCount(0);
+    }finally{hold.release();}
+    await expect(first).toBeVisible();
+    // Only the reloaded maker owns both trades. The seller refreshes its own
+    // chat after delivery and must never be held behind the maker's read.
+    const makerReply=()=>[...known].find(([,active])=>ids.every(id=>active.includes(id)))?.[0];
+    await expect.poll(makerReply).toBeTruthy();
+    makerChannel=makerReply();
+    await openSavedTrade(maker,other);
+    await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
+    holdChat=true;
+    await send("while away");
+    await expect(seller.getByText("while away",{exact:true})).toBeVisible();
+    expect(reads).toEqual([]);
+    await openSavedTrade(maker,id);
+    await expect.poll(()=>reads.length).toBeGreaterThan(0);
+    await expect(first).toBeVisible();
+    await expect(maker.getByLabel("Message",{exact:true})).toBeEnabled();
+    expect(reads).toEqual(["suffix"]);
+    release();
+    await expect(maker.getByText("while away",{exact:true})).toHaveCount(1);
+    await expect(first).toHaveCount(1);
+    expect(reads).toEqual(["suffix"]);
+  }finally{
+    release();
+    await Promise.all(contexts.map(c=>c.close()));
+    await fixture.close();
+    await Promise.all(relays.map(r=>r.close()));
+  }
+});

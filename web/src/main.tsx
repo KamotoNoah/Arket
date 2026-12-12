@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button, Tabs, Empty, Notice } from "./ui/controls";
-import type { ChatDraft } from "./trade/TradeRoom";
+import type { ChatDraft, ChatHistoryCache } from "./trade/TradeRoom";
 import {type OfferTerms} from "./trade/catalog";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
 const Arbiter = lazy(() =>
@@ -77,6 +77,7 @@ function App() {
   const [destination,setDestination]=useState<Route>({page:"Home"});
   const {page}=destination;
   const [chatDrafts,setChatDrafts]=useState<Record<string,ChatDraft>>({});
+  const chatHistory=useMemo<ChatHistoryCache>(()=>new Map(),[unlocked,identity.sessionActor,identity.accountID]);
   const tradeVisible=unlocked&&page==="Trades"&&!!destination.trade;
   // The shell opens after Tor bootstrap. Market reads wait for relay readiness.
   const torRoute=identity.torRoute;
@@ -561,6 +562,7 @@ function App() {
                   visible={showTrade}
                   connectionProblem={marketProblem}
                   chatRevision={market.chatRevision}
+                  chatHistory={chatHistory}
                   chatDraft={chatDrafts[trade.id]??{text:""}}
                   updateChatDraft={update=>setChatDrafts(old=>{
                     if(sessionRef.current!==identity.sessionActor)return old;

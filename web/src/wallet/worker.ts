@@ -2042,7 +2042,7 @@ self.onmessage = (
     const guard=()=>{if(keys!==owner||state.sessionActor!==session)throw new Error("Wallet session changed.");};guard();
     if(command.operation==="snapshot"&&(payload as {recent?:boolean}).recent){
      if(!writer)throw new Error("Account read authorization is unavailable.");
-     payload={recent:true,authorization:writer.archiveAuthorization()};
+     payload={recent:true,known:(payload as {known?:Record<string,string>}).known,authorization:writer.archiveAuthorization()};
     }
     const operation=command.operation;
     if(operation==="authenticate"&&(payload as {public_key:string}).public_key!==session)throw new Error("Invalid observer request.");

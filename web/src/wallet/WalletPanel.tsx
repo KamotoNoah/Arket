@@ -739,7 +739,10 @@ export function WalletPanel({
                           : "new-password"
                       }
                       value={password}
-                      onChange={(event) => setPassword(event.target.value)}
+                      onChange={(event) => {
+                        if(state.status==="locked"&&event.target.value)wallet.warmUnlock();
+                        setPassword(event.target.value);
+                      }}
                       minLength={state.status === "locked" ? undefined : 12}
                       required
                     />

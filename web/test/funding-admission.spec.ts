@@ -9,7 +9,7 @@ test("paused listing refuses a prepared take and failed cleanup survives reload"
   test.setTimeout(180000);
   const f=await boardingFixture({verifyArkScripts:true});
   const makerContext=await browser.newContext(),takerContext=await browser.newContext();
-  const fault=new URL("../dist/worker-funding-refusal.js",import.meta.url);
+  const fault=f.webFile("worker-funding-refusal.js");
   let release=()=>{};
   try{
     await writeFile(fault,workerFaultScript(`

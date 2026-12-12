@@ -222,7 +222,7 @@ func main() {
 				}
 			}
 			if out.Error == "" {
-				result, err := fixtureStore.RecentTrades(context.Background(), req.Key)
+				result, err := fixtureStore.RecentTrades(context.Background(), req.Key, nil)
 				if err != nil {
 					out.Error = "fixture recent read failed"
 				} else {

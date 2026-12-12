@@ -26,6 +26,18 @@ after(()=>{wallet.lock();globalThis.Worker=Native;globalThis.addEventListener=na
 // quiet fixture exactly as a fresh page would observe its first commands.
 const lockWallet=()=>{wallet.lock();for(const instance of WorkerFixture.instances)instance.messages.length=0;};
 
+test("warming a locked browser starts one worker without sending a command",async()=>{
+ lockWallet();
+ const count=WorkerFixture.instances.length;
+ wallet.warmUnlock();wallet.warmUnlock();
+ const worker=WorkerFixture.instances.at(-1)!;
+ assert.equal(WorkerFixture.instances.length,count+1);
+ assert.deepEqual(worker.messages,[]);
+ const pending=wallet.inspect();
+ assert.equal(WorkerFixture.instances.at(-1),worker);
+ worker.reply({});await pending;lockWallet();
+});
+
 test("resume coalesces an offline/visible/focus burst without delaying continuity invalidation",async t=>{
  t.mock.timers.enable({apis:["setTimeout"]});lockWallet();
  const active=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;

@@ -532,7 +532,7 @@ export function tradeSession(s:Session){
     }
     return writer;
   }
-  async function authority(trade:Trade,operation?:string,newTake=false){
+  async function authority(trade:Trade,operation?:string,freshContribution=false){
     guard();
     // SDK's pending flag can belong to this exact retained trade attempt.
     // New ordinary-input funding checks it in fundTrade; it cannot prohibit
@@ -541,9 +541,9 @@ export function tradeSession(s:Session){
     const writer=writerFor(trade);
     await writer.waitReconcile();guard();
     if(writer.freshDispatchFence(operation))return true;
-    // A newly prepared take normally has no writer row yet. The coordinator
+    // A new draft or newly prepared take normally has no writer row yet. The coordinator
     // atomically checks fence zero and claims it, or reports an existing fence.
-    if(newTake){
+    if(freshContribution){
       try{
         await writer.command("claim","0");guard();
         return !!writer.dispatchFence(operation);
@@ -831,7 +831,8 @@ export function tradeSession(s:Session){
     }};
     if(!savedOperation){
       requireIdle(trade);
-      if(!await authority(trade))throw new Error("This trade is active on another device. Its saved operation is retained.");
+      const freshDraft=action==="publish"&&trade.state==="draft"&&member.actor===trade.maker;
+      if(!await authority(trade,undefined,freshDraft))throw new Error("This trade is active on another device. Its saved operation is retained.");
       const targets=fundingTargets(trade,member.actor).map((t,vout)=>({...t,vout}));
       if(!targets.length)throw new Error("Financial trade contribution is already locked.");
       id=await connection.fundTrade(member,trade,targets,action,standing,execution);

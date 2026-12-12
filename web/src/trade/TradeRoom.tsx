@@ -41,6 +41,7 @@ export type TradeRoomActions = Pick<typeof import("../wallet/client").wallet,
   "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "tradeChat" | "sendTradeChat" | "tradeEvidence" | "bitcoinDisputeDelivery" | "bitcoinDisputeState" | "bitcoinDispute">;
 
 type ChatMessage=NonNullable<import("../wallet/types").WalletReply["messages"]>[number];
+export type ChatHistoryCache=Map<string,{rows:ChatMessage[];cursor:string;scope:string}>;
 export type ChatDraft={text:string;saving?:boolean;pending?:ChatMessage[];refused?:ChatMessage[];error?:string};
 const emptyChatDraft:ChatDraft={text:""};
 
@@ -100,6 +101,7 @@ function ReadyTradeRoom({
   onEditOfferTiming,
   chatRevision,
   chatDraft,
+  chatHistory,
   updateChatDraft,
   visible=true,
   connectionProblem=false,
@@ -123,6 +125,7 @@ function ReadyTradeRoom({
   onEditOfferTiming?:(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>)=>void;
   chatRevision: number;
   chatDraft?:ChatDraft;
+  chatHistory?:ChatHistoryCache;
   updateChatDraft?:(update:(old:ChatDraft)=>ChatDraft)=>void;
   visible?:boolean;
   connectionProblem?:boolean;
@@ -144,6 +147,7 @@ function ReadyTradeRoom({
   const conversationScope=JSON.stringify([state.sessionActor,ownActor,trade.id,d.generation,trade.maker,trade.taker]);
   const chatScope = `${conversationScope}:${trade.state}:${d.locks.map(l=>`${l.txid}:${l.vout}`).join(",")}`;
   const actor = ownActor ?? "";
+  const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
   const evidenceSubmitted = !!d.evidence?.[actor];
   const [renewalFeeReview,setRenewalFeeReview]=useState<{id:string;fee:number;change:number;trade:string;revision:string;session?:string}>();
   const [openedBitcoin,setOpenedBitcoin]=useState<string>();
@@ -166,7 +170,14 @@ function ReadyTradeRoom({
   }>();
   const [localDraft,setLocalDraft]=useState(emptyChatDraft);
   const draft=chatDraft??localDraft,updateDraft=updateChatDraft??setLocalDraft;
-  const [transcript,setTranscript]=useState<ChatMessage[]>([]);
+  // Only restore a previously verified live view on remount. A changed
+  // participant, generation, state or lock set must pass admission again.
+  const [restored]=useState(()=>{
+    if(!state.sessionActor||!isParticipant||d.dispute||!state.connected)return;
+    const entry=chatHistory?.get(trade.id);
+    return entry?.scope===chatScope?entry:undefined;
+  });
+  const [transcript,setTranscript]=useState<ChatMessage[]>(restored?.rows??[]);
   const messages=useMemo(()=>draft.pending?.length
     ? [...transcript,...draft.pending.filter(message=>!transcript.some(row=>row.id===message.id))]
     : transcript,[transcript,draft.pending]);
@@ -216,7 +227,6 @@ function ReadyTradeRoom({
   useEffect(()=>{
     if(agingQuote&&visible&&offerAvailable&&!busy)refreshMatchPrice();
   },[agingQuote,visible,offerAvailable,busy]);
-  const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
   useEffect(()=>{
     if(!offerAvailable||isParticipant)return;
     const abort=new AbortController();setRateLoading(true);setRateError("");
@@ -229,8 +239,11 @@ function ReadyTradeRoom({
   const [statement, setStatement] = useState(""),
     [chatDisclosure, setChatDisclosure] = useState<"all" | "none">("all"),
     [candidateAppearance, setCandidateAppearance] = useState(freshPersonaAppearance);
-  const [chatEpoch, setChatEpoch] = useState<string>();
-  const history=useMemo(()=>({cursor:undefined as string|undefined,loaded:false,revision:-1,tick:-1,connected:false}),[conversationScope]);
+  const [chatEpoch, setChatEpoch] = useState<string|undefined>(restored?.scope);
+  const history=useMemo(()=>{
+    const saved=restored?.scope===chatScope?restored:undefined;
+    return {cursor:saved?.cursor,loaded:!!saved,revision:-1,tick:-1,connected:false};
+  },[conversationScope]);
   const chatReady = chatEpoch === chatScope;
   const recovery = useRef(state);
   recovery.current = state;
@@ -238,6 +251,7 @@ function ReadyTradeRoom({
     [chatTick, setChatTick] = useState(0);
   const chatWork=useMemo(()=>({
     closed:false,running:false,again:false,attempt:0,
+    opening:undefined as {view:string;revision:number;tick:number}|undefined,
     timer:undefined as ReturnType<typeof setTimeout>|undefined,
   }),[chatScope]);
   const currentChat=useRef(chatWork);currentChat.current=chatWork;
@@ -405,6 +419,13 @@ function ReadyTradeRoom({
       return;
     }
     if(chatWork.running){
+      // handleTradeCommand always connects before reading chat. The initial
+      // connection alone cannot invalidate that read. Keep hints and retries.
+      const initial=chatWork.opening;
+      if(initial&&state.connected&&initial.view===chatView&&initial.revision===chatRevision&&initial.tick===chatTick){
+        chatWork.opening=undefined;
+        return;
+      }
       chatWork.again=true;
       return;
     }
@@ -412,6 +433,8 @@ function ReadyTradeRoom({
     const showing=()=>working()&&chatView!==undefined&&currentChatView.current===chatView;
     clearTimeout(chatWork.timer);chatWork.timer=undefined;
     chatWork.running=true;chatWork.again=false;
+    chatWork.opening=!history.loaded&&!state.connected&&state.preparation?.phase==="connecting"
+      ? {view:chatView,revision:chatRevision,tick:chatTick}:undefined;
     const admissionOnly=history.loaded&&!d.dispute&&history.revision===chatRevision&&history.tick===chatTick&&history.connected===state.connected;
     void wallet
       .tradeChat(trade,d.dispute?undefined:history.cursor,admissionOnly)
@@ -425,12 +448,16 @@ function ReadyTradeRoom({
         const append=history.loaded&&!d.dispute;
         history.loaded=true;
         if(rows.length)history.cursor=rows[rows.length-1].id;
-        setTranscript(old=>{
-          if(!append)return rows;
-          if(!rows.length)return old;
-          const seen=new Set(old.map(row=>row.id));
-          return [...old,...rows.filter(row=>!seen.has(row.id))];
-        });
+        const seen=new Set(transcript.map(row=>row.id));
+        const next=!append?rows:rows.length?[...transcript,...rows.filter(row=>!seen.has(row.id))]:transcript;
+        setTranscript(next);
+        if(chatHistory){
+          chatHistory.delete(trade.id);
+          if(chatView==="live"&&!d.dispute&&history.cursor&&state.sessionActor){
+            chatHistory.set(trade.id,{scope:chatScope,cursor:history.cursor,rows:next.slice(-100)});
+            if(chatHistory.size>2)chatHistory.delete(chatHistory.keys().next().value!);
+          }
+        }
         updateDraft(old=>old.pending?.some(message=>confirmed.has(message.id))
           ? {...old,pending:old.pending.filter(message=>!confirmed.has(message.id))}
           : old);
@@ -836,12 +863,13 @@ function ReadyTradeRoom({
     role === "buyer" && !!d.makerBondPaired && d.locks.length === 3
   );
   const advancingContribution = !!working || !!(progress?.pending && progress.funding);
+  const openingWallet=!state.connected&&state.preparation?.phase==="connecting";
   const verificationIssue = verifyingSecurity && (
     (trade.state === "funded" || sellerSecured) && chatError ||
-    (failure ? "Securing this trade is paused." : !state.connected ? "Reconnect your wallet to continue securing this trade." : "")
+    (failure ? "Securing this trade is paused." : !state.connected&&!openingWallet ? "Reconnect your wallet to continue securing this trade." : "")
   );
   const securityStatus = advancingContribution ? actionStatus
-    : verificationIssue || (verifyingSecurity ? "Securing trade funds…" : waiting);
+    : verificationIssue || (verifyingSecurity ? openingWallet?"Opening wallet and loading conversation…":"Securing trade funds…" : waiting);
   const quietRenewalDue=quietPaymentEscrow(trade,d)&&!!d.escrowExpiresAt&&d.escrowExpiresAt*1000<=Date.now()+48*3600000;
   const checkedRenewal=useRef("");
   useEffect(()=>{
@@ -1027,7 +1055,8 @@ function ReadyTradeRoom({
             }}
           >
             {awaitingPrincipal && role==="buyer" && <p role="status">The seller still has to fund the escrow. Do not send any payment yet. You can write in chat in the meantime.</p>}
-            {!messages.length && trade.state!=="matched" && <p className="caption">{!canChat?"No messages were exchanged.":role === "buyer" ? "Agree with seller on where to send the payment" : "Agree with buyer on where to send the payment"}</p>}
+            {!chatReady&&!history.loaded&&!chatError&&<p className="caption" role="status">Loading conversation…</p>}
+            {!messages.length && chatReady && trade.state!=="matched" && <p className="caption">{!canChat?"No messages were exchanged.":role === "buyer" ? "Agree with seller on where to send the payment" : "Agree with buyer on where to send the payment"}</p>}
             {(chatReady||history.loaded) && messages.map((message) => (
               <div
                 className={`chat-message ${message.actor === actor ? "is-own" : ""}`}

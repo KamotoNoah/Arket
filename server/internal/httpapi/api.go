@@ -324,6 +324,7 @@ func (a *API) sessionCall(ctx context.Context, token string) (authSession, *appl
 }
 
 type snapshotInput struct {
+	Known         map[string]string         `json:"known,omitempty"`
 	Recent        bool                      `json:"recent"`
 	Authorization *wire.SignedWriterCommand `json:"authorization,omitempty"`
 	Listed        bool                      `json:"listed"`
@@ -338,7 +339,10 @@ func (a *API) snapshotCall(ctx context.Context, session authSession, in snapshot
 		if proof == nil || proof.Command.Action != "archive" || proof.Command.Scope != nil || market.ValidateWriter(proof.Command) != nil || !market.Verify(proof.Command.Key, proof.CoordinationSignature, market.WriterBytes(proof.Command)) || !market.Verify(proof.Command.Device, proof.DeviceSignature, market.WriterBytes(proof.Command)) {
 			return wire.Snapshot{}, &applicationError{403, "recent_authorization", "Account read authorization is required."}
 		}
-		out, err := a.Store.RecentTrades(ctx, proof.Command.Key)
+		if len(in.Known) > 50 {
+			return wire.Snapshot{}, &applicationError{400, "invalid_page", "Too many active revisions."}
+		}
+		out, err := a.Store.RecentTrades(ctx, proof.Command.Key, in.Known)
 		if err != nil {
 			return out, internalError(err)
 		}

@@ -320,7 +320,7 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
   const errors: string[] = [];
   let marketReads=0,readsAtAbort:number|undefined;
-  const faultFile=new URL("../dist/worker-context-interruption.js",import.meta.url);
+  const faultFile=network.webFile("worker-context-interruption.js");
   network.serviceHook(async(request,phase)=>{if(phase==="request"&&["trade","snapshot","listing"].includes(request.operation))marketReads++;});
   if(abortContext){
     await context.exposeBinding("contextWriteAborted",()=>{readsAtAbort=marketReads;});

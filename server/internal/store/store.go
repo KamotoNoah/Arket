@@ -490,7 +490,7 @@ func (s *Store) Cursor(ctx context.Context) (int64, error) {
 // Recent display is ordered by committed transitions, not UUIDs or relay clocks.
 // Existing dual-signed recovery bindings identify the account's participants.
 // Only ten full rows leave SQL; no recovery ciphertext leaves this read.
-func (s *Store) RecentTrades(ctx context.Context, account string) (wire.Snapshot, error) {
+func (s *Store) RecentTrades(ctx context.Context, account string, known map[string]string) (wire.Snapshot, error) {
 	out := wire.Snapshot{Trades: []wire.Trade{}, Cursor: "0"}
 	bytes := 0
 	// One SQL snapshot binds the full rows to their committed ordering metadata.
@@ -517,6 +517,11 @@ func (s *Store) RecentTrades(ctx context.Context, account string) (wire.Snapshot
 		stamp := at.UTC().Format(time.RFC3339Nano)
 		trade.EventAt = &stamp
 		trade.EventSeq = &seq
+		// Hints only suppress redundant details after account selection. Keep
+		// the committed event metadata and every changed revision intact.
+		if revision, ok := known[trade.Id]; ok && revision == trade.Revision {
+			trade.Details = nil
+		}
 		encoded, err := json.Marshal(trade)
 		if err != nil {
 			return out, err

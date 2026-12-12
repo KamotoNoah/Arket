@@ -475,6 +475,17 @@ func TestRecentTradesUsesCommittedOrderAndAccountRecoveryBindings(t *testing.T) 
 			t.Fatal("missing or misordered full committed metadata")
 		}
 	}
+	known := map[string]string{out.Trades[0].Id: out.Trades[0].Revision, out.Trades[1].Id: "0"}
+	delta, failure := api.snapshotCall(ctx, authSession{}, snapshotInput{Recent: true, Authorization: &proof, Known: known})
+	if failure != nil || len(delta.Trades) != len(out.Trades) || delta.Cursor != out.Cursor {
+		t.Fatal("revision hints changed the recent page")
+	}
+	for i, row := range delta.Trades {
+		full := out.Trades[i]
+		if row.Id != full.Id || row.EventSeq == nil || *row.EventSeq != *full.EventSeq || row.EventAt == nil || *row.EventAt != *full.EventAt || (row.Details == nil) != (i == 0) {
+			t.Fatal("revision hints lost metadata or suppressed changed details")
+		}
+	}
 	// Full-size opaque evidence must not turn a bounded recent read into an
 	// oversized transport reply. Account bindings and each returned row stay exact.
 	d.Evidence = map[string]wire.SignedTradeCommand{f.buyer.actor: tradeSigned(f.buyer, f.trade, "evidence", market.TradePayload{Generation: d.Generation, Ciphers: []string{strings.Repeat("A", 1400<<10)}})}

@@ -13,7 +13,7 @@ async function hasSignIn(page:Page){
 
 test('creation shows one volatile phrase before password, survives failed protection and saves that exact phrase',async({browser})=>{
  test.setTimeout(60000);
- const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage(),faultFile=new URL('../dist/worker-creation-fault.js',import.meta.url);
+ const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage(),faultFile=f.webFile("worker-creation-fault.js");
  const outbound:string[]=[];page.on('request',request=>{if(request.postData())outbound.push(request.postData()!);});
  try{
   await writeFile(faultFile,workerFaultScript(`const send=self.postMessage.bind(self);
