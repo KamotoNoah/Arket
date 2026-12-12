@@ -60,13 +60,13 @@ A trader's mandatory marketplace reputation, held per account. Every publish and
 A blind-signed credential proving a number of completed trades without revealing which. It is redeemed on admission and replaced according to the new trade's outcome.
 
 **Standing window**:
-The temporary coordinator record that shares one account's admitted standing across overlapping trades without an account-wide identifier or parallel passes. It closes and issues a replacement pass once every admitted trade in the window reaches an outcome.
+The temporary coordinator record that shares one account's admitted standing across overlapping trades without an account-wide identifier or parallel passes. It can close once that trader has an outcome for every trade in the window.
 
 **New**:
 The explicit standing state of a first-time participant, admitted under the same rules as a pass.
 
 **Claim**:
-The outcome accounting that follows a finished trade: its redeemed pass is replaced, forfeited, or nothing is owed.
+The accounting for a trader's standing once their participation ends. Their standing window determines whether a replacement pass is due.
 
 ### Offers, trades and money
 
@@ -314,7 +314,7 @@ Hiding an unmatched offer without moving funds, and re-checking the same bond be
 Before payment readiness, a participant with a confirmed bond may cancel alone. That bond is split evenly between coordinator and peer (the odd satoshi to the peer); the principal returns intact.
 
 **Independent return**:
-After early cancellation, each participant's separately executed return of its own contributions, needing nothing from the other.
+A trader's separate return of their own contributions after early cancellation. Observation of that return settles the trader's standing obligation for this trade even if the other trader's return is still pending.
 
 **Cooperative cancellation**:
 Both traders' consent to exact returns of the observed locks, with no penalty. A request may be declined by the peer or retracted by the requester.

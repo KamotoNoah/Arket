@@ -235,3 +235,21 @@ func (a *Authority) ReturnEarly(ctx context.Context, t wire.Trade, d TradeDetail
 	}
 	return a.signPayout(ctx, s)
 }
+
+// ObserveEarlyReturn records one independently verified leg. The other
+// contributor may still be offline when this trader's participation ends.
+func ObserveEarlyReturn(t *wire.Trade, d *TradeDetails, actor, operation string) {
+	c := d.EarlyCancellation
+	leg := c.Returns[actor]
+	leg.Observed = operation
+	c.Returns[actor] = leg
+	if !c.SellerDefault && !(c.Penalty != nil && c.Penalty.Observed) {
+		for _, lock := range d.Locks {
+			owner := Person(*t, *d, LockOwner(*t, lock.Role)).Actor
+			if c.Returns[owner].Observed == "" {
+				return
+			}
+		}
+	}
+	t.State = "refunded"
+}

@@ -21,7 +21,7 @@ import {
   details,
   retiredTradeHeld,
   currentEscrowRenewal,
-  needsEscrowRenewal, quietPaymentEscrow,
+  needsEscrowRenewal, escrowRenewalPolicy,
   sameEscrowLocks,
   sameSignedFields,
   fundingTargets,
@@ -653,8 +653,8 @@ export function tradeSession(s:Session){
   }
   async function planSponsoredRenewal(trade:Trade,member:TradeMember){
     const d=details(trade),role=roleOf(trade,member.actor);
-    if(retiredTradeHeld(trade)||!s.reservationsKnown()||!role||!(quietPaymentEscrow(trade,d)||d.dispute&&(trade.state==="disputed"&&!d.executor||
-      trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d))))
+    const policy=escrowRenewalPolicy(trade,d,member.actor);
+    if(retiredTradeHeld(trade)||!s.reservationsKnown()||!role||!(policy.quiet||d.dispute&&policy.eligible))
       throw new Error("Financial This trade cannot renew escrow from your wallet right now.");
     if(d.readinessProof&&!d.dispute)originalDisputeLocks(trade,d);
     const locks=await observedLocks(trade,true);guard();
@@ -1879,11 +1879,10 @@ export function tradeSession(s:Session){
       const retained=await resumeBatchApproval(trade,"renew_escrow");
       if(retained){verifyTerms(retained);return retained;}
       const d=details(trade);
-      const accepted=trade.state==="adjudicating"&&d.executor===roleOf(trade,member.actor)&&!!d.released&&
-        !d.bitcoin&&!d.preparation&&!rulingUsesBitcoin(trade,d)&&rulingConsent(trade,member.actor,d);
-      const quiet=quietPaymentEscrow(trade,d)&&!!d.readinessProof;
+      const policy=escrowRenewalPolicy(trade,d,member.actor);
+      const quiet=policy.quiet&&!!d.readinessProof;
       if(quiet)originalDisputeLocks(trade,d);
-      if(!quiet&&(!(trade.state==="disputed"&&!d.executor||accepted)||(!d.refreshProof&&!d.ruling)))
+      if(!quiet&&(!policy.eligible||(!d.refreshProof&&!d.ruling)))
         throw new Error("Financial trade cannot authorize another escrow renewal right now.");
       if(currentEscrowRenewal(d))return trade;
       await observedLocks(trade,true);

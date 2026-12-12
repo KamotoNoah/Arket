@@ -9,7 +9,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProp
 import type { WalletState } from "../wallet/types";
 import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
-  details,retiredTradeHeld,quietPaymentEscrow,
+  details,retiredTradeHeld,escrowRenewalPolicy,
   contributionTotal,
   fundingContributions,
   canCancelEarly,
@@ -870,13 +870,12 @@ function ReadyTradeRoom({
   );
   const securityStatus = advancingContribution ? actionStatus
     : verificationIssue || (verifyingSecurity ? openingWallet?"Opening wallet and loading conversation…":"Securing trade funds…" : waiting);
-  const quietRenewalDue=quietPaymentEscrow(trade,d)&&!!d.escrowExpiresAt&&d.escrowExpiresAt*1000<=Date.now()+48*3600000;
+  const renewalPolicy=escrowRenewalPolicy(trade,d,actor);
+  const quietRenewalDue=renewalPolicy.quiet&&!!d.escrowExpiresAt&&d.escrowExpiresAt*1000<=Date.now()+48*3600000;
   const checkedRenewal=useRef("");
   useEffect(()=>{
     if(visible===false){checkedRenewal.current="";return;}
-    if(at!==undefined||readOnly||busy||renewalFeedback?.trade===trade.id||!role||!state.connected||!quietRenewalDue&&(!d.dispute||
-      !(trade.state==="disputed"&&!d.ruling&&!d.executor||
-        trade.state==="adjudicating"&&role===d.executor&&d.released&&!d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d))))return;
+    if(at!==undefined||readOnly||busy||renewalFeedback?.trade===trade.id||!role||!state.connected||!quietRenewalDue&&!renewalPolicy.prompt)return;
     const scope=JSON.stringify([state.sessionActor,trade.id,trade.revision]);
     if(checkedRenewal.current===scope)return;
     checkedRenewal.current=scope;

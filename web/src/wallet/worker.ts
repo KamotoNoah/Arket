@@ -296,8 +296,8 @@ let trading:(ReturnType<typeof tradeSession>&{
 })|undefined;
 // The background replay of a lost standing claim, bounded and guarded by the session.
 let standingRetryTimer:ReturnType<typeof setTimeout>|undefined;
-let standingRetryAttempts=0;
-function stopStandingRetry(){if(standingRetryTimer)clearTimeout(standingRetryTimer);standingRetryTimer=undefined;standingRetryAttempts=0;}
+let scheduledClaim:string|undefined;
+function stopStandingRetry(){if(standingRetryTimer)clearTimeout(standingRetryTimer);standingRetryTimer=undefined;scheduledClaim=undefined;}
 // The completed-trade screen reads the original payout through the same SDK
 // record owner as the ordinary withdrawal; no second Bitcoin scan or dialog
 // state. Publishing is display-only and can never complete the withdrawal.
@@ -330,37 +330,48 @@ function trades(){
   // command runs whether the terminal state was observed locally or pushed
   // to a passive participant. Nothing financial ever waits on it, and a lost
   // reply replays itself in the background instead of asking the user to.
-  const publishStanding=async(error?:unknown)=>{
+  const standing=standingFor(),claimWindow=standing.window!;
+  const publishStanding=async()=>{
     if(!current())return;
-    if(error)scheduleStandingRetry();
-    try{
-      const projection=await standingFor().projection();
-      if(current()){
-        if(!projection.pendingTrade)standingRetryAttempts=0;
-        state={...state,standing:projection};self.postMessage({state});
-      }
-    }catch{scheduleStandingRetry();}
+    const projection=await standing.projection();
+    if(current()){
+      state={...state,standing:projection};self.postMessage({state});
+    }
   };
-  const scheduleStandingRetry=()=>{
-    if(!current()||standingRetryTimer)return;
-    if(standingRetryAttempts>=5)return;
-    standingRetryAttempts++;
+  function scheduleStandingRetry(box=""){
+    if(!current()||scheduledClaim===box||!box&&standingRetryTimer)return;
+    stopStandingRetry();
+    const delay=claimWindow.retryDelay(box);
+    if(delay===undefined)return;
+    scheduledClaim=box;
     standingRetryTimer=setTimeout(()=>{
-      standingRetryTimer=undefined;
-      if(!current())return;
-      void retryReputation().catch(()=>{});
-    },Math.min(4000+standingRetryAttempts*5000,30000));
-  };
+      stopStandingRetry();
+      if(current())void retryReputation().catch(()=>{});
+    },delay);
+  }
   let standingRetry:Promise<void>|undefined;
   const retryReputation=()=>standingRetry??=(async()=>{
-    await session.retryStanding(async()=>scheduleStandingRetry(),id=>{
-      if(!current())return;
-      const entry=retention?.entries.get(id);
-      return entry?.claim??entry?.trade;
-    });
-    await publishStanding();
-  })().finally(()=>{standingRetry=undefined;});
-  const accountStanding=(trade:Trade)=>session.claim(trade,publishStanding);
+    const pending=await claimWindow.pendingClaim();
+    if(!current())return;
+    if(pending){
+      await session.retryStanding(async()=>{},id=>{
+        const entry=retention?.entries.get(id);
+        return entry?.claim??entry?.trade;
+      });
+      const remaining=await claimWindow.pendingClaim();
+      if(remaining)scheduleStandingRetry(remaining.box);
+    }
+    await publishStanding().catch(()=>{});
+  })().catch(error=>{
+    scheduleStandingRetry();
+    throw error;
+  }).finally(()=>{standingRetry=undefined;});
+  const accountStanding=async(trade:Trade)=>{
+    await claimWindow.retainClaim(trade.id,async()=>{
+      if(current())await session.claim(trade);
+    },scheduleStandingRetry);
+    await publishStanding().catch(()=>{});
+  };
   const session=tradeSession({keys:owner,device:device!,connection:active,journal,outbox,sessionActor:state.sessionActor!,standing:standingFor(),access:coordinator,
     chatResult:chat=>{if(current())self.postMessage({chat});},
     capture:(trade,member)=>{
@@ -398,7 +409,7 @@ function trades(){
   // Admissions whose join commands committed while the page was away are
   // accounted before this session serves its next trade.
   void session.reconcileStanding().catch(()=>{});
-  trading={...session,account:accountStanding,retryReputation,refreshReputation:publishStanding};
+  trading={...session,account:accountStanding,retryReputation,refreshReputation:()=>publishStanding().catch(()=>{})};
   // A fresh restore may have the exact closure, but not its local receipt.
   // Let it rejoin the existing background retry without delaying startup.
   void retryReputation().catch(()=>{});
@@ -2005,7 +2016,7 @@ self.onmessage = (
     const current=captureSession();
     void (async()=>{
       if(!current)throw new Error("Connect your wallet before retrying reputation.");
-      current();await trades().retryReputation();current();
+      current();stopStandingRetry();standingFor().window!.resumeRetries();await trades().retryReputation();current();
       self.postMessage({id,result:{state}});
     })().catch(error=>self.postMessage(classifyCommandError(id,error,state)));
     return;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {setImmediate} from "node:timers/promises";
 import {test} from "node:test";
 import type {Trade} from "../protocol";
-import {marketCompleteness,marketReads} from "./market-reads";
+import {marketCompleteness,marketReads,tradeDetailReads} from "./market-reads";
 
 function hold() {
   let release!: () => void;
@@ -77,4 +77,25 @@ test("completeness distinguishes summaries from full details, enforces listing t
   assert.equal(completeness.acceptListings([listed,{...listed,revision:"3"}]).length,0);
   assert.equal(completeness.acceptListings([{...listed,revision:"4"}]).length,1);
   assert.equal(completeness.listingAvailable("offer-1"),true);
+});
+
+test("room and notification share reads while checking independent freshness targets",async()=>{
+  const held=hold();
+  let calls=0;
+  const read=tradeDetailReads(async()=>{
+    const first=++calls===1;
+    await held.promise;
+    return {revision:first?"4":"5",event_seq:first?"12":"15"} as Trade;
+  },()=>true);
+  const pass=marketReads({current:()=>true,failed:(_,e)=>{throw e;},recovered:()=>{}});
+  const complete=marketCompleteness({notifyWorker:async()=>{}});
+  const results:string[]=[];
+  const room=read.observe(pass,complete,()=>true,"a",4n,t=>results.push(t.revision));
+  await Promise.resolve();
+  const notification=read.open("a",undefined,"15",t=>results.push(t.revision));
+  held.release();
+  await Promise.all([room,notification]);
+  assert.deepEqual(results,["4","5"]);
+  assert.equal(calls,2);
+  pass.close();
 });

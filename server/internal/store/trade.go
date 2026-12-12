@@ -1013,19 +1013,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		return wire.Trade{}, errors.New("observed batch differs from saved renewal")
 	}
 	if early {
-		actor := consent.Command.Actor
-		leg := d.EarlyCancellation.Returns[actor]
-		leg.Observed = leaf
-		d.EarlyCancellation.Returns[actor] = leg
-		complete := true
-		for _, l := range d.Locks {
-			if d.EarlyCancellation.Returns[market.Person(current, d, market.LockOwner(current, l.Role)).Actor].Observed == "" {
-				complete = false
-			}
-		}
-		if complete {
-			current.State = "refunded"
-		}
+		market.ObserveEarlyReturn(&current, &d, consent.Command.Actor, leaf)
 	} else if quiet {
 		if current.State == "cancelling" {
 			d.RetiredCancellation, d.Cancellation = d.Cancellation, nil
@@ -1065,7 +1053,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	if err != nil {
 		return wire.Trade{}, err
 	}
-	if withdrawal || early && current.State == "refunded" {
+	if withdrawal || early {
 		if err = applyStandingWindowOutcomes(ctx, tx, updated); err != nil {
 			return wire.Trade{}, err
 		}

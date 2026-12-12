@@ -234,6 +234,10 @@ type StandingWindowStatus struct {
 // Only the granted trade persona can project its own standing window. This
 // returns no window identifier, membership list or counterparty information.
 func (s *Store) StandingStatus(ctx context.Context, trade, actor, key string) (*StandingWindowStatus, error) {
+	return s.standingStatus(ctx, trade, actor, key, true)
+}
+
+func (s *Store) standingStatus(ctx context.Context, trade, actor, key string, reconcile bool) (*StandingWindowStatus, error) {
 	var v StandingWindowStatus
 	var archive, receipt []byte
 	err := s.Pool.QueryRow(ctx, `SELECT w.count,w.revision::text,w.closed,
@@ -248,6 +252,17 @@ WHERE m.trade_id=$1 AND m.actor=$2 AND m.window_key=$3`, trade, actor, key).Scan
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Older batch commits could leave an observed participant outstanding.
+	// Only reconcile after authenticating membership, never on startup.
+	if reconcile && !v.Closed && !v.Ready {
+		changed, err := s.reconcileBatchReturns(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			return s.standingStatus(ctx, trade, actor, key, false)
+		}
 	}
 	if v.Closed && len(archive) > 0 && len(receipt) > 0 {
 		var closure StandingClosure
@@ -283,4 +298,37 @@ func closeStandingWindow(ctx context.Context, tx pgx.Tx, key string, expectedCou
 		return errStandingWindow
 	}
 	return err
+}
+
+func (s *Store) reconcileBatchReturns(ctx context.Context, key string) (bool, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	// Lock matching trades in order before taking the single window lock.
+	rows, err := tx.Query(ctx, `SELECT t.id,p.actor FROM arket_v1.standing_window_trades p
+ JOIN arket_v1.trades t ON t.id=p.trade_id
+ WHERE p.window_key=$1 AND p.outcome IS NULL AND t.state='refunding'
+ AND p.actor IN (t.maker,t.taker) AND t.details::jsonb->>'outcome'='early_refund'
+ AND t.details::jsonb#>>ARRAY['earlyCancellation','returns',p.actor,'batch']='true'
+ AND t.details::jsonb#>>ARRAY['earlyCancellation','returns',p.actor,'observed'] <> ''
+ ORDER BY t.id FOR UPDATE OF t`, key)
+	if err != nil {
+		return false, err
+	}
+	type participant struct{ trade, actor string }
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p participant, err error) {
+		err = row.Scan(&p.trade, &p.actor)
+		return
+	})
+	if err != nil || len(pending) == 0 {
+		return false, err
+	}
+	for _, p := range pending {
+		if err = finishStandingWindowTrade(ctx, tx, key, p.trade, p.actor, standingPreserve); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }

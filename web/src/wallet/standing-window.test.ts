@@ -50,8 +50,41 @@ test("closure refusal leaves the active key available for the next trade",async(
  const first=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});
  const original=open(await first.admit(a,actor));
  const close=(await first.observe(a,actor,{count:0,revision:"1",ready:true,closed:false},original.key))!;
+ const savedClaim=(await first.pendingClaim())!;
+ for(const delay of [9000,14000,19000,24000,29000]){
+   await first.projection();
+   assert.equal(first.retryDelay(savedClaim.box),delay);
+ }
+ assert.equal(first.retryDelay(savedClaim.box),undefined);
+ assert.deepEqual(await first.pendingClaim(),savedClaim);
+ first.resumeRetries();
+ assert.equal(first.retryDelay(savedClaim.box),9000);
  await first.failClosure(a,close.payload);
  const next=open(await first.admit(b,actor));
  assert.equal(next.key,original.key);
  assert.equal(next.purpose,"join");
+});
+
+test("the outbox hands a saved claim to one bounded retry owner",async()=>{
+ let saved:StandingWindowState|undefined;
+ const owner=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});
+ const original=open(await owner.admit(a,actor));
+ const delays:number[]=[];
+ const schedule=(box:string)=>{
+   const delay=owner.retryDelay(box);
+   if(delay!==undefined)delays.push(delay);
+ };
+ await assert.rejects(owner.retainClaim(a,async()=>{throw Error("before save");},schedule),/before save/);
+ assert.deepEqual(delays,[]);
+ await owner.retainClaim(a,async()=>{
+   await owner.observe(a,actor,{count:0,revision:"1",ready:true,closed:false},original.key);
+   throw Error("lost reply");
+ },schedule);
+ const pending=await owner.pendingClaim();
+ for(let i=0;i<8;i++){
+   await owner.projection();
+   await owner.retainClaim(a,async()=>assert.fail("outbox replayed saved claim"),schedule);
+ }
+ assert.deepEqual(delays,[9000,14000,19000,24000,29000]);
+ assert.deepEqual(await owner.pendingClaim(),pending);
 });

@@ -478,6 +478,9 @@ independent return per participant using their existing participant+arbiter leaf
 observed independent return ends that participant's display and standing obligation (and
 compares exact checkpoint inputs so disjoint recipient work never blocks it) while the
 shared trade stays `refunding` until all contributors' returns are observed.
+Command and batch commits use the same independent return rule. An authenticated
+standing window check can reconcile an outstanding outcome from a previously
+recorded batch observation without executing another return.
 
 ### Dispute allocation, approval and activity
 
@@ -537,6 +540,10 @@ exact unspent contributions and the authorized zero fee. Observed renewal preser
 three scripts and values, the original signed award and the selected executor.
 The replacement payout binds the renewed outpoints and requires fresh exact
 consent from that executor. A payout with unresolved dispatch stays pending.
+
+The trade model distinguishes a renewal prompt, automatic renewal and executor
+eligibility. The trade room controls timing. The worker still checks live locks,
+consent and fees before signing.
 
 When an exact escrow renewal requires a fee, a permitted trader can review a
 paid batch. The trader approves one separate wallet input, the exact fee, and
@@ -648,6 +655,11 @@ completion increments once (capped at 10), forfeiture resets to zero and neutral
 preserve the count. When no admitted participation remains outstanding, the window closes
 atomically with the replacement blind-pass receipt.
 
+The outbox retries failed claims until the wallet saves the exact closing request.
+The standing window then owns a limit of five automatic retries for that request
+in a wallet session. The worker schedules the timers. Refreshing the displayed
+tier never resets the limit. Explicit retry or reopening can resume the saved claim.
+
 **Accepted tradeoff:** the coordinator can link trades admitted to the same temporary
 window while that window remains open; other traders see only the standing tier and
 distinct trade personas.
@@ -725,7 +737,7 @@ verification, maturity and fee consent:
 ## Responsiveness and performance
 
 Read-only observation and history never occupy the financial queue.
-`web/src/trade/market-reads.ts` coalesces in-flight reads and merges complete
+`web/src/trade/market-reads.ts` coalesces in-flight reads, checks room revisions and notification event sequences independently, and merges complete
 authenticated action replies directly into the projection; `web/src/wallet/trade-follow-up.ts`
 tracks recovery-context and standing completion separately in a 256-trade finished
 progress ring (never evicting unfinished work) and reuses the outbox retry timer so busy

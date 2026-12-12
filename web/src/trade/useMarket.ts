@@ -12,13 +12,13 @@ import type { Session, Snapshot, Trade } from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade,mergeTrades} from "./view";
-import {marketCompleteness,marketReads,type ListingVersion,type TradeRead} from "./market-reads";
+import {marketCompleteness,marketReads,tradeDetailReads,type ListingVersion,type TradeRead} from "./market-reads";
 import {useTradeUpdates} from "./useTradeUpdates";
 import type {TradeUpdate,TradeUpdatePage} from "./update-view";
 
 type Scope="market"|"active"|"history";
 type Page={next?:string;loaded:boolean;loading:boolean;error:string};
-type ReadTarget = {kind:TradeRead;id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
+type ReadTarget = {kind:Exclude<TradeRead,"detail">;id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
 // Only the public snapshot/stream populates this display fallback. It does
 // not seed live revision checks, authenticated pages, or take admission.
 const publicCacheKey=`arket.market.public-listings:${DEPLOYMENT}`;
@@ -65,14 +65,11 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const accountScope=useRef({actor,recoveryRevision});
   if(accountScope.current.actor!==actor||accountScope.current.recoveryRevision!==recoveryRevision)accountScope.current={actor,recoveryRevision};
   const scope=accountScope.current;
-  const detailRequests=useMemo(()=>new Map<string,Promise<Trade>>(),[scope]);
-  function readDetail(id:string){
-    const pending=detailRequests.get(id);
-    if(pending)return pending;
-    const work=request<Trade>("trade",{id}).finally(()=>detailRequests.delete(id));
-    detailRequests.set(id,work);
-    return work;
-  }
+  const alive = useRef(true);
+  const readDetail = useMemo(() => tradeDetailReads(
+    id => request<Trade>("trade", {id}),
+    () => alive.current && accountScope.current === scope,
+  ), [scope]);
   const previousActor=useRef<string|undefined>(undefined);
   const pageReader=useRef<((scope:Scope,reset?:boolean)=>Promise<void>)|undefined>(undefined);
   const detailReader=useRef<((trade:Trade)=>Promise<void>)|undefined>(undefined);
@@ -89,7 +86,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const refreshChat=(id:string)=>setChatUpdate(old=>({id,revision:(old?.revision??0)+1}));
   const views=useRef(new Map<string,TradeView>());
   const ownedIDs=useRef(new Set<string>());
-  const alive = useRef(true);
   const receivedAt=useRef(new WeakMap<Trade,number>());
   const remember=(incoming:TradeView[])=>{
     const changed=incoming.filter(trade=>{
@@ -220,7 +216,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           const value=await (target.kind==="recent"?recentSnapshot<T>()
             :target.kind==="updateHeads"?request<T>("changes",{heads:target.ids})
             :target.kind==="listing"?request<T>("listing",{id:target.id})
-            :target.kind==="recipient"?request<T>("trade",{id:target.id,summary:true}):readDetail(target.id) as Promise<T>);
+            :request<T>("trade",{id:target.id,summary:true}));
           if(current())await apply(value);
         }catch(error){
           if(!current()||satisfied())return;
@@ -309,7 +305,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     };
     pageReader.current=loadPage;
     const refreshDetail=(id:string,revision?:bigint,apply=upsert)=>
-      refresh<Trade>({kind:"detail",id},apply,undefined,revision);
+      readDetail.observe(reads,completeness,current,id,revision,apply);
     detailReader.current=async trade=>{
       if(hasRevision("detail",trade.id,BigInt(trade.revision)))return;
       setOpeningTrade(trade.id);
@@ -552,16 +548,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     updates,
     readSavedTrade:async(id:string,through?:string)=>{
       const known=trades.find(trade=>trade.id===id);
-      if(known&&(!through||known.details&&BigInt(known.event_seq??0)>=BigInt(through)))return known;
-      let trade=await readDetail(id);
-      if(through&&BigInt(trade.event_seq??0)<BigInt(through)){
-        if(accountScope.current!==scope||!alive.current)throw new Error("Wallet session changed.");
-        trade=await readDetail(id);
-        if(BigInt(trade.event_seq??0)<BigInt(through))throw new Error("Trade update is still loading.");
-      }
-      if(!alive.current||accountScope.current!==scope)throw new Error("Wallet session changed.");
-      upsert(trade);
-      return trade;
+      return readDetail.open(id,known,through,upsert);
     },
     session,
     activityTrades,

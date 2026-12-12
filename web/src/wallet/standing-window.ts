@@ -45,6 +45,11 @@ export function standingWindowState(options:{
   read:()=>Promise<StandingWindowState|undefined>;
   write:(state:StandingWindowState)=>Promise<void>;
 }){
+  let retryBox:string|undefined, attempts=0, readFailures=0;
+  async function pendingClaim(){
+    const closing=(await options.read())?.window?.closing;
+    return closing && {trade:closing.trade,box:closing.payload.standing.window.box};
+  }
   let tail=Promise.resolve();
   const ordered=<T>(work:()=>Promise<T>)=>{
     const next=tail.then(work);tail=next.then(()=>{},()=>{});return next;
@@ -145,6 +150,29 @@ export function standingWindowState(options:{
       // guard still owns whether the target account is current.
       await options.write(checkpoint);
     });},
+    // The saved closing envelope identifies one claim across projections and retries.
+    pendingClaim,
+    // Until a closing is durable, throw back to the outbox so it retains
+    // the exact observation. A saved claim has only one retry owner.
+    async retainClaim(trade:string,claim:()=>Promise<unknown>,schedule:(box:string)=>void){
+      const pending=await pendingClaim();
+      if(pending?.trade===trade){schedule(pending.box);return;}
+      try{await claim();}
+      catch(error){
+        const saved=await pendingClaim();
+        if(saved?.trade!==trade)throw error;
+        schedule(saved.box);
+      }
+    },
+    retryDelay(box?:string){
+      // An unavailable store must never reset a known claim's budget.
+      if(!box)return readFailures<5?4000+5000*++readFailures:undefined;
+      readFailures=0;
+      if(retryBox!==box){retryBox=box;attempts=0;}
+      if(attempts>=5)return;
+      return 4000+5000*++attempts;
+    },
+    resumeRetries(){attempts=readFailures=0;},
     async pendingTrades(){
       const closing=(await options.read())?.window?.closing;
       return closing?[closing.trade]:[];

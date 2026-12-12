@@ -922,18 +922,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				reject("early return awaits exact Ark observation.")
 				return
 			}
-			leg.Observed = p.Operation
-			d.EarlyCancellation.Returns[c.Actor] = leg
-			complete := true
-			for _, lock := range d.Locks {
-				owner := market.Person(t, d, market.LockOwner(t, lock.Role)).Actor
-				if d.EarlyCancellation.Returns[owner].Observed == "" {
-					complete = false
-				}
-			}
-			if complete || d.EarlyCancellation.SellerDefault || d.EarlyCancellation.Penalty != nil && d.EarlyCancellation.Penalty.Observed {
-				t.State = "refunded"
-			}
+			market.ObserveEarlyReturn(&t, &d, c.Actor, p.Operation)
 			break
 		}
 		if d.Bitcoin != nil {

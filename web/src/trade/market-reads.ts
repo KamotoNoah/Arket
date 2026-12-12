@@ -114,6 +114,68 @@ export function marketCompleteness(options:{
   };
 }
 
+type DetailTarget = {revision: bigint} | {eventSequence: bigint};
+
+export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: () => boolean) {
+  const pending = new Map<string, Promise<Trade>>();
+
+  function read(id: string) {
+    const active = pending.get(id);
+    if (active) return active;
+    const work = load(id).finally(() => pending.delete(id));
+    pending.set(id, work);
+    return work;
+  }
+
+  function checkScope() {
+    if (!current()) throw new Error("Wallet session changed.");
+  }
+
+  function reached(trade: Trade, target?: DetailTarget) {
+    if (!target) return true;
+    return "revision" in target
+      ? BigInt(trade.revision) >= target.revision
+      : BigInt(trade.event_seq ?? 0) >= target.eventSequence;
+  }
+
+  async function fresh(id: string, target?: DetailTarget) {
+    checkScope();
+    let trade = await read(id);
+    checkScope();
+    if (!reached(trade, target)) {
+      trade = await read(id);
+      checkScope();
+      if (!reached(trade, target)) throw new Error("Trade update is still loading.");
+    }
+    return trade;
+  }
+
+  async function open(id:string, known:Trade|undefined, through:string|undefined, apply:(trade:Trade)=>void){
+    checkScope();
+    const target=through===undefined?undefined:{eventSequence:BigInt(through)};
+    if(known&&(!target||known.details&&reached(known,target)))return known;
+    const trade=await fresh(id,target);
+    checkScope();
+    apply(trade);
+    return trade;
+  }
+
+  function observe(pass:ReturnType<typeof marketReads>,complete:ReturnType<typeof marketCompleteness>,
+    active:()=>boolean,id:string,revision:bigint|undefined,apply:(trade:Trade)=>void){
+    const satisfied=()=>revision!==undefined&&complete.hasRevision("detail",id,revision);
+    return pass.refresh("detail:"+id,{revision,satisfied,load:async()=>{
+      try{
+        const trade=await fresh(id,revision===undefined?undefined:{revision});
+        if(active())apply(trade);
+      }catch(error){
+        if(active()&&!satisfied())throw error;
+      }
+    }});
+  }
+  return {open,observe};
+
+}
+
 // One observer pass owns revision-aware read admission and retry. Renderers
 // publish results; the Channel still owns grants and the committed cursor.
 export function marketReads(options: {

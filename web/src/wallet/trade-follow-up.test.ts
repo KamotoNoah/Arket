@@ -1,6 +1,7 @@
 import {setImmediate} from "node:timers/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
+import {escrowRenewalPolicy,type TradeDetails} from "../trade/model";
 import type {Trade} from "../protocol";
 import {FinancialBusy,TradeFundsUnavailable} from "./types";
 import {retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
@@ -195,4 +196,16 @@ test("failed claims retain exact work while unrelated recovery publishes",async(
   assert.equal(calls.filter(call=>call==="recover:a:2").length,1);
   assert.equal(owner.flush(false),true);
   owner.close();
+});
+
+test("an executor prompt cannot authorize a renewal and stops at payout preparation",()=>{
+  const t:Trade={...trade("case","4"),state:"adjudicating",maker:"alice",maker_role:"buyer",taker:"bob"};
+  const d={maker:{actor:"alice"},taker:{actor:"bob"},executor:"buyer",released:{},dispute:{}} as TradeDetails;
+  const policy=escrowRenewalPolicy(t,d,"alice");
+  assert.equal(policy.prompt,true);
+  assert.equal(policy.eligible,false);
+  assert.equal(policy.automatic,false);
+  assert.equal(escrowRenewalPolicy(t,d,"bob").prompt,false);
+  for(const field of ["bitcoin","preparation"])
+    assert.equal(escrowRenewalPolicy(t,{...d,[field]:{}},"alice").prompt,false);
 });

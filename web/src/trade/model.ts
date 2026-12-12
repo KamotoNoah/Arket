@@ -143,12 +143,27 @@ export function currentEscrowRenewal(d: TradeDetails): boolean {
 export function quietPaymentEscrow(trade:Trade,d:TradeDetails){
   return !!d.paymentReadyAt&&!!d.readinessRenewal&&!d.outcome&&!d.dispute&&["funded","payment_sent","cancelling"].includes(trade.state);
 }
+// A prompt only depends on the displayed trade. Signing additionally
+// requires verified executor consent and fresh wallet observations.
+export function escrowRenewalPolicy(trade:Trade,d:TradeDetails,actor:string){
+  const role=roleOf(trade,actor);
+  const quiet=quietPaymentEscrow(trade,d);
+  const disputed=trade.state==="disputed"&&!d.executor;
+  const selected=trade.state==="adjudicating"&&!!role&&role===d.executor&&!!d.released&&
+    !d.preparation&&!d.bitcoin&&!rulingUsesBitcoin(trade,d);
+  return {
+    quiet,
+    prompt:!!role&&!!d.dispute&&(disputed&&!d.ruling||selected),
+    get automatic(){
+      return !currentEscrowRenewal(d)&&(disputed&&!!d.dispute&&!!d.refreshProof||quiet&&!!d.readinessProof);
+    },
+    get eligible(){return disputed||selected&&rulingConsent(trade,actor,d);},
+  };
+}
 export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
   if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return false;
   const d=parsed??details(trade);
-  if(currentEscrowRenewal(d))return false;
-  if(trade.state==="disputed")return !!d.dispute&&!!d.refreshProof&&!d.executor;
-  return !!d.readinessProof&&quietPaymentEscrow(trade,d);
+  return escrowRenewalPolicy(trade,d,"").automatic;
 }
 export const details=(value:TradeInput):TradeDetails=>{
   if(isSettlementPlan(value))return value.details;

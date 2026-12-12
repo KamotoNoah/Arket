@@ -431,6 +431,8 @@ func (resumeOnlyIdentity) SignTransaction(context.Context, string, map[string]st
 func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
 	f := fundedCancellationFixture(t, "buyer", "matched", "seller", false, "maker_bond", "taker_bond", "principal")
 	f.reader.filterPoints = true
+	f.seller.seedStandingParticipation(t, f.trade, 1)
+	f.buyer.seedStandingParticipation(t, f.trade, 1)
 	d, _ := market.ReadDetails(f.trade)
 	payout := earlyProposal(t, f, f.trade, f.buyer.actor)
 	var receipt wire.Receipt
@@ -467,6 +469,73 @@ func TestSweptIndependentReturnResumesRegisteredBatch(t *testing.T) {
 	if mock.calls != 1 || mock.resumes != 1 || final.EarlyCancellation.Returns[f.seller.actor].Observed != mock.leafTxid || final.EarlyCancellation.Returns[f.buyer.actor].Observed != "" {
 		t.Fatal("independent return did not reconcile just its own batch", mock.calls, mock.resumes)
 	}
+	ctx := t.Context()
+	var recorded bool
+	if err := f.db.Pool.QueryRow(ctx, "SELECT outcome IS NOT NULL FROM arket_v1.standing_window_trades WHERE trade_id=$1 AND actor=$2", f.trade.Id, f.seller.actor).Scan(&recorded); err != nil || !recorded {
+		t.Fatal("missing standing at batch commit", err)
+	}
+	// Simulate a batch recorded before independent standing was applied.
+	if _, err := f.db.Pool.Exec(ctx, "UPDATE arket_v1.standing_window_trades SET outcome=NULL WHERE trade_id=$1 AND actor=$2", f.trade.Id, f.seller.actor); err != nil {
+		t.Fatal(err)
+	}
+	current := f.current()
+	if current.State != "refunding" {
+		t.Fatalf("expected refunding while buyer has no observation, got %s", current.State)
+	}
+	for _, trader := range []struct {
+		name string
+		b    *browser
+		want bool
+	}{{"buyer", f.buyer, false}, {"seller", f.seller, true}} {
+		status, err := f.db.StandingStatus(t.Context(), current.Id, trader.b.actor, trader.b.standingWindowKey())
+		if err != nil || status == nil {
+			t.Fatalf("cannot read %s standing (%v)", trader.name, err)
+		}
+		t.Logf("trade=%s, %s return observed=%t, standing ready=%t, count=%d", current.State, trader.name, final.EarlyCancellation.Returns[trader.b.actor].Observed != "", status.Ready, status.Count)
+		if status.Ready != trader.want || status.Count != 1 {
+			t.Errorf("%s standing ready=%t, expected %t with unchanged count 1", trader.name, status.Ready, trader.want)
+		}
+	}
+
+	actor, peer := f.seller, f.buyer
+
+	var signs atomic.Int32
+	sign := func(count int, blinded []byte) ([]byte, error) {
+		if count != 1 || len(blinded) != 1 {
+			t.Error("independent return changed the replacement count or request")
+		}
+		signs.Add(1)
+		return []byte{1}, nil
+	}
+	command := func(person *browser) wire.SignedTradeCommand {
+		return tradeSigned(person, current, "standing", map[string]any{"count": 1, "blinded": "01", "standing": person.standingPresentation(current.Id, "close", nil)})
+	}
+	claim := func(signed wire.SignedTradeCommand) (store.Result, error) {
+		presentation := market.ReadStanding(signed.Command.Payload)
+		proof, err := market.OpenStandingWindowProof(*presentation.Window, actor.api.Service.secret, signed.Command.TradeId, signed.Command.Actor)
+		if err != nil {
+			return store.Result{}, err
+		}
+		return f.db.Standing(ctx, signed.Command, sign, store.StandingCloseAuthorization{Proof: proof, Archive: signed.Recovery})
+	}
+
+	if result, err := claim(command(peer)); err != nil || result.Status != 409 || signs.Load() != 0 {
+		t.Fatalf("the offline peer still owes its own return: %v %+v", err, result)
+	}
+	approved := command(actor)
+	result, err := claim(approved)
+	if err != nil || result.Status != 200 || signs.Load() != 1 {
+		t.Fatalf("confirmed return must restore its owner's standing: %v %+v", err, result)
+	}
+	if duplicate, err := claim(command(actor)); err != nil || duplicate.Status != 409 || signs.Load() != 1 {
+		t.Fatalf("a second command must not issue another pass: %v %+v", err, duplicate)
+	}
+
+	if replay, err := claim(approved); err != nil || replay.Status != 200 || string(replay.Body) != string(result.Body) || signs.Load() != 1 {
+		t.Fatal("replay changed the receipt or issued a second pass")
+	}
+	t.Logf("buyer claim 409, seller claim 200, duplicate 409, same receipt on replay, issuances=%d", signs.Load())
+
 }
 
 func TestSweptLosingTakeResumesRegisteredBatch(t *testing.T) {
