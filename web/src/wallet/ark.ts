@@ -855,6 +855,23 @@ export async function connectArk(
   const intentRepository=sharedIntentRepository(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)),()=>journal()?.operations.values()??[],async()=>{
     return [...journal()?.retainedInputs.values()??[],...await getSwapLockedOutpoints(swaps)];
   });
+  async function close() {
+    try {
+      await transport.maintenance?.close();
+    } finally {
+      try {
+        await transport.wallet?.dispose();
+      } finally {
+        provider.dispose();
+        await Promise.all([
+          swaps[Symbol.asyncDispose](),
+          walletRepository[Symbol.asyncDispose](),
+          contractRepository[Symbol.asyncDispose](),
+          intentRepository[Symbol.asyncDispose](),
+        ]);
+      }
+    }
+  }
   try {
     // Reads are exposed only for explicit discovery/receiving. Routine
     // balance and send use Ark-only public methods; mutations remain guarded.
@@ -994,25 +1011,10 @@ export async function connectArk(
       ordinaryObserved:(id:string,address:string,amount:string)=>transport.ordinaryObserved(id,address,amount),
       fundTrade:(...args:Parameters<typeof transport.fundTrade>)=>transport.fundTrade(...args),
       tradePayout:(...args:Parameters<typeof transport.tradePayout>)=>wallet.withTransactionLock(()=>transport.tradePayout(...args)),
-      async close() {
-        await transport.maintenance?.close();
-        await wallet.dispose();
-        provider.dispose();
-        await Promise.all([
-          swaps[Symbol.asyncDispose](),
-          walletRepository[Symbol.asyncDispose](),
-          contractRepository[Symbol.asyncDispose](),
-          intentRepository[Symbol.asyncDispose](),
-        ]);
-      },
+      close,
     };
   } catch (error) {
-    provider.dispose();
-    await Promise.all([
-      walletRepository[Symbol.asyncDispose](),
-      contractRepository[Symbol.asyncDispose](),
-      intentRepository[Symbol.asyncDispose](),
-    ]);
+    await close().catch(()=>{});
     throw error;
   }
 }

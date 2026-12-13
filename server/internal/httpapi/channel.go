@@ -242,15 +242,8 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 					d, err := market.ReadDetails(v)
 					quiet := market.QuietEscrow(v, d)
 					if err == nil && (d.Dispute != nil || quiet) {
-						consent := d.Dispute
-						if quiet {
-							consent = d.ReadinessRenewal
-						}
-						if d.Renewal != nil {
-							consent = d.Renewal
-						}
-						if _, ok := market.CurrentEscrowRenewal(d); ok && slices.Contains(session.Actors, consent.Command.Actor) &&
-							(quiet || v.State == "disputed" && d.Executor == "" || market.AcceptedRulingRenewal(v, d, consent.Command.Actor)) {
+						if approval, ok := market.CurrentEscrowRenewal(d); ok && slices.Contains(session.Actors, approval.Consent.Command.Actor) &&
+							(quiet || v.State == "disputed" && d.Executor == "" || market.AcceptedRulingRenewal(v, d, approval.Consent.Command.Actor)) {
 							v, _, err = a.reviewEscrowFunding(ctx, v, d)
 						}
 					}

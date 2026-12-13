@@ -170,6 +170,17 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "writer_uncertain", Message: "Check the exact payout before renewing escrow."}), nil
 				}
 			}
+			if c.Action == "open_bitcoin" {
+				// The same row lock orders an invitation against registration. An
+				// unused free approval can still be superseded at trader selection.
+				allowed, err := exitRenewalReady(ctx, tx, current, currentDetails)
+				if err != nil {
+					return Result{}, err
+				}
+				if !allowed {
+					return result(409, wire.Failure{Code: "refresh_pending", Message: "Check the escrow renewal before opening a unilateral exit."}), nil
+				}
+			}
 			if market.QuietEscrow(current, currentDetails) || c.Action == "ruling" || c.Action == "renew_escrow" || c.Action == "accept_ruling" {
 				var pending bool
 				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=202)`, currentDetails.Arbiter, escrowRenewalID(current, currentDetails)).Scan(&pending); err != nil {
@@ -324,6 +335,11 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			}
 			out = result(200, wire.Receipt{CommandId: c.CommandId, Trade: next})
 		}
+	}
+	// The invitation ID is stable across revisions of one ruling. A stale
+	// review must not consume it before the operator can refresh and retry.
+	if c.Action == "open_bitcoin" && out.Status != 200 {
+		return out, nil
 	}
 	if _, e = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body); e != nil {
 		return Result{}, e
@@ -725,24 +741,32 @@ func (s *Store) Standing(ctx context.Context, c wire.TradeCommand,
 	return result(409, wire.Failure{Code: "standing_admission", Message: "The private reputation update is required."}), nil
 }
 
-// The internal receipt is scoped to one signed renewal authorization. Its
-// namespaced command ID cannot be requested as a signed trade command UUID.
-func escrowRenewalConsent(d market.TradeDetails) *wire.SignedTradeCommand {
-	if d.Outcome == "withdrawal" || d.Outcome == "early_refund" || d.Outcome == "take_return" {
-		return d.ReleaseConsent
+func exitRenewalReady(ctx context.Context, tx pgx.Tx, t wire.Trade, d market.TradeDetails) (bool, error) {
+	approval, current := market.CurrentEscrowRenewal(d)
+	if current && approval.Refresh.FeeSats != 0 {
+		return false, nil
 	}
-	if d.Renewal != nil {
-		return d.Renewal
+	var ready bool
+	if d.Renewal != nil && !current {
+		if !approval.ReplacedBy(t, d) {
+			return false, nil
+		}
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands
+			WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=200
+			AND convert_from(result,'UTF8')::jsonb->>'Commitment'=$4 AND convert_from(result,'UTF8')::jsonb->>'Leaf'=$5)`,
+			d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*approval.Consent), d.RefreshProof.CommitmentTxid, d.Locks[0].Txid).Scan(&ready)
+		return ready, err
 	}
-	if d.Dispute == nil {
-		return d.ReadinessRenewal
-	}
-	return d.Dispute
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM arket_v1.commands
+		WHERE actor=$1 AND command_id=$2 AND status IN (202,410))`, d.Arbiter, escrowRenewalID(t, d)).Scan(&ready)
+	return ready, err
 }
 
+// The internal receipt is scoped to one signed renewal authorization. Its
+// namespaced command ID cannot be requested as a signed trade command UUID.
 func escrowRenewalID(t wire.Trade, d market.TradeDetails) string {
 	if market.QuietEscrow(t, d) {
-		return "readiness-refresh:" + t.Id + ":" + escrowRenewalConsent(d).Command.CommandId
+		return "readiness-refresh:" + t.Id + ":" + d.EscrowBatchConsent().Command.CommandId
 	}
 	if d.Outcome == "take_return" {
 		return "take-refresh:" + d.Locks[0].Txid
@@ -750,7 +774,7 @@ func escrowRenewalID(t wire.Trade, d market.TradeDetails) string {
 	if d.Renewal == nil && d.Outcome != "withdrawal" && d.Outcome != "early_refund" {
 		return "refresh:" + t.Id
 	}
-	return "refresh:" + t.Id + ":" + escrowRenewalConsent(d).Command.CommandId
+	return "refresh:" + t.Id + ":" + d.EscrowBatchConsent().Command.CommandId
 }
 
 type RefreshAttempt struct {
@@ -771,7 +795,7 @@ func (s *Store) DisputeRefreshAttempt(ctx context.Context, t wire.Trade, d marke
 	if err != nil {
 		return nil, err
 	}
-	if digest != market.RulingDigest(*escrowRenewalConsent(d)) {
+	if digest != market.RulingDigest(*d.EscrowBatchConsent()) {
 		return nil, errors.New("dispute refresh authorization changed")
 	}
 	var attempt RefreshAttempt
@@ -826,7 +850,7 @@ func (s *Store) StartDisputeRefresh(ctx context.Context, t wire.Trade, d market.
 	// independently fences simultaneous reviews without holding SQL across Ark.
 	tag, err := s.Pool.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
         SELECT $1,$2,$3,202,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
-        ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), raw, t.Id, t.Revision, t.State)
+        ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*d.EscrowBatchConsent()), raw, t.Id, t.Revision, t.State)
 	if err == nil && tag.RowsAffected() != 1 {
 		return errors.New("escrow changed or batch already started")
 	}
@@ -846,7 +870,7 @@ func (s *Store) startSponsoredRefresh(ctx context.Context, t wire.Trade, d marke
 	defer tx.Rollback(ctx)
 	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
 		SELECT $1,$2,$3,202,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
-		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), raw, t.Id, t.Revision, t.State)
+		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*d.EscrowBatchConsent()), raw, t.Id, t.Revision, t.State)
 	if err != nil {
 		return err
 	}
@@ -869,7 +893,7 @@ func (s *Store) startSponsoredRefresh(ctx context.Context, t wire.Trade, d marke
 		return errors.New("renewal sponsor belongs to another operation")
 	}
 	tag, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor, command_id, digest, status, result)
-		VALUES($1,$2,$3,202,$4) ON CONFLICT DO NOTHING`, retiredRulingOwner, "renewal-sponsor-input:"+point, market.RulingDigest(*escrowRenewalConsent(d)), []byte(`{}`))
+		VALUES($1,$2,$3,202,$4) ON CONFLICT DO NOTHING`, retiredRulingOwner, "renewal-sponsor-input:"+point, market.RulingDigest(*d.EscrowBatchConsent()), []byte(`{}`))
 	if err != nil {
 		return err
 	}
@@ -901,7 +925,7 @@ func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade
 	if err != nil {
 		return err
 	}
-	digest := market.RulingDigest(*escrowRenewalConsent(d))
+	digest := market.RulingDigest(*d.EscrowBatchConsent())
 	write := true
 	for ctx.Err() == nil {
 		if write {
@@ -958,7 +982,7 @@ func (s *Store) advanceDisputeRefresh(ctx context.Context, t wire.Trade, d marke
 	if err != nil {
 		return err
 	}
-	tag, err := s.Pool.Exec(ctx, `UPDATE arket_v1.commands SET result=$4 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND result=$5`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*escrowRenewalConsent(d)), after, before)
+	tag, err := s.Pool.Exec(ctx, `UPDATE arket_v1.commands SET result=$4 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND result=$5`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*d.EscrowBatchConsent()), after, before)
 	if err == nil && tag.RowsAffected() != 1 {
 		return errors.New("escrow renewal checkpoint changed")
 	}
@@ -987,7 +1011,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	quiet := market.QuietEscrow(current, d) && market.QuietEscrow(current, source)
 	validState := quiet && proof != nil || !withdrawal && (current.State == "disputed" && d.Executor == "" || accepted) && proof != nil ||
 		withdrawal && current.State == "withdrawing" && d.Outcome == "withdrawal" && d.Released == nil
-	consent := escrowRenewalConsent(d)
+	consent := d.EscrowBatchConsent()
 	early := source.Outcome == "early_refund"
 	originalLocks := d.Locks
 	if early && d.EarlyCancellation != nil && source.ReleaseConsent != nil {
@@ -1002,7 +1026,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 		consent = plan.ReleaseConsent
 	}
 	if !validState || consent == nil || d.Generation != source.Generation || !slices.Equal(originalLocks, source.Locks) ||
-		market.RulingDigest(*consent) != market.RulingDigest(*escrowRenewalConsent(source)) {
+		market.RulingDigest(*consent) != market.RulingDigest(*source.EscrowBatchConsent()) {
 		return wire.Trade{}, errors.New("escrow changed before batch completion")
 	}
 	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET status=200 WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202 AND convert_from(result,'UTF8')::jsonb->>'Commitment'=$4 AND convert_from(result,'UTF8')::jsonb->>'Leaf'=$5`, d.Arbiter, escrowRenewalID(current, source), market.RulingDigest(*consent), commitment, leaf)

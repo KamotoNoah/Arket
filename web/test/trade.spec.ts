@@ -34,7 +34,8 @@ test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with re
   a.rejectWrites=a.disconnectOnRead=b.rejectWrites=b.disconnectOnRead=!backups;
   const transport=await relayFixture();transport.loseAcks=true;
   const receiptProbe=outcome==="dispute"&&makerRole==="buyer";
-  const f=await boardingFixture({clockOffset:outcome==="dispute"?45-3*3600:undefined,fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
+  const inviteExit=!!paidRenewal&&!!backups;
+  const f=await boardingFixture({bitcoinDisputes:inviteExit,clockOffset:outcome==="dispute"?45-3*3600:undefined,fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
   const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900};
   const options={viewport,isMobile:!!process.env.ARKET_UI_PHONE,hasTouch:!!process.env.ARKET_UI_PHONE};
   const makerContext=await browser.newContext(options),takerContext=await browser.newContext(options);
@@ -457,6 +458,17 @@ IDBObjectStore.prototype.put=function(value,...args){
           const refreshed=JSON.parse(current.details!);
           expect(refreshed.refreshProof).toBeTruthy();
           expect(f.calls.register).toBe(1);
+          if(inviteExit){
+            const response=arbiter.waitForResponse(r=>r.url().endsWith("/open-bitcoin"));
+            await arbiter.getByRole("button",{name:"Open unilateral exit",exact:true}).click();
+            const opened=await response;
+            expect(opened.ok(),opened.ok()?"":await opened.text()).toBe(true);
+            const invited=JSON.parse((await f.trade(id)).details!);
+            expect(invited.bitcoinRecoveryRuling).toBe(refreshed.ruling.command.command_id);
+            expect(invited.rulingSelection).toBeUndefined();
+            expect(invited.locks).toEqual(refreshed.locks);
+            expect(f.calls.register).toBe(1);
+          }
         }
         const beforePayout={submit:f.calls.submitArk,finalize:f.calls.finalizeArk,pending:f.calls.pendingArk};
         let payoutReply:Promise<void>|undefined;
@@ -478,8 +490,11 @@ IDBObjectStore.prototype.put=function(value,...args){
           });
         }
         for(const [role,page] of [["buyer",buyer],["seller",seller]] as const)if(rulingSigner(current,role)){
-          await expect(page.getByRole("button",{name:"Approve dispute payment",exact:true})).toBeEnabled({timeout:30000});
-          await page.getByRole("button",{name:"Approve dispute payment",exact:true}).click();await page.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
+          if(inviteExit)await expect(page.getByRole("button",{name:"Review unilateral exit",exact:true})).toBeVisible({timeout:30000});
+          const approve=page.getByRole("button",{name:inviteExit?"Approve payment via Ark":"Approve dispute payment",exact:true});
+          await expect(approve).toBeEnabled({timeout:30000});
+          await approve.click();
+          await page.getByRole("dialog").getByRole("button",{name:"Confirm dispute payment",exact:true}).click();
         }
         if(payoutReply){
           try{

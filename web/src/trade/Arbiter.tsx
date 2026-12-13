@@ -40,6 +40,13 @@ export function Arbiter() {
   );
 }
 
+function verifyCase(trade:Trade){
+  const d=details(trade);
+  if(d.ruling)verifyRuling(trade,undefined,d);
+  else verifyDispute(trade,d);
+  return d;
+}
+
 function OperatorWorkspace() {
   const live=useRef(true);
   const [id,setID]=useState(""),[trade,setTrade]=useState<Trade>();
@@ -98,9 +105,7 @@ function OperatorWorkspace() {
     try{
       const result:{trade:Trade;evidence:typeof evidence;renewalStatus:string;renewalPending?:boolean}=await (await post("review",{trade:selected})).json();
       if(!live.current)return;
-      verifyDispute(result.trade);
-      const d=details(result.trade);
-      if(d.ruling)verifyRuling(result.trade);
+      const d=verifyCase(result.trade);
       setEvidence(result.evidence);setTrade(result.trade);setRenewalStatus(result.renewalStatus);setRenewalPending(!!result.renewalPending);
       setApprovers(d.priorRuling&&d.approvers?d.approvers:"either");
       setDraft(allocationDraft(d.priorRuling&&d.allocation?d.allocation:returnContributions(result.trade.maker_role)));
@@ -118,9 +123,7 @@ function OperatorWorkspace() {
         if(stopped||status.revision===opened.revision)return;
         const result=await (await post("review",{trade:opened.id})).json();
         if(stopped)return;
-        verifyDispute(result.trade);
-        const next=details(result.trade),previous=details(opened);
-        if(next.ruling)verifyRuling(result.trade);
+        const next=verifyCase(result.trade),previous=details(opened);
         if(next.generation!==previous.generation||JSON.stringify(next.evidence)!==JSON.stringify(previous.evidence)){
           setReviewed(false);
           setDraft(allocationDraft(returnContributions(result.trade.maker_role)));
@@ -337,7 +340,7 @@ function OperatorWorkspace() {
                       Review ruling
                     </Button>
                   </form>
-                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><BitcoinDisputeInspection key={rulingID} trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy} onClick={async()=>{
+                ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><BitcoinDisputeInspection key={rulingID} trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy||!!renewalStatus} onClick={async()=>{
                   setBusy(true);setError("");
                   try{const receipt:Receipt=await (await post("open-bitcoin",{trade:trade.id,revision:trade.revision,generation:tradeDetails!.generation,ruling:rulingID})).json();if(live.current)setTrade(receipt.trade);}
                   catch(error){if(live.current)setError(error instanceof Error?error.message:"Could not open the unilateral exit.");}

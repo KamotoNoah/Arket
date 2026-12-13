@@ -16,14 +16,15 @@ import {
   type TradeMember,
   currentEscrowRenewal,needsEscrowRenewal,
   details,
-  rulingDigest,
+  rulingDigest, rulingSelectionBytes,
   tradeCommandBytes,
   ownedPayouts,
   payoutTemplate,
   bondPairingTrade,
   checkpointTrade,
 } from "../trade/model";
-import {tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture} from "../../test/trade-fixture";
+import {returnContributions} from "../trade/terms";
+import {tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture,ruleFixture,approveFixtureRuling} from "../../test/trade-fixture";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {arbiterCommand} from "./dispute";
 import {walletNetwork} from "./ark";
@@ -498,47 +499,66 @@ test(`refused resume survives committed retry interruption, reply loss and reope
  }finally{f.close();}
 });
 
-for(const mode of ["same ruling","changed ruling","changed generation","second conflict","lost reply"] as const)
-test(`ruling consent revision recovery retains exact authority: ${mode}`,async()=>{
- const f=await disputeCryptoFixture("buyer","seller"),original=serviceReply,bodies:string[]=[];
- const first=details(f.trade),payload={generation:first.generation,ruling:first.ruling!.command.command_id,rulingDigest:rulingDigest(first.ruling!),executor:"buyer"};
- const previousAuthority=walletNetwork.arbiter;walletNetwork.arbiter=first.arbiter;await writeMember(f.buyerMember);
- let current={...f.trade,revision:String(Number(f.trade.revision)+1)},reads=0;
- if(mode==="second conflict")current={...current,details:JSON.stringify({...first,executor:undefined,rulingSelection:undefined,rulingConsents:undefined})};
- if(mode==="changed ruling")current={...current,details:JSON.stringify({...first,ruling:await arbiterCommand(f.arbiter,f.trade,"ruling",JSON.parse(first.ruling!.command.payload))})};
- if(mode==="changed generation")current={...current,details:JSON.stringify({...first,generation:crypto.randomUUID()})};
- serviceReply=async(path,options)=>{
-  if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
-  if(path==="authorize")return new Response(null,{status:204});
-  if(path==="trade"){reads++;return Response.json(current);}
-  assert.ok(path==="command"||path==="receipt");bodies.push(options!.body as string);
-  if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Fixture reply lost");
-  if(mode!=="lost reply"&&(bodies.length===1||mode==="second conflict"))return Response.json({code:"revision_changed",message:"Fixture concurrent consent."},{status:409});
-  const signed=JSON.parse(bodies.at(-1)!);
-  const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
-  return Response.json({command_id:signed.command.command_id,trade:current},{headers:{"Arket-Recovery-Receipt":signature}});
- };
+for(const exit of [false,true])for(const mode of ["unchanged","late selection","selected","other executor","other route","changed ruling","changed generation","changed role","stale revision","second conflict","lost reply","uncertain refusal",...exit?["permission removed"]:[]])
+test(`${exit?"Unilateral exit":"Ark"} ruling consent revision recovery retains exact authority: ${mode}`,async()=>{
+ const f=await disputeCryptoFixture(),original=serviceReply,bodies:string[]=[],approvals:Trade[]=[];
+ const previousAuthority=walletNetwork.arbiter;
  try{
-  const commands=tradeCommands(f.buyer,"01".repeat(32),undefined,access);
-  if(mode==="same ruling")await commands.post(f.trade,"accept_ruling",payload);
-  else await assert.rejects(commands.post(f.trade,"accept_ruling",payload));
+  if(mode==="other executor")await ruleFixture(f,returnContributions("buyer"),"either","buyer");
+  f.data.bitcoinRecoveryRuling=f.data.ruling!.command.command_id;
+  delete f.data.rulingConsents;delete f.data.rulingSelection;delete f.data.executor;
+  const trade={...f.trade,details:JSON.stringify(f.data)},first=details(trade);
+  walletNetwork.arbiter=first.arbiter;await writeMember(f.buyerMember);
+  const payload={generation:first.generation,ruling:first.ruling!.command.command_id,rulingDigest:rulingDigest(first.ruling!),executor:"buyer",...exit?{bitcoinSelection:true}:{}};
+  const selected=["selected","other executor","other route"].includes(mode);
+  const late=mode==="late selection";
+  if(selected||late)await approveFixtureRuling(f,mode==="other executor"?"seller":"buyer",mode==="other route"||late?!exit:exit);
+  if(mode==="changed ruling")f.data.ruling=await arbiterCommand(f.arbiter,trade,"ruling",JSON.parse(first.ruling!.command.payload));
+  if(mode==="changed generation")f.data.generation=crypto.randomUUID();
+  if(mode==="permission removed")delete f.data.bitcoinRecoveryRuling;
+  const current={...trade,revision:mode==="stale revision"?trade.revision:String(BigInt(trade.revision)+1n),details:JSON.stringify(f.data)};
+  if(mode==="changed role")current.maker_role="seller";
+  let reads=0,reply=current;
+  serviceReply=async(path,options)=>{
+   if(path==="challenge")return Response.json({nonce:"02".repeat(32)});
+   if(path==="authorize")return new Response(null,{status:204});
+   if(path==="trade"){reads++;return Response.json(current);}
+   assert.ok(path==="command"||path==="receipt");bodies.push(options!.body as string);
+   if(mode==="lost reply"&&bodies.length===1)throw new TypeError("Fixture reply lost");
+   if(!late&&mode!=="lost reply"&&(bodies.length===1||mode==="second conflict"))
+    return Response.json({code:"revision_changed",message:"Fixture concurrent consent."},{status:mode==="uncertain refusal"?503:409});
+   const signed=JSON.parse(bodies.at(-1)!);
+   const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
+   if(!late){
+    const consent={command:signed.command,signature:signed.signature};
+    const selection={consentDigest:rulingDigest(consent),signature:""};
+    const d={...first,executor:"buyer" as const,rulingConsents:{[f.buyerMember.actor]:consent},rulingSelection:selection};
+    selection.signature=hex(await f.arbiter.signMessage(sha256(rulingSelectionBytes(current,d))));
+    reply={...current,revision:String(BigInt(signed.command.expected_revision)+1n),details:JSON.stringify(d)};
+   }
+   return Response.json({command_id:signed.command.command_id,trade:reply},{headers:{"Arket-Recovery-Receipt":signature}});
+  };
+  const commands=tradeCommands(f.buyer,"01".repeat(32),undefined,access,(trade,approval)=>{if(approval)approvals.push(trade);});
+  const approve=()=>commands.acceptRuling(trade,f.buyerMember.actor,exit?true:undefined);
+  if(selected||late||mode==="unchanged")assert.deepEqual(await approve(),reply);
+  else await assert.rejects(approve());
+  const a=JSON.parse(bodies[0]);
+  assert.equal(a.command.payload,JSON.stringify(payload));
   if(mode==="lost reply"){
-   await commands.post(f.trade,"accept_ruling",payload);assert.equal(bodies[0],bodies[1]);assert.equal(reads,0);
-  }else{
-   assert.equal(reads,1);
-   if(mode==="same ruling"){
-    assert.equal(bodies.length,1);
-   }else if(mode==="second conflict"){
-    assert.equal(bodies.length,2);const a=JSON.parse(bodies[0]),b=JSON.parse(bodies[1]);
-    assert.equal(a.command.payload,b.command.payload);assert.notEqual(a.command.command_id,b.command.command_id);
-    assert.equal(b.command.expected_revision,current.revision);
-   }else assert.equal(bodies.length,1,"changed authority must not receive another consent");
-  }
-  const old=(await all<{status:string;signed:SignedTradeCommand}>("commands")).find(value=>value.signed.command.command_id===JSON.parse(bodies[0]).command.command_id)!;
-  assert.equal(JSON.stringify(old.signed),bodies[0]);assert.equal(old.status,mode==="lost reply"?"done":"rejected");
+   await approve();assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);
+  }else if(mode==="unchanged"||mode==="second conflict"){
+   assert.equal(bodies.length,2);const b=JSON.parse(bodies[1]);
+   assert.equal(a.command.payload,b.command.payload);assert.notEqual(a.command.command_id,b.command.command_id);
+   assert.equal(b.command.expected_revision,current.revision);
+  }else assert.equal(bodies.length,1);
+  assert.equal(reads,late||mode==="lost reply"||mode==="uncertain refusal"?0:1);
+  assert.equal(approvals.length,mode==="unchanged"?1:0);
+  const old=(await all<SavedCommand>("commands")).find(value=>value.signed.command.command_id===a.command.command_id)!;
+  assert.equal(JSON.stringify(old.signed),bodies[0]);
+  assert.equal(old.status,late||mode==="lost reply"?"done":mode==="uncertain refusal"?"pending":"rejected");
+  if(selected)assert.equal(old.receipt,undefined);
  }finally{serviceReply=original;walletNetwork.arbiter=previousAuthority;f.close();}
 });
-
 
 for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","changed paired completion","unobserved pairing"] as const)
 test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{

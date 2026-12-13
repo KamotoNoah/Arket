@@ -496,25 +496,58 @@ func AcceptedRulingRenewal(t wire.Trade, d TradeDetails, actor string) bool {
 		RulingConsent(t, d, d.Executor) && !RulingUsesBitcoin(t, d) && RulingApproved(t, d, *d.Released) == nil
 }
 
-// CurrentEscrowRenewal returns approval only for the exact locks still recorded.
 func QuietEscrow(t wire.Trade, d TradeDetails) bool {
 	return d.PaymentReadyAt > 0 && d.Dispute == nil && d.ReadinessRenewal != nil && d.Outcome == "" &&
 		(t.State == "funded" || t.State == "payment_sent" || t.State == "cancelling" && (d.CancellationState == "funded" || d.CancellationState == "payment_sent"))
 }
 
-func CurrentEscrowRenewal(d TradeDetails) (TradePayload, bool) {
-	var p TradePayload
-	signed := d.Renewal
-	if signed == nil && d.RefreshProof == nil && d.Ruling == nil {
-		signed = d.Dispute
-		if signed == nil && d.ReadinessProof == nil {
-			signed = d.ReadinessRenewal
-		}
+// EscrowBatchConsent identifies the signed command that owns the batch receipt.
+// Keep its identity after settlement, even when it no longer covers live locks.
+func (d TradeDetails) EscrowBatchConsent() *wire.SignedTradeCommand {
+	switch {
+	case d.Outcome == "withdrawal" || d.Outcome == "early_refund" || d.Outcome == "take_return":
+		return d.ReleaseConsent
+	case d.Renewal != nil:
+		return d.Renewal
+	case d.Dispute != nil:
+		return d.Dispute
+	default:
+		return d.ReadinessRenewal
 	}
-	if signed == nil || json.Unmarshal([]byte(signed.Command.Payload), &p) != nil || p.Refresh == nil || !slices.Equal(d.Locks, p.Locks) {
-		return p, false
+}
+
+type EscrowRenewal struct {
+	Consent *wire.SignedTradeCommand
+	TradePayload
+}
+
+// CurrentEscrowRenewal pairs the signer with the payload it actually signed.
+// A replacement proof consumes the original implicit approval.
+func CurrentEscrowRenewal(d TradeDetails) (EscrowRenewal, bool) {
+	signed := d.EscrowBatchConsent()
+	if signed == nil || signed == d.ReleaseConsent || d.Renewal == nil &&
+		(d.RefreshProof != nil || d.Ruling != nil || d.Dispute == nil && d.ReadinessProof != nil) {
+		return EscrowRenewal{}, false
 	}
-	return p, true
+	approval := EscrowRenewal{Consent: signed}
+	if json.Unmarshal([]byte(signed.Command.Payload), &approval.TradePayload) != nil || approval.Refresh == nil {
+		return EscrowRenewal{}, false
+	}
+	return approval, slices.Equal(d.Locks, approval.Locks)
+}
+
+// A retained renewal is history only when the replacement proof authenticates
+// the same contributions at their new outpoints. The store checks the receipt.
+func (a EscrowRenewal) ReplacedBy(t wire.Trade, d TradeDetails) bool {
+	if a.Consent == nil || d.Renewal == nil || a.Consent.Command != d.Renewal.Command ||
+		a.Consent.Signature != d.Renewal.Signature || d.Dispute == nil || len(a.Locks) != 3 ||
+		a.Generation != d.Generation || a.Dispute != d.Dispute.Command.CommandId {
+		return false
+	}
+	c := a.Consent.Command
+	return c.Action == "renew_escrow" && c.TradeId == t.Id && Role(t, c.Actor) != "" && ValidateTradeCommand(c) &&
+		Verify(c.Actor, a.Consent.Signature, TradeCommandBytes(c)) &&
+		VerifyDisputeRefreshProof(t, d, a.Locks, a.Refresh) == nil
 }
 
 func DisputeRefreshProofBytes(t wire.Trade, d TradeDetails, p DisputeRefreshProof) []byte {

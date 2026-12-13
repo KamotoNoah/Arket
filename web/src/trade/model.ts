@@ -135,6 +135,8 @@ export function retiredTradeHeld(trade:Trade){
   return value.directFunding?.advancePairing===true||value.bitcoinReleaseChoice!==undefined||value.bitcoinTakeTiming!==undefined||value.earlyCancellation?.sellerProtected===true||
     Object.values(value.funding??{}).some(held=>held.boarding!==undefined||held.lightning!==undefined);
 }
+export const tradeMembershipRequired = "Financial trade membership must be recovered before continuing.";
+
 export function currentEscrowRenewal(d: TradeDetails): boolean {
   if (!d.renewal) return false;
   const {locks} = JSON.parse(d.renewal.command.payload);
@@ -846,6 +848,10 @@ const consentBytes=unhex;
 // An ID provides idempotency; it cannot authorize changed signed ruling bytes.
 export function rulingDigest(signed:SignedTradeCommand){
  return hex(sha256(new Uint8Array([...tradeCommandBytes(signed.command),...consentBytes(signed.signature)])));
+}
+export function sameSignedRuling(a:TradeDetails,b:TradeDetails){
+ return a.generation===b.generation&&!!a.ruling&&!!b.ruling&&a.ruling.signature===b.ruling.signature&&
+  sameSignedFields(a.ruling.command,b.ruling.command);
 }
 export function rulingConsent(value:TradeInput,actor:string,parsed?:TradeDetails){
  const trade=tradeOf(value),d=parsed??details(value),signed=d.rulingConsents?.[actor],c=signed?.command;

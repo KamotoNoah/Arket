@@ -1,12 +1,10 @@
-import {verifyRuling} from "./dispute";
-import {OnchainWallet,Transaction,type OnchainProvider,type IntentRepository} from "@arkade-os/sdk";
+import {Transaction,type OnchainProvider,type IntentRepository} from "@arkade-os/sdk";
 import {hex,unhex} from "../protocol";
-import {verifyExitGraph,verifyBitcoinRoot} from "./exit";
 import {queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,sameRecoveryValue} from "./recovery-store";
-import {decodeRecovery,type RecoveryHead} from "./recovery";
+import {decodeRecovery} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
 import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
-import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,rulingConsent,rulingUsesBitcoin,payouts} from "../trade/model";
+import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,payouts} from "../trade/model";
 import {tradeIdentity,escrowKey,signTrade,type WalletKeys} from "./keys";
 import {SingleKey} from "@arkade-os/sdk";
 import {psbtString, financialPSBT, selectedInputs} from "./psbt";
@@ -15,9 +13,9 @@ import type {EscrowExitMaterial} from "./escrow-exit";
 import type {Trade} from "../protocol";
 import {localFinancialReservations, recipientAuthorizationOnly, type FinancialOperation} from "./financial";
 import {reservedInputs} from "./input-exclusions";
-import {preparationID, type BitcoinDisputePreparation, feeRecords, reservedFeeCoins, feeChild, packageIDFor, checkRetainedBitcoinInputs, checkBitcoinInputs, exitFeeParents} from "./bitcoin-recovery";
+import {preparationID, type BitcoinDisputePreparation, feeRecords, checkRetainedBitcoinInputs} from "./bitcoin-recovery";
 
-import {quoteExitFunding,signExitFee,type ExitFunding} from "./bitcoin-exit-funding";
+import {prepareExitFees,type ExitFundingSession,type ExitFunding} from "./bitcoin-exit-funding";
 export type {ExitFunding} from "./bitcoin-exit-funding";
 
 const raw=(value:string)=>Transaction.fromRaw(unhex(value));
@@ -78,117 +76,48 @@ async function retainedPreparation(keys:WalletKeys,trade:Trade){
  if(!p.ancestors&&(p.peer||details(trade).bitcoin))throw new Error("Restore the original unilateral exit fee review before continuing.");
  return {saved:latest,p,feePlan};
 }
-function bitcoinConsent(keys:WalletKeys,trade:Trade):Trade{
- const actor=tradeIdentity(keys,trade.id).actor;
- verifyRuling(trade);
- if(!rulingConsent(trade,actor)||!rulingUsesBitcoin(trade))throw new Error("The exact trader selection must be accepted before Bitcoin preparation.");
- return trade;
-}
-
 // Placeholder witnesses size the payout exactly. They are never retained as executable bytes.
-export async function prepareBitcoinDispute(o:{keys:WalletKeys;trade:Trade;materials:EscrowExitMaterial[];feeWallet:OnchainWallet;provider:OnchainProvider;
- intents:Pick<IntentRepository,"getLockedVtxoOutpoints">;current:()=>void;replicas:RecoveryReplicas;records:Map<string,RecoveryHead>;abort:AbortController}):Promise<BitcoinDisputeReview|{funding:ExitFunding}>{
+export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;materials:EscrowExitMaterial[]}):Promise<BitcoinDisputeReview|{funding:ExitFunding}>{
  o.current();
  const retained=await retainedPreparation(o.keys,o.trade);o.current();
  if(retained?.p.ancestors){
   await reviewedAncestors(o.keys,o.trade,retained.p.feeAddress,retained.p.ancestors);o.current();
   return preparationReview(retained.p);
  }
- if(!retained&&details(o.trade).bitcoin)throw new Error("Restore the exact saved Bitcoin preparation before continuing this accepted payment.");
- if(tradeIdentity(o.keys,o.trade.id).actor!==participant(o.trade,payoutExecutor(o.trade)).actor)throw new Error("Only the designated trader can prepare this Bitcoin payment.");
- const trade=bitcoinConsent(o.keys,o.trade),parent=bitcoinDisputeTemplate(trade),materials=structuredClone(retained?.p.materials??o.materials);
- if(materials.length!==3)throw new Error("Restore the three exact escrow exit packages first.");
- for(const [i,material]of materials.entries()){
-  const lock=details(o.trade).locks[i];await verifyExitGraph(material);o.current();
-  if(material.outpoint!==`${lock.txid}:${lock.vout}`||material.script!==lock.script||material.value!==lock.value||!sameRecoveryValue(material.escrow,binding(trade,lock.role)))throw new Error("Bitcoin preparation changes an original escrow.");
- }
+ const trade=o.trade,d=details(trade);
+ if(!retained&&d.bitcoin)throw new Error("Restore the exact saved Bitcoin preparation before continuing this accepted payment.");
+ // The template verifies the ruling and selected consent. Bind that executor
+ // to this wallet before collecting fees.
+ if(tradeIdentity(o.keys,trade.id).actor!==participant(trade,payoutExecutor(trade,d),d).actor)
+  throw new Error("Only the designated trader can prepare this unilateral exit.");
+ const parent=bitcoinDisputeTemplate(trade);
+ const source=structuredClone(retained?.p.materials??o.materials);
+ if(source.length!==3)throw new Error("Restore the three exact escrow exit packages first.");
+ // Discovery order can vary. The signed lock order and any retained
+ // preparation stay fixed, including which output owns a shared ancestor.
+ const materials=d.locks.map((lock,i)=>{
+  const point=`${lock.txid}:${lock.vout}`,material=retained?source[i]:source.find(m=>m.outpoint===point);
+  if(!material||material.outpoint!==point||material.script!==lock.script||material.value!==lock.value||!sameRecoveryValue(material.escrow,binding(trade,lock.role,d)))
+   throw new Error("Bitcoin preparation changes an original escrow.");
+  return material;
+ });
  const parentPSBT=psbtString(parent);
  for(let i=0;i<parent.inputsLength;i++){const [control,script]=parent.getInput(i).tapLeafScript![0];parent.updateInput(i,{finalScriptWitness:[new Uint8Array(64),new Uint8Array(64),script.slice(0,-1),new Uint8Array([control.version,...control.internalKey,...control.merklePath.flatMap(value=>[...value])])]});}
  const {accountID:account,recovery:key}=o.keys,feeAddress=o.feeWallet.address;
  const entity=`bitcoin-preparation:${trade.id}`,checkpoint={retryUnavailable:o.abort.signal};
- const walletFees=await feeRecords(account,key,feeAddress);o.current();
- // The journal must survive a failed backup even before the final payout
- // child exists. Older attempts keyed it by their already saved payout.
- const scope=recoveryDigest({kind:"unilateral-exit-fees",trade:trade.id,generation:details(trade).generation,ruling:rulingDigest(details(trade).ruling!),parent:parent.id,feeAddress});
- const id=retained&&retained.feePlan===undefined?retained.p.id:scope;
- const prior=walletFees.filter(f=>f.budget?.id===id);
- const feeRate=retained?.p.feeRate??prior[0]?.feeRate??await o.provider.getFeeRate();o.current();
- if(!Number.isFinite(feeRate)||feeRate<1||feeRate>1000)throw new Error("Bitcoin fee estimate is unavailable. Try again.");
- const options={account,key,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,checkpoint,
-  feeRate,maxFee:100000,authority:async()=>o.current(),progress:()=>{}};
- const saved=new Map(prior.map(f=>[raw(f.parent).id,f]));
- const graph=await exitFeeParents(options,materials,new Set(saved.keys()));o.current();
- const budget={id,limit:options.maxFee-graph.fixedFees};
- const parents=graph.needed.map(({parent,material})=>({parent:raw(parent),material}));
- if(budget.limit<1||prior.length!==saved.size||prior.some(f=>!sameRecoveryValue(f.budget,budget)||f.feeRate!==feeRate||
-  !parents.some(item=>item.parent.hex===f.parent&&packageIDFor(item.material)===f.packageID)))
-   throw new Error("The saved unilateral exit fees differ from this trade. Restore the original fee review.");
- const existing=parents.filter(item=>saved.has(item.parent.id)),missing=parents.filter(item=>!saved.has(item.parent.id));
- const parentIDs=new Set(parents.map(item=>item.parent.id));
- if(walletFees.some(f=>f.budget?.id!==id&&parentIDs.has(raw(f.parent).id)))
-  throw new Error("Another saved payment already covers an escrow transaction. Check again after it confirms.");
- // A saved payout can depend on the last fee child. A partial restore
- // must never substitute newly signed children for its missing history.
- if(retained?.feePlan!==undefined){
-  const ancestors={feeSats:graph.fixedFees+prior.reduce((sum,f)=>sum+f.fee,0),children:existing.map(item=>raw(saved.get(item.parent.id)!.child).id),budget};
-  if(missing.length||retained.feePlan!==recoveryDigest({ancestors,standaloneRoots:graph.standaloneRoots}))
-   throw new Error("Restore all saved unilateral exit fees before continuing.");
- }
- const remaining=missing.map(item=>item.parent);
- if(!retained)remaining.push(parent);
- const locked=await o.intents.getLockedVtxoOutpoints();o.current();
- const local=await localFinancialReservations(account,key);o.current();
- const reserved=reservedFeeCoins(walletFees);
- for(const input of [...locked,...reservedInputs(local)])reserved.add(`${input.txid}:${input.vout}`);
- const change=(tx:Transaction)=>({txid:tx.id,vout:0,value:Number(tx.getOutput(0).amount!)});
- const paid=graph.fixedFees+prior.reduce((n,item)=>n+item.fee,0)+(retained?.p.feeSats??0);
- const quote=await quoteExitFunding(o.feeWallet,remaining,feeRate,paid,!!retained,reserved,prior.map(f=>change(raw(f.child))),options.maxFee);
- o.current();
- if(quote.funding)return {funding:quote.funding};
- const {steps}=quote;
- let inputs=quote.inputs;
- const children:string[]=[];
- let ancestorFee=graph.fixedFees;
- // Replay checked journal entries before using their change. The provider
- // here only resolves exact future prevouts for offline verification.
- for(const item of [...existing,...missing]){
-  const previous=saved.get(item.parent.id);
-  const step=previous?undefined:steps.shift();
-  if(!previous&&step?.parent.id!==item.parent.id)throw new Error("The unilateral exit fee order changed.");
-  const fee=await feeChild({...options,material:item.material,provider:graph.construction,feeBudget:budget,
-   plannedFee:step?{inputs:inputs.map(c=>`${c.txid}:${c.vout}`),sign:()=>signExitFee(o.keys,o.feeWallet,step,inputs)}:undefined,
-   verifyFee:(child,roots)=>verifyBitcoinRoot(child,roots,feeAddress)},item.parent.hex);
-  o.current();
-  if(step&&fee.fee!==step.fee)throw new Error("The unilateral exit fee differs from its quote.");
-  const child=raw(fee.child);
-  graph.remember(child);children.push(child.id);ancestorFee+=fee.fee;
-  if(step)inputs=[change(child)];
- }
- const ancestors={feeSats:ancestorFee,children,budget},standaloneRoots=graph.standaloneRoots;
+ const scope=recoveryDigest({kind:"unilateral-exit-fees",trade:trade.id,generation:d.generation,ruling:rulingDigest(d.ruling!),parent:parent.id,feeAddress});
+ const plan=await prepareExitFees(o,materials,parent,scope,retained);o.current();
+ if(plan.funding)return {funding:plan.funding};
+ const {ancestors,standaloneRoots}=plan;
  let p=retained?.p;
  if(!p){
-  const step=steps.shift();
-  if(step?.parent.id!==parent.id)throw new Error("Missing payout fee.");
-  const childHex=await signExitFee(o.keys,o.feeWallet,step,inputs);o.current();
-  const child=raw(childHex),feeRoots:Record<string,string>={};let inputValue=0n;
-  for(const input of inputs){
-   const source=Transaction.fromRaw(await graph.construction.getRawTransaction(input.txid));o.current();
-   const output=source.getOutput(input.vout);
-   if(source.id!==input.txid||output.amount!==BigInt(input.value)||hex(output.script!)!==hex(o.feeWallet.onchainP2TR.script!))throw new Error("Bitcoin fee prevouts differ.");
-   feeRoots[source.id]=source.hex;inputValue+=output.amount;
-  }
-  await verifyBitcoinRoot(childHex,{[parent.id]:parent.hex,...feeRoots},feeAddress);o.current();
-  await checkBitcoinInputs(graph.construction,child,parent);o.current();
-  await checkRetainedBitcoinInputs(account,key,feeAddress,[child]);o.current();
-  if(inputValue-child.getOutput(0).amount! !==BigInt(step.fee))throw new Error("The payout fee differs from its quote.");
-  p={id:"",trade:checkpointTrade(trade),parent:parentPSBT,child:childHex,feeSats:step.fee,feeRate,feeAddress,feeRoots,materials};p.id=preparationID(p);
+  p={id:"",trade:checkpointTrade(trade),parent:parentPSBT,...plan.payout,materials};p.id=preparationID(p);
   await queueRecovery(account,key,entity,{kind:"bitcoin-dispute-preparation",preparation:p,feePlan:recoveryDigest({ancestors,standaloneRoots})},false,o.current);o.current();
  }
- if(steps.length||ancestorFee+p.feeSats!==quote.totalFeeSats)throw new Error("The unilateral exit total changed.");
  const preparation=(await recoveryRecord(account,entity))!;
  await o.replicas.checkpoint(preparation.event,preparation.parts,checkpoint);o.current();await acknowledgeRecovery(account,entity,preparation.event.id);o.current();
  p={...p,ancestors};
- await queueRecovery(account,key,`${entity}:review`,{kind:"bitcoin-dispute-review",preparation:p.id,ancestors:p.ancestors,standaloneRoots:graph.standaloneRoots},false,o.current);o.current();
+ await queueRecovery(account,key,`${entity}:review`,{kind:"bitcoin-dispute-review",preparation:p.id,ancestors:p.ancestors,standaloneRoots},false,o.current);o.current();
  return preparationReview(p);
 }
 

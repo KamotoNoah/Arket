@@ -7,7 +7,7 @@ import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {gzipSync,gunzipSync} from "fflate";
 import {COORDINATOR,NETWORK,hex,unhex,toBase64,fromBase64,type Trade} from "../protocol";
 import {CHAIN} from "../deployment";
-import {binding,details,participant,payoutExecutor,rulingBundle,payouts,rulingConsent,rulingUsesBitcoin,rulingDigest,verifyTradeConsent,tradeCommandBytes} from "../trade/model";
+import {binding,details,participant,payoutExecutor,rulingBundle,payouts,rulingUsesBitcoin,rulingDigest,verifyTradeConsent,tradeCommandBytes} from "../trade/model";
 import {escrowContract} from "./contracts";
 import type {EscrowExitMaterial} from "./escrow-exit";
 import {mergeExitRoots,verifyBitcoinRoot,verifyExitGraph} from "./exit";
@@ -42,12 +42,13 @@ function bounded(value:unknown,limit=packageLimit){
  const encoded=encode(value);if(encoded.length>limit)throw new Error("Bitcoin dispute package exceeds its delivery limit.");return encoded;
 }
 function scope(trade:Trade){
- verifyTradeConsent(trade);
- verifyRuling(trade);
- const d=details(trade),executor=payoutExecutor(trade);
- if(!rulingConsent(trade,participant(trade,executor).actor)||!rulingUsesBitcoin(trade))throw new Error("Bitcoin dispute needs the designated trader's exact ruling consent.");
+ const d=details(trade);
+ verifyTradeConsent(trade,d);
+ verifyRuling(trade,undefined,d);
+ const executor=payoutExecutor(trade,d);
+ if(!rulingUsesBitcoin(trade,d))throw new Error("Bitcoin dispute needs the designated trader's exact ruling consent.");
  // payouts validates current range, deposits, paired scripts and conservation.
- const outputs=payouts(trade),approved=financialPSBT(rulingBundle(trade).signedArkTx);
+ const outputs=payouts(trade,d),approved=financialPSBT(rulingBundle(trade,d).signedArkTx);
  if(approved.outputsLength!==outputs.length+1||outputs.some((out,i)=>approved.getOutput(i).amount!==out.amount||hex(approved.getOutput(i).script!)!==hex(out.script))||
   approved.getOutput(outputs.length).amount!==0n||hex(approved.getOutput(outputs.length).script!)!==hex(P2A.script))
   throw new Error("Bitcoin dispute awards differ from the platform's exact signed settlement.");
@@ -85,8 +86,8 @@ function buildBitcoinDisputeTemplate(trade:Trade,{d,executor,outputs}:ReturnType
  const tx=new Transaction({version:3,lockTime:0});
  const delay={type:"seconds" as const,value:BigInt(d.delay)};
  for(const lock of d.locks){
-  const contract=escrowContract(binding(trade,lock.role)),leaf=CSVMultisigTapscript.encode({
-   pubkeys:[bytes(participant(trade,executor).key),bytes(d.arbiter)],timelock:delay});
+  const contract=escrowContract(binding(trade,lock.role,d)),leaf=CSVMultisigTapscript.encode({
+   pubkeys:[bytes(participant(trade,executor,d).key),bytes(d.arbiter)],timelock:delay});
   tx.addInput({txid:lock.txid,index:lock.vout,sequence:timelockToSequence(delay),
    witnessUtxo:{script:contract.pkScript,amount:BigInt(lock.value)},tapLeafScript:[contract.findLeaf(hex(leaf.script))]});
  }

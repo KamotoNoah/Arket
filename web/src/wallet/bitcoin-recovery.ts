@@ -499,9 +499,24 @@ export async function prepareFeeSponsorship(o:Options,parentID:string){
 // One exact review for an exceptional multi-package recovery. Only fee
 // CONSTRUCTION may read authenticated future prevouts from the saved graph.
 // Execution always uses the original live provider and its spend/maturity checks.
-export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMaterial[],retained:ReadonlySet<string>){
+export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMaterial[],retained:ReadonlyMap<string,BitcoinBroadcast>){
  if(!items.length||items.length>3)throw new Error("Select at most three exact saved inputs and an explicit total fee limit.");
- const known=new Map<string,Transaction>(),parents=new Map<string,{parent:string;material:ExitMaterial}>(),missing=new Set<string>();
+ const known=new Map<string,Transaction>(),parents=new Map<string,ExitMaterial>();
+ // Only this construction pass shares status observations. Only a provider
+ // 404 authorizes use of an unpublished transaction from the verified graph.
+ const statuses=new Map<string,boolean|undefined>();
+ async function status(id:string){
+  if(!statuses.has(id)){
+   try{statuses.set(id,(await o.provider.getTxStatus(id)).confirmed===true);}
+   catch(error){if((error as {status?:number}).status!==404)throw error;statuses.set(id,undefined);}
+  }
+  return statuses.get(id);
+ }
+ function include(id:string,material:ExitMaterial){
+  // Prefer the first signed lock unless this exact parent already belongs
+  // to a different saved escrow. Check its package before using its change.
+  if(!parents.has(id)||retained.get(id)?.outpoint===material.outpoint)parents.set(id,material);
+ }
  const standaloneRoots:string[]=[];
  let fixedFees=0;
  const remember=(tx:Transaction)=>{
@@ -510,41 +525,36 @@ export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMateri
   if(!previous||!previous.isFinal)known.set(tx.id,tx);
  };
  for(const material of items){
-  const graph=await verifyExitGraph(material);
+  const graph=await verifyExitGraph(material);o.abort.signal.throwIfAborted();
   if(graph.sweepAddress!==o.feeWallet.address)throw new Error("Fee funding must use this executor's saved wallet destination.");
   for(const [id,source]of Object.entries(material.roots)){
    remember(raw(source));
-   if(missing.has(id))continue;
-   try{await o.provider.getTxStatus(id);}
-   catch(error){
-    if((error as {status?:number}).status!==404)throw error;
-    missing.add(id);
+   if(statuses.has(id)){
+    if(parents.has(id))include(id,material);
+    continue;
+   }
+   if(await status(id)===undefined){
     const root=await signedRoot({...o,material},id);remember(root.signed);fixedFees+=Number(root.fee);
     if(root.fee<BigInt(Math.ceil(o.feeRate*root.signed.vsize))){
      if(!hasAnchor(root.signed))throw new Error("Saved root requires unsupported fee replacement. Retain its exact bytes.");
-     parents.set(id,{parent:root.signed.hex,material});
+     include(id,material);
     }else standaloneRoots.push(root.signed.hex);
    }
   }
   for(const step of graph.steps)if(step.kind==="bump"){
-   const tx=raw(step.parentHex);remember(tx);if(!parents.has(tx.id))parents.set(tx.id,{parent:step.parentHex,material});
+   const tx=raw(step.parentHex);remember(tx);include(tx.id,material);
   }
  }
  if(parents.size>128||fixedFees>o.maxFee)throw new Error("The selected recovery exceeds its bounded package/fee limit.");
- const unavailable=async(id:string)=>{
-  if(missing.has(id))return true;
-  try{await o.provider.getTxStatus(id);return false;}
-  catch(error){if((error as {status?:number}).status!==404)throw error;missing.add(id);return true;}
- };
  const construction=new Proxy(o.provider,{get(target,name){
-  if(name==="getRawTransaction")return async(id:string)=>known.has(id)&&await unavailable(id)?unhex(known.get(id)!.hex):o.provider.getRawTransaction(id);
-  if(name==="getTxOutspends")return async(id:string)=>known.has(id)&&await unavailable(id)?Array.from({length:known.get(id)!.outputsLength},()=>({spent:false})):o.provider.getTxOutspends(id);
+  if(name==="getRawTransaction")return async(id:string)=>known.has(id)&&await status(id)===undefined?unhex(known.get(id)!.hex):o.provider.getRawTransaction(id);
+  if(name==="getTxOutspends")return async(id:string)=>known.has(id)&&await status(id)===undefined?Array.from({length:known.get(id)!.outputsLength},()=>({spent:false})):o.provider.getTxOutspends(id);
   if(name==="broadcastTransaction")return async()=>{throw new Error("Fee preparation cannot broadcast Bitcoin.");};
   const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
  }});
  // An anchor spend is also the source of the next fee. Order shared
  // ancestry before linking change, otherwise the handoff could contain a cycle.
- const ordered:{parent:string;material:ExitMaterial}[]=[],seen=new Set<string>(),visiting=new Set<string>();
+ const ordered:{parent:Transaction;material:ExitMaterial}[]=[],seen=new Set<string>(),visiting=new Set<string>();
  function add(id:string){
   if(seen.has(id)||!known.has(id))return;
   if(visiting.has(id))throw new Error("Unilateral exit dependencies conflict.");
@@ -552,13 +562,13 @@ export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMateri
   const tx=known.get(id)!;
   for(let i=0;i<tx.inputsLength;i++)add(hex(tx.getInput(i).txid!));
   visiting.delete(id);seen.add(id);
-  const item=parents.get(id);if(item)ordered.push(item);
+  const material=parents.get(id);if(material)ordered.push({parent:tx,material});
  }
  for(const id of parents.keys())add(id);
  const needed:typeof ordered=[],unfunded=new Set<string>();
  for(const item of ordered){
-  const tx=raw(item.parent);
-  if(!retained.has(tx.id))try{if((await o.provider.getTxStatus(tx.id)).confirmed)continue;}catch(error){if((error as {status?:number}).status!==404)throw error;}
+  const tx=item.parent;
+  if(!retained.has(tx.id)&&await status(tx.id))continue;
   const prevouts:Record<string,string>={};
   for(let i=0;i<tx.inputsLength;i++){
    const id=hex(tx.getInput(i).txid!);
@@ -566,7 +576,7 @@ export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMateri
    prevouts[id]=known.get(id)?.hex??hex(await o.provider.getRawTransaction(id));
   }
   if(!retained.has(tx.id))unfunded.add(tx.id);
-  await verifyBitcoinRoot(item.parent,prevouts,o.feeWallet.address);
+  await verifyBitcoinRoot(tx.hex,prevouts,o.feeWallet.address);
   needed.push(item);
  }
  return {needed,standaloneRoots,fixedFees,construction,remember};

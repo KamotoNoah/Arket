@@ -558,7 +558,8 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		unselected := t.State == "disputed" && d.Executor == ""
 		stopped := false
-		if prior, ok := market.CurrentEscrowRenewal(d); ok && prior.Refresh.FeeSats > 0 {
+		prior, current := market.CurrentEscrowRenewal(d)
+		if current && prior.Refresh.FeeSats > 0 {
 			previous, err := a.Store.DisputeRefreshAttempt(ctx, t, d)
 			if err != nil {
 				return applicationResult{}, internalError(err)
@@ -580,7 +581,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("renewal must preserve the three current escrow contributions.")
 			return
 		}
-		if _, ok := market.CurrentEscrowRenewal(d); !sponsored && !stopped && ok && (d.Ruling == nil || d.Renewal != nil) {
+		if !sponsored && !stopped && current && (d.Ruling == nil || d.Renewal != nil) {
 			reject("continue the existing escrow renewal.")
 			return
 		}

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -1476,6 +1477,7 @@ func TestFullChatBudgetComposesWithMultipartEvidenceAndExactRetry(t *testing.T) 
 }
 
 type mockDisputeRefresher struct {
+	info                  client.Info
 	calls                 int
 	registrationLost      bool
 	lateRegistrationReply bool
@@ -1498,8 +1500,23 @@ func (m *mockDisputeRefresher) SubmitTx(context.Context, string, []string) (stri
 func (m *mockDisputeRefresher) FinalizeTx(context.Context, string, []string) error {
 	return errors.New("unused")
 }
+func (m *mockDisputeRefresher) GetInfo(context.Context) (*client.Info, error) {
+	return &m.info, nil
+}
+func (m *mockDisputeRefresher) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
+	return ark.CheckSponsoredRenewalFee(ctx, m, proof, coins, fee)
+}
 func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo, checkpoints ark.RefreshCheckpoints) (string, string, error) {
 	if checkpoints.IntentID == "" {
+		if checkpoints.FeeSats > 0 {
+			packet, err := market.ParsePSBT(proof)
+			if err != nil {
+				return "", "", err
+			}
+			if err := m.CheckSponsoredRenewalFee(ctx, packet, coins, checkpoints.FeeSats); err != nil {
+				return "", "", err
+			}
+		}
 		if err := checkpoints.BeforeRegistration(ctx); err != nil {
 			return "", "", err
 		}
@@ -1560,16 +1577,211 @@ func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btc
 	return "", "", errors.New("lost finalization reply")
 }
 
+// The seller funds the renewal of a buyer-opened dispute. Its exact signed
+// command owns the sponsor receipt even though the dispute owns the award.
+func testSponsoredRenewal(t *testing.T, f cancellationFixture, trade wire.Trade, refresh market.DisputeRefresh, lost bool) {
+	t.Helper()
+	d, err := market.ReadDetails(trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := market.ParsePSBT(refresh.Proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	point, input := proof.UnsignedTx.TxIn[4].PreviousOutPoint, proof.Inputs[4].WitnessUtxo
+	f.reader.coins = append(f.reader.coins, types.Vtxo{
+		Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
+		Amount:   uint64(input.Value), Script: hex.EncodeToString(input.PkScript), ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
+	})
+	batch := &mockDisputeRefresher{reader: f.reader, locks: d.Locks, registrationLost: lost,
+		commitmentTxid: strings.Repeat("cf", 32), leafTxid: strings.Repeat("ef", 32)}
+	batch.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
+	f.seller.api.Offchain = batch
+	approve := func() (wire.SignedTradeCommand, []byte) {
+		t.Helper()
+		signed := tradeSigned(f.seller, trade, "renew_escrow", market.TradePayload{
+			Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, Locks: d.Locks, Refresh: &refresh,
+		})
+		var receipt wire.Receipt
+		body := f.seller.call(t, "command", signed, 200, &receipt)
+		trade = receipt.Trade
+		d, err = market.ReadDetails(trade)
+		if err != nil || d.Renewal == nil || market.RulingDigest(*d.Renewal) != market.RulingDigest(signed) {
+			t.Fatal("paid renewal lost the sponsor's command")
+		}
+		return signed, body
+	}
+	review := func() (wire.Trade, string) {
+		t.Helper()
+		api := &API{Store: f.db, TradeAuthority: f.authority, Ark: f.seller.api.Ark, Offchain: batch}
+		updated, status, err := api.reviewEscrowFunding(t.Context(), trade, d)
+		api.WaitDisputeRenewals()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return updated, status
+	}
+	checkReserved := func(want bool) {
+		t.Helper()
+		var reserved bool
+		err := f.db.Pool.QueryRow(t.Context(), `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE command_id=$1 AND digest=$2 AND status=202)`,
+			"renewal-sponsor-input:"+point.String(), market.RulingDigest(*d.Renewal)).Scan(&reserved)
+		if err != nil || reserved != want {
+			t.Fatalf("sponsor reservation = %t, want %t: %v", reserved, want, err)
+		}
+	}
+	if !lost {
+		// Reprice only after command admission. A pre-registration refusal
+		// allows a fresh approval of these same inputs under a new command.
+		refused, _ := approve()
+		batch.info.Fees.IntentFees.IntentOffchainInputProgram = "2.0"
+		if _, status := review(); status == "" || batch.calls != 0 {
+			t.Fatal("registered a repriced approval")
+		}
+		checkReserved(false)
+		var reason wire.Failure
+		body := f.seller.call(t, "receipt", refused, 409, &reason)
+		if reason.Code != "renewal_fee_changed" || string(f.seller.call(t, "command", refused, 409, nil)) != string(body) {
+			t.Fatal("lost the exact fee refusal")
+		}
+		batch.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
+	}
+	signed, body := approve()
+	for range 2 {
+		updated, status := review()
+		if status == "" || updated.Revision != trade.Revision || batch.calls != 1 {
+			t.Fatalf("unobserved renewal advanced or repeated: %q calls=%d", status, batch.calls)
+		}
+		checkReserved(true)
+		if string(f.seller.call(t, "receipt", signed, 200, nil)) != string(body) {
+			t.Fatal("paid approval receipt changed")
+		}
+	}
+	if lost {
+		attempt, err := f.db.DisputeRefreshAttempt(t.Context(), trade, d)
+		if err != nil || attempt == nil || attempt.IntentID != "" || attempt.Stopped {
+			t.Fatal("lost registration did not keep the original attempt")
+		}
+		// A delayed fee refusal from a competing reviewer cannot release an
+		// input once registration has started, even with no registration ID.
+		if stopped, err := f.db.StopSponsoredRefresh(t.Context(), trade, d, attempt.Signed); err != nil || stopped {
+			t.Fatalf("late fee refusal stopped a claimed registration: %v", err)
+		}
+		checkReserved(true)
+		if string(f.seller.call(t, "receipt", signed, 200, nil)) != string(body) {
+			t.Fatal("late fee refusal rewrote the paid receipt")
+		}
+		return
+	}
+	// Three observed replacements are insufficient until the sponsor's
+	// change is visible with the exact amount, destination and commitment.
+	change := proof.UnsignedTx.TxOut[3]
+	f.reader.coins = append(f.reader.coins, types.Vtxo{
+		Outpoint: types.Outpoint{Txid: batch.leafTxid, VOut: 3}, CommitmentTxids: []string{batch.commitmentTxid},
+		Amount: uint64(change.Value), Script: hex.EncodeToString(change.PkScript), ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
+	})
+	updated, status := review()
+	after, err := market.ReadDetails(updated)
+	if err != nil || status != "" || batch.calls != 1 || after.RefreshProof == nil || after.Locks[0].Txid != batch.leafTxid {
+		t.Fatalf("missing paid renewal completion: %q, %v", status, err)
+	}
+	if old, current := market.CurrentEscrowRenewal(after); current || !old.ReplacedBy(updated, after) {
+		t.Fatal("completed sponsorship did not retain the exact prior authorization")
+	}
+	if string(f.seller.call(t, "command", signed, 200, nil)) != string(body) {
+		t.Fatal("completed renewal lost its original command receipt")
+	}
+}
+
+// Losing the completed receipt must not turn a retained approval into
+// permission to proceed. Restore the exact receipt and retry the same invitation.
+func checkExitRenewalReceipt(t *testing.T, db *store.Store, trade wire.Trade, d market.TradeDetails) {
+	t.Helper()
+	id := "refresh:" + trade.Id + ":" + d.Renewal.Command.CommandId
+	var original []byte
+	if err := db.Pool.QueryRow(t.Context(), `SELECT result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200`, d.Arbiter, id).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	set := func(status int, result []byte) {
+		t.Helper()
+		if _, err := db.Pool.Exec(t.Context(), `UPDATE arket_v1.commands SET status=$3,result=$4 WHERE actor=$1 AND command_id=$2`, d.Arbiter, id, status, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := d.Ruling.Command
+	cmd.Action, cmd.CommandId, cmd.ExpectedRevision = "open_bitcoin", "open-bitcoin:"+market.RulingDigest(*d.Ruling), trade.Revision
+	for _, status := range []int{202, 410, 200} {
+		result := original
+		if status == 200 {
+			result = []byte(`{"Commitment":"different","Leaf":"different"}`)
+		}
+		set(status, result)
+		out, err := db.ApplyTrade(t.Context(), cmd, trade, nil, time.Time{}, nil)
+		if err != nil || out.Status != 409 || !strings.Contains(string(out.Body), "refresh_pending") {
+			t.Fatalf("renewal receipt %d: %d %s %v", status, out.Status, out.Body, err)
+		}
+	}
+	set(200, original)
+}
+
+// Exercise the admin invitation at the same boundary used by the dashboard.
+func openRulingExit(t *testing.T, api *API, trade wire.Trade) wire.Trade {
+	t.Helper()
+	api.BitcoinDisputesAcceptance = true
+	api.AdminWebDir = t.TempDir()
+	d, err := market.ReadDetails(trade)
+	if err != nil || d.Ruling == nil {
+		t.Fatal("expected a fresh ruling")
+	}
+	body, _ := json.Marshal(caseRequest{Trade: trade.Id, Revision: trade.Revision, Generation: d.Generation, Ruling: d.Ruling.Command.CommandId})
+	response := httptest.NewRecorder()
+	api.adminCase(response, httptest.NewRequest("POST", "/", strings.NewReader(string(body))), "open-bitcoin")
+	var receipt wire.Receipt
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &receipt) != nil {
+		t.Fatalf("opening unilateral exit: %d %s", response.Code, response.Body.String())
+	}
+	next, err := market.ReadDetails(receipt.Trade)
+	if err != nil || next.BitcoinRecoveryRuling != d.Ruling.Command.CommandId || next.Executor != "" ||
+		next.RulingSelection != nil || next.Released != nil || !slices.Equal(next.Locks, d.Locks) ||
+		d.Renewal != nil && (next.Renewal == nil || market.RulingDigest(*next.Renewal) != market.RulingDigest(*d.Renewal)) {
+		t.Fatal("invitation failed to preserve the renewal or selected a payout")
+	}
+	return receipt.Trade
+}
+
 func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 	for _, openerRole := range []string{"buyer", "seller"} {
-		for _, mode := range []string{"expired", "swept", "lost-registration", "accepted", "accepted-resume-registration", "accepted-revised-expiry", "accepted-dispatched", "accepted-lost-registration"} {
+		for _, mode := range []string{"expired", "swept", "lost-registration", "accepted", "accepted-resume-registration", "accepted-revised-expiry", "accepted-dispatched", "accepted-lost-registration", "sponsored-change", "sponsored-lost-registration"} {
 			accepted := strings.HasPrefix(mode, "accepted")
-			if accepted && openerRole != "seller" {
+			sponsored := strings.HasPrefix(mode, "sponsored")
+			if accepted && openerRole != "seller" || sponsored && openerRole != "buyer" {
 				continue
 			}
 			t.Run(openerRole+"/"+mode, func(t *testing.T) {
 				f := fundedCancellation(t, "buyer", "payment_sent")
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const role=process.argv[1],arb=process.argv[2];const f=await tradeCryptoFixture('buyer',arb);try{const refresh=await signDisputeRefresh(f[role],f[role+'Member'],f.trade);const next={...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.map((l,i)=>({...l,txid:'e2'.repeat(32),vout:i}))})};const again=await signDisputeRefresh(f[role],f[role+'Member'],next);process.stdout.write(JSON.stringify({trade:f.trade,refresh,again,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, openerRole, f.authority.PublicKey)
+				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+import {DefaultVtxo, SingleKey} from '@arkade-os/sdk';
+import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
+import {signDisputeRefresh} from './web/src/wallet/trade.ts';
+const [role,arb,paid]=process.argv.slice(1);
+const f=await tradeCryptoFixture('buyer',arb);
+try {
+ const refresh=await signDisputeRefresh(f[role],f[role+'Member'],f.trade);
+ let sponsored,again;
+ if(paid==="true"){
+  const signer=SingleKey.fromRandomBytes();
+  const contract=new DefaultVtxo.Script({pubKey:await signer.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),
+   csvTimelock:{type:'seconds',value:BigInt(f.data.delay)}});
+  const coin={txid:'db'.repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),
+   forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true},createdAt:new Date()};
+  sponsored=await signDisputeRefresh(f.seller,f.sellerMember,f.trade,{coin,signer,script:Buffer.from(contract.pkScript).toString('hex'),feeSats:4});
+ }else{
+  const next={...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.map((l,i)=>({...l,txid:'e2'.repeat(32),vout:i}))})};
+  again=await signDisputeRefresh(f[role],f[role+'Member'],next);
+ }
+ process.stdout.write(JSON.stringify({trade:f.trade,refresh,again,sponsored,checkpoint:f.checkpointTapscript}));
+}finally{f.close();}`, openerRole, f.authority.PublicKey, strconv.FormatBool(sponsored))
 				cmd.Dir = "../../.."
 				raw, err := cmd.Output()
 				if err != nil {
@@ -1579,6 +1791,7 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 					Trade      wire.Trade
 					Refresh    market.DisputeRefresh
 					Again      market.DisputeRefresh
+					Sponsored  market.DisputeRefresh
 					Checkpoint string
 				}
 				if json.Unmarshal(raw, &fixture) != nil {
@@ -1666,6 +1879,10 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 					peer = f.seller
 				}
 				f.reader.filterPoints = true
+				if sponsored {
+					testSponsoredRenewal(t, f, current, fixture.Sponsored, mode == "sponsored-lost-registration")
+					return
+				}
 				refresher := &mockDisputeRefresher{
 					delayIndex: true, registrationLost: mode == "lost-registration",
 					commitmentTxid: strings.Repeat("c1", 32),
@@ -1946,9 +2163,20 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 				ruled := receipt.Trade
 				ruledDetails, _ := market.ReadDetails(ruled)
 				if mode == "accepted" {
+					stale := ruledDetails.Ruling.Command
+					stale.ExpectedRevision = ruled.Revision
+					stale.Action, stale.CommandId = "open_bitcoin", "open-bitcoin:"+market.RulingDigest(*ruledDetails.Ruling)
 					advance := market.TradePayload{Generation: ruledDetails.Generation, Dispute: ruledDetails.Dispute.Command.CommandId, Locks: ruledDetails.Locks, Refresh: &fixture.Again}
 					opener.call(t, "command", tradeSigned(opener, ruled, "renew_escrow", advance), 200, &receipt)
 					ruled = receipt.Trade
+
+					// A free approval raced the admin read. Its stale revision must
+					// not consume the invitation ID used by the refreshed request.
+					out, err := f.db.ApplyTrade(t.Context(), stale, ruled, nil, time.Time{}, nil)
+					if err != nil || out.Status != 409 || !strings.Contains(string(out.Body), "revision_changed") {
+						t.Fatalf("stale invitation: %d %s %v", out.Status, out.Body, err)
+					}
+					ruled = openRulingExit(t, f.buyer.api, ruled)
 				}
 				approval := market.TradePayload{Generation: ruledDetails.Generation, Ruling: ruledDetails.Ruling.Command.CommandId, RulingDigest: market.RulingDigest(*ruledDetails.Ruling), Executor: openerRole}
 				signedApproval := tradeSigned(opener, ruled, "accept_ruling", approval)
@@ -2101,12 +2329,26 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 						opener.call(t, "arbiter", arbiterSigned(t, f.authority, reviewOut.Trade, "ruling", rulingPayload), 200, &receipt)
 						replacement := receipt.Trade
 						latest, _ := market.ReadDetails(replacement)
+						if _, current := market.CurrentEscrowRenewal(latest); current || latest.Renewal == nil || needsDisputeFundingReview(replacement, latest) {
+							t.Fatal("expected historical approval for the replaced locks")
+						}
+						if mode == "accepted" {
+							checkExitRenewalReceipt(t, f.db, replacement, latest)
+						}
+						replacement = openRulingExit(t, f.buyer.api, replacement)
 						approval.Ruling, approval.RulingDigest = latest.Ruling.Command.CommandId, market.RulingDigest(*latest.Ruling)
 						wrong := approval
 						wrong.Executor = "buyer"
 						peer.call(t, "command", tradeSigned(peer, replacement, "accept_ruling", wrong), 409, nil)
+						approval.BitcoinSelection = mode == "accepted-revised-expiry"
 						opener.call(t, "command", tradeSigned(opener, replacement, "accept_ruling", approval), 200, &receipt)
 						latest, _ = market.ReadDetails(receipt.Trade)
+						if approval.BitcoinSelection {
+							if !market.RulingUsesBitcoin(receipt.Trade, latest) || latest.Released != nil || latest.Bitcoin != nil {
+								t.Fatal("trader selection did not bind the unilateral exit to the new ruling")
+							}
+							return
+						}
 						payout, err := market.ParsePSBT(latest.Released.SignedArkTx)
 						if err != nil || payout.UnsignedTx.TxID() == retiredOperation || !market.RulingConsent(receipt.Trade, latest, openerRole) {
 							t.Fatal("fresh consent did not bind the replacement payout")

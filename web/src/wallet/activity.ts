@@ -385,9 +385,9 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
   let closed=false,requested=false,work:Promise<void>|undefined;
   const reader=walletActivityReader(account,history,records,wallet,()=>{if(!closed)activityChanged();});
   let coins:Awaited<ReturnType<typeof arkSnapshot>>["coins"]=[];
-  const subscription=wallet.getContractManager().then(manager=>{
-    if(closed)return ()=>{};
-    return manager.onContractEvent(event=>{
+  let unsubscribe:(()=>void)|undefined;
+  function subscribe(manager:Awaited<ReturnType<Wallet["getContractManager"]>>){
+    unsubscribe=manager.onContractEvent(event=>{
       if(closed)return;
       const owned=event.type==="connection_reset"||isContractVtxoEvent(event);
       reader.tradeHint(event.type==="connection_reset"?undefined:event.contractScript);
@@ -401,7 +401,7 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
       if(event.type==="connection_reset")history.invalidate("withdrawal");
       void refresh().catch(()=>{});
     });
-  });
+  }
   // Opening/explicit refresh and SDK hints share exactly this balance path.
   function refresh(refreshHistory=false):Promise<void>{
     if(closed)return Promise.resolve();
@@ -409,7 +409,11 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
     requested=true;
     return work??=Promise.resolve().then(async()=>{
       try{
-        await subscription;
+        if(!unsubscribe){
+          const manager=await wallet.getContractManager();
+          if(closed)return;
+          subscribe(manager);
+        }
         do{
           requested=false;
           const snapshot=await arkSnapshot(wallet,inputBindingsKnown);
@@ -436,7 +440,7 @@ export function observeWallet(wallet:Wallet,account:string,records:()=>ActivityR
     close(){
       if(closed)return;
       closed=true;coins=[];reader.close();
-      void subscription.then(stop=>stop(),()=>{});
+      unsubscribe?.();
     },
   };
 }

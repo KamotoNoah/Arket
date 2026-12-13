@@ -1,5 +1,5 @@
 import {CHAIN,DEPLOYMENT} from "../deployment";
-import {needsEscrowRenewal,rulingUsesBitcoin, rulingDigest, rulingConsent, details, binding, roleOf, type TradeMember} from "../trade/model";
+import {needsEscrowRenewal,rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeMember} from "../trade/model";
 import {coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
@@ -149,6 +149,8 @@ let exitCollector: ExitCollector | undefined;
 let stopWatch: (() => void) | undefined;
 let observer: Uint8Array | undefined;
 let connection: Awaited<ReturnType<typeof connectArk>> | undefined;
+// A lock owns the SDK wallet even while its pending reads are in flight.
+let sessionWallet:typeof connection;
 let opening:Promise<void>|undefined;
 let withdrawals:ReturnType<typeof withdrawalSession>|undefined;
 let tradeQueue:ReturnType<typeof tradeFollowUp>|undefined;
@@ -612,6 +614,145 @@ async function retainTradeContext(trade: Trade, owner: WalletKeys, guard: () => 
   await saveTradeContext(trade, owner.accountID, owner.recovery, guard, id => deliveries?.retry(id) ?? Promise.resolve());
 }
 
+// Publish the connection only once every caller can use the same observation
+// and withdrawal handlers. Until then concurrent connect requests join opening.
+async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
+  const connectStarted=performance.now();let firstSnapshot=false;
+  let active:Awaited<ReturnType<typeof connectArk>>;
+  const current=()=>keys===owner&&writer===coordinator&&sessionWallet===active;
+  const guard=()=>{if(!current())throw new Error("Financial wallet session changed.");};
+  active = await connectArk(
+    owner.bitcoin,
+    owner.accountID,
+    () => (current() ? financialJournal : undefined),
+    {current,reservationsKnown:()=>!state.marketRecoveryRequired,
+      maintenanceAllowed:reviewedWithdrawal=>current()&&!ordinaryBitcoinBusy()&&(reviewedWithdrawal||!withdrawals?.running)&&!state.ordinaryCheckNeeded,
+      receiving:()=>current()&&!!state.receivingEnabled,
+      delegating:()=>current()&&!!state.delegationEnabled&&!ordinaryBitcoinBusy(),
+      boardingChanged:next=>{
+        if(!current()||!state.receivingEnabled)return;
+        const previous=state.receiving;
+        if(next.error)next={...next,pendingSats:previous?.pendingSats??"0"};
+        if(next.stage==="Waiting for Bitcoin"&&previous?.stage==="Bitcoin conversion completed")next={...next,stage:previous.stage};
+        if(next.deposits===undefined&&next.pendingSats!=="0")next={...next,deposits:previous?.deposits};
+        const sameDeposits=next.deposits===previous?.deposits||next.deposits?.length===previous?.deposits?.length&&
+          next.deposits?.every((coin,i)=>coin.outpoint===previous?.deposits?.[i].outpoint&&coin.confirmed===previous.deposits[i].confirmed);
+        if(sameDeposits&&previous?.pendingSats===next.pendingSats&&previous.stage===next.stage&&previous.error===next.error)return;
+        state={...state,receiving:{address:previous?.address,...next}};self.postMessage({state});
+      },
+      conversionChanged:next=>{
+        if(!current())return;
+        const previous=state.conversion;
+        if(previous?.phase===next.phase&&previous.id===next.id&&previous.stage===next.stage&&previous.error===next.error&&previous.review?.id===next.review?.id&&
+          previous.pending?.length===next.pending?.length&&(previous.pending?.every((value,i)=>value.id===next.pending![i].id&&value.gross===next.pending![i].gross)??true))return;
+        state={...state,conversion:next};self.postMessage({state});
+      },
+      maintenanceChanged:renewal=>{if(current()){state={...state,renewal};self.postMessage({state});}},
+      settled:()=>{if(current())wakeTradeSync();},
+      refresh:async()=>{if(current())await observation?.refresh();},
+      writer:coordinator,key:owner.recovery,escrowOwner:async binding=>{guard();return escrowPublicKey(binding);},
+      tradeWriter:trade=>{guard();return trades().writer(trade);},
+      withdrawalObserved:(id,status)=>{if(current())void withdrawalObserved(id,status).catch(()=>{});},
+      sdkWithdrawalChanged:withdrawal=>{if(current()){
+        state={...state,withdrawal};
+        // The Activity row is per-intent history, not a selected-receipt
+        // overlay. An observed outcome invalidates exactly that row so
+        // the existing history owner re-projects it from saved state.
+        if(withdrawal?.id&&["confirmed","broadcast"].includes(withdrawal.phase)){
+          observation?.invalidateHistory("withdrawal",withdrawal.id);activityChanged();
+        }
+        self.postMessage({state});
+      }},
+      intentChanged:(id,phase)=>{if(current()){
+        // Authorization changes availability, not transaction history. Wake
+        // the existing display owner without retaining the SDK effect lock.
+        if(phase.startsWith("delegation_")){void observation?.refresh().catch(()=>{});return;}
+        observation?.invalidateHistory("withdrawal",id);activityChanged();self.postMessage({state});
+      }},
+      fence:()=>current()&&state.recoveryVerified && state.writer?.owned ? state.writer.fence : undefined},
+  );
+  diagnosticStage("session.sdk",connectStarted);
+  if(keys!==owner||writer!==coordinator){await active.close();throw new Error("Wallet session changed.");}
+  sessionWallet=active;
+  try {
+    const ordinaryCheckNeeded=await active.ordinaryPending();guard();
+    const maintenancePending=await active.maintenancePending();guard();
+    if(maintenancePending){
+      const withdrawal=await active.pendingWithdrawal();guard();
+      // Identify a retained boarding intent from the same SDK records at
+      // unlock, so Home opens its details without another Receive ceremony.
+      if(!withdrawal){await active.conversion("inspect");guard();}
+      state=withdrawal?{...state,withdrawal}:{...state,renewal:{phase:"paused",reason:"outcome",
+        stage:"Saved wallet maintenance is waiting for provider confirmation. Its inputs stay reserved; other available funds can still be used."}};
+    }
+    const withdrawal=withdrawalSession(active,
+      next=>{if(withdrawals===withdrawal){observation?.invalidateHistory("ark");activityChanged();state={...state,withdrawal:next.phase==="paused"?{...state.withdrawal,...next}:next};self.postMessage({state});}},
+      async id=>{
+        if(financialJournal?.operations.has(id))await financialJournal.reconcile(observeArkFinalization,active.observeBoarding);
+        else await active.checkWithdrawal(id);
+      },
+      ()=>{
+        if(withdrawals!==withdrawal)return;
+        wakeTradeSync();
+        publishFinancialRecovery();void observation?.refresh().catch(()=>{});
+        writer?.reconcile();collectExits();receiving?.receivingHint();self.postMessage({state});
+      });
+    const cacheSnapshot=walletSnapshotWriter(guard);
+    const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[]}),
+      ({coins:_,...snapshot})=>{
+        if(observation!==observed)return;
+        if(!firstSnapshot){firstSnapshot=true;diagnosticStage("session.firstSnapshot",connectStarted);}
+        activityChanged();
+        state={...state,...snapshot,connected:true,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
+          bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
+        cacheSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
+          reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
+          pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum});
+        startWalletMaintenance();
+        self.postMessage({state});
+        if(state.renewal?.reason==="outcome")void active.maintenancePending().then(pending=>{
+          if(current()&&!pending&&state.renewal?.reason==="outcome"){
+            state={...state,renewal:{phase:"ready",stage:"SDK settlement outcome observed"}};self.postMessage({state});
+          }
+        }).catch(()=>{});
+        collectExits();refreshFinancialRecovery();receiving?.receivingHint();
+      },()=>{
+        if(observation!==observed)return;
+        financialJournal?.invalidateFinalize();state={...state,connected:false};self.postMessage({state});
+      },owned=>{
+        if(observation!==observed)return;
+        if(!owned){activityChanged();self.postMessage({state});}
+        receiving?.receivingHint();
+        const payment=state.payment;
+        if(owned&&payment&&!payment.observed&&!financialJournal?.operations.has(payment.id))
+          void observeOrdinaryPayment(active,owner,payment,true).catch(()=>{});
+      },active.swaps,active.inputBindingsKnown,()=>{
+        if(observation===observed){activityChanged();self.postMessage({state});}
+      });
+    state={...state,executorURL:active.executorURL,inputBindingsKnown:active.inputBindingsKnown,ordinaryCheckNeeded};
+    withdrawals=withdrawal;
+    observation=observed;
+    connection=active;
+  } catch(error) {
+    if(sessionWallet===active){
+      sessionWallet=undefined;
+      await active.close().catch(()=>{});
+    }
+    throw error;
+  }
+  void active.registerOfflineRenewal().then(()=>{if(current())void observation?.refresh().catch(()=>{});}).catch(()=>{});
+  attachReplicas();
+  outbox?.wake();
+  publishFinancialRecovery();
+  if(state.totalSats===undefined)void localArkSnapshot(active.wallet,active.inputBindingsKnown).then(({coins:_,...snapshot})=>{
+    if(firstSnapshot||!current())return;
+    activityChanged();state={...state,...snapshot};self.postMessage({state});
+  }).catch(()=>{});
+  diagnosticStage("session.connect",connectStarted);
+  if(financialJournal&&recoveryReaders?.active&&outbox&&!state.marketRecoveryRequired)
+    trades().recoverTakes();
+}
+
 function discardKeys(yieldWriter=false) {
   lockGeneration++;
   disputeDeliveries?.close();
@@ -619,7 +760,7 @@ function discardKeys(yieldWriter=false) {
   // The SDK wallet belongs to the discarded session: its subscriptions,
   // maintenance and signer callbacks close before any later session opens
   // its own, while the worker and its relay transport stay alive.
-  const active=connection;connection=undefined;opening=undefined;
+  const active=sessionWallet;connection=sessionWallet=undefined;opening=undefined;
   const closing=active?.close().catch(()=>{});
   tradeQueue?.close();tradeQueue=undefined;
  marketObservation?.stop?.();marketObservation=undefined;
@@ -1034,11 +1175,12 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     try{
     const guard=()=>{abort.signal.throwIfAborted();if(keys!==owner||connection!==active||state.sessionActor!==session)throw new Error("Wallet session changed.");};
     const commands=tradeCommands(owner,session,guard,coordinator),member=await readMarket<TradeMember>("members",command.trade.id);guard();
-    if(!member||member.actor!==tradeActor(owner,command.trade.id)||member.generation!==details(command.trade).generation)throw new Error("Financial restore this trade's exact wallet membership first.");
+    const reviewed=details(command.trade);
+    if(!member||member.actor!==tradeActor(owner,command.trade.id)||member.generation!==reviewed.generation)throw new Error("Financial restore this trade's exact wallet membership first.");
     let trade=command.trade;
     if(command.action==="review"||command.action==="approve"){
       await commands.grant(trade.id);trade=await commands.call<Trade>("trade",{id:trade.id});guard();
-    }else if(!details(trade).bitcoin){
+    }else if(!reviewed.bitcoin){
       const {readDisputeTrade}=await import("./dispute-deliveries");guard();
       trade=await readDisputeTrade(owner,trade.id,guard)??trade;
       guard();
@@ -1056,16 +1198,24 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       await saveRecovery(owner.accountID,{entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:1,background:1});guard();outbox?.wake();
     }
     const id=(await recoveryRecordKeys(owner.accountID,`bitcoin-outcome:${trade.id}:`))[0]?.split(":").at(-1);guard();
-    if(command.action==="export"){
+    const savedPayout=async()=>{
       const saved=id&&await recoveryRecord(owner.accountID,`bitcoin-outcome:${trade.id}:${id}`);guard();
-      if(!saved)throw new Error("Financial prepare and save the exact package first.");
-      return {bitcoinPackage:decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage};
-    }
+      if(!saved)throw new Error("Arket couldn’t find the approved payout for this unilateral exit.");
+      return decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage;
+    };
+    if(command.action==="export")return {bitcoinPackage:await savedPayout()};
     const {bitcoinRecoveryProvider} = await import("./bitcoin-recovery");
     const {approveBitcoinDispute, prepareBitcoinDispute, checkpointBitcoinOutcome, handoffBitcoinDispute} = await import("./bitcoin-dispute-execution");
     guard();
-    const ruling=details(trade).ruling?.command.command_id;
-    if(!ruling||ruling!==details(command.trade).ruling?.command.command_id)throw new Error("The ruling changed. Open the latest ruling before continuing.");
+    const executor=roleOf(command.trade,member.actor);
+    const reviewedRuling=(current:Trade)=>{
+      const d=details(current);
+      if(current.id!==command.trade.id||!sameSignedRuling(reviewed,d)||roleOf(current,member.actor)!==executor)
+        throw new Error("The ruling changed. Open the latest ruling before continuing.");
+      return d;
+    };
+    let selected=reviewedRuling(trade);
+    const ruling=selected.ruling!.command.command_id;
     if(command.action==="approve"){
       const provider=bitcoinRecoveryProvider(walletNetwork.bitcoinURL,abort);
       const result=await approveBitcoinDispute({keys:owner,trade,id:command.id??"",replicas:reader,provider,intents:active,current:guard,commands});guard();
@@ -1075,19 +1225,19 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       return {state,trade:accepted};
     }
     if(command.action==="review"){
-      if(id&&details(trade).bitcoin){
+      if(id&&selected.bitcoin){
         const {verifyBitcoinAuthorization} = await import("./bitcoin-dispute");
         guard();
         verifyBitcoinAuthorization(trade);
         state={...state,bitcoinDispute:{trade:trade.id,ruling,phase:"ready",stage:"Your signed payout is saved. Continue sending it to the coordinator.",packageID:id}};
         return {state};
       }
-      if(!rulingUsesBitcoin(trade)){
-        const d=details(trade);
-        if(d.rulingSelection)throw new Error("Financial this ruling already has a selected settlement. Continue its saved operation.");
-        trade=await commands.post(trade,"accept_ruling",{generation:d.generation,ruling:d.ruling!.command.command_id,rulingDigest:rulingDigest(d.ruling!),executor:roleOf(trade,member.actor),bitcoinSelection:true});guard();
-        if(!rulingUsesBitcoin(trade)||!rulingConsent(trade,member.actor))throw new Error("Financial another trader selected this ruling. Its exact approval is retained.");
+      if(!selected.rulingSelection){
+        trade=await commands.acceptRuling(trade,member.actor,true);guard();
+        selected=reviewedRuling(trade);
       }
+      if(selected.executor!==executor||!rulingUsesBitcoin(trade,selected))
+        throw new Error("Financial this ruling already has a selected settlement. Continue its saved operation.");
       const preparing=(stage:string)=>{
         guard();
         // Keep the funding instructions in place throughout a balance recheck.
@@ -1098,10 +1248,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       };
       preparing("Checking your saved trade…");
       await retainTradeContext(trade,owner,guard);guard();
-      const holder=await escrowPublicKey(binding(trade,details(trade).locks[0].role));guard();
-      const targets=details(trade).locks.map(lock=>({binding:binding(trade,lock.role),txid:lock.txid,vout:lock.vout,value:lock.value,holder}));
-      let available=savedExitMaterials(records);
-      let materials=targets.map(lock=>available.find(item=>item.kind==="escrow"&&item.outpoint===`${lock.txid}:${lock.vout}`));
+      const holder=await escrowPublicKey(binding(trade,selected.locks[0].role,selected));guard();
+      const targets=selected.locks.map(lock=>({binding:binding(trade,lock.role,selected),txid:lock.txid,vout:lock.vout,value:lock.value,holder}));
+      const savedMaterials=()=>{
+        const available=savedExitMaterials(records);
+        return targets.map(lock=>available.find(item=>item.kind==="escrow"&&item.outpoint===`${lock.txid}:${lock.vout}`));
+      };
+      let materials=savedMaterials();
       if(!records.has(`bitcoin-preparation:${trade.id}`)&&materials.some(value=>!value)){
         preparing("Checking the escrow transactions…");
         collectExits();
@@ -1111,8 +1264,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
           const found=await savedExit(owner.accountID,owner.recovery,target.txid,target.vout);guard();
           if(found)records.set(found.saved.entity,{event:found.saved.event,parts:found.saved.parts,record:decodeRecovery(owner.recovery,found.saved.event,found.saved.parts)});
         }
-        available=savedExitMaterials(records);
-        materials=targets.map(lock=>available.find(item=>item.kind==="escrow"&&item.outpoint===`${lock.txid}:${lock.vout}`));
+        materials=savedMaterials();
       }
       preparing("Calculating network fees…");
       const provider=bitcoinRecoveryProvider(walletNetwork.bitcoinURL,abort);
@@ -1124,11 +1276,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
       return {state,trade};
     }
     if(!id||command.id!==id)throw new Error("Financial reopen the saved unilateral exit first.");
-    const saved=await recoveryRecord(owner.accountID,`bitcoin-outcome:${trade.id}:${id}`);
-    if(!saved)throw new Error("Arket couldn’t find the approved payout for this unilateral exit.");
-    const value=decodeRecovery(owner.recovery,saved.event,saved.parts).payload.package as import("./bitcoin-dispute").BitcoinDisputePackage;
+    const value=await savedPayout();
     await commands.grant(trade.id);trade=await commands.call<Trade>("trade",{id:trade.id});guard();
-    if(!details(trade).bitcoin?.handoff){
+    if(!reviewedRuling(trade).bitcoin?.handoff){
       // A previous approval may have stopped after saving the signed payment
       // locally, before all backups acknowledged it and its trade context.
       await checkpointBitcoinOutcome({keys:owner,replicas:reader,current:guard},trade,value);
@@ -1785,137 +1935,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
   if (command.method === "connect") {
     financialJournal?.invalidateFinalize(); // Explicit reconnect/refresh replaces continuity evidence.
     if (!connection) {
-      const owner=keys,coordinator=writer!;
-      const connectStarted=performance.now();let firstSnapshot=false;
-      opening ??= (async()=>{
-      let active:Awaited<ReturnType<typeof connectArk>>;
-      const current=()=>keys===owner&&writer===coordinator&&connection===active;
-      const guard=()=>{if(!current())throw new Error("Financial wallet session changed.");};
-      active = await connectArk(
-        owner.bitcoin,
-        owner.accountID,
-        () => (current() ? financialJournal : undefined),
-        {current,reservationsKnown:()=>!state.marketRecoveryRequired,
-          maintenanceAllowed:reviewedWithdrawal=>current()&&!ordinaryBitcoinBusy()&&(reviewedWithdrawal||!withdrawals?.running)&&!state.ordinaryCheckNeeded,
-          receiving:()=>current()&&!!state.receivingEnabled,
-          delegating:()=>current()&&!!state.delegationEnabled&&!ordinaryBitcoinBusy(),
-          boardingChanged:next=>{
-            if(!current()||!state.receivingEnabled)return;
-            const previous=state.receiving;
-            if(next.error)next={...next,pendingSats:previous?.pendingSats??"0"};
-            if(next.stage==="Waiting for Bitcoin"&&previous?.stage==="Bitcoin conversion completed")next={...next,stage:previous.stage};
-            if(next.deposits===undefined&&next.pendingSats!=="0")next={...next,deposits:previous?.deposits};
-            const sameDeposits=next.deposits===previous?.deposits||next.deposits?.length===previous?.deposits?.length&&
-              next.deposits?.every((coin,i)=>coin.outpoint===previous?.deposits?.[i].outpoint&&coin.confirmed===previous.deposits[i].confirmed);
-            if(sameDeposits&&previous?.pendingSats===next.pendingSats&&previous.stage===next.stage&&previous.error===next.error)return;
-            state={...state,receiving:{address:previous?.address,...next}};self.postMessage({state});
-          },
-          conversionChanged:next=>{
-            if(!current())return;
-            const previous=state.conversion;
-            if(previous?.phase===next.phase&&previous.id===next.id&&previous.stage===next.stage&&previous.error===next.error&&previous.review?.id===next.review?.id&&
-              previous.pending?.length===next.pending?.length&&(previous.pending?.every((value,i)=>value.id===next.pending![i].id&&value.gross===next.pending![i].gross)??true))return;
-            state={...state,conversion:next};self.postMessage({state});
-          },
-          maintenanceChanged:renewal=>{if(current()){state={...state,renewal};self.postMessage({state});}},
-          settled:()=>{if(current())wakeTradeSync();},
-          refresh:async()=>{if(current())await observation?.refresh();},
-          writer:coordinator,key:owner.recovery,escrowOwner:async binding=>{guard();return escrowPublicKey(binding);},
-          tradeWriter:trade=>{guard();return trades().writer(trade);},
-          withdrawalObserved:(id,status)=>{if(current())void withdrawalObserved(id,status).catch(()=>{});},
-          sdkWithdrawalChanged:withdrawal=>{if(current()){
-            state={...state,withdrawal};
-            // The Activity row is per-intent history, not a selected-receipt
-            // overlay. An observed outcome invalidates exactly that row so
-            // the existing history owner re-projects it from saved state.
-            if(withdrawal?.id&&["confirmed","broadcast"].includes(withdrawal.phase)){
-              observation?.invalidateHistory("withdrawal",withdrawal.id);activityChanged();
-            }
-            self.postMessage({state});
-          }},
-          intentChanged:(id,phase)=>{if(current()){
-            // Authorization changes availability, not transaction history. Wake
-            // the existing display owner without retaining the SDK effect lock.
-            if(phase.startsWith("delegation_")){void observation?.refresh().catch(()=>{});return;}
-            observation?.invalidateHistory("withdrawal",id);activityChanged();self.postMessage({state});
-          }},
-          fence:()=>current()&&state.recoveryVerified && state.writer?.owned ? state.writer.fence : undefined},
-      );
-      diagnosticStage("session.sdk",connectStarted);
-      if(keys!==owner||writer!==coordinator){await active.close();throw new Error("Wallet session changed.");}
-      connection=active;
-      const ordinaryCheckNeeded=await active.ordinaryPending();guard();
-      state={...state,executorURL:active.executorURL,inputBindingsKnown:active.inputBindingsKnown,ordinaryCheckNeeded};
-      const maintenancePending=await active.maintenancePending();guard();
-      if(maintenancePending){
-        const withdrawal=await active.pendingWithdrawal();guard();
-        // Identify a retained boarding intent from the same SDK records at
-        // unlock, so Home opens its details without another Receive ceremony.
-        if(!withdrawal){await active.conversion("inspect");guard();}
-        state=withdrawal?{...state,withdrawal}:{...state,renewal:{phase:"paused",reason:"outcome",
-          stage:"Saved wallet maintenance is waiting for provider confirmation. Its inputs stay reserved; other available funds can still be used."}};
-      }
-      void active.registerOfflineRenewal().then(()=>{if(current())void observation?.refresh().catch(()=>{});}).catch(()=>{});
-      attachReplicas();
-      outbox?.wake();
-      publishFinancialRecovery();
-      withdrawals?.close();
-      const withdrawal=withdrawalSession(active,
-        next=>{if(withdrawals===withdrawal){observation?.invalidateHistory("ark");activityChanged();state={...state,withdrawal:next.phase==="paused"?{...state.withdrawal,...next}:next};self.postMessage({state});}},
-        async id=>{
-          if(financialJournal?.operations.has(id))await financialJournal.reconcile(observeArkFinalization,active.observeBoarding);
-          else await active.checkWithdrawal(id);
-        },
-        ()=>{
-          if(withdrawals!==withdrawal)return;
-          wakeTradeSync();
-          publishFinancialRecovery();void observation?.refresh().catch(()=>{});
-          writer?.reconcile();collectExits();receiving?.receivingHint();self.postMessage({state});
-        });
-      withdrawals=withdrawal;
-      observation?.close();
-      const cacheSnapshot=walletSnapshotWriter(guard);
-      const observed=observeWallet(active.wallet,owner.accountID,()=>({operations:financialJournal?.operations.values()??[]}),
-        ({coins:_,...snapshot})=>{
-          if(observation!==observed)return;
-          if(!firstSnapshot){firstSnapshot=true;diagnosticStage("session.firstSnapshot",connectStarted);}
-          activityChanged();
-          state={...state,...snapshot,connected:true,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
-            bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
-          cacheSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
-            reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
-            pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum});
-          startWalletMaintenance();
-          self.postMessage({state});
-          if(state.renewal?.reason==="outcome")void active.maintenancePending().then(pending=>{
-            if(current()&&!pending&&state.renewal?.reason==="outcome"){
-              state={...state,renewal:{phase:"ready",stage:"SDK settlement outcome observed"}};self.postMessage({state});
-            }
-          }).catch(()=>{});
-          collectExits();refreshFinancialRecovery();receiving?.receivingHint();
-        },()=>{
-          if(observation!==observed)return;
-          financialJournal?.invalidateFinalize();state={...state,connected:false};self.postMessage({state});
-        },owned=>{
-          if(observation!==observed)return;
-          if(!owned){activityChanged();self.postMessage({state});}
-          receiving?.receivingHint();
-          const payment=state.payment;
-          if(owned&&payment&&!payment.observed&&!financialJournal?.operations.has(payment.id))
-            void observeOrdinaryPayment(active,owner,payment,true).catch(()=>{});
-        },active.swaps,active.inputBindingsKnown,()=>{
-          if(observation===observed){activityChanged();self.postMessage({state});}
-        });
-      observation=observed;
-      if(state.totalSats===undefined)void localArkSnapshot(active.wallet,active.inputBindingsKnown).then(({coins:_,...snapshot})=>{
-        if(observation!==observed||firstSnapshot||!current())return;
-        activityChanged();state={...state,...snapshot};self.postMessage({state});
-      }).catch(()=>{});
-      diagnosticStage("session.connect",connectStarted);
-      if(financialJournal&&recoveryReaders?.active&&outbox&&!state.marketRecoveryRequired)
-        trades().recoverTakes();
-      })();
-      const pending=opening;
+      const pending=opening??=openWallet(keys,writer!);
       try{await pending;}finally{if(opening===pending)opening=undefined;}
     }
     await observation?.refresh(true);

@@ -8,7 +8,8 @@ import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {relayFixture} from "../../test/relay-fixture";
 import {prepareBitcoinDispute,approveBitcoinDispute,checkpointBitcoinOutcome,handoffBitcoinDispute} from "./bitcoin-dispute-execution";
 import {bitcoinDisputeTemplate} from "./bitcoin-dispute";
-import {feeRecords,preparationID,type BitcoinDisputePreparation} from "./bitcoin-recovery";
+import {feeRecords,packageIDFor,preparationID,type BitcoinDisputePreparation} from "./bitcoin-recovery";
+import {bitcoinJournalEntity} from "./bitcoin-journal";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
 import {queueRecovery,recoveryRecord,localRecovery,recoveryDigest,saveRecovery} from "./recovery-store";
 import {financialPSBT, psbtString} from "./psbt";
@@ -22,12 +23,12 @@ await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
 const go=new (globalThis as any).Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
 
 const raw=(value:string)=>Transaction.fromRaw(Uint8Array.from(Buffer.from(value,"hex")));
-async function fixture(ancestors=false){
+async function fixture(ancestors:boolean|"shared"=false){
  const operator=SingleKey.fromRandomBytes(),arbiter=SingleKey.fromRandomBytes(),forfeit=SingleKey.fromRandomBytes();
- const info=ancestors?{operator:hex(await operator.xOnlyPublicKey()),operatorIdentity:operator,
+ const info=ancestors===true?{operator:hex(await operator.xOnlyPublicKey()),operatorIdentity:operator,
   feeAddress:DefaultContractHandler.createScript(DefaultContractHandler.serializeParams({pubKey:await arbiter.xOnlyPublicKey(),serverPubKey:await operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}})).address("tark",await operator.xOnlyPublicKey()).encode(),
   checkpointScript:hex(CSVMultisigTapscript.encode({pubkeys:[await forfeit.xOnlyPublicKey()],timelock:{type:"seconds",value:4096n}}).script)}:undefined;
- const f=await bitcoinDisputeFixture("buyer","buyer",undefined,0,undefined,100000,false,info,ancestors?async outputs=>{
+ const f=await bitcoinDisputeFixture("buyer","buyer",undefined,0,undefined,100000,ancestors==="shared"?"shared":false,info,info?async outputs=>{
   const tx=new Transaction({version:3});tx.addInput({txid:hex(crypto.getRandomValues(new Uint8Array(32))),index:0});for(const output of outputs)tx.addOutput(output);return tx;
  }:undefined),a=await relayFixture(),b=await relayFixture(),replicas=new RecoveryReplicas([a.url,b.url]);
  let rate=1,commands=0,fail=false,current=true,locked:{txid:string;vout:number}[]=[];
@@ -140,6 +141,78 @@ test("one deposit funds all escrow fees and the payout at the exact quoted total
   assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
  }finally{await f.close();}
 });
+test("a shared fee parent is quoted once per review and survives reversed escrow discovery",async t=>{
+ const f=await fixture("shared"),{deposit}=feeDeposits(f);
+ try{
+  const {keys,materials,provider,replicas}=f.o;
+  const reversed={...f.o,materials:[...materials].reverse()};
+  const parent=f.f.data.locks[0].txid,status=t.mock.method(provider,"getTxStatus");
+  const reads=()=>status.mock.calls.map(call=>call.arguments[0]).sort();
+  const funding=await expectFunding(f.o);
+  assert.deepEqual(reads(),[f.f.root.id,parent].sort());
+  status.mock.resetCalls();
+  assert.deepEqual(await expectFunding(reversed),funding);
+  assert.deepEqual(reads(),[f.f.root.id,parent].sort());
+  await assert.rejects(prepareBitcoinDispute({...f.o,materials:[materials[0],materials[0],materials[2]]}),/original escrow/);
+  const coin=deposit(funding.topUp);
+  const sign=t.mock.method(keys.bitcoin,"sign");
+  const checkpoint=replicas.checkpoint.bind(replicas);
+  replicas.checkpoint=async()=>{throw new Error("Interrupted shared fee backup");};
+  await assert.rejects(prepareBitcoinDispute(reversed),/Interrupted shared fee backup/);
+  const saved=await feeRecords(keys.accountID,keys.recovery,funding.address);
+  assert.equal(saved.length,1);
+  const ancestor=raw(saved[0].child);
+  assert.equal(raw(saved[0].parent).id,parent);
+  assert.equal(saved[0].packageID,packageIDFor(materials[0]));
+  assert.equal(hex(ancestor.getInput(1).txid!),coin.txid);
+  assert.equal(sign.mock.callCount(),1);
+
+  replicas.checkpoint=checkpoint;
+  deposit(coin.value*2);
+  const review=await expectReview(f.o);
+  assert.equal(review.totalFeeSats,funding.totalFeeSats);
+  const resumed=await feeRecords(keys.accountID,keys.recovery,funding.address);
+  assert.equal(resumed.length,2);
+  assert.deepEqual(resumed.find(fee=>fee.budget),saved[0]);
+  const payout=raw(resumed.find(fee=>!fee.budget)!.child);
+  assert.equal(hex(payout.getInput(1).txid!),ancestor.id);
+  assert.equal(payout.getInput(1).index,0);
+  assert.equal(payout.getOutput(0).amount,546n);
+  assert.deepEqual(await expectReview(reversed),review);
+  assert.equal(sign.mock.callCount(),2,"only the payout needed a new signature");
+  assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
+ }finally{await f.close();}
+});
+test("restoring a shared ancestor keeps its original package and exact payout without signing again",async t=>{
+ const f=await fixture("shared"),db=indexedDB;
+ try{
+  const review=await expectReview(f.o),{accountID,recovery}=f.o.keys;
+  const base=(await recoveryRecord(accountID,`bitcoin-preparation:${f.o.trade.id}`))!;
+  const fees=await feeRecords(accountID,recovery,review.feeAddress);
+  const ancestor=fees.find(fee=>fee.budget)!,payout=fees.find(fee=>!fee.budget)!;
+  // Simulate a wallet that discovered a different escrow package first.
+  const original=f.o.materials.find(material=>packageIDFor(material)!==ancestor.packageID)!;
+  const retained={...ancestor,packageID:packageIDFor(original),outpoint:original.outpoint};
+  const entity=bitcoinJournalEntity(retained.packageID,raw(ancestor.parent).id);
+  const sign=t.mock.method(f.o.keys.bitcoin,"sign"),coins=t.mock.method(f.o.feeWallet,"getCoins");
+  // Another output of that same transaction cannot stand in for the owner.
+  globalThis.indexedDB=new IDBFactory();
+  await queueRecovery(accountID,recovery,entity,{...retained,outpoint:ancestor.outpoint});
+  await saveRecovery(accountID,base);
+  await assert.rejects(prepareBitcoinDispute(f.o),/Restore the original fee review/);
+  globalThis.indexedDB=new IDBFactory();
+  const journal=await queueRecovery(accountID,recovery,entity,retained);
+  await saveRecovery(accountID,base);
+  assert.deepEqual(await expectReview(f.o),review);
+  assert.equal((await recoveryRecord(accountID,entity))?.event.id,journal.event.id);
+  const restored=await feeRecords(accountID,recovery,review.feeAddress);
+  assert.equal(restored.length,2);
+  assert.deepEqual(restored.find(fee=>fee.budget),retained);
+  assert.deepEqual(restored.find(fee=>!fee.budget),payout);
+  assert.equal(coins.mock.callCount(),0,"all inputs were already funded");
+  assert.equal(sign.mock.callCount(),0);assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
+ }finally{globalThis.indexedDB=db;await f.close();}
+});
 test("a failed second fee backup resumes from the same signed children and one deposit",async t=>{
  const f=await fixture(true),{deposit}=feeDeposits(f);
  try{
@@ -194,8 +267,11 @@ test("an incomplete restore cannot replace the original fee chain or request ano
   const base=rows.find(row=>row.entity===entity)!,phase=rows.find(row=>row.entity===entity+":review")!;
   const journals=rows.filter(row=>row.entity.startsWith("bitcoin:"));
   assert.equal(journals.length,2);
+  const children=journals.map(row=>raw(decodeRecovery(f.o.keys.recovery,row.event,row.parts).payload.child as string));
+  const later=journals.find((_,i)=>children.some(tx=>tx.id===hex(children[i].getInput(1).txid!)));
+  assert.ok(later);
   const sign=t.mock.method(f.o.keys.bitcoin,"sign");
-  for(const subset of [[base],[base,journals[0]],[phase],[phase,base]]){
+  for(const subset of [[base],[base,journals[0]],[phase],[phase,base],[later]]){
    globalThis.indexedDB=new IDBFactory();
    for(const row of subset)await saveRecovery(accountID,row);
    await assert.rejects(prepareBitcoinDispute(f.o),/Restore|requires the saved/);
@@ -261,6 +337,8 @@ test("provider failures during fee review do not ask the trader to add funds",as
  try{
   f.o.feeWallet.getCoins=async()=>{throw new Error("fee service offline");};
   await assert.rejects(prepareBitcoinDispute(f.o),/fee service offline/);
+  f.o.provider.getTxStatus=async()=>{throw Object.assign(new Error("status unavailable"),{status:503});};
+  await assert.rejects(prepareBitcoinDispute(f.o),/status unavailable/);
   assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
  }finally{await f.close();}
 });

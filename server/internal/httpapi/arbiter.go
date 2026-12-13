@@ -80,6 +80,22 @@ func (a *API) arbiterCall(ctx context.Context, signed wire.SignedTradeCommand) (
 	return a.reviewCase(ctx, signed.Command.TradeId, "review")
 }
 
+// Before a ruling we must check the escrow even without a renewal approval.
+// Once ruled, an approval for replaced locks is only part of the case history.
+func needsDisputeFundingReview(t wire.Trade, d market.TradeDetails) bool {
+	if d.Dispute == nil {
+		return false
+	}
+	if t.State == "disputed" && d.Ruling == nil {
+		return true
+	}
+	if d.Renewal == nil {
+		return false
+	}
+	approval, current := market.CurrentEscrowRenewal(d)
+	return current && (t.State == "disputed" || market.AcceptedRulingRenewal(t, d, approval.Consent.Command.Actor))
+}
+
 func (a *API) reviewCase(ctx context.Context, id, operation string) (result applicationResult, failure *applicationError) {
 	load := a.Store.PublicTrade
 	if operation == "review" {
@@ -96,7 +112,9 @@ func (a *API) reviewCase(ctx context.Context, id, operation string) (result appl
 		return
 	}
 	var renewalStatus string
-	if (t.State == "disputed" && (d.Ruling == nil || d.Renewal != nil) || t.State == "adjudicating" && d.Renewal != nil && market.AcceptedRulingRenewal(t, d, d.Renewal.Command.Actor)) && !market.RetiredTradeHeld(t) {
+	// Inviting a trader must never initiate a batch. The store checks the
+	// signed approval and its receipt under the trade lock for that operation.
+	if operation != "open-bitcoin" && needsDisputeFundingReview(t, d) && !market.RetiredTradeHeld(t) {
 		t, renewalStatus, e = a.reviewEscrowFunding(ctx, t, d)
 		if e != nil {
 			failure = internalError(e)
@@ -224,22 +242,14 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			}
 			// Free approvals in an open dispute can be collected well before expiry.
 			// An accepted payout retired for renewal must still finish that renewal.
-			var ok bool
-			authorization, ok = market.CurrentEscrowRenewal(d)
-			if attempt == nil && !needed && !(d.Renewal != nil && ok && (t.State == "adjudicating" || authorization.Refresh.FeeSats > 0)) {
+			approval, ok := market.CurrentEscrowRenewal(d)
+			if attempt == nil && !needed && !(d.Renewal != nil && ok && (t.State == "adjudicating" || approval.Refresh.FeeSats > 0)) {
 				return t, "", nil
 			}
 			if !ok {
 				return t, "A new renewal authorization is needed before this ruling can proceed.", nil
 			}
-			if d.Dispute != nil {
-				actor = d.Dispute.Command.Actor
-			} else if d.ReadinessRenewal != nil {
-				actor = d.ReadinessRenewal.Command.Actor
-			}
-			if d.Renewal != nil {
-				actor = d.Renewal.Command.Actor
-			}
+			authorization, actor = approval.TradePayload, approval.Consent.Command.Actor
 		}
 		refresher, ok := a.Offchain.(disputeRefresher)
 		if !ok {
@@ -484,7 +494,7 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 				var d market.TradeDetails
 				d, err = market.ReadDetails(t)
 				if err == nil && d.Arbiter == a.TradeAuthority.PublicKey && !market.RetiredTradeHeld(t) &&
-					(market.QuietEscrow(t, d) || d.Dispute != nil && (t.State == "disputed" && (d.Ruling == nil || d.Renewal != nil) || t.State == "adjudicating" && d.Renewal != nil && market.AcceptedRulingRenewal(t, d, d.Renewal.Command.Actor))) {
+					(market.QuietEscrow(t, d) || needsDisputeFundingReview(t, d)) {
 					var status string
 					_, status, err = a.reviewEscrowFunding(run, t, d)
 					if err == nil && status != "" {

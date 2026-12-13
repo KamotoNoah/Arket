@@ -484,7 +484,9 @@ recorded batch observation without executing another return.
 
 ### Dispute allocation, approval and activity
 
-Ordinary Ark arbitration is enabled for eligible escrows. The coordinator operator can open Bitcoin recovery for a specific unsettled ruling on either network. The allocation editor has separate percentage rows for `principal`, `maker_bond`
+Ordinary Ark arbitration is enabled for eligible escrows. The coordinator operator can
+offer a unilateral exit for a specific unsettled ruling on either network. The trader
+chooses the payout route. The allocation editor has separate percentage rows for `principal`, `maker_bond`
 and `taker_bond`, each totaling 10,000 basis points across buyer, seller and arbiter.
 Calculate exact sats per contribution using largest remainders with buyer/seller/arbiter
 tie order, then sum each recipient's amounts (the arbiter sum is the entire arbitration
@@ -556,6 +558,21 @@ reserved until the provider outcome is reconciled. For a missing registration
 reply, the arbiter review shows the original Ark intent proof transaction ID
 for out-of-band provider reconciliation. Automatic free renewals
 use the existing fee check and batch receipt.
+
+Opening a unilateral exit never starts a renewal. Under the trade row lock,
+`exitRenewalReady` checks whether the signed approval covers the current locks.
+An unused free approval allows the invitation. An unresolved paid approval or
+a pending or stopped registration blocks it. For a retained approval covering
+replaced locks, the signed replacement proof and the completed receipt for that
+approval must agree on the commitment and replacement transaction. A stale
+review can retry the same invitation after refreshing the trade.
+
+The wallet builds one fee plan for the payout and its unconfirmed ancestors
+in `web/src/wallet/bitcoin-exit-funding.ts`. Each shared parent appears once.
+The first payment funds the chain through change from each signed fee child.
+On restore, the wallet checks each saved child against its original parent,
+escrow outpoint, recovery package, fee rate and budget before reusing its change.
+Status observations last only for one review. Execution checks live spendability.
 
 ### Offer availability and management
 
