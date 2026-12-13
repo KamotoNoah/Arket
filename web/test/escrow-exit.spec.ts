@@ -79,7 +79,7 @@ test("escrow-preserving recovery verifies ancestors, retries exact backups and r
     b.disconnectOnRead=true;
     await openSettingsSection(peer,"recovery");
     const download=peer.waitForEvent("download");
-    await peer.getByRole("button",{name:"Download Bitcoin recovery"}).click();
+    await peer.getByRole("button",{name:"Download unilateral exit records"}).click();
     const stream=await (await download).createReadStream(),chunks:Buffer[]=[];
     for await(const chunk of stream!) chunks.push(Buffer.from(chunk));
     const [saved]=JSON.parse(gunzipSync(Buffer.concat(chunks)).toString("utf8")),pkg=JSON.parse(saved.package);
@@ -132,7 +132,7 @@ test("phrase recovery verifies and independently downloads the escrow saved insi
     await context.route("https://mempool.mutinynet.arkade.sh/**",async()=>{throw new Error("download must stay independent");});
     await openSettingsSection(page,"recovery");
     const download=page.waitForEvent("download");
-    await page.getByRole("button",{name:"Download Bitcoin recovery"}).click();
+    await page.getByRole("button",{name:"Download unilateral exit records"}).click();
     const stream=await(await download).createReadStream(),chunks:Buffer[]=[];
     for await(const chunk of stream!) chunks.push(Buffer.from(chunk));
     const [saved]=JSON.parse(gunzipSync(Buffer.concat(chunks)).toString("utf8"));

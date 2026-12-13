@@ -1,32 +1,49 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {contributionRoles} from "../src/trade/terms";
 import "fake-indexeddb/auto";
-import {test,expect,type Page} from "@playwright/test";
-import {readFile} from "node:fs/promises";
+import {test,expect,type Locator,type Page} from "@playwright/test";
 import {OnchainWallet,SingleKey,Transaction,getNetwork} from "@arkade-os/sdk";
 import {bitcoinCoreFixture} from "./bitcoin-core-fixture";
 import {bitcoinDisputeFixture} from "./bitcoin-dispute-fixture";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {RecoveryReplicas} from "../src/wallet/recovery";
+import {decodeRecovery,RECOVERY_TAG,RecoveryReplicas} from "../src/wallet/recovery";
 import {queueRecovery,localRecovery} from "../src/wallet/recovery-store";
-import {checkpointTrade, details, payoutTemplate} from "../src/trade/model";
+import {checkpointTrade, details, payoutTemplate,rulingUsesBitcoin} from "../src/trade/model";
 import {arkOnly} from "../src/wallet/ark";
 import {hex} from "../src/protocol";
 import {psbtString} from "../src/wallet/psbt";
-import {restoreWallet,configureRecovery,openSavedTrade,openDisclosure} from "./helpers";
+import {startExitVerifier,restoreWallet,configureRecovery,openSavedTrade} from "./helpers";
 import {uiCapture} from "./ui-review";
 
-import {observeWallet} from "../../scripts/live-lightning";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 
-await import(new URL("../public/wasm_exec.js",import.meta.url).href);
-const go=new (globalThis as any).Go();void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exit-verify.wasm",import.meta.url)),go.importObject)).instance);
+test.beforeAll(startExitVerifier);
 const bytes=(value:string)=>Uint8Array.from(Buffer.from(value,"hex"));
 
-for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go Bitcoin dispute ${executor}: exact fees, ancestors, lost replies and fresh restore`,async({browser})=>{
- test.setTimeout(240000);
+async function expectNoPayoutFiles(region:Locator){
+ await expect(region).toBeVisible();
+ await expect(region.locator('input[type="file"], a[download]')).toHaveCount(0);
+ await expect(region).not.toContainText(/\b(?:packages?|files?|save a copy|download signed payment)\b/i);
+}
+
+async function totalNetworkFees(dialog:Locator){
+ const amount=dialog.getByText("Total network fees",{exact:true}).locator("..").locator("dd");
+ await expect(amount).toBeVisible();
+ await expect(amount).toHaveText(/^[\d,]+\s+sats$/);
+ return Number.parseInt((await amount.innerText()).replaceAll(",",""),10);
+}
+
+const cases=[
+ {executor:"buyer",fundAtReview:false},
+ {executor:"seller",fundAtReview:false},
+ {executor:"seller",fundAtReview:true},
+] as const;
+for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilateral exit ${executor}: ${fundAtReview?"one deposit funds the payout and both ancestor fees":"exact fees, ancestors, lost replies and fresh restore"}`,async({browser})=>{
+ test.setTimeout(360000);
+ const capturePath=`bitcoin-dispute-product/${fundAtReview?"seller-funding":executor}`;
  const node=await bitcoinCoreFixture();test.skip(!node,"Pinned isolated Core is not configured.");if(!node)return;
- const relays=[await relayFixture(),await relayFixture()],replicas=new RecoveryReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
+ const relays=await Promise.all([relayFixture(),relayFixture(),relayFixture()]),replicas=new RecoveryReplicas(relays.map(relay=>relay.url)),operator=SingleKey.fromRandomBytes();
  const known=new Map<string,Transaction>(),broadcasts:string[][]=[];let feeRate=1;
  const read=async(id:string)=>{try{return await node.rpc("getrawtransaction",id,true);}catch(error){if(/No such mempool/.test(String(error)))return;throw error;}};
  const block=async(hash:string)=>{const b=await node.rpc("getblockheader",hash);return {id:hash,height:b.height,previousblockhash:b.previousblockhash,mediantime:b.mediantime,timestamp:b.time};};
@@ -71,24 +88,37 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
  }});
  let context=await browser.newContext({viewport:{width:executor==="buyer"?1440:390,height:executor==="buyer"?900:844},reducedMotion:"reduce"}),page=await context.newPage();
  let f:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined;
- const fund=async(outputs:{script:Uint8Array;amount:bigint}[])=>{
+ const fund=async(outputs:{script:Uint8Array;amount:bigint}[],confirm=true)=>{
   const [coin]=await node.rpc("listunspent",101),tx=new Transaction({version:3});tx.addInput({txid:coin.txid,index:coin.vout});for(const output of outputs)tx.addOutput(output);
   const funded=await node.rpc("fundrawtransaction",tx.hex,{fee_rate:1}),signed=await node.rpc("signrawtransactionwithwallet",funded.hex);
-  expect(signed.complete).toBe(true);await node.rpc("sendrawtransaction",signed.hex);await node.rpc("generatetoaddress",1,node.miner);
+  expect(signed.complete).toBe(true);await node.rpc("sendrawtransaction",signed.hex);
+  if(confirm)await node.rpc("generatetoaddress",1,node.miner);
   const result=Transaction.fromRaw(bytes(signed.hex));known.set(result.id,result);return result;
  };
- const open=async(current:Page,phrase:string)=>{await current.goto(network.url);await restoreWallet(current,phrase);await configureRecovery(current,relays.map(relay=>relay.url));await openSavedTrade(current,f!.trade.id);await current.getByRole("button",{name:"Review onchain payout"}).click();await openDisclosure(current,"Onchain dispute settlement");};
+ const open=async(current:Page,phrase:string)=>{
+  await current.goto(network.url);await restoreWallet(current,phrase);
+  // The optional third address comes from the coordinator's defaults.
+  await expect.poll(async()=>(await walletState(current))?.relays,{timeout:30000}).toEqual(replicas.relays);
+  await configureRecovery(current,relays.map(relay=>relay.url));await openSavedTrade(current,f!.trade.id);
+ };
  try{
   const config=await network.configuration();
   f=await bitcoinDisputeFixture(executor,executor,executor==="seller"?contributionRoles.map(role=>({role,buyerBps:0,sellerBps:10000,arbiterBps:0})):undefined,0,network.arbiterKey.slice(),100000,false,
-   {operator:network.info.signerPubkey.slice(2),operatorIdentity:operator,feeAddress:config.feeAddress,checkpointScript:network.info.checkpointTapscript},fund);
+   {operator:network.info.signerPubkey.slice(2),operatorIdentity:operator,feeAddress:config.feeAddress,checkpointScript:network.info.checkpointTapscript},async outputs=>{
+    // The shared fixture also constructs an unused example payment. Keep
+    // its 10,000-sat fee coin off regtest so this wallet starts empty.
+    if(fundAtReview&&outputs.length===1&&outputs[0].amount===10000n){
+     const sample=new Transaction();sample.addInput({txid:"02".repeat(32),index:0});sample.addOutput(outputs[0]);return sample;
+    }
+    return fund(outputs);
+   });
   // The funded fixture supplies original escrows/ruling only. The browser
   // prepares/signs its own payout and fee child through the real worker/Go path.
   delete f.data.rulingConsents;delete f.data.rulingSelection;delete f.data.executor;
   f.trade.details=JSON.stringify(f.data);await network.installTrade(f.trade);
   const keys=f[executor],member=f[`${executor}Member`],wallet=await OnchainWallet.create(keys.bitcoin,"mutinynet",arkOnly);
   for(const material of f.value.materials)material.holder=material.escrow.keys[executor];
-  await fund(Array.from({length:4},()=>({script:wallet.onchainP2TR.script!,amount:15000n})));
+  if(!fundAtReview)await fund(Array.from({length:4},()=>({script:wallet.onchainP2TR.script!,amount:15000n})));
   await queueRecovery(keys.accountID,keys.recovery,`trade:${f.trade.id}`,{kind:"trade",member});
   await queueRecovery(keys.accountID,keys.recovery,`trade-context:${f.trade.id}`,{kind:"trade-context",trade:checkpointTrade(f.trade)});
   for(const material of f.value.materials){
@@ -112,43 +142,177 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
    const result=await route.fetch({url:route.request().url().replace("https://mempool.mutinynet.arkade.sh/api",network.bitcoinURL)});await route.fulfill({response:result});
   });};
   await routePublic();
-  await page.goto(network.url);await restoreWallet(page,f.phrases[executor]);
-  await configureRecovery(page,relays.map(relay=>relay.url));await openSavedTrade(page,f.trade.id);
-  await expect(page.getByRole("button",{name:"Review onchain payout"})).toHaveCount(0);
+  await open(page,f.phrases[executor]);
+  await expect(page.getByRole("button",{name:"Review unilateral exit",exact:true})).toHaveCount(0);
   const admin=await browser.newPage();
   try{
-   await admin.goto(network.url+"/#arbiter");await loginFixtureAdmin(admin,network.arbiterKey);
+   await admin.goto(network.url+"/#admin");
+   // The administration bundle loads separately from the trader's wallet.
+   await expect(admin.getByRole("button",{name:"Sign in with Amber",exact:true})).toBeVisible({timeout:30000});
+   await loginFixtureAdmin(admin,network.arbiterKey);
    await admin.getByLabel("Trade ID",{exact:true}).fill(f.trade.id);
    await admin.getByRole("button",{name:"Review submissions",exact:true}).click();
+   const openExit=admin.getByRole("button",{name:"Open unilateral exit",exact:true});
+   await expect(openExit).toBeEnabled({timeout:30000});
    const response=admin.waitForResponse(r=>r.url().endsWith("/open-bitcoin"));
-   await admin.getByRole("button",{name:"Open onchain recovery",exact:true}).click();
+   await openExit.click();
    const opened=await response;expect(opened.ok(),opened.ok()?"":await opened.text()).toBe(true);
    await expect.poll(async()=>details(await network.trade(f!.trade.id)).bitcoinRecoveryRuling,{timeout:30000}).toBe(f.data.ruling!.command.command_id);
+   await expect(openExit).toHaveCount(0);
+   await expectNoPayoutFiles(admin.getByRole("region",{name:"Dispute submissions",exact:true}));
   }finally{await admin.close();}
-  await page.getByRole("button",{name:"Review onchain payout"}).click({timeout:30000});
-  await openDisclosure(page,"Onchain dispute settlement");
-  await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
-  const review=page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true});await expect(review).toBeVisible({timeout:30000});
+  await page.getByRole("button",{name:"Review unilateral exit",exact:true}).click({timeout:30000});
+  // Interrupt only the first fee plan, after selection. Other backup writes
+  // (in particular the trade context) can still finish during the outage.
+  const backup=relays[2],entity=`bitcoin-preparation:${f.trade.id}`;
+  let preparation="",feeChild="";
+  backup.beforeMessage=async ([kind,value])=>{
+   if(kind!=="EVENT")return;
+   const event=value as import("nostr-tools/pure").Event;
+   if(!event.tags.some(([tag,name])=>tag==="d"&&name===RECOVERY_TAG))return;
+   const record=decodeRecovery(keys.recovery,event,[...backup.records.values()]);
+   if(record.entity!==entity)return;
+   if(!preparation){
+    preparation=event.id;
+    feeChild=(record.payload.preparation as {child:string}).child;
+   }
+   if(fundAtReview){backup.beforeMessage=undefined;return;}
+   if(executor==="buyer"){
+    // Store once but lose the acknowledgement. A retry can succeed normally.
+    backup.publish(event);backup.beforeMessage=undefined;
+   }
+   // The mobile seller's backup stays unavailable through automatic retries.
+   return false;
+  };
+  const choose=page.getByRole("button",{name:"Choose unilateral exit and review fees",exact:true});
+  await expect(choose).toBeEnabled({timeout:30000});
+  await expectNoPayoutFiles(page.getByRole("region",{name:"Dispute",exact:true}));
+  if(fundAtReview)await page.evaluate(()=>{
+   Object.defineProperty(navigator,"canShare",{value:()=>true});
+   Object.defineProperty(navigator,"share",{value:async(data:ShareData)=>{document.body.dataset.sharedAddress=data.text;}});
+  });
+  await choose.click();
+  const review=page.getByRole("dialog",{name:"Review unilateral exit",exact:true});
+  let deposit:{txid:string;vout:number;amount:bigint;total:number}|undefined;
+  if(fundAtReview){
+   const funding=page.getByRole("dialog",{name:"Fund unilateral exit",exact:true});
+   const check=funding.getByRole("button",{name:"Check funding",exact:true});
+   const copy=funding.getByRole("button",{name:"Copy address",exact:true});
+   const qr=funding.getByRole("img",{name:"Receive address QR code",exact:true});
+   const quote=/Send at least\s+([\d,]+)\s+sats/;
+   const expectNoApproval=async()=>{
+    await expect(review).toBeHidden();
+    await expect(page.getByRole("button",{name:"Approve and send to coordinator",exact:true})).toHaveCount(0);
+    const selected=await network.trade(f!.trade.id);
+    expect(selected.state).toBe("disputed");expect(rulingUsesBitcoin(selected)).toBe(true);
+    expect(details(selected).bitcoin).toBeUndefined();
+    expect(network.serviceCalls.filter(call=>call.action==="bitcoin"||call.action==="handoff_bitcoin")).toHaveLength(0);
+    expect(broadcasts).toHaveLength(0);
+   };
+   await expect(funding).toContainText(quote,{timeout:60000});
+   await expectNoPayoutFiles(funding);
+   await expect(funding.locator("[data-receive-code]")).toHaveText(wallet.address);
+   await expect(qr).toBeVisible();
+   await expect(funding.getByText("Share address",{exact:true})).toHaveCount(0);
+   const share=funding.getByRole("button",{name:"Share address",exact:true});
+   await expect(share.locator("svg.payment-qr")).toBeVisible();
+   await share.click();
+   await expect(page.locator("body")).toHaveAttribute("data-shared-address",wallet.address);
+   await expect(copy).toBeEnabled();
+   await expect(check).toBeEnabled();
+   await expectNoApproval();
+   const total=await totalNetworkFees(funding);
+   const amount=BigInt((await funding.textContent())!.match(quote)![1].replaceAll(",",""));
+   // The empty wallet needs the full quoted fee plus a single change output.
+   expect(total).toBeGreaterThan(0);
+   expect(amount).toBe(BigInt(total)+546n);
+   await uiCapture(page,capturePath,"fund-exit",true);
+   // Exercise copy without touching the system clipboard.
+   await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+    writeText:async(text:string)=>{document.body.dataset.copiedAddress=text;},
+   }}));
+   await copy.click();
+   await expect(page.locator("body")).toHaveAttribute("data-copied-address",wallet.address);
+   await check.click();
+   await expect(funding).toContainText("No new payment found yet",{timeout:30000});
+   await expect(check).toBeEnabled();
+   expect(await totalNetworkFees(funding)).toBe(total);
+   await expectNoApproval();
+
+   const payment=await fund([{script:wallet.onchainP2TR.script!,amount}],false);
+   const vout=Array.from({length:payment.outputsLength},(_,i)=>i).find(i=>hex(payment.getOutput(i).script!)===hex(wallet.onchainP2TR.script!));
+   expect(vout).toBeDefined();deposit={txid:payment.id,vout:vout!,amount,total};
+   expect((await status(payment.id))?.confirmed).toBe(false);
+   const expectPending=async()=>{
+    await expect(funding).toContainText("Waiting for confirmation",{timeout:30000});
+    expect(await totalNetworkFees(funding)).toBe(total);
+    await expect(funding).not.toContainText(/Send at least/);
+    await expect(funding).not.toContainText(wallet.address);
+    await expect(copy).toBeHidden();await expect(qr).toBeHidden();await expect(share).toBeHidden();
+    await expect(check).toBeEnabled();
+    await expectNoApproval();
+   };
+   await check.click();await expectPending();
+   await uiCapture(page,capturePath,"pending-exit",true);
+   await funding.getByRole("button",{name:"Back",exact:true}).click();
+   await page.getByRole("button",{name:"Resume fee review",exact:true}).click();
+   await expectPending();
+   await node.rpc("generatetoaddress",1,node.miner);
+   expect((await status(payment.id))?.confirmed).toBe(true);
+   await check.click();
+   await expect(review).toBeVisible({timeout:60000});
+   await expect(funding).toBeHidden();
+  }
+  const failure=page.getByRole("alert").filter({hasText:/backup/i}).filter({hasText:"127.0.0.1"});
+  await expect(review.or(failure)).toBeVisible({timeout:60000});
+  expect(preparation).toBeTruthy();
+  if(!fundAtReview&&(executor==="seller"||await failure.isVisible())){
+   await expect(failure).toBeVisible();
+   await expect(review).toBeHidden();
+   const selected=await network.trade(f.trade.id);
+   expect(selected.state).toBe("disputed");expect(rulingUsesBitcoin(selected)).toBe(true);
+   expect(details(selected).bitcoin).toBeUndefined();expect(broadcasts).toHaveLength(0);
+   if(executor==="seller")expect(backup.records.has(preparation)).toBe(false);
+   backup.beforeMessage=undefined;
+   await page.getByRole("button",{name:"Resume fee review",exact:true}).click();
+  }
+  await expect(review).toBeVisible({timeout:60000});
+  expect(relays.every(relay=>relay.records.has(preparation))).toBe(true);
+  expect(network.serviceCalls.filter(call=>call.action==="bitcoin"||call.action==="handoff_bitcoin")).toHaveLength(0);
+  expect(new Set(network.serviceCalls.filter(call=>call.action==="accept_ruling").map(call=>call.command)).size).toBe(1);
+  await expect(review).not.toContainText(/Bitcoin|package/i);
   const diagram=review.getByRole("figure",{name:"Signing overview"});
   await expect(diagram.locator(".signing-seals").getByRole("img",{name:"Platform",exact:true})).toBeVisible();
   await expect(diagram.getByRole("button",{name:/^Copy VTXO outpoint /})).toHaveCount(3);
   await expect(review.getByText("Escrow unrolling network fees",{exact:true})).toBeVisible();expect(broadcasts).toHaveLength(0);
-  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"exact-fee-review",true);
+  const reviewedTotal=await totalNetworkFees(review);
+  if(deposit)expect(reviewedTotal).toBe(deposit.total);
+  await uiCapture(page,capturePath,"exact-fee-review",true);
   const approval=review.getByRole("button",{name:"Approve and send to coordinator",exact:true});
-  feeRate=2;await approval.click();await expect(review.getByText(/Bitcoin fees changed/)).toBeVisible();expect(broadcasts).toHaveLength(0);feeRate=1;
-  relays[1].rejectWrites=true;await approval.click();await expect(review.getByRole("alert")).toBeVisible({timeout:15000});
-  expect(details(await network.trade(f.trade.id)).bitcoin).toBeUndefined();expect(broadcasts).toHaveLength(0);relays[1].rejectWrites=false;
-  if(executor==="seller"){
+  if(!fundAtReview){
+   feeRate=2;await approval.click();await expect(review.getByText(/Network fees changed/)).toBeVisible();expect(broadcasts).toHaveLength(0);feeRate=1;
+   relays[1].rejectWrites=true;await approval.click();await expect(review.getByRole("alert")).toContainText(/backup/i,{timeout:60000});
+   expect(details(await network.trade(f.trade.id)).bitcoin).toBeUndefined();expect(broadcasts).toHaveLength(0);relays[1].rejectWrites=false;
+  }
+  if(executor==="seller"&&!fundAtReview){
    const stop=network.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="bitcoin")return false;});
    await approval.click();await expect.poll(async()=>!!details(await network.trade(f!.trade.id)).bitcoin,{timeout:30000}).toBe(true);
    await context.close();stop();context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});page=await context.newPage();await routePublic();await open(page,f.phrases[executor]);
-   await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
-   await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
+   await page.getByRole("button",{name:"Review unilateral exit",exact:true}).click();
+   await page.getByRole("button",{name:"Resume fee review",exact:true}).click();
+   const restored=page.getByRole("dialog",{name:"Review unilateral exit",exact:true});
+   await expect(restored).toBeVisible({timeout:30000});
+   expect(await totalNetworkFees(restored)).toBe(reviewedTotal);
+   await restored.getByRole("button",{name:"Approve and send to coordinator",exact:true}).click({timeout:30000});
   }else await approval.click();
   await expect(page.getByText("The coordinator has your approved payout. You can close Arket.",{exact:true})).toBeVisible({timeout:40000});
+  await expectNoPayoutFiles(page.getByRole("region",{name:"Dispute",exact:true}));
   const accepted=details(await network.trade(f.trade.id)).bitcoin!;
   expect(accepted.handoff).toBeTruthy();
-  await uiCapture(page,`bitcoin-dispute-product/${executor}`,"handoff",true);
+  expect(accepted.ancestors?.children).toHaveLength(2);
+  expect(accepted.feeSats+accepted.ancestors!.feeSats).toBe(reviewedTotal);
+  expect(accepted.child===feeChild).toBe(true);
+  await uiCapture(page,capturePath,"handoff",true);
   await context.close();
   // The coordinator alone is live. Mine each prerequisite, then move the
   // median time past forward so Core can admit the original CSV spends.
@@ -162,6 +326,29 @@ for(const executor of ["buyer","seller"] as const)test(`isolated browser-to-Go B
   expect(completed.handoff).toBe(accepted.handoff);expect(completed.observed).toHaveLength(2);
   for(const tx of completed.observed!)expect((await status(tx.txid))?.confirmed).toBe(true);
   expect(broadcasts).toHaveLength(3);
+  if(deposit){
+   // Each fee child must spend the previous confirmed change. The last
+   // output goes back to the wallet with exactly the quoted fees deducted.
+   let source={txid:deposit.txid,vout:deposit.vout},height=0;
+   for(const group of broadcasts){
+    expect(group).toHaveLength(2);
+    const child=Transaction.fromRaw(bytes(group[1])),receipt=await status(child.id);
+    expect(receipt?.confirmed).toBe(true);
+    expect(receipt?.block_height).toBeGreaterThan(height);height=receipt!.block_height;
+    expect(child.inputsLength).toBe(2);
+    const sponsor=child.getInput(1);
+    expect({txid:hex(sponsor.txid!),vout:sponsor.index}).toEqual(source);
+    expect(await node.rpc("gettxout",source.txid,source.vout,true)).toBe("");
+    expect(child.outputsLength).toBe(1);
+    expect(hex(child.getOutput(0).script!)).toBe(hex(wallet.onchainP2TR.script!));
+    source={txid:child.id,vout:0};
+   }
+   const payoutChild=Transaction.fromRaw(bytes(accepted.child));
+   expect(source.txid).toBe(payoutChild.id);
+   expect(deposit.amount-payoutChild.getOutput(0).amount!).toBe(BigInt(reviewedTotal));
+   const change=await node.rpc("gettxout",source.txid,source.vout,true);
+   expect(change.confirmations).toBeGreaterThan(0);
+  }
   expect(network.calls.submitArk).toBe(0);expect(network.calls.finalizeArk).toBe(0);
  }finally{await context.close();await network.close();replicas.close();for(const relay of relays)await relay.close();f?.close();await node.close();}
 });

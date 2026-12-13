@@ -1,3 +1,4 @@
+import {readFile} from "node:fs/promises";
 import {ArkAddress} from "@arkade-os/sdk";
 import type {boardingFixture} from "./boarding-fixture";
 import {walletPayment, walletScreen as navigate,openDisclosure,openSettingsSection as openSettingsTab} from "../../scripts/live-browser";
@@ -8,6 +9,14 @@ export {writerAction} from "../../scripts/live-browser";
 export {openSavedTrade} from "../../scripts/live-browser";
 import {uiCapture} from "./ui-review";
 import { expect, type Page, type Browser, type BrowserContext } from "@playwright/test";
+export async function startExitVerifier(){
+  await import(new URL("../public/wasm_exec.js",import.meta.url).href);
+  const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
+  const go=new runtime.Go();
+  const wasm=await readFile(new URL("../public/exit-verify.wasm",import.meta.url));
+  void go.run((await WebAssembly.instantiate(wasm,go.importObject)).instance);
+}
+
 // A module import may yield before the wallet installs its message handler.
 // Keep startup RPCs queued while a fault bootstrap loads the actual worker.
 export const workerFaultScript=(fault:string)=>`${fault}
@@ -105,9 +114,9 @@ export async function openSettingsSection(page:Page,section:keyof typeof setting
 }
 export async function openBitcoinRecovery(page: Page) {
   await openSettingsSection(page, "advanced");
-  const open = page.getByRole("button", {name: "Open Unilateral Exit to Onchain", exact: true});
+  const open = page.getByRole("button", {name: "Open Unilateral exit", exact: true});
   if (await open.isVisible()) await open.click();
-  const recovery = page.getByRole("region", {name: "Unilateral Exit to Onchain"});
+  const recovery = page.getByRole("region", {name: "Unilateral exit"});
   await expect(recovery).toBeVisible();
   return recovery;
 }
@@ -147,7 +156,7 @@ export async function spendRestoredBalance(page:Page, fixture:Awaited<ReturnType
 export async function waitForExitCoverage(page:Page,count:number){
   await openSettings(page);
   await openDisclosure(page,"Payment recovery details");
-  await expect(page.getByText(`${count} owned exit packages verified and backed up`,{exact:true})).toBeVisible({timeout:30000});
+  await expect(page.getByText(`Backed up for unilateral exit · ${count} ${count === 1 ? "output" : "outputs"}`,{exact:true})).toBeVisible({timeout:30000});
   await navigate(page,"Home");
 }
 export async function configureRecovery(page:Page,relays:string[]){

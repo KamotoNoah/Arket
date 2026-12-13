@@ -19,7 +19,7 @@ import { type FinancialOperation} from "./financial";
 
 const raw=(value:string)=>Transaction.fromRaw(unhex(value));
 export type FeeSponsorship={parent:string;child:string;fee:number;feeRate:number;inputs:string[];destination:string};
-const packageIDFor=(material:ExitMaterial)=>recoveryDigest({package:material.package,roots:material.roots});
+export const packageIDFor=(material:ExitMaterial)=>recoveryDigest({package:material.package,roots:material.roots});
 const hasAnchor=(tx:Transaction)=>Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).some(output=>hex(output.script!)===hex(P2A.script));
 function feeSponsorshipParents(material: ExitMaterial, steps: ReturnType<typeof readExitPackage>["steps"]) {
  return [...new Set([...Object.values(material.roots),...steps.flatMap(step=>step.kind==="bump"?[step.parentHex]:[])]
@@ -87,6 +87,8 @@ type Options={account:string;key:Uint8Array;replicas:RecoveryReplicas;material:E
  // Optional explicit scope across several saved graphs; never inferred from
  // trade state or used as a production automatic funding allowance.
  feeBudget?:{id:string;limit:number};
+ checkpoint?:{retryUnavailable:AbortSignal};
+ plannedFee?:{inputs:string[];sign:()=>Promise<string>};
  verifyFee?:(child:string,prevouts:Record<string,string>)=>Promise<void>;
  feeReview?:string[];
  lightning?:{identity:MnemonicIdentity}};
@@ -102,7 +104,7 @@ export async function feeRecords(account:string,key:Uint8Array,destination:strin
   if(saved.entity.startsWith("bitcoin-preparation:")){
    if(record.payload.kind==="bitcoin-dispute-review"||record.payload.kind==="bitcoin-dispute-signature")continue;
    const plan=record.payload.preparation as BitcoinDisputePreparation;
-   if(record.payload.kind!=="bitcoin-dispute-preparation"||!plan||saved.entity!==`bitcoin-preparation:${plan.trade.id}`||plan.id!==preparationID(plan))throw new Error("Bitcoin fee preparation bindings are incomplete.");
+   if(record.payload.kind!=="bitcoin-dispute-preparation"||!plan||saved.entity!==`bitcoin-preparation:${plan.trade.id}`||plan.id!==preparationID(plan))throw new Error("The saved unilateral exit fee details are incomplete.");
    values.push({kind:"bitcoin-broadcast",outpoint:plan.materials[0].outpoint,packageID:plan.id,parent:financialPSBT(plan.parent).hex,child:plan.child,fee:plan.feeSats,feeRate:plan.feeRate,destination:plan.feeAddress});
    continue;
   }
@@ -110,7 +112,7 @@ export async function feeRecords(account:string,key:Uint8Array,destination:strin
    if(record.payload.kind!=="bitcoin-dispute-delivery")continue;
    const pkg=record.payload.package as BitcoinDisputePackage,packageID=pkg&&recoveryDigest(pkg);
    if(!pkg||pkg.format!=="arket.bitcoin-dispute.v1"||record.revision!==1||record.parent!==null||saved.entity!==`bitcoin-outcome:${pkg.trade}:${packageID}`||!pkg.materials?.[0])
-    throw new Error("Bitcoin dispute fee reservations are incomplete. Keep the original package.");
+    throw new Error("The saved unilateral exit fee reservations are incomplete. Check your backups and try again.");
    const retained:BitcoinBroadcast={kind:"bitcoin-broadcast",outpoint:pkg.materials[0].outpoint,packageID:packageID!,parent:pkg.parent,child:pkg.child,
     fee:pkg.feeSats,feeRate:pkg.feeRate,destination:pkg.feeAddress};
    validateBitcoinBroadcast(retained);
@@ -187,11 +189,11 @@ export async function feeChild(o:Options,parent:string,manual=false){
  const record=(await recoveryRecord(o.account,bitcoinJournalEntity(value.packageID,raw(parent).id)))!;
  await checkRetainedBitcoinInputs(o.account,o.key,o.feeWallet.address,[raw(value.parent),raw(value.child)]);
  o.abort.signal.throwIfAborted();
- await o.replicas.checkpoint(record.event,record.parts);await acknowledgeRecovery(o.account,record.entity,record.event.id);
+ await o.replicas.checkpoint(record.event,record.parts,o.checkpoint);await acknowledgeRecovery(o.account,record.entity,record.event.id);
  o.abort.signal.throwIfAborted();await o.authority();o.abort.signal.throwIfAborted();
  return value;
 }
-function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
+export function reservedFeeCoins(walletFees: Awaited<ReturnType<typeof feeRecords>>) {
  return new Set(walletFees.flatMap(value=>{
    const child=raw(value.child);return Array.from({length:child.inputsLength-1},(_,i)=>{const input=child.getInput(i+1);return `${hex(input.txid!)}:${input.index}`;});
   }));
@@ -303,7 +305,7 @@ export async function readBitcoinFees(account: string, key: Uint8Array, wallet: 
 
 // Quote one new Taproot deposit plus the largest available coins. The pinned
 // SDK keeps at least 546 sats as change and limits the fee child to 1000 vB.
-export function estimateFeeTopUp(parentVsize:number,anchor:number,feeRate:number,confirmed:number[]){
+export function estimateFeeTopUp(parentVsize:number,anchor:number,feeRate:number,confirmed:number[],feeLimit=Infinity){
  const estimator=TxWeightEstimator.create().addP2AInput().addP2TROutput().addKeySpendInput(true);
  const coins=[...confirmed].sort((a,b)=>b-a);
  let available=0, best=Infinity;
@@ -311,11 +313,44 @@ export function estimateFeeTopUp(parentVsize:number,anchor:number,feeRate:number
   const size=Number(estimator.vsize().value);
   if(size>1000)break;
   const fee=Math.ceil(Math.max(feeRate,OnchainWallet.MIN_FEE_RATE)*(parentVsize+size));
+  if(fee>feeLimit)break;
   // A standard Taproot deposit must itself be at least 330 sats.
   best=Math.min(best,Math.max(330,fee+546-anchor-available));
   if(i<coins.length){available+=coins[i];estimator.addKeySpendInput(true);}
  }
+ if(!Number.isFinite(best))throw new Error("Bitcoin network fees exceed the remaining fee limit. Try again when fees fall.");
  return best;
+}
+
+type FeeShortfall={confirmed:number;pending:number;reserved:number;topUp:number;pendingTxids:string[]};
+export class FeeFundingRequired extends Error {
+ constructor(readonly feeShortfall:FeeShortfall,readonly allocatedFees:number,readonly completed=0){
+  const {confirmed,pending,reserved}=feeShortfall;
+  super(`Insufficient funds for the Bitcoin network fee. Available: ${confirmed} confirmed sats. Awaiting confirmation: ${pending} sats. Reserved for saved fee transactions: ${reserved} sats. ${pending ? "Wait for the pending payment to confirm, then retry." : "Send a separate Bitcoin payment to the fee funding address shown here. Once it confirms, retry."} Use the same saved output and fee budget.`);
+ }
+}
+
+// Use the same snapshot for SDK selection and the minimum deposit. A second
+// read could count an incoming transaction twice or include reserved change.
+export async function bumpFeeAnchor(wallet:OnchainWallet,parent:string,rate:number,reserved:ReadonlySet<string>,
+ {allocated=0,remaining=Infinity,completed=0}:{allocated?:number;remaining?:number;completed?:number}={}){
+ const coins=await wallet.getCoins();
+ const available=coins.filter(coin=>!reserved.has(`${coin.txid}:${coin.vout}`));
+ const confirmed=available.filter(coin=>coin.status.confirmed);
+ const eligible=Object.create(wallet) as OnchainWallet;
+ eligible.getCoins=async()=>confirmed;
+ try{return await eligible.bumpAnchor(parent,rate);}
+ catch(error){
+  if(!(error instanceof Error)||(error.message!=="Insufficient funds"&&!/^fee child needs .*over the 1000 vB TRUC limit/.test(error.message)))throw error;
+  const tx=raw(parent);
+  const anchor=Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).find(output=>hex(output.script!)===hex(P2A.script));
+  if(!anchor)throw error;
+  const topUp=estimateFeeTopUp(tx.vsize,Number(anchor.amount),rate,confirmed.map(coin=>coin.value),remaining);
+  const pending=available.filter(coin=>!coin.status.confirmed);
+  const sum=(items:typeof coins)=>items.reduce((total,coin)=>total+coin.value,0);
+  throw new FeeFundingRequired({confirmed:sum(confirmed),pending:sum(pending),reserved:sum(coins)-sum(available),topUp,
+    pendingTxids:[...new Set(pending.map(coin=>coin.txid))]},allocated,completed);
+ }
 }
 
 async function prepareFeeChild(o:Options,parent:string,manual=false){
@@ -342,35 +377,13 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
  }else{
   if(o.feeReview)throw new Error("This ancestor fee child was not included in the exact review.");
   await checkBitcoinInputs(provider,raw(parent));
-  // The public SDK has no bumpAnchor exclusion argument. This public-method
-  // view removes journal-reserved fee coins; SDK selection/signing is unchanged.
-  // Uncertain and unsent children retain their reservations across restoration.
   const reserved=reservedFeeCoins(walletFees);
-  const eligible=Object.create(o.feeWallet) as OnchainWallet;
-  let confirmedCoins:number[]=[],pendingTxids:string[]=[];
-  let confirmedSats = 0, pendingSats = 0, reservedSats = 0;
-  eligible.getCoins = async () => {
-   const coins = await o.feeWallet.getCoins();
-   const available = coins.filter(coin => !reserved.has(`${coin.txid}:${coin.vout}`));
-   pendingTxids=[...new Set(available.filter(coin=>!coin.status.confirmed).map(coin=>coin.txid))];
-   confirmedCoins=available.filter(coin=>coin.status.confirmed).map(coin=>coin.value);
-   confirmedSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? coin.value : 0), 0);
-   pendingSats = available.reduce((sum, coin) => sum + (coin.status.confirmed ? 0 : coin.value), 0);
-   reservedSats = coins.reduce((sum, coin) => sum + (reserved.has(`${coin.txid}:${coin.vout}`) ? coin.value : 0), 0);
-   return available;
-  };
-  let original:string,child:string;
-  try{[original,child]=await eligible.bumpAnchor(parent,o.feeRate);}
-  catch(error){
-   if(error instanceof Error&&error.message==="Insufficient funds"){
-    const tx=raw(parent);
-    const anchor=Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i)).find(output=>hex(output.script!)===hex(P2A.script));
-    if(!anchor)throw error;
-    const topUp=estimateFeeTopUp(tx.vsize,Number(anchor.amount),o.feeRate,confirmedCoins);
-    throw Object.assign(new Error(`Insufficient funds for the Bitcoin network fee. Available: ${confirmedSats} confirmed sats. Awaiting confirmation: ${pendingSats} sats. Reserved for saved fee transactions: ${reservedSats} sats. ${pendingSats ? "Wait for the pending payment to confirm, then retry." : "Send a separate Bitcoin payment to the fee funding address shown here. Once it confirms, retry."} Use the same saved output and fee budget.`),{feeShortfall:{confirmed:confirmedSats,pending:pendingSats,reserved:reservedSats,topUp,pendingTxids},allocatedFees:packageFees(walletFees,material).reduce((sum,record)=>sum+record.fee,0)});
-   }
-   throw error;
-  }
+  if(o.plannedFee?.inputs.some(input=>reserved.has(input)))throw new Error("A saved payment already uses these fee funds.");
+  const allocated=packageFees(walletFees,material).reduce((sum,record)=>sum+record.fee,0);
+  const budget=o.feeBudget;
+  const scoped=budget?walletFees.filter(item=>item.budget?.id===budget.id):[];
+  const remaining=budget?budget.limit-scoped.reduce((sum,item)=>sum+item.fee,0):Infinity;
+  const [original,child]=o.plannedFee?[parent,await o.plannedFee.sign()]:await bumpFeeAnchor(o.feeWallet,parent,o.feeRate,reserved,{allocated,remaining,completed:scoped.length});
   if(original!==parent)throw new Error("SDK fee child changed its saved parent.");
   value={kind:"bitcoin-broadcast",outpoint:material.outpoint,packageID,parent,child,fee:0,feeRate:o.feeRate,destination,
     ...(o.feeBudget?{budget:o.feeBudget}:{}),...(manual?{sponsorship:true as const}:{})};
@@ -407,7 +420,8 @@ async function prepareFeeChild(o:Options,parent:string,manual=false){
     throw new Error("Bitcoin recovery exceeds the exact cumulative fee budget; retained children still count.");
  }
  await checkBitcoinInputs(provider,tx,raw(parent));
- if(!saved){await o.verifyFee?.(value.child,prevouts);await checkRetainedBitcoinInputs(account,key,destination,[raw(parent),tx]);
+ await o.verifyFee?.(value.child,prevouts);
+ if(!saved){await checkRetainedBitcoinInputs(account,key,destination,[raw(parent),tx]);
   o.abort.signal.throwIfAborted();await queueRecovery(account,key,entity,value,false,()=>o.abort.signal.throwIfAborted());}
  return value;
 }
@@ -485,9 +499,8 @@ export async function prepareFeeSponsorship(o:Options,parentID:string){
 // One exact review for an exceptional multi-package recovery. Only fee
 // CONSTRUCTION may read authenticated future prevouts from the saved graph.
 // Execution always uses the original live provider and its spend/maturity checks.
-// SDK selection/signing, local reservations and strict fee backups are unchanged.
-export async function previewExitFees(o:Omit<Options,"material">,items:{material:ExitMaterial;parent?:string}[]){
- if(!items.length||items.length>3||!o.feeBudget)throw new Error("Select at most three exact saved inputs and an explicit total fee limit.");
+export async function exitFeeParents(o:Omit<Options,"material">,items:ExitMaterial[],retained:ReadonlySet<string>){
+ if(!items.length||items.length>3)throw new Error("Select at most three exact saved inputs and an explicit total fee limit.");
  const known=new Map<string,Transaction>(),parents=new Map<string,{parent:string;material:ExitMaterial}>(),missing=new Set<string>();
  const standaloneRoots:string[]=[];
  let fixedFees=0;
@@ -496,7 +509,7 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
   if(previous&&hex(previous.unsignedTx)!==hex(tx.unsignedTx))throw new Error("Saved fee ancestry conflicts.");
   if(!previous||!previous.isFinal)known.set(tx.id,tx);
  };
- for(const {material,parent}of items){
+ for(const material of items){
   const graph=await verifyExitGraph(material);
   if(graph.sweepAddress!==o.feeWallet.address)throw new Error("Fee funding must use this executor's saved wallet destination.");
   for(const [id,source]of Object.entries(material.roots)){
@@ -516,11 +529,8 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
   for(const step of graph.steps)if(step.kind==="bump"){
    const tx=raw(step.parentHex);remember(tx);if(!parents.has(tx.id))parents.set(tx.id,{parent:step.parentHex,material});
   }
-  if(parent){const tx=raw(parent);remember(tx);parents.set(tx.id,{parent,material});}
  }
  if(parents.size>128||fixedFees>o.maxFee)throw new Error("The selected recovery exceeds its bounded package/fee limit.");
- const budget={id:o.feeBudget.id,limit:o.maxFee-fixedFees};
- if(budget.limit<1)throw new Error("Separate fee funding is required for these exact packages.");
  const unavailable=async(id:string)=>{
   if(missing.has(id))return true;
   try{await o.provider.getTxStatus(id);return false;}
@@ -532,18 +542,34 @@ export async function previewExitFees(o:Omit<Options,"material">,items:{material
   if(name==="broadcastTransaction")return async()=>{throw new Error("Fee preparation cannot broadcast Bitcoin.");};
   const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
  }});
- const packages=[];
- for(const {parent,material}of parents.values()){
-  const tx=raw(parent);
-  try{if((await o.provider.getTxStatus(tx.id)).confirmed)continue;}catch(error){if((error as {status?:number}).status!==404)throw error;}
-  const prevouts:Record<string,string>={};
-  for(let i=0;i<tx.inputsLength;i++){const id=hex(tx.getInput(i).txid!);prevouts[id]=known.get(id)?.hex??hex(await o.provider.getRawTransaction(id));}
-  await verifyBitcoinRoot(parent,prevouts,o.feeWallet.address);
-  const fee=await feeChild({...o,material,provider:construction,feeBudget:budget,
-   verifyFee:(child,roots)=>verifyBitcoinRoot(child,roots,o.feeWallet.address)},parent);
-  packages.push({material,parent:fee.parent,child:fee.child,fee:fee.fee});
+ // An anchor spend is also the source of the next fee. Order shared
+ // ancestry before linking change, otherwise the handoff could contain a cycle.
+ const ordered:{parent:string;material:ExitMaterial}[]=[],seen=new Set<string>(),visiting=new Set<string>();
+ function add(id:string){
+  if(seen.has(id)||!known.has(id))return;
+  if(visiting.has(id))throw new Error("Unilateral exit dependencies conflict.");
+  visiting.add(id);
+  const tx=known.get(id)!;
+  for(let i=0;i<tx.inputsLength;i++)add(hex(tx.getInput(i).txid!));
+  visiting.delete(id);seen.add(id);
+  const item=parents.get(id);if(item)ordered.push(item);
  }
- return {packages,standaloneRoots,fixedFees,budget,totalFee:fixedFees+packages.reduce((sum,value)=>sum+value.fee,0)};
+ for(const id of parents.keys())add(id);
+ const needed:typeof ordered=[],unfunded=new Set<string>();
+ for(const item of ordered){
+  const tx=raw(item.parent);
+  if(!retained.has(tx.id))try{if((await o.provider.getTxStatus(tx.id)).confirmed)continue;}catch(error){if((error as {status?:number}).status!==404)throw error;}
+  const prevouts:Record<string,string>={};
+  for(let i=0;i<tx.inputsLength;i++){
+   const id=hex(tx.getInput(i).txid!);
+   if(retained.has(tx.id)&&unfunded.has(id))throw new Error("Restore the earlier unilateral exit fees before continuing.");
+   prevouts[id]=known.get(id)?.hex??hex(await o.provider.getRawTransaction(id));
+  }
+  if(!retained.has(tx.id))unfunded.add(tx.id);
+  await verifyBitcoinRoot(item.parent,prevouts,o.feeWallet.address);
+  needed.push(item);
+ }
+ return {needed,standaloneRoots,fixedFees,construction,remember};
 }
 export async function executeSavedExit(o:Options){return executeVerifiedExit(o,await verifyExitGraph(o.material));}
 export async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk").ExitPackage){

@@ -26,6 +26,19 @@ type AdminQuery struct {
 	TradeId string `json:"trade_id"`
 }
 
+// CaseForReview can open resolved disputes from before the minimum changed.
+// Active cases can trigger funding checks and must still meet current policy.
+func (s *Store) CaseForReview(ctx context.Context, id string) (wire.Trade, error) {
+	t, err := scanTradeRecord(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1`, id))
+	if err != nil {
+		return t, err
+	}
+	if t.State == "resolved" && t.PolicyId == market.PolicyID {
+		return tradeWithFees(t, market.InspectionFees)
+	}
+	return tradeWithFees(t, market.Fees)
+}
+
 func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnapshot, error) {
 	counts := map[string]string{}
 	out := wire.AdminSnapshot{Trades: []wire.Trade{}, Activity: []wire.AdminEvent{}, Counts: &counts}
@@ -117,7 +130,11 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 		}
 		defer rows.Close()
 		for rows.Next() {
-			t, e := scanTrade(rows)
+			t, e := scanTradeRecord(rows)
+			if e != nil {
+				return out, e
+			}
+			t, e = tradeWithFees(t, market.InspectionFees)
 			if e != nil {
 				return out, e
 			}

@@ -117,7 +117,7 @@ test("the packaged normal build opens from another directory with a matching loc
   const page=await context.newPage();await page.goto(url);await createWallet(page);
   await navigate(page,"Market");
   await expect(page.locator("[data-application][data-coordinator-connected=true]")).toBeVisible();
-  await expect(page.getByRole("region",{name:"Saved dispute Bitcoin recovery",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Review unilateral exit",exact:true})).toHaveCount(0);
   await page.reload();await unlockWallet(page);await navigate(page,"Home");
   await expect(page.getByRole("region",{name:"Ark wallet",exact:true})).toBeVisible();
   expect(external).toEqual([]);

@@ -45,7 +45,7 @@ test(`background exit capture needs no writer or audit and survives ${mode}`,asy
     }else{
       b.rejectWrites=true;release();
       await navigate(page,"Settings");await openDisclosure(page,"Payment recovery details");
-      await expect(page.getByText("1 exit packages saved · backup pending",{exact:true})).toBeVisible({timeout:30000});
+      await expect(page.getByText("Saved for unilateral exit · 1 output · backup pending",{exact:true})).toBeVisible({timeout:30000});
       expect(a.records.size).toBe(1);expect(b.records.size).toBe(0);
       b.rejectWrites=false;
     }

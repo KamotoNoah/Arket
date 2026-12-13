@@ -55,18 +55,16 @@ export function ReceiveCode({
       else await navigator.share({text:value});
     }catch(error){if(!(error instanceof DOMException&&error.name==="AbortError"))setShareError(true);}
   }
+  const symbol=<>
+    <QRCodeSVG className="payment-qr" value={value} size={320} level="H" marginSize={4}
+      role="img" aria-label={`Receive ${label} QR code`}/>
+    <span className="qr-fox" aria-hidden="true"><img src="/assets/brand/fox.svg" alt=""/></span>
+  </>;
   return (
     <div className="payment-code">
-      <div className="receive-symbol"><QRCodeSVG
-        className="payment-qr"
-        value={value}
-        size={320}
-        level="H"
-
-        marginSize={4}
-        role="img"
-        aria-label={`Receive ${label} QR code`}
-      /><span className="qr-fox" aria-hidden="true"><img src="/assets/brand/fox.svg" alt=""/></span></div>
+      {canShare
+        ? <button type="button" className="receive-symbol" aria-label={`Share ${label}`} title={`Share ${label}`} onClick={share}>{symbol}</button>
+        : <div className="receive-symbol">{symbol}</div>}
       <code className="payment-address" data-receive-code title={value} tabIndex={0}>
         {value}
       </code>
@@ -91,7 +89,6 @@ export function ReceiveCode({
           ? `${label[0].toUpperCase()+label.slice(1)} copied`
           : `Copy ${label}`}
       </Button>
-      {canShare&&<Button onClick={()=>void share()}>Share {label}</Button>}
       {shareError&&<p role="status">Sharing is unavailable. Use Copy instead.</p>}
       {failed && (
         <Notice tone="danger">

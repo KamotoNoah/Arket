@@ -340,9 +340,9 @@ function OperatorWorkspace() {
                 ) : awards ? <><DisputeAllocation trade={trade} allocation={tradeDetails!.allocation}/>{tradeDetails!.bitcoinRecoveryRuling===tradeDetails!.ruling?.command.command_id ? <Suspense fallback={null}><BitcoinDisputeInspection key={rulingID} trade={trade}/></Suspense> : trade.state==="disputed" && !tradeDetails!.rulingSelection && <Button disabled={busy} onClick={async()=>{
                   setBusy(true);setError("");
                   try{const receipt:Receipt=await (await post("open-bitcoin",{trade:trade.id,revision:trade.revision,generation:tradeDetails!.generation,ruling:rulingID})).json();if(live.current)setTrade(receipt.trade);}
-                  catch(error){if(live.current)setError(error instanceof Error?error.message:"Could not open recovery.");}
+                  catch(error){if(live.current)setError(error instanceof Error?error.message:"Could not open the unilateral exit.");}
                   finally{if(live.current)setBusy(false);}
-                }}>Open onchain recovery</Button>}</> : null}
+                }}>Open unilateral exit</Button>}</> : null}
               </>
             )}
           </section>

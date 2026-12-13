@@ -47,7 +47,8 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
   help:"Buyer + seller, buyer + Arket, or seller + Arket can approve a spend. The Ark provider also co-signs online spends."};
  const input=(lock:typeof d.locks[number])=>{
   const owner=contributionOwner(lock.role,trade.maker_role);
-  const label=owner===role?(lock.role==="principal"?"Your sale Bitcoin":"Your deposit"):contributionLabel(lock.role,trade.maker_role);
+  const label=action==="bitcoin_ruling"&&lock.role==="principal"?"Trade amount":
+   owner===role?(lock.role==="principal"?"Your sale Bitcoin":"Your deposit"):contributionLabel(lock.role,trade.maker_role);
   return {label,amount:String(lock.value),outpoint:`${lock.txid}:${lock.vout}`,person:person(owner)};
  };
  if(["publish","match","lock"].includes(action)){
@@ -81,7 +82,7 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
   const approvers=options.approvers??d.approvers;
   for(const owner of ["buyer","seller"] as const)if(approvers==="either"||approvers===owner)signers.push({...person(owner),signs:"Approve signed ruling",when:approvers==="either"?"either":"later"});
  }else if(action==="accept_ruling")signers.push({...platform,signs:"Signed ruling",when:"saved"});
- else if(action==="bitcoin_ruling")signers.push({...platform,signs:"Bitcoin payout",when:"later"});
+ else if(action==="bitcoin_ruling")signers.push({...platform,signs:"Unilateral exit payout",when:"later"});
  else if(action==="withdraw"||action==="cancel_early"||action==="return_cancelled")signers.push({...platform,signs:"Exact payout",when:"later"});
  else if(action==="cancel"||action==="refund"){
   const peer=role==="buyer"?"seller":"buyer";

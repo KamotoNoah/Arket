@@ -12,7 +12,7 @@ test('live cleanup checks coordinator authority instead of stale idle UI',async(
     await page.goto(f.url);await createWallet(page);await configureRecovery(page,[one.url,two.url]);
     await openSettingsSection(page,"advanced");
     await page.getByRole('button',{name:"Enable saved-operation access",exact:true}).click();
-    await expect(page.getByText("This device can continue saved operations and Bitcoin recovery.",{exact:true})).toBeVisible();
+    await expect(page.getByText("This device can continue saved operations and unilateral exits.",{exact:true})).toBeVisible();
     let releases=0;
     const stop=f.serviceHook(async(request,phase)=>{
       if(request.operation!=="writer"||phase!=="request")return;
@@ -56,7 +56,7 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     await openSettingsSection(a,"advanced");
     await a.getByRole("button", { name: "Enable saved-operation access" }).click();
     await expect(
-      a.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
+      a.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
     ).toBeVisible({timeout:30000});
     expect(claims.length).toBe(2);
     expect(claims[0]).toBe(claims[1]);
@@ -75,12 +75,12 @@ test("two browser profiles coordinate one writer, retry a lost claim exactly and
     await b.getByRole("button", { name: "Enable saved-operation access" }).click();
     await expect.poll(()=>peerClaims).toBe(1);stopClaims();
     await expect(
-      b.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
+      b.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
     ).toBeVisible();
     await openSettingsSection(a,"advanced");
     await writerAction(a,"Check device status");
     await expect(
-      a.getByText("This device can continue saved operations and Bitcoin recovery.", { exact: true }),
+      a.getByText("This device can continue saved operations and unilateral exits.", { exact: true }),
     ).toHaveCount(0);
     for(const page of [a,b])await expect(page.locator("[data-wallet-total]")).toHaveText(/^0\s*sats$/);
     expect(f.calls.submitArk).toBe(0);

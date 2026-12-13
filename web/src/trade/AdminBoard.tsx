@@ -28,7 +28,8 @@ const actions: Record<string, string> = {
   release: "Release authorized", withdraw: "Offer withdrawn", cancel: "Cancellation requested", cancel_early:"Early cancellation approved", return_cancelled:"Independent return approved",
   decline: "Cancellation declined", retract: "Cancellation retracted", refund: "Refund approved",
   prepared: "Payout preparation saved", complete: "Outcome observed", chat: "Message sent",
-  dispute: "Dispute opened", renew_escrow: "Escrow renewal approved", evidence: "Statement submitted", accept_ruling: "Ruling accepted", bitcoin:"Bitcoin settlement authorized",
+  dispute: "Dispute opened", renew_escrow: "Escrow renewal approved", evidence: "Statement submitted", accept_ruling: "Ruling accepted",
+  bitcoin: "Unilateral exit authorized", handoff_bitcoin: "Coordinator received the unilateral exit payout",
   review: "Case reviewed", ruling: "Ruling issued", admin: "Dashboard queried",
 };
 const time = (value: string) => new Date(value).toLocaleString();

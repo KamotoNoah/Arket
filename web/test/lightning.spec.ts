@@ -716,10 +716,10 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await navigate(page,"Home");await openReceive(page);const bill=await savedInvoice(f,page);await f.pay(bill);
   }else if(competing==="Bitcoin exit"){
    await navigate(page,"Settings");const recovery=await openBitcoinRecovery(page);
-   await recovery.getByRole("button",{name:"Review Bitcoin recovery files",exact:true}).click();
+   await recovery.getByRole("button",{name:"Review unilateral exit",exact:true}).click();
    await recovery.getByLabel("Saved Bitcoin output").selectOption(exitPoint);
    await recovery.getByRole("button",{name:"Continue",exact:true}).click();
-   await recovery.getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+   await recovery.getByRole("button",{name:"Start unilateral exit",exact:true}).click();
    const approval=recovery.getByRole("button",{name:"Approve and continue",exact:true});
    await expect(approval).toBeVisible();
    let intercepted=false;

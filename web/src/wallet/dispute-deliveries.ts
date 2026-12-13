@@ -10,10 +10,11 @@ import { DisputeDeliveryStorageError, assembleDelivery, DeliveryAssembly, unwrap
 
 type ReplicaRoutes = Pick<RecoveryReplicas, "relays" | "watchDeliveries">;
 type Route = { trade: string; arbiter: string };
+type DeliveryStatus = "pending" | "saved" | "failed" | "incomplete";
 
 class MissingTradeContext extends Error {
   constructor() {
-    super("Restore this trade's authenticated recovery records before importing its Bitcoin package.");
+    super("Restore the saved trade before continuing the unilateral exit.");
   }
 }
 
@@ -42,16 +43,30 @@ export class DisputeDeliveries {
   private refreshing?: Promise<void>;
   private assembly = new DeliveryAssembly();
   private saved = new Set<string>();
+  private statuses = new Map<string, DeliveryStatus>();
   private imports = new Map<string, Promise<void>>();
 
   constructor(
     private keys: WalletKeys,
     private current: () => boolean,
-    private changed: (trade: string, status: "pending" | "saved" | "failed" | "incomplete", note?: string) => void,
+    private changed: (trade: string, status: DeliveryStatus | undefined, note?: string) => void,
     private retained: (newRecord: boolean) => void,
   ) {}
 
   private active() { return !this.closed && this.current(); }
+
+  private report(trade: string, status: DeliveryStatus | undefined, note?: string) {
+    // A relay gap is only about discovery. It must never replace a package
+    // result, and a successful read can only clear a previous gap.
+    if (status === undefined) {
+      if (this.statuses.get(trade) !== "incomplete") return;
+      this.statuses.delete(trade);
+    } else {
+      if (status === "incomplete" && (this.saved.has(trade) || this.statuses.has(trade))) return;
+      this.statuses.set(trade, status);
+    }
+    this.changed(trade, status, note);
+  }
 
   private guard = () => {
     if (!this.active()) throw new Error("Wallet session changed.");
@@ -115,6 +130,13 @@ export class DisputeDeliveries {
     if (!routes.size) return;
 
     const receives = () => this.active() && this.routes === routes;
+    const coverage = (recipients: string[], status: "incomplete" | undefined) => {
+      if (!receives()) return;
+      for (const recipient of recipients) {
+        const route = routes.get(recipient);
+        if (route) this.report(route.trade, status);
+      }
+    };
     this.routes = routes;
     try {
       const stop = replicas.watchDeliveries([...routes.keys()], wrap => {
@@ -122,10 +144,7 @@ export class DisputeDeliveries {
         const recipient = wrap.tags.find(tag => tag[0] === "p")?.[1];
         const route = recipient ? routes.get(recipient) : undefined;
         return route ? this.receive(wrap, route) : true;
-      }, () => {
-        if (!receives()) return;
-        for (const {trade} of routes.values()) if (!this.saved.has(trade)) this.changed(trade, "incomplete");
-      }, async (recipient, event) => {
+      }, recipients => coverage(recipients, "incomplete"), async (recipient, event) => {
         const route = routes.get(recipient);
         if (!receives() || !route || event.kind !== 22242 || event.content !== "" || event.tags.length !== 2 ||
           !event.tags.some(tag => tag[0] === "relay" && replicas.relays.includes(tag[1])) ||
@@ -133,11 +152,11 @@ export class DisputeDeliveries {
           throw new Error("Delivery authentication differs from its trade route.");
         const chat = tradeChatKey(this.keys, route.trade);
         try { return finalizeEvent(event, chat); } finally { chat.fill(0); }
-      });
+      }, recipients => coverage(recipients, undefined));
       this.subscription = {replicas, stop};
     } catch {
       this.routes = new Map();
-      this.changed([...routes.values()].at(-1)!.trade, "failed", "This wallet has more known trades than delivery subscriptions support.");
+      this.report([...routes.values()].at(-1)!.trade, "failed", "This wallet has more known trades than delivery subscriptions support.");
     }
   }
 
@@ -177,7 +196,7 @@ export class DisputeDeliveries {
   private markSaved(trade: string, newRecord: boolean) {
     this.saved.add(trade);
     this.retained(newRecord);
-    this.changed(trade, "saved");
+    this.report(trade, "saved");
   }
 
   private receive(wrap: Event, route: Route): boolean {
@@ -188,7 +207,7 @@ export class DisputeDeliveries {
     const added = this.assembly.add(chunk, route.trade);
     if (added.backpressure) return false;
     if (added.ready) void this.admitGroup(chunk.group, route.trade, added.ready);
-    else if (added.pending && !this.saved.has(route.trade)) this.changed(route.trade, "pending");
+    else if (added.pending && !this.saved.has(route.trade)) this.report(route.trade, "pending");
     return true;
   }
 
@@ -214,10 +233,10 @@ export class DisputeDeliveries {
     } catch (error) {
       if (!this.active()) return;
       if (error instanceof MissingTradeContext || error instanceof DisputeDeliveryStorageError) {
-        if (!this.saved.has(tradeID)) this.changed(tradeID, "pending");
+        if (!this.saved.has(tradeID)) this.report(tradeID, "pending");
         return; // Retry this exact group when trade context or storage recovers.
       }
-      this.changed(tradeID, "failed", (error instanceof Error && error.message.slice(0, 160)) || "This delivery could not be verified.");
+      this.report(tradeID, "failed", (error instanceof Error && error.message.slice(0, 160)) || "This delivery could not be verified.");
     }
     this.assembly.commit(group);
     this.subscription?.stop.wake();
@@ -238,5 +257,6 @@ export class DisputeDeliveries {
     this.routes.clear();
     this.assembly.close();
     this.saved.clear();
+    this.statuses.clear();
   }
 }

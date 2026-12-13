@@ -199,11 +199,15 @@ func scanTrade(row pgx.Row, extra ...any) (wire.Trade, error) {
 	if err != nil {
 		return t, err
 	}
+	return tradeWithFees(t, market.Fees)
+}
+
+func tradeWithFees(t wire.Trade, fees func(int64) (int64, int64, error)) (wire.Trade, error) {
 	sats, err := market.Decimal(t.PrincipalSats)
 	if err != nil {
 		return t, err
 	}
-	maker, taker, err := market.Fees(sats)
+	maker, taker, err := fees(sats)
 	if err != nil {
 		return t, err
 	}

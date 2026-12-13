@@ -104,9 +104,10 @@ for(const maker of ["buyer","seller"] as const){
    const review=tradeSigningDiagram(trade,"ruling",d.arbiter,{allocation,approvers:"either"});
    assert.equal(review.signers.filter(s=>s.when==="either").length,2);assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
    const bitcoin=tradeSigningDiagram(trade,"bitcoin_ruling",f.buyerMember.actor);
+   assert.ok(bitcoin.inputs.some(node=>node.label==="Trade amount"));
    assert.deepEqual(bitcoin.inputs.map(node=>node.outpoint),d.locks.map(lock=>`${lock.txid}:${lock.vout}`));
    assert.deepEqual(bitcoin.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
-   assert.deepEqual(bitcoin.signers.map(s=>[s.signs,s.platform??false]),[["Exact payout",false],["Bitcoin payout",true]]);
+   assert.deepEqual(bitcoin.signers.map(s=>[s.signs,s.platform??false]),[["Exact payout",false],["Unilateral exit payout",true]]);
    const request=tradeSigningDiagram(trade,"dispute",f.buyerMember.actor);
    assert.equal(request.outputs[0].amount,undefined);
    assert.deepEqual(request.signers.map(({signs,when})=>[signs,when]),[

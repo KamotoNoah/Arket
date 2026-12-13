@@ -66,16 +66,17 @@ func Verify(actor, signature string, message []byte) bool {
 	return err == nil && ed25519.Verify(key, message, sig)
 }
 
-// Amounts are bounded by policy before multiplying, including the ceiling term.
+// MinPrincipal keeps the combined fee output at or above the 330-sat dust limit.
+const MinPrincipal int64 = 22_000
+
 func Fees(sats int64) (maker, taker int64, err error) {
-	if sats < MinPrincipal || sats > 5_000_000 {
-		return 0, 0, errors.New("principal outside market limits")
-	}
-	// Rounded up, and at the minimum principal already the 330-sat dust limit:
-	// the coordinator's share is one payout output the provider would refuse below it.
-	return (sats*50 + 9_999) / 10_000, (sats*100 + 9_999) / 10_000, nil
+	return fees(sats, MinPrincipal)
 }
 
-// MinPrincipal is the smallest accepted trade: 22,000 sats keeps the coordinator's
-// 0.5% + 1% fee output at or above the 330-sat dust limit.
-const MinPrincipal int64 = 22_000
+// Amounts are bounded before multiplying, including the ceiling term.
+func fees(sats, minimum int64) (maker, taker int64, err error) {
+	if sats < minimum || sats > 5_000_000 {
+		return 0, 0, errors.New("principal outside market limits")
+	}
+	return (sats*50 + 9_999) / 10_000, (sats*100 + 9_999) / 10_000, nil
+}

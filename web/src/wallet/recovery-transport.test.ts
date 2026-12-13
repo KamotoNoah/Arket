@@ -92,6 +92,42 @@ test("a failed delivery route does not amplify healthy catch-up and recovers on 
  console.info(JSON.stringify({fixture:"eight-second route isolation",healthyReads:counts[0],healthyReadsWithFailedPeer:counts[1]}));
 });
 
+test("delivery coverage waits for every relay and ignores pre-reconnect walks",async()=>{
+ const replicas=new RecoveryReplicas(["ws://127.0.0.1:31001","ws://127.0.0.1:31002"]);
+ const recipients=Array.from({length:65},(_,index)=>index.toString(16).padStart(64,"0"));
+ const live:{disconnect:()=>void;ready:()=>void}[]=[],walks:{finish:(failed?:boolean)=>void}[]=[];
+ const transport=replicas as unknown as {
+  hints:(filter:unknown,event:unknown,gap:unknown,disconnect:()=>void,seen:unknown,ready:()=>void)=>()=>void;
+  walkRelay:(relay:string,group:string[],emit:unknown,incomplete:()=>void)=>Promise<void>;
+ };
+ transport.hints=(_filter,_event,_gap,disconnect,_seen,ready)=>{live.push({disconnect,ready});return ()=>{};};
+ transport.walkRelay=(_relay,_group,_emit,incomplete)=>new Promise(resolve=>{
+  walks.push({finish:(failed=false)=>{if(failed)incomplete();resolve();}});
+ });
+ const gaps:string[][]=[],checked:string[][]=[];
+ const stop=replicas.watchDeliveries(recipients,()=>{},group=>gaps.push(group),undefined,group=>checked.push(group));
+ try{
+  live[0]!.ready();live[1]!.ready();
+  walks[0]!.finish();walks[1]!.finish();walks[2]!.finish(true);walks[3]!.finish();
+  await flush();
+  assert.deepEqual(gaps,[recipients.slice(0,64)]);
+  assert.deepEqual(checked,[recipients.slice(64)],"the other recipient group has full coverage");
+  checked.length=0;
+
+  stop.resume(); // Only the second relay's failed group needs a retry.
+  assert.equal(walks.length,5);
+  live[0]!.disconnect();
+  walks[4]!.finish();await flush();
+  assert.deepEqual(checked,[],"one successful relay cannot erase a peer's live gap");
+  live[0]!.ready();
+  live[0]!.disconnect();live[0]!.ready();
+  walks[5]!.finish();walks[6]!.finish();await flush();
+  assert.deepEqual(checked,[],"an older walk cannot clear a newer gap");
+  walks[7]!.finish();walks[8]!.finish();await flush();
+  assert.deepEqual(checked.flat(),recipients,"a completed empty search can clear the warning");
+ }finally{stop();replicas.close();}
+});
+
 test("a silent real nostr subscription never announces readiness or resets reconnect backoff",async t=>{
  t.mock.timers.enable({apis:["setTimeout","Date"],now:0});
  const starts:number[]=[],ready:number[]=[],disconnects:number[]=[];
@@ -281,7 +317,18 @@ test(`600 stored deliveries survive subscription-only CLOSED: ${ordering}`,{time
  let liveID="",requests=0,entered=false,gaps=0,release!:()=>void,releaseLive!:()=>void;
  const held=new Promise<void>(resolve=>release=resolve),live=new Promise<void>(resolve=>releaseLive=resolve);
  a.beforeMessage=async message=>{if(message[0]==="REQ"&&++requests===1)liveID=String(message[1]);};
- a.beforeRead=async()=>{const ordinal=a.reads.length;if(ordinal===1)await live;else if(ordinal===2){entered=true;await held;}};
+ a.beforeRead=async filter=>{
+  const ordinal=a.reads.length;
+  if(ordinal===1)await live;
+  else if(ordinal===2){
+   // The fixture reads its records after this hook resolves. Preserve the
+   // original empty snapshot even if the new live page arrives first, so
+   // only a fresh history walk can recover the tail beyond the live limit.
+   filter.until=now-events.length;
+   entered=true;
+   await held;
+  }
+ };
  const seen=new Set<string>();let stop=replicas.watchDeliveries([recipient],event=>{seen.add(event.id);},()=>gaps++);
  try{
   await eventually(()=>entered&&b.eoses>=2);
@@ -303,6 +350,7 @@ test(`600 stored deliveries survive subscription-only CLOSED: ${ordering}`,{time
   if(automatic<600){stop();stop=replicas.watchDeliveries([recipient],event=>{seen.add(event.id);});await eventually(()=>seen.size===600);}
   console.info(JSON.stringify({fixture:"delivery reconnect gap",ordering,automatic,replacementControl:seen.size,stored:600,...counts}));
   assert.equal(automatic,600,"an older completion cannot erase the newer coverage gap");
+  assert.ok(a.reads.slice(3).some(filter=>filter.until!==undefined),"a new history walk paged beyond the live result");
  }finally{releaseLive();release();stop();replicas.close();key.fill(0);await a.close();await b.close();}
 });
 

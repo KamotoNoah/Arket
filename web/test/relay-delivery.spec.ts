@@ -1,16 +1,18 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import { test, expect, type Page } from "@playwright/test";
-import { readFile,writeFile,rm } from "node:fs/promises";
+import { writeFile,rm } from "node:fs/promises";
+import { resolve } from "node:path";
+import { build } from "vite";
+import type { Event } from "nostr-tools/pure";
+import type { BitcoinDisputeDelivery } from "../src/wallet/bitcoin-dispute";
+import type { Trade } from "../src/protocol";
 import { bitcoinDisputeFixture } from "./bitcoin-dispute-fixture";
 import { boardingFixture } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import {receiveArkAddress, confirmOffer,workerFaultScript, restoreWallet, unlockWallet, openSavedTrade, openDisclosure, navigate, createWallet, connectWallet } from "./helpers";
+import {startExitVerifier,receiveArkAddress, confirmOffer,workerFaultScript, restoreWallet, unlockWallet, openSavedTrade, navigate, createWallet, connectWallet } from "./helpers";
 import { uiCapture } from "./ui-review";
 
-await import(new URL("../public/wasm_exec.js", import.meta.url).href);
-const runtime = globalThis as typeof globalThis & { Go: new () => { importObject: WebAssembly.Imports; run(instance: WebAssembly.Instance): Promise<void> } };
-const go = new runtime.Go();
-void go.run((await WebAssembly.instantiate(await readFile(new URL("../public/exit-verify.wasm", import.meta.url)), go.importObject)).instance);
+test.beforeAll(startExitVerifier);
 
 // The real browser → relay → browser path for encrypted dispute deliveries on
 // isolated local relays, covering the review's reproduced failures: offline
@@ -73,16 +75,86 @@ const retainedContext = (page: Page, tradeID: string) => expect.poll(async () =>
   return found;
 }, tradeID), { timeout: 30000 }).toBe(true);
 
-async function operatorReview(page: Page, network: { url: string; arbiterKey: Uint8Array }, f: Awaited<ReturnType<typeof bitcoinDisputeFixture>>) {
+type DisputeFixture = Awaited<ReturnType<typeof bitcoinDisputeFixture>>;
+type OperatorDelivery = typeof import("../src/wallet/operator-delivery");
+
+// Exercise the actual operator outbox and browser storage without exposing
+// test controls or a file transfer workflow in the app.
+async function installOperator(page: Page) {
+  const nodeEnv = process.env.NODE_ENV;
+  const bundle = await build({ configFile: false, logLevel: "silent", build: {
+    write: false, target: "esnext", lib: { entry: resolve("web/src/wallet/operator-delivery.ts"), formats: ["es"] },
+    rolldownOptions: { output: { codeSplitting: false } },
+  } }).finally(() => { if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv; });
+  const chunk = [bundle].flat().flatMap(output => "output" in output ? output.output : []).find(item => item.type === "chunk");
+  if (!chunk || chunk.type !== "chunk") throw new Error("Missing operator delivery fixture.");
+  await page.route("**/fixture-operator.js", route => route.fulfill({ contentType: "text/javascript", body: chunk.code }));
+}
+
+async function expectAutomaticDelivery(page: Page) {
+  await expect(page.getByText("The buyer chose a unilateral exit. Waiting for the buyer to approve the fees.", {exact: true})).toBeVisible();
+  await expect(page.locator('input[type=file][accept*="json"]')).toHaveCount(0);
+  await expect(page.getByText(/package|payout file|download signed payment|save a copy \(advanced\)/i)).toHaveCount(0);
+}
+
+async function reviewExit(page: Page) {
+  await page.getByRole("button", { name: "Review unilateral exit", exact: true }).click();
+  await expectAutomaticDelivery(page);
+}
+
+async function operatorReview(page: Page, network: { url: string; arbiterKey: Uint8Array }, f: DisputeFixture) {
   await page.goto(network.url + "/#arbiter");
   const login=page.getByRole("button",{name:"Sign in with Amber",exact:true}),tradeID=page.getByLabel("Trade ID",{exact:true});
   await login.or(tradeID).first().waitFor();
   if(await login.isVisible())await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByLabel("Trade ID", { exact: true }).fill(f.trade.id);
   await page.getByRole("button", { name: "Review submissions", exact: true }).click();
-  await openDisclosure(page, "Bitcoin dispute package");
-  await page.getByLabel("Signed Bitcoin dispute package", { exact: true }).setInputFiles({ name: "payout.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(f.value)) });
-  await expect(page.getByText("The signatures and amounts match the ruling. Bitcoin payment is not confirmed.", { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole("heading", { name: "Exact ruling saved." })).toBeVisible({ timeout: 15000 });
+  await expectAutomaticDelivery(page);
+}
+
+async function enqueueDelivery(page: Page, f: DisputeFixture, role: "buyer" | "seller") {
+  return page.evaluate(async request => {
+    const operator: OperatorDelivery = await import("/fixture-" + "operator.js");
+    const route = await operator.advertisedRoute();
+    const response = await fetch("/api/admin/delivery", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    const {delivery, wraps}: {delivery: BitcoinDisputeDelivery; wraps: Event[]} = await response.json();
+    const {events} = await operator.enqueueWrappedDelivery(delivery, () => wraps, request.trade, route);
+    return { delivery, events };
+  }, { trade: f.trade.id, revision: f.trade.revision, role, package: f.value, wrap: true });
+}
+
+const progress = (page: Page, trade: string) => page.evaluate(async id => {
+  const operator: OperatorDelivery = await import("/fixture-" + "operator.js");
+  return operator.deliveryProgress(id);
+}, trade);
+
+// Route direct deliveries through the same unlocked worker as relay arrivals.
+const observeWallet = (page: Page) => page.addInitScript(() => {
+  const Native = Worker;
+  window.Worker = class extends Native {
+    constructor(...args: ConstructorParameters<typeof Worker>) {
+      super(...args);
+      if (args[1]?.name === "arket-wallet") Object.assign(window, { recipientWorker: this });
+    }
+  };
+});
+
+function deliverDirectly(page: Page, trade: Trade, delivery: BitcoinDisputeDelivery) {
+  return page.evaluate(command => new Promise<"saved" | "duplicate" | "rejected">(resolve => {
+    const worker = (window as typeof window & {recipientWorker: Worker}).recipientWorker;
+    const id = crypto.randomUUID();
+    const receive = ({data}: MessageEvent) => {
+      if (data.id !== id) return;
+      worker.removeEventListener("message", receive);
+      resolve(data.error ? "rejected" : data.result.bitcoinDispute ? "saved" : "duplicate");
+    };
+    worker.addEventListener("message", receive);
+    worker.postMessage({ id, command });
+  }), { method: "bitcoinDisputeDelivery", trade, delivery });
 }
 
 test("relay delivery: offline catch-up, blocked coordinator after context, both recipients, dedup", async ({ browser }) => {
@@ -98,6 +170,8 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
   const errors: string[] = [];
   try {
     const page = await adminContext.newPage(), receiver = await recipientContext.newPage();
+    await installOperator(page);
+    await observeWallet(receiver);
     for (const target of [page, receiver]) target.on("pageerror", error => errors.push(error.name + ": " + error.message));
     f.trade.state = "adjudicating";
     const ruled=JSON.parse(f.trade.details!);
@@ -115,38 +189,46 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
     // context is retained: delivery must complete without any API request.
     const stopService=network.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration"&&request.operation!=="admin"&&request.operation!=="arbiter")return false;});
     await operatorReview(page, network, f);
-    await page.getByRole("button", { name: "Send seller package over relays", exact: true }).click();
-    await expect(page.getByText(/All \d+ encrypted parts are stored on the delivery relays\./)).toBeVisible({ timeout: 30000 });
+    const seller = await enqueueDelivery(page, f, "seller");
+    await expect.poll(() => progress(page, f.trade.id), { timeout: 30000 })
+      .toEqual({ events: seller.events, pending: 0, replicas: 2 });
     for (const relay of [a, b]) {
       const stored = [...relay.records.values()].filter(event => event.kind === 1059);
-      expect(stored.length).toBeGreaterThan(0);
+      expect(stored).toHaveLength(seller.events);
+      expect(seller.events).toBeGreaterThan(0);
       // Public routing metadata only: no trade ids, amounts or rulings leak.
       for (const event of stored)
         expect(event.tags.some(tag => (tag[1] ?? "").includes(f.trade.id))).toBe(false);
     }
-    // The same operator review also delivers the buyer's package; this seller
-    // wallet is not its recipient and nothing arrives for it.
-    await page.getByRole("button", { name: "Send buyer package over relays", exact: true }).click();
-    await expect(page.getByText(/All \d+ encrypted parts are stored on the delivery relays\./)).toBeVisible({ timeout: 30000 });
+    // The seller's wallet must ignore the delivery addressed to the buyer.
+    const buyer = await enqueueDelivery(page, f, "buyer");
+    await expect.poll(() => progress(page, f.trade.id), { timeout: 30000 })
+      .toEqual({ events: seller.events + buyer.events, pending: 0, replicas: 2 });
+    expect(buyer.delivery.recipient).not.toBe(seller.delivery.recipient);
     // Reopen the recipient while the coordinator stays blocked: plain
     // unlock — no configure, audit or market session — receives the stored
     // wraps and saves the canonical record in the background.
     await receiver.reload();
     await unlockWallet(receiver);
-    await expect.poll(() => canonicalRecords(receiver), { timeout: 30000 }).toHaveLength(1);
+    const retained = [`bitcoin-outcome:${f.trade.id}:${seller.delivery.digest}`];
+    await expect.poll(() => canonicalRecords(receiver), { timeout: 30000 }).toEqual(retained);
     await expect.poll(()=>b.auths.length).toBeGreaterThan(0);
     for(const auth of b.auths){
       expect(auth.event.pubkey).toBe(f.data.taker!.chat);
       expect(b.recipientReads.filter(read=>read.connection===auth.connection).every(read=>read.recipients.length===1&&read.recipients[0]===auth.event.pubkey)).toBe(true);
     }
-    // With the coordinator available again, the case shows the saved state.
+    // Direct admission must still coalesce with the saved relay delivery
+    // while the coordinator is blocked, and refuse the other recipient.
+    expect(await deliverDirectly(receiver, f.trade, seller.delivery)).toBe("duplicate");
+    expect(await deliverDirectly(receiver, f.trade, buyer.delivery)).toBe("rejected");
+    expect(await canonicalRecords(receiver)).toEqual(retained);
+    // With the coordinator available again, reopen the case.
     stopService();
     await receiver.reload();
     await unlockWallet(receiver);
     await openSavedTrade(receiver, f.trade.id);
-    await receiver.getByRole("button",{name:"Review onchain payout",exact:true}).click();
-    await openDisclosure(receiver, "Bitcoin recovery package");
-    await expect(receiver.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible({ timeout: 30000 });
+    await reviewExit(receiver);
+    expect(await canonicalRecords(receiver)).toEqual(retained);
     await uiCapture(receiver, "relay-delivery/1440", "relay-saved", true);
     expect(network.calls.bitcoinBroadcast).toBe(0);
     expect(network.calls.submitArk).toBe(0);
@@ -158,22 +240,13 @@ test("relay delivery: offline catch-up, blocked coordinator after context, both 
       for (const event of [...relay.records.values()].filter(event => event.kind === 1059))
         relay.publish(event);
     await receiver.waitForTimeout(3000);
-    await expect(receiver.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible();
+    expect(await canonicalRecords(receiver)).toEqual(retained);
     expect(deliveryWrites()).toEqual(relayWrites);
     // Saving the canonical package also queues its ordinary encrypted backup.
     // Attribute that independent outbox work instead of calling it a resend.
     const background=[a,b].flatMap((relay,index)=>relay.writes.slice(writeOffsets[index]).map(id=>relay.records.get(id)?.kind));
     expect(background.every(kind=>kind===78)).toBe(true);
     console.info(JSON.stringify({fixture:"duplicate delivery with background backups",deliveryPublications:0,backgroundBackupPublications:background.length}));
-    // The blocked coordinator stays blocked: the file import still works and
-    // coalesces with the relay delivery into the same canonical record.
-    const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download seller package", exact: true }).click();
-    const file = await download;
-    const fileDelivery = JSON.parse((await readFile((await file.path())!)).toString());
-    await receiver.getByLabel("Encrypted Bitcoin dispute package", { exact: true }).setInputFiles({ name: "delivery.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fileDelivery)) });
-    await expect(receiver.getByText("This exact package is already saved. Its signatures and reservations are preserved.", { exact: true })).toBeVisible();
-    expect(await canonicalRecords(receiver)).toEqual([`bitcoin-outcome:${f.trade.id}:${fileDelivery.digest}`]);
     expect(errors).toEqual([]);
   } finally {
     await adminContext.close(); await recipientContext.close(); await f.close(); await network.close(); await a.close(); await b.close();
@@ -191,6 +264,7 @@ test("relay delivery: sender interruption is atomic, lost acknowledgements resen
   const errors: string[] = [];
   try {
     const page = await context.newPage();
+    await installOperator(page);
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
     const ruled=JSON.parse(f.trade.details!);
@@ -207,8 +281,7 @@ test("relay delivery: sender interruption is atomic, lost acknowledgements resen
         return (original as (this: IDBObjectStore, record: unknown, ...rest: unknown[]) => unknown).call(this, record, ...(args as never[]));
       } as typeof IDBObjectStore.prototype.put;
     });
-    await page.getByRole("button", { name: "Send seller package over relays", exact: true }).click();
-    await expect(page.getByText(/could not be started/).first()).toBeVisible({ timeout: 15000 });
+    await expect(enqueueDelivery(page, f, "seller")).rejects.toThrow(/simulated interrupted persistence/);
     await expect.poll(() => operatorDeliveryRecords(page), { timeout: 15000 }).toEqual([]);
     expect(a.records.size + b.records.size).toBe(0);
     // The operator retries on a reopened review: the complete bundle commits.
@@ -218,13 +291,14 @@ test("relay delivery: sender interruption is atomic, lost acknowledgements resen
     // readback too so a verified copy cannot finish the attempt before reload.
     a.loseAcks = b.loseAcks = true;
     a.hideRecords = b.hideRecords = true;
-    await page.getByRole("button", { name: "Send seller package over relays", exact: true }).click();
-    await expect.poll(async () => (await operatorDeliveryRecords(page)).filter(name => name.startsWith("delivery:")).length, { timeout: 20000 }).toBeGreaterThan(0);
+    const {events} = await enqueueDelivery(page, f, "seller");
+    expect(events).toBeGreaterThan(0);
     const persisted = await operatorDeliveryRecords(page);
+    expect(persisted).toHaveLength(events);
     const ids = persisted.map(name => name.split(":").at(-1)!).sort();
     await expect.poll(() => [a, b].map(relay => [...relay.records.keys()].sort()), { timeout: 10000 }).toEqual([ids, ids]);
     const stored = [a, b].map(relay => ids.map(id => relay.records.get(id)));
-    await expect(page.getByText(/Publishing (?:\d+ of )?\d+ encrypted parts/)).toBeVisible({ timeout: 20000 });
+    expect(await progress(page, f.trade.id)).toEqual({events, pending: events, replicas: 2});
     // The acknowledgements recover on a reopened review; the same event ids
     // are resent from the pinned stored route.
     await page.reload();
@@ -232,7 +306,8 @@ test("relay delivery: sender interruption is atomic, lost acknowledgements resen
     a.loseAcks = b.loseAcks = false;
     a.hideRecords = b.hideRecords = false;
     await operatorReview(page, network, f);
-    await expect(page.getByText(/All \d+ encrypted parts are stored on the delivery relays\./)).toBeVisible({ timeout: 45000 });
+    // Only opening the real review should wake a delivery queued earlier.
+    await expect.poll(() => progress(page, f.trade.id), { timeout: 45000 }).toEqual({events, pending: 0, replicas: 2});
     expect(await operatorDeliveryRecords(page)).toEqual(persisted); // No second signing.
     expect([a, b].map((relay, index) => [...new Set(relay.writes.slice(writes[index]))].sort())).toEqual([ids, ids]);
     expect([a, b].map(relay => ids.map(id => relay.records.get(id)))).toEqual(stored);
@@ -398,9 +473,8 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
       console.info(JSON.stringify({fixture:"context commit abort",canonicalPackages:1,marketReadsAfterAbort:marketReads-readsAtAbort!,arkSubmissions:network.calls.submitArk,bitcoinBroadcasts:network.calls.bitcoinBroadcast,reload:false}));
     }
     await openSavedTrade(page, f.trade.id);
-    await page.getByRole("button",{name:"Review onchain payout",exact:true}).click();
-    await openDisclosure(page, "Bitcoin recovery package");
-    await expect(page.getByText("Your wallet verified and saved the signed payment received from the platform.", { exact: true })).toBeVisible();
+    await reviewExit(page);
+    expect(await canonicalRecords(page)).toEqual([`bitcoin-outcome:${f.trade.id}:${good.digest}`]);
     await uiCapture(page, "relay-delivery/390", "phone-saved", true);
     // One delivery subscription per relay and session, bounded.
     for (const relay of [a, b]) {
@@ -417,7 +491,7 @@ for(const abortContext of [false,true])test(`relay delivery: arrival before cont
   }
 });
 
-test("relay delivery: file and relay races admit exactly one canonical record", async ({ browser }) => {
+test("relay delivery: direct and relay races admit exactly one canonical record", async ({ browser }) => {
   test.setTimeout(300000);
   const a = await relayFixture(), b = await relayFixture();
   const network = await boardingFixture({ recoveryRelays: [a.url, b.url] });
@@ -433,6 +507,7 @@ test("relay delivery: file and relay races admit exactly one canonical record", 
   const chatKey = tradeIdentity(deriveKeys(f.phrases.seller), f.trade.id).chatPublicKey;
   try {
     const page = await context.newPage();
+    await observeWallet(page);
     page.on("pageerror", error => errors.push(error.name));
     f.trade.state = "adjudicating";
     const ruled=JSON.parse(f.trade.details!);
@@ -450,23 +525,23 @@ test("relay delivery: file and relay races admit exactly one canonical record", 
     const reversed = Object.fromEntries(Object.entries(f.value).reverse()) as typeof f.value;
     const first = await sealBitcoinDispute(f.trade, f.value, arbiterSecret, "seller");
     const second = await sealBitcoinDispute(f.trade, reversed, arbiterSecret, "seller");
-    // The relay delivery of one races the file import of the other.
+    await reviewExit(page);
+    // The relay delivery of one races direct admission of the other.
     for (const wrap of wrapDisputeDelivery(first, arbiterSecret, chatKey)) a.publish(wrap);
-    await page.getByRole("button",{name:"Review onchain payout",exact:true}).click();
-    await openDisclosure(page, "Bitcoin recovery package");
-    const input = page.getByLabel("Encrypted Bitcoin dispute package", { exact: true });
-    await input.setInputFiles({ name: "second.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(second)) });
-    // Exactly one canonical record exists; the loser reports the retained
-    // package instead of silently claiming it.
-    await expect.poll(() => canonicalRecords(page), { timeout: 30000 }).toHaveLength(1);
-    await expect(page.getByText(/saved automatically|already saved|could not be verified and saved/, { exact: false }).first()).toBeVisible();
+    const result = await deliverDirectly(page, f.trade, second);
+    expect(["saved", "rejected"]).toContain(result);
+    const [winner, loser] = result === "saved" ? [second, first] : [first, second];
+    const retained = [`bitcoin-outcome:${f.trade.id}:${winner.digest}`];
+    await expect.poll(() => canonicalRecords(page), { timeout: 30000 }).toEqual(retained);
+    expect(await deliverDirectly(page, f.trade, loser)).toBe("rejected");
     // Identical duplicates in parallel coalesce into the same pass.
-    await Promise.all([
-      input.setInputFiles({ name: "again.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(first)) }),
-      (async () => { for (const wrap of wrapDisputeDelivery(first, arbiterSecret, chatKey)) b.publish(wrap); })(),
+    const [repeated] = await Promise.all([
+      deliverDirectly(page, f.trade, winner),
+      (async () => { for (const wrap of wrapDisputeDelivery(winner, arbiterSecret, chatKey)) b.publish(wrap); })(),
     ]);
+    expect(repeated).toBe("duplicate");
     await page.waitForTimeout(2500);
-    expect(await canonicalRecords(page)).toHaveLength(1);
+    expect(await canonicalRecords(page)).toEqual(retained);
     expect(network.calls.bitcoinBroadcast).toBe(0);
     expect(errors).toEqual([]);
   } finally {

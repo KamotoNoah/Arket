@@ -104,7 +104,8 @@ export type WalletState = {
   boardingEnabled?:boolean;
   lightningEnabled?:boolean;
   bitcoinDisputesAcceptance?:boolean;
-  bitcoinDispute?:{trade:string;phase:"review"|"ready";stage:string;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
+  bitcoinDispute?:{trade:string;ruling:string;phase:"preparing"|"funding"|"review"|"ready";stage:string;
+    funding?:import("./bitcoin-dispute-execution").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
   executorURL?:string;

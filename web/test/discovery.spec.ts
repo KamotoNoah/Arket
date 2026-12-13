@@ -36,12 +36,12 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect(fixture.calls.bitcoin).toBeGreaterThan(0);
     const boardingProbes=fixture.calls.boardingProbes;
     expect(boardingProbes).toBeGreaterThan(0);
-    await expect(page.getByText("1 exit packages saved · backup pending",{exact:true})).toBeVisible({timeout:30000});
+    await expect(page.getByText("Saved for unilateral exit · 1 output · backup pending",{exact:true})).toBeVisible({timeout:30000});
     const before=fixture.calls.bitcoin;
     await connectWallet(page);
     await navigate(page,"Home");await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/);await navigate(page,"Settings");
     expect(fixture.calls.bitcoin).toBe(before);
-    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare unilateral exit"}).click();
     await expect(page.getByRole("alert")).toContainText("Recovery exit preparation did not finish");
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
     await expect(page.getByRole("button",{name:"Check wallet discovery"})).toBeVisible();
@@ -55,8 +55,8 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect([...b.records.keys()]).toEqual(saved);
     const prepareStarted=performance.now();
     const prepareReads={vtxos:fixture.calls.vtxos,bitcoin:fixture.calls.bitcoin};
-    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
-    await expect(page.getByText("1 owned exit packages verified and backed up")).toBeVisible({timeout:30000});
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare unilateral exit"}).click();
+    await expect(page.getByText("Backed up for unilateral exit · 1 output")).toBeVisible({timeout:30000});
     const prepareMs=performance.now()-prepareStarted;
     const prepareRequests={vtxos:fixture.calls.vtxos-prepareReads.vtxos,bitcoin:fixture.calls.bitcoin-prepareReads.bitcoin};
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
@@ -64,8 +64,8 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     expect(a.records.size).toBe(1);expect(b.records.size).toBe(1);
     const ids=[...a.records.keys()].sort();
     const reads=fixture.calls.roots;
-    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
-    await expect(page.getByRole("button",{name:"Prepare Bitcoin recovery"})).toBeEnabled({timeout:30000});
+    await openDisclosure(page,"Payment recovery details");await page.getByRole("button",{name:"Prepare unilateral exit"}).click();
+    await expect(page.getByRole("button",{name:"Prepare unilateral exit"})).toBeEnabled({timeout:30000});
     expect([...a.records.keys()].sort()).toEqual(ids);
     expect(fixture.calls.roots).toBe(reads);
     expect(fixture.calls.boardingProbes).toBe(boardingProbes);
@@ -87,8 +87,8 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:/Discover existing funds|Check wallet discovery/}).click();
     await expect(peer.getByRole("button",{name:"Check wallet discovery"})).toBeEnabled({timeout:30000});
     const restoredProbes=fresh.calls.boardingProbes;
-    await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:"Prepare Bitcoin recovery"}).click();
-    await expect(peer.getByText("1 owned exit packages verified and backed up")).toBeVisible({timeout:30000});
+    await openDisclosure(peer,"Payment recovery details");await peer.getByRole("button",{name:"Prepare unilateral exit"}).click();
+    await expect(peer.getByText("Backed up for unilateral exit · 1 output")).toBeVisible({timeout:30000});
     expect(fresh.rootDownloads).toBe(0);
     expect(fresh.calls.boardingProbes).toBe(restoredProbes);
     expect(fresh.calls.effects).toBe(0);
@@ -104,7 +104,7 @@ for (const delegated of [false, true]) test(`browser HD ${delegated ? "delegated
     b.disconnectOnRead=true;
     const publications=[a.writes.length,b.writes.length];
     const downloaded=recovery.waitForEvent("download");
-    await recovery.getByRole("button",{name:"Download Bitcoin recovery"}).click();
+    await recovery.getByRole("button",{name:"Download unilateral exit records"}).click();
     const stream=await (await downloaded).createReadStream();
     const chunks:Buffer[]=[];for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
     const packages=JSON.parse(gunzipSync(Buffer.concat(chunks)).toString("utf8"));

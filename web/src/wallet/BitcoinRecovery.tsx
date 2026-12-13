@@ -105,7 +105,7 @@ export function BitcoinRecovery({
     action: "quote" | "review" | "prepare" | "sponsor" | "execute" | "stop", quoteParent?:string,
   ) {
     const session = state.sessionActor;
-    setActivity(action==="quote"?"Checking the remaining transactions and their fees…":"Checking saved recovery files…");
+    setActivity(action==="quote"?"Checking the remaining transactions and their fees…":"Checking saved unilateral exit records…");
     const isCurrent = () => live.current && current.current === session;
     focusReview.current = (action === "review" && !reviewFunds);
     if (output) setSelected(output.outpoint);
@@ -133,7 +133,7 @@ export function BitcoinRecovery({
       return isCurrent();
     } catch (e) {
       if (isCurrent())
-        setError(e instanceof Error ? e.message : "Bitcoin recovery paused.");
+        setError(e instanceof Error ? e.message : "Unilateral exit paused.");
     } finally {
       if (isCurrent()) setBusy(false);
     }
@@ -144,7 +144,7 @@ export function BitcoinRecovery({
           disabled={busy || running || relays.some((url) => !url)}
           onClick={() => void run("review")}
         >
-          Review Bitcoin recovery files
+          Review unilateral exit
         </Button>
 
       </div>
@@ -157,7 +157,7 @@ export function BitcoinRecovery({
         </p>
         <p>
           Finding deposits needs Ark and Bitcoin services and pauses new
-          automatic conversions. Existing recovery files do not need Ark.
+          automatic conversions. You can use saved unilateral exit records without Ark.
           Recovery of the original Bitcoin deposits requires confirmation that
           their conversion was cancelled.
         </p>
@@ -170,8 +170,8 @@ export function BitcoinRecovery({
   </>);
   return (
     <Section
-      title="Unilateral Exit to Onchain"
-      label="Unilateral Exit to Onchain"
+      title="Unilateral exit"
+      label="Unilateral exit"
       description={recovery ? undefined : "Move your Ark funds to a Bitcoin address controlled by your wallet recovery phrase. You can do this even if the Ark provider is offline."}
     >
       {(!recovery || (ordinary && !running && !completed)) && <p className="caption">
@@ -500,7 +500,7 @@ export function BitcoinRecovery({
                       }
                       onClick={() => ordinary ? void requestFees("execute") : void run("execute")}
                     >
-                      {output.kind === "escrow" ? "Move locked escrow to Bitcoin" : ordinary ? (resume ? "Resume recovery" : "Start Bitcoin recovery") : "Execute saved Bitcoin exit"}
+                      {output.kind === "escrow" ? "Start unilateral exit for locked escrow" : ordinary ? (resume ? "Resume unilateral exit" : "Start unilateral exit") : "Execute saved unilateral exit"}
                     </Button>
                   </div>
                 </>
@@ -510,7 +510,7 @@ export function BitcoinRecovery({
           {ordinary && running && recovery.phase!=="waiting" && <p>Keep this wallet open. It will continue automatically as Bitcoin confirms each transaction.</p>}
           {running && (
             <Button disabled={busy} onClick={() => void run("stop")}>
-              Pause Bitcoin recovery
+              Pause unilateral exit
             </Button>
           )}
         </div>
@@ -519,7 +519,7 @@ export function BitcoinRecovery({
         <p>{confirmedTransactions.length} confirmed · {pendingTransactions.length} sent, awaiting a confirmation update</p>
         {transactions.map(tx=><p key={tx.txid}><a target="_blank" rel="noreferrer" href={transactionURL+tx.txid}>{tx.status==="confirmed"?"Confirmed":"Sent"} · {tx.txid.slice(0,10)}…</a></p>)}
       </Disclosure>}
-      {recovery?.partialDeposits && !error && <p role="status">Some deposit addresses could not be checked. Saved recovery files are still available. Use Find Bitcoin deposits to retry.</p>}
+      {recovery?.partialDeposits && !error && <p role="status">Some deposit addresses could not be checked. Your saved unilateral exit records are still available. Use Find Bitcoin deposits to retry.</p>}
       {recovery && (!ordinary || choosing || completed) && <Disclosure title="Recovery tools">{toolsPanel}</Disclosure>}
       {issue && !output?.blocked && !fundingNeeded && <Notice tone="danger">{ordinary && issue === "Failed to fetch"
         ? "Your wallet couldn’t reach a recovery service. Check your connection and try again with the same saved funds."

@@ -8,6 +8,12 @@ import (
 	"arket/server/internal/wire"
 )
 
+// InspectionFees covers the full principal range retained in the trades table.
+// Admission, signing and settlement continue to use Fees.
+func InspectionFees(sats int64) (maker, taker int64, err error) {
+	return fees(sats, 15_000)
+}
+
 // Read-only, allowlisted projection of retained financial records. No chat,
 // evidence ciphertext, recovery payloads, provider calls or execution authority.
 func InspectTrade(t wire.Trade) wire.AdminTrade {
@@ -58,7 +64,7 @@ func InspectTrade(t wire.Trade) wire.AdminTrade {
 		out.MakerBondSats = &maker
 		out.TakerBondSats = &taker
 		if sats, e := Decimal(t.PrincipalSats); e == nil {
-			mf, tf, e := Fees(sats)
+			mf, tf, e := InspectionFees(sats)
 			if e == nil {
 				m, f := strconv.FormatInt(mf, 10), strconv.FormatInt(tf, 10)
 				out.MakerFeeSats = &m

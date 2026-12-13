@@ -49,9 +49,9 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   if(mode!=="history required"&&mode!=="uncertain without locator"){await navigate(page,"Settings");await openSettingsSection(page,"advanced");await page.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
   await openSettingsSection(page,"advanced");
   await openBitcoinRecovery(page);
-  const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Unilateral Exit to Onchain"});
+  const initial=[...a.records.keys()].sort(),recovery=()=>page.getByRole("region",{name:"Unilateral exit"});
   const reviewFiles=async()=>{
-   const review=recovery().getByRole("button",{name:"Review Bitcoin recovery files",exact:true});
+   const review=recovery().getByRole("button",{name:"Review unilateral exit",exact:true});
    if(!await review.isVisible())await openDisclosure(page,"Recovery tools");
    await review.click();
   };
@@ -89,7 +89,7 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
   if(mode==="stale writer"){
    await f.expireWriter(owner.coordinationPublicKey);other=await browser.newContext();await routes(other);const peer=await other.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase,true);
    await configureRecovery(peer,[a.url,b.url]);await navigate(peer,"Settings");await openSettingsSection(peer,"advanced");await peer.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();
-   await expect(peer.getByText("This device can continue saved operations and Bitcoin recovery.",{exact:true})).toBeVisible();
+   await expect(peer.getByText("This device can continue saved operations and unilateral exits.",{exact:true})).toBeVisible();
   }
   if(mode==="backup restore")b.rejectWrites=true;
   const prepareProbes=f.calls.boardingProbes,prepareStarted=performance.now();await recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true}).click();
@@ -113,17 +113,17 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    restoredKnownProbes=f.calls.boardingProbes-beforeKnownReview;
    expect(restoredKnownProbes).toBeLessThanOrEqual(3);
    await recovery().getByRole("button",{name:"Continue",exact:true}).click();
-   await recovery().getByRole("button",{name:"Start Bitcoin recovery",exact:true}).click();
+   await recovery().getByRole("button",{name:"Start unilateral exit",exact:true}).click();
   await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
    await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(0);b.rejectWrites=false;
   }else await expect(recovery().getByText("Boarding sweep verified and backed up on both replicas. Review its exact fee before execution.",{exact:true})).toBeVisible();
   const prepareMs=performance.now()-prepareStarted,probes=f.calls.boardingProbes;
   expect(probes).toBe(prepareProbes+restoreDiscoveryProbes+restoredKnownProbes);
   if(mode==="lost broadcast reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+610000);
-  const executionRequests=f.bitcoinRequests.length,executing=performance.now();await recovery().getByRole("button",{name:mode==="backup restore"?"Resume recovery":"Start Bitcoin recovery",exact:true}).click();
+  const executionRequests=f.bitcoinRequests.length,executing=performance.now();await recovery().getByRole("button",{name:mode==="backup restore"?"Resume unilateral exit":"Start unilateral exit",exact:true}).click();
   await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   if(mode==="lost broadcast reply"){
-   await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);await recovery().getByRole("button",{name:"Resume recovery",exact:true}).click();
+   await expect(recovery().getByRole("alert")).toBeVisible();expect(f.calls.bitcoinBroadcast).toBe(1);await recovery().getByRole("button",{name:"Resume unilateral exit",exact:true}).click();
   await recovery().getByRole("button",{name:"Approve and continue",exact:true}).click();
   }
   await expect(recovery().getByText("Recovery complete. Bitcoin confirmed your payment.",{exact:true})).toBeVisible();

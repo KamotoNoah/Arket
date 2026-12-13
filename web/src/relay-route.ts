@@ -19,10 +19,11 @@ export class WalletRelayPool extends SimplePool {
     const route = new URL(normalizeURL(url));
     const origin = globalThis.location;
     const sameOnionSite = origin?.protocol === "http:" && origin.host === route.host;
-    if (!onionWebSocket(route)) return super.ensureRelay(url, options);
-    if (!nativeOnionWebSocket && !sameOnionSite)
+    if (!onionHost(route.hostname)) return super.ensureRelay(url, options);
+    if (onionWebSocket(route) && !nativeOnionWebSocket && !sameOnionSite)
       throw new Error("This onion relay requires Tor mode in the Linux app.");
-    // A new onion circuit can take longer than a clearnet DNS/TLS handshake.
+    // Android reaches onion services over WSS. Both transports need time to
+    // establish the Tor circuit, including a fresh circuit after reconnect.
     const relay = await super.ensureRelay(url, {
       ...options, connectionTimeout: Math.max(options?.connectionTimeout ?? 0, 20000),
     });

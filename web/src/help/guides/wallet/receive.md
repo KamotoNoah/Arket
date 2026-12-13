@@ -2,6 +2,8 @@
 
 On Home, choose Receive. The person paying you can scan the QR code or use the payment request you copy. Leave the amount blank to let them choose how much to send.
 
+On devices that support sharing, tap the QR code to share the payment details. You can also copy them using the button below the code.
+
 ## Which code should I share?
 
 Start with **Unified**, the code that combines the ways your wallet can receive Bitcoin. If the sender’s wallet can’t read it, ask which method they use and open **Choose another QR format**.

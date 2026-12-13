@@ -77,11 +77,15 @@ func (a *API) arbiterCall(ctx context.Context, signed wire.SignedTradeCommand) (
 		failure = &applicationError{403, "arbiter_review", "A fresh authenticated review request is required."}
 		return
 	}
-	return a.reviewCase(ctx, signed.Command.TradeId)
+	return a.reviewCase(ctx, signed.Command.TradeId, "review")
 }
 
-func (a *API) reviewCase(ctx context.Context, id string) (result applicationResult, failure *applicationError) {
-	t, e := a.Store.PublicTrade(ctx, id)
+func (a *API) reviewCase(ctx context.Context, id, operation string) (result applicationResult, failure *applicationError) {
+	load := a.Store.PublicTrade
+	if operation == "review" {
+		load = a.Store.CaseForReview
+	}
+	t, e := load(ctx, id)
 	if e != nil {
 		failure = &applicationError{404, "trade_missing", "Disputed trade not found."}
 		return

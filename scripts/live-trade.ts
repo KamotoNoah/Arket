@@ -301,16 +301,16 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
   await walletScreen(page,"Market");
   await expect(page.locator("[data-application]")).toHaveAttribute("data-owned-trades-ready","true",{timeout:120000});
   if(!(await walletState(page)).bitcoinDisputesAcceptance)fail("Bitcoin dispute execution requires the isolated acceptance runtime.");
-  await openSavedTrade(page,id);if(await page.getByRole("button",{name:"Review onchain payout"}).isVisible())await page.getByRole("button",{name:"Review onchain payout"}).click();await openDisclosure(page,"Onchain dispute settlement");
+  await openSavedTrade(page,id);if(await page.getByRole("button",{name:"Review unilateral exit"}).isVisible())await page.getByRole("button",{name:"Review unilateral exit"}).click();
   let current=(await walletState(page)).bitcoinDispute;
   if(current?.trade!==id||!current.packageID){
-    await page.getByRole("button",{name:"Choose Bitcoin and review fees",exact:true}).click();
+    await page.getByRole("button",{name:/^(Choose unilateral exit and review fees|Resume fee review)$/}).click();
     await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.phase,{timeout:60000}).toMatch(/^(review|ready)$/);
     current=(await walletState(page)).bitcoinDispute;
     if(current?.phase==="review"){
       const review=current.review!;
       output({phase:"Bitcoin exact fee review",trade:id,awards:review.awards,payoutFeeSats:review.feeSats,ancestorFeeSats:review.ancestorFeeSats,totalFeeSats:review.totalFeeSats});
-      await page.getByRole("dialog",{name:"Review Bitcoin settlement",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
+      await page.getByRole("dialog",{name:"Review unilateral exit",exact:true}).getByRole("button",{name:"Approve and send to coordinator",exact:true}).click();
     }
   }
   await expect.poll(async()=>(await walletState(page)).bitcoinDispute?.packageID,{timeout:60000}).toBeTruthy();

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -61,7 +62,7 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 		writeJSON(w, 200, map[string]string{"revision": revision})
 		return
 	}
-	result, failure := a.reviewCase(ctx, req.Trade)
+	result, failure := a.reviewCase(ctx, req.Trade, operation)
 	if failure != nil {
 		fail(w, failure.Status, failure.Code, failure.Message)
 		return
@@ -130,6 +131,17 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 		http.Error(w, "Review the current ruling before delivery.", 409)
 		return
 	}
+	dir, err := filepath.Abs(a.AdminWebDir)
+	if err != nil {
+		http.Error(w, "Case signer unavailable.", 503)
+		return
+	}
+	helper := filepath.Join(filepath.Dir(dir), "admin-case.cjs")
+	cmd := exec.CommandContext(ctx, "node", helper, dir)
+	if info, err := os.Stat(helper); err != nil || !info.Mode().IsRegular() || info.Size() == 0 || cmd.Err != nil {
+		http.Error(w, "The coordinator's case verification helper is unavailable.", 503)
+		return
+	}
 	secret, err := a.TradeAuthority.Identity.Dump(ctx)
 	if err != nil {
 		http.Error(w, "Case signer unavailable.", 503)
@@ -141,12 +153,6 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 		return
 	}
 	defer clear(input)
-	dir, err := filepath.Abs(a.AdminWebDir)
-	if err != nil {
-		http.Error(w, "Case signer unavailable.", 503)
-		return
-	}
-	cmd := exec.CommandContext(ctx, "node", filepath.Join(filepath.Dir(dir), "admin-case.cjs"), dir)
 	cmd.Env = []string{"ARKET_CASE_NETWORK=" + market.Network, "ARKET_CASE_COORDINATOR=" + market.Coordinator}
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()

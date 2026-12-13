@@ -24,7 +24,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   await page.reload();await unlockWallet(page);
   await expect.poll(async()=>(await view()).marketRecoveryRequired).toBe(false);
   await navigate(page,"Settings");await openSettingsSection(page,"recovery");
-  await expect(page.getByRole("button",{name:"Download Bitcoin recovery",exact:true})).toBeEnabled();
+  await expect(page.getByRole("button",{name:"Download unilateral exit records",exact:true})).toBeEnabled();
   await expect(page.getByRole("alert")).toHaveCount(0);
   if(!ordinary){
    await page.getByRole("button",{name:"Check backups again",exact:true}).click();

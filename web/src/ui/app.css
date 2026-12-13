@@ -3145,6 +3145,7 @@ body:has(dialog[open]) .trade-update-notice { display:none; }
   overflow-wrap: anywhere;
 }
 .receive-symbol { position:relative; width:min(100%,320px); justify-self:center; }
+button.receive-symbol { appearance:none; padding:0; border:0; border-radius:16px; background:transparent; }
 .receive-symbol .payment-qr { width:100%; box-sizing:border-box; display:block; }
 .qr-fox { position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:14%; aspect-ratio:1; background:#242229; border:3px solid white; border-radius:25%; display:grid; place-items:center; }
 .qr-fox img { width:72%; height:80%; }
@@ -3170,6 +3171,16 @@ body:has(dialog[open]) .trade-update-notice { display:none; }
   .market-row:has(.payment-method-label:nth-child(3)) .market-expiry { justify-self: start; }
 }
 
+.exit-funding, .exit-funding .payment-code {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.exit-funding :is(h3, p, dl) { margin: 0; }
+.exit-funding h3 { margin-bottom: var(--s2); }
+.exit-funding .receive-symbol { width: min(100%, 200px); }
+.exit-funding .payment-address { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .recovery-funding {
   display: grid;
   gap: .75rem;

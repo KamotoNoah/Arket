@@ -67,6 +67,7 @@ type Rail = "ark" | "bitcoin" | "lightning";
 // The welcome faces are decoration. Draw a fresh set for each step on every
 // visit so the screen shows a crowd instead of one fixed trio.
 const welcomeFaces = () => Array.from({ length: 3 }, freshPersonaAppearance);
+const exitOutputCount = (count: number) => `${count} ${count === 1 ? "output" : "outputs"}`;
 export const settingsLabels = {
   recovery: "Backup & recovery", lock: "Wallet lock", wallet: "Wallet settings",
   connection: "Connection", advanced: "Advanced tools",
@@ -1051,18 +1052,16 @@ export function WalletPanel({
           {state.exitRecovery && (
             <div className="diagnostic-lines">
               <p>
-                {state.exitRecovery.backedUp} owned exit packages verified and
-                backed up
+                Backed up for unilateral exit · {exitOutputCount(state.exitRecovery.backedUp)}
               </p>
               {!!state.exitRecovery.pending && (
                 <p>
-                  {state.exitRecovery.pending} exit packages saved · backup
-                  pending
+                  Saved for unilateral exit · {exitOutputCount(state.exitRecovery.pending)} · backup pending
                 </p>
               )}
               {!!state.exitRecovery.missing && (
                 <p>
-                  {state.exitRecovery.missing} outputs need exit packages
+                  Unilateral exit records needed · {exitOutputCount(state.exitRecovery.missing)}
                   {state.exitRecovery.retrying?" · retrying in the background":state.exitRecovery.collecting?
                     " · preparing in the background":" · waiting for the wallet to be idle"}
                 </p>
@@ -1099,12 +1098,12 @@ export function WalletPanel({
               onClick={() =>
                 void run(
                   "financial",
-                  "Preparing Bitcoin recovery files…",
+                  "Preparing unilateral exit…",
                   () => wallet.prepareExits(),
                 )
               }
             >
-              Prepare Bitcoin recovery
+              Prepare unilateral exit
             </Button>
           </div>
           <Button
@@ -1165,7 +1164,7 @@ export function WalletPanel({
         {feedback("financial")}
         {showBitcoinRecovery || state.bitcoinRecovery
           ? <Suspense fallback={<p role="status">Opening unilateral exit…</p>}><BitcoinRecovery state={state} relays={selectedRelays} /></Suspense>
-          : <Button onClick={() => setShowBitcoinRecovery(true)}>Open Unilateral Exit to Onchain</Button>}
+          : <Button onClick={() => setShowBitcoinRecovery(true)}>Open unilateral exit</Button>}
         <Section title="Bitcoin onchain deposits" label="Bitcoin onchain deposits"
           description="Look for Bitcoin sent to your Ark deposit addresses before it was converted to Ark. Scanning pauses automatic conversion.">
           <Button disabled={!!pending.deposits || state.bitcoinRecovery?.phase==="running" || state.bitcoinRecovery?.phase==="waiting"}
@@ -1186,7 +1185,7 @@ export function WalletPanel({
         </Section>
         <Section
           title="Device access for saved operations"
-          help="This setting controls which device can continue saved operations and Bitcoin recovery. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."
+          help="This setting controls which device can continue saved operations and unilateral exits. It does not enable or disable ordinary wallet payments. Switching devices keeps the saved records."
         >
           <p role="status">
             {state.writer?.activeOperation
@@ -1194,10 +1193,10 @@ export function WalletPanel({
               : state.writer?.leaseExpired && state.writer.owned
                 ? "This device's access to saved operations expired. Enable it to continue those operations."
                 : state.writer?.owned
-                  ? "This device can continue saved operations and Bitcoin recovery."
+                  ? "This device can continue saved operations and unilateral exits."
                   : state.writer
                     ? "Another device may control these saved operations. Check before enabling this device."
-                    : "This access applies to saved operations and Bitcoin recovery. Ordinary wallet payments do not need it."}
+                    : "This access applies to saved operations and unilateral exits. Ordinary wallet payments do not need it."}
           </p>
           {!state.writer?.activeOperation&&<div className="action-row">
             {captureClaim?<Button disabled={!!pending.device} onClick={()=>void run("device","Disabling saved-operation access…",()=>wallet.writer("release"))}>Disable saved-operation access</Button>:
@@ -1255,7 +1254,7 @@ export function WalletPanel({
           </Notice>}
           <div className="action-row">
             {!state.recoveryVerified&&<Button disabled={!!pending.services} onClick={()=>void run("services","Checking your backups…",()=>wallet.recovery(state.relays??selectedRelays))}>Check backups again</Button>}
-            <div className="help-label"><Button disabled={!!pending.services||!relayAddresses[0]||!relayAddresses[1]} onClick={()=>void run("services","Reading saved Bitcoin packages…",()=>wallet.exportExits(selectedRelays))}>Download Bitcoin recovery</Button><HelpTip label="Bitcoin recovery download">An optional compressed archive of authenticated exit packages, including historical outputs. Extract the JSON to inspect it. Spend status, maturity and Bitcoin fees are checked when you execute recovery.</HelpTip></div>
+            <div className="help-label"><Button disabled={!!pending.services||!relayAddresses[0]||!relayAddresses[1]} onClick={()=>void run("services","Reading saved unilateral exit records…",()=>wallet.exportExits(selectedRelays))}>Download unilateral exit records</Button><HelpTip label="Unilateral exit records download">Download a compressed copy of your verified unilateral exit records, including past outputs. Extract the JSON to inspect it. When you start a unilateral exit, the wallet checks which outputs you can spend and the current Bitcoin fees.</HelpTip></div>
           </div>
           <Disclosure title="Advanced recovery service addresses">
           <form

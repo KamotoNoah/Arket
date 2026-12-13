@@ -21,12 +21,15 @@ function relay() {
   const subscriptions: Array<{
     keys: string[];
     receive: Parameters<RecoveryReplicas["watchDeliveries"]>[1];
-    incomplete: () => void;
+    incomplete: (recipients?: string[]) => void;
+    checked: (recipients?: string[]) => void;
     closed: boolean;
     wakes: number;
   }> = [];
-  const watchDeliveries: RecoveryReplicas["watchDeliveries"] = (keys, receive, incomplete = () => {}) => {
-    const subscription = { keys, receive, incomplete, closed: false, wakes: 0 };
+  const watchDeliveries: RecoveryReplicas["watchDeliveries"] = (keys, receive, incomplete, _sign, checked) => {
+    const subscription = { keys, receive, closed: false, wakes: 0,
+      incomplete: (recipients = keys) => incomplete?.(recipients),
+      checked: (recipients = keys) => checked?.(recipients) };
     subscriptions.push(subscription);
     return Object.assign(() => { subscription.closed = true; }, { resume() {}, wake() { subscription.wakes++; } });
   };
@@ -34,7 +37,7 @@ function relay() {
 }
 
 function recipient(keys = deriveKeys(newPhrase())) {
-  const statuses: Array<{ trade: string; status: string; note?: string }> = [];
+  const statuses: Array<{ trade: string; status: string | undefined; note?: string }> = [];
   const retained: boolean[] = [];
   const owner = new DisputeDeliveries(keys, () => true, (trade, status, note) => statuses.push({trade, status, note}),
     newRecord => retained.push(newRecord));
@@ -105,6 +108,26 @@ test("closing during membership refresh leaves no subscription", async () => {
   assert.deepEqual(relays.subscriptions, []);
 });
 
+test("history gaps belong to the affected recipient and clear only after its current subscription catches up", async t => {
+  const {owner, keys, statuses} = recipient();
+  t.after(() => owner.close());
+  const a = await membership(keys), b = await membership(keys);
+  owner.include(a.id);
+  owner.include(b.id);
+  const first = relay(), replacement = relay();
+  await owner.refresh(first);
+  const old = first.subscriptions[0]!;
+  old.incomplete([a.chat]);
+  old.incomplete([a.chat]);
+  old.checked([b.chat]);
+  await owner.refresh(replacement);
+  old.checked([a.chat]);
+  assert.deepEqual(statuses.map(({trade, status}) => [trade, status]), [[a.id, "incomplete"]]);
+  replacement.subscriptions[0]!.checked();
+  assert.deepEqual(statuses.map(({trade, status}) => [trade, status]), [[a.id, "incomplete"], [a.id, undefined]]);
+  assert.equal((await owner.state(a.id)).status, "none");
+});
+
 test("context saved between chunks preserves authenticated assembly and definitively rejects the invalid package", async t => {
   const f = await bitcoinDisputeFixture();
   t.after(() => f.close());
@@ -119,12 +142,17 @@ test("context saved between chunks preserves authenticated assembly and definiti
   const wraps = wrapDisputeDelivery(delivery, f.arbiterSecret, tradeIdentity(f.seller, f.trade.id).chatPublicKey);
   assert.equal(wraps.length, 2);
   receive(wraps[0]!);
+  relays.subscriptions[0]!.incomplete();
+  relays.subscriptions[0]!.checked();
+  assert.equal(statuses.at(-1)?.status, "pending");
   assert.equal((await owner.state(f.trade.id)).status, "pending");
   await queueRecovery(f.seller.accountID, f.seller.recovery, `trade-context:${f.trade.id}`, {kind: "trade-context", trade: f.trade});
   await owner.retry(f.trade.id);
   assert.equal((await owner.state(f.trade.id)).status, "pending");
   receive(wraps[1]!);
   await owner.retry(f.trade.id);
+  relays.subscriptions[0]!.incomplete();
+  relays.subscriptions[0]!.checked();
   assert.equal(statuses.at(-1)?.status, "failed");
   assert.equal((await owner.state(f.trade.id)).status, "none");
   assert.equal(relays.subscriptions[0]!.wakes, 1);
@@ -159,6 +187,7 @@ test("a complete package waits for context, retries a storage failure and saves 
   assert.deepEqual(retained, [true]);
   assert.equal((await owner.state(f.trade.id)).status, "saved");
   relays.subscriptions[0]!.incomplete();
+  relays.subscriptions[0]!.checked();
   assert.equal(statuses.at(-1)?.status, "saved");
   assert.equal((await localRecovery(f.seller.accountID)).filter(row => row.entity.startsWith("bitcoin-outcome:")).length, 1);
 });

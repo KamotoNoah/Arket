@@ -841,7 +841,7 @@ function ReadyTradeRoom({
                                 ? undefined
                                 : undefined
                             : trade.state === "adjudicating"
-                              ? d.bitcoin?"The approved Bitcoin settlement is saved. Confirmation is checked independently.":role===d.executor?"Completing the approved dispute payment.":`Waiting for the ${d.executor} to complete the approved payment.`
+                              ? d.bitcoin?"The unilateral exit is approved. Arket will check for confirmation.":role===d.executor?"Completing the approved dispute payment.":`Waiting for the ${d.executor} to complete the approved payment.`
                               : trade.state === "resolved"
                                 ? "The dispute payment is complete."
                                 : trade.state === "releasing"
@@ -1365,22 +1365,22 @@ function ReadyTradeRoom({
         {trade.state === "resolved" && (
           <div className="receipt" role="status">
             <Check aria-hidden="true" />
-            <h3>{statusText(d.bitcoin?.observed?"Dispute settled on Bitcoin.":"Dispute settled.")}</h3>
+            <h3>{statusText(d.bitcoin?.observed?"Unilateral exit complete.":"Dispute settled.")}</h3>
             <p>
               {awarded?`Buyer received ${awarded.buyer.toLocaleString()} sats; seller received ${awarded.seller.toLocaleString()} sats; platform dispute fee ${awarded.arbiter.toLocaleString()} sats.`:"The agreed dispute payment is complete."}
             </p>
             {d.bitcoin?.observed && (
               <>
                 <p>
-                  The ruling's awards and separate network fee are confirmed on Bitcoin.
+                  The network confirmed the awards and fees for this unilateral exit.
                 </p>
                 {role&&awarded&&awarded[role]>0n&&ownBitcoinAddress&&<div>
-                  <p>Your {sats(String(awarded[role]))} sats are in your Bitcoin wallet. No collection step is needed.</p>
+                  <p>Your {sats(String(awarded[role]))} sats are in your onchain wallet. No collection step is needed.</p>
                   <code>{ownBitcoinAddress}</code>
-                  <Disclosure title="How to access these funds"><p>Open the Bitcoin wallet for your Arket recovery phrase. Use single-signature Taproot (BIP86), account 0, on this network. Verify that the first receiving address matches the one above.</p></Disclosure>
+                  <Disclosure title="How to access these funds"><p>Open the onchain wallet for your Arket recovery phrase. Use single-signature Taproot (BIP86), account 0, on this network. Verify that the first receiving address matches the one above.</p></Disclosure>
                 </div>}
-                <dl className="value-list"><div><dt>Payout network fee</dt><dd>{d.bitcoin.feeSats.toLocaleString()} sats</dd></div><div><dt>Escrow unrolling network fees</dt><dd>{(d.bitcoin.ancestors?.feeSats??0).toLocaleString()} sats</dd></div><div><dt>Total separate Bitcoin fee</dt><dd>{(d.bitcoin.feeSats+(d.bitcoin.ancestors?.feeSats??0)).toLocaleString()} sats</dd></div></dl>
-                <Disclosure title="Recorded Bitcoin confirmations">
+                <dl className="value-list"><div><dt>Payout network fee</dt><dd>{d.bitcoin.feeSats.toLocaleString()} sats</dd></div><div><dt>Escrow unrolling network fees</dt><dd>{(d.bitcoin.ancestors?.feeSats??0).toLocaleString()} sats</dd></div><div><dt>Total network fees</dt><dd>{(d.bitcoin.feeSats+(d.bitcoin.ancestors?.feeSats??0)).toLocaleString()} sats</dd></div></dl>
+                <Disclosure title="Recorded confirmations">
                   {d.bitcoin.observed.map((point) => (
                     <div key={point.txid}>
                       <a href={CHAIN.bitcoinURL.replace(/\/api$/,"")+"/tx/"+point.txid} target="_blank" rel="noreferrer">{point.txid}</a>
@@ -1531,9 +1531,9 @@ function ReadyTradeRoom({
             <>
               <h3>Review the ruling</h3>
               {awarded?<DisputePayouts totals={awarded}/>:<strong>The signed ruling is saved.</strong>}
-              <p>
+              {!rulingUsesBitcoin(trade)&&<p>
                 {rulingSigner(trade,role)?"You can approve this payment with the platform. The other trader's signature is not required.":`No signature is needed from you. The ${requiredRulingExecutor(trade,d)??d.approvers} can approve the payment with the platform.`}
-              </p>
+              </p>}
               {rulingSigner(trade, role) ? (
                 !rulingConsent(trade, actor) ? (
                   <Button
@@ -1541,13 +1541,13 @@ function ReadyTradeRoom({
                     disabled={busy}
                     onClick={() => void paidRenewal(undefined,true)}
                   >
-                    Approve dispute payment
+                    {d.bitcoinRecoveryRuling===d.ruling?.command.command_id&&d.bitcoinRecoveryRuling?"Approve payment via Ark":"Approve dispute payment"}
                   </Button>
                 ) : (
-                  <p>Your approval for this ruling is saved.</p>
+                  <p>{rulingUsesBitcoin(trade)?d.bitcoin?"Your approval for the unilateral exit is saved.":"You chose a unilateral exit. Review the fees to continue.":"Your approval for this ruling is saved."}</p>
                 )
               ) : null}
-              {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review onchain payout</Button> : renderBitcoinDispute?.({trade,deliver:wallet.bitcoinDisputeDelivery,relay:state.relayDeliveries?.[trade.id],probe:wallet.bitcoinDisputeState,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
+              {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review unilateral exit</Button> : renderBitcoinDispute?.({trade,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
             </>
           )}
         </section>

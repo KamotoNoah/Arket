@@ -23,3 +23,15 @@ Choose **Ask to cancel** under **More trade options**, or **Resolve this trade**
 3. Return to the room for the ruling. Check how much the buyer and seller receive, the platform’s dispute fee and whose approval is needed. The fee can take up to the full trade amount and both deposits. No separate trading fee applies.
 
 The ruling and the payout are separate steps. If the room asks for your approval, review the amounts before signing. The receipt shows when the payout completes.
+
+## How do I review a unilateral exit?
+
+When the coordinator opens a unilateral exit for the ruling, choose **Review unilateral exit** in the trade. If the ruling lets you approve the payout, **Choose unilateral exit and review fees** locks in this method. You pay network fees separately from the amounts in the ruling.
+
+If **Fund unilateral exit** appears, check **Total network fees** for the cost of unlocking escrow and sending the payout. The amount under **Send at least** already accounts for your available balance and any earlier payment set aside for the payout fee.
+
+Send the minimum amount in **one payment** to the onchain address shown in Arket. If you see **Waiting for confirmation**, your payment is on the way. Once it confirms, choose **Check funding**.
+
+As each transaction confirms, its change can cover the next fee. At least 546 sats stay in your wallet as change after the exit.
+
+If the review stops, reopen the trade and choose **Resume fee review**. Check the amounts and fees before choosing **Approve and send to coordinator**. Keep Arket open until the coordinator confirms receipt.

@@ -1,5 +1,5 @@
 import type { SimplePool } from "nostr-tools/pool";
-import { onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
+import { onionHost, onionRelayRoundTrip, onionWebSocket, WalletRelayPool } from "../relay-route";
 import {recordRecoveryCheck,timings} from "./timings";
 import {RecoveryFailure} from "./types";
 import { normalizeURL } from "nostr-tools/utils";
@@ -546,8 +546,8 @@ export class RecoveryReplicas {
   // `onEvent` returns false when the receiver could not take the event
   // (assembly backpressure): the event is not remembered as seen and one
   // bounded follow-up catch-up is scheduled in this subscription's own owner.
-  watchDeliveries(recipients: string[], onEvent: (event: Event) => boolean | void, onIncomplete: () => void = () => {},
-    signAuth?:(recipient:string,event:EventTemplate)=>Promise<VerifiedEvent>) {
+  watchDeliveries(recipients: string[], onEvent: (event: Event) => boolean | void, onIncomplete: (recipients: string[]) => void = () => {},
+    signAuth?:(recipient:string,event:EventTemplate)=>Promise<VerifiedEvent>, onChecked?: (recipients: string[]) => void) {
     const keys = [...new Set(recipients)];
     if (keys.some(key => !/^[0-9a-f]{64}$/.test(key)))
       throw new Error("Delivery subscriptions need known recipient chat keys.");
@@ -588,9 +588,24 @@ export class RecoveryReplicas {
     // reconnect that asks again while a walk is reading is remembered and
     // served as soon as that walk finishes, never dropped.
     const walks = new Map<string, { running: Promise<void>; again: boolean }>();
-    type Route={id:number;relay:string;groups:string[][];pending:Map<string[],boolean>;pool:SimplePool;recipient?:string;sign?:AuthSigner;stop?:()=>void;closed:boolean};
+    type Route={id:number;relay:string;groups:string[][];pending:Map<string[],boolean>;pool:SimplePool;recipient?:string;sign?:AuthSigner;stop?:()=>void;closed:boolean;live:boolean};
     let routeSerial=0;
     const routes=new Set<Route>(),protectedRelays=new Set<string>();
+    // A recipient needs both live coverage and a finished history walk on
+    // every relay. A protected relay has a separate route per recipient.
+    const checked = (group: string[]) => {
+      if (!onChecked || stopped()) return;
+      const ready = group.filter(key => {
+        let covered = 0;
+        for (const route of routes) {
+          if (route.recipient && route.recipient !== key) continue;
+          if (!route.live || [...route.pending.keys()].some(pending => pending.includes(key))) return false;
+          covered++;
+        }
+        return covered === this.relays.length;
+      });
+      if (ready.length) onChecked(ready);
+    };
     const begin = (route:Route, group: string[]) => {
       if(route.closed||retry&&route.pending.get(group))return;
       const {relay}=route,id = `${route.id}\u0000${group.join(",")}`;
@@ -598,10 +613,16 @@ export class RecoveryReplicas {
       if (existing) { existing.again = true; return; } // One retained follow-up.
       route.pending.set(group,false);let complete=true;
       let entry: { running: Promise<void>; again: boolean };
-      const incomplete=()=>{complete=false;if(!stopped()&&!route.closed)onIncomplete();};
+      const incomplete=()=>{complete=false;if(!stopped()&&!route.closed)onIncomplete(group);};
       const running = this.walkRelay(relay, group, event=>emit(event,relay), incomplete, ()=>stopped()||route.closed,
         {pool:route.pool,sign:route.sign,authRequired:()=>protect(relay)})
-        .then(()=>{if(complete&&!route.pending.get(group))route.pending.delete(group);})
+        .then(()=>{
+          // A pass started before a reconnect cannot clear the new gap.
+          if(complete&&!route.closed&&!entry.again&&!route.pending.get(group)){
+            route.pending.delete(group);
+            checked(group);
+          }
+        })
         .catch(incomplete)
         .finally(() => {
           if (walks.get(id) !== entry) return;
@@ -618,22 +639,31 @@ export class RecoveryReplicas {
     const install=(relay:string,recipient?:string)=>{
       const ownGroups=recipient?[[recipient]]:groups;
       const route:Route={id:++routeSerial,relay,recipient,groups:ownGroups,pending:new Map(ownGroups.map(group=>[group,false])),
-        pool:recipient?new WalletRelayPool({enablePing:false,enableReconnect:false}):this.pool,closed:false};
+        pool:recipient?new WalletRelayPool({enablePing:false,enableReconnect:false}):this.pool,closed:false,live:false};
       if(recipient&&signAuth)route.sign=async event=>{
         if(stopped()||route.closed)throw new Error("Delivery subscription closed.");
         const signed=await signAuth(recipient,event);
         if(stopped()||route.closed)throw new Error("Delivery subscription closed.");
         return signed;
       };
-      routes.add(route);let ready=false;
+      routes.add(route);let reconnect=false;
       route.stop=this.hints(()=>route.groups.map(group=>({kinds:[1059],"#p":group,limit:DELIVERY_PAGE})),
-        event=>emit(event,relay),undefined,()=>{ready=true;for(const group of route.groups)route.pending.set(group,route.pending.get(group)??false);if(!stopped()&&!route.closed)onIncomplete();},undefined,()=>{
-          if(ready){
+        event=>emit(event,relay),undefined,()=>{
+          reconnect=true;
+          route.live=false;
+          for(const group of route.groups)route.pending.set(group,route.pending.get(group)??false);
+          if(!stopped()&&!route.closed)onIncomplete(route.groups.flat());
+        },undefined,()=>{
+          route.live=true;
+          if(reconnect){
             // An older walk may have completed after live coverage was lost.
             // Readiness reasserts that gap before joining its one follow-up.
             for(const group of route.groups)route.pending.set(group,route.pending.get(group)??false);
             catchUp(relay);
-          }else ready=true;
+          }else{
+            reconnect=true;
+            checked(route.groups.flat());
+          }
         },{pool:route.pool,relay,authRequired:recipient?undefined:()=>protect(relay),
           authenticate:route.sign?async(_relay,connection)=>connection.auth(route.sign!):undefined});
       for(const group of route.groups)begin(route,group);
@@ -645,7 +675,7 @@ export class RecoveryReplicas {
       // NIP-42 authentication is connection scoped. Never authenticate several
       // trade recipients (or a wallet key) on one connection or mixed filter.
       if(signAuth)for(const recipient of keys)install(relay,recipient);
-      else onIncomplete();
+      else onIncomplete(keys);
     };
     for(const relay of this.relays)install(relay);
     const stop=Object.assign(() => {
@@ -730,7 +760,7 @@ export class RecoveryReplicas {
     catch{throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);}
     if(this.closed||route?.closed?.())throw new RecoveryFailure("unavailable","Recovery relay is unavailable.",relay);
     const started=performance.now();timings.relayReads++;
-    const readTime = onionWebSocket(new URL(relay)) ? onionRelayRoundTrip : 5000;
+    const readTime = onionHost(new URL(relay).hostname) ? onionRelayRoundTrip : 5000;
     const deadline = Date.now() + readTime;
     return new Promise((resolve, reject) => {
       let finished = false;
@@ -839,7 +869,7 @@ export class RecoveryReplicas {
   private async verifyAt(relay:string,events:Event[],message="Recovery relay acknowledged a record without exact readback.") {
     if((await this.missingAt(relay,events,message)).length)throw new RecoveryFailure("incomplete",message,relay);
   }
-  private publication(relay: string, event: Event, critical: boolean) {
+  private publication(relay: string, event: Event, critical: boolean, aborted?:()=>boolean) {
     this.remember(event); // Own publication echoes are not remote changes.
     const key = `${relay}:${event.id}`;
     const existing = this.publications.get(key);
@@ -848,7 +878,7 @@ export class RecoveryReplicas {
       this.drain();
       return existing.result;
     }
-    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), critical,undefined,critical);
+    const scheduled = this.schedule(relay,() => this.acknowledgeAt(relay, event), critical,aborted,critical);
     const result = scheduled.result.finally(() => this.publications.delete(key));
     this.publications.set(key, { job: scheduled.job, result });
     return result;
@@ -866,7 +896,7 @@ export class RecoveryReplicas {
       return part;
     });
   }
-  private async checkpointBundleAt(relay:string,event:Event,parts:Event[],critical:boolean) {
+  private async checkpointBundleAt(relay:string,event:Event,parts:Event[],critical:boolean,retryUnavailable?:AbortSignal) {
     const events=[event,...parts],copy=`${relay}:${event.id}`;
     let pending=parts,writeManifest=true;
     if(!critical&&this.uncertainCopies.has(copy)){
@@ -875,8 +905,12 @@ export class RecoveryReplicas {
       writeManifest=missing[0]===event;
       pending=writeManifest?missing.slice(1):missing;
     }
-    const publish=async(item:Event)=>{
-      try{await this.publication(relay,item,critical);}
+    // Only this checkpoint can reuse these ACKs. A retry still needs every
+    // missing ACK and an exact readback of the entire bundle on this relay.
+    const acknowledged=retryUnavailable && new Set<Event>();
+    const publish=async(item:Event,stopped?:()=>boolean)=>{
+      if(acknowledged?.has(item))return;
+      try{await this.publication(relay,item,critical,stopped);acknowledged?.add(item);}
       catch(error){
         if(!critical&&!this.closed&&error instanceof RecoveryWriteTimeout){
           this.uncertainCopies.add(copy);
@@ -885,27 +919,40 @@ export class RecoveryReplicas {
         throw error;
       }
     };
-    // Parts precede a missing manifest. Keep the existing sliding window and
-    // require one exact read of the complete bundle after any writes.
-    let next=0,failed=false,failure:unknown;
-    await Promise.all(Array.from({length:Math.min(4,pending.length)},async()=>{
-      while(next<pending.length&&!failed){
-        try{await publish(pending[next++]);}catch(error){failed=true;failure=error;}
-      }
-    }));
-    if(failed)throw failure;
-    if(writeManifest)await publish(event);
-    await this.schedule(relay,()=>this.verifyAt(relay,events),critical,undefined,critical).result;
+    const save=async()=>{
+      // Settle in-flight writes before retrying. Queued siblings of a failed
+      // write must not start another cooldown before the retry can run.
+      let next=0,failed=false,failure:unknown;
+      const stopped=retryUnavailable && (()=>retryUnavailable.aborted||failed);
+      await Promise.all(Array.from({length:Math.min(4,pending.length)},async()=>{
+        while(next<pending.length&&!failed){
+          try{await publish(pending[next++],stopped);}catch(error){if(!failed){failed=true;failure=error;}}
+        }
+      }));
+      if(failed)throw failure;
+      if(writeManifest)await publish(event,stopped);
+      await this.schedule(relay,()=>this.verifyAt(relay,events),critical,stopped,critical).result;
+    };
+    try{await save();}
+    catch(error){
+      if(!retryUnavailable||this.closed||!(error instanceof RecoveryFailure)||error.issue.kind!=="unavailable")throw error;
+      retryUnavailable.throwIfAborted();
+      // Re-enter the critical queue once. Its per-relay backoff waits outside
+      // the execution slots, leaving the healthy replicas free to make progress.
+      await save();
+    }
     this.uncertainCopies.delete(copy);
   }
-  async checkpoint(event: Event, parts:Event[]=[]): Promise<void> {
+  async checkpoint(event: Event, parts:Event[]=[], options?:{retryUnavailable:AbortSignal}): Promise<void> {
     parts=this.storageParts(event,parts);
-    const existing=this.barriers.get(event.id);if(existing)return existing;
+    const key=options ? `${event.id}:retry` : event.id;
+    const existing=this.barriers.get(key);if(existing)return existing;
     const started=performance.now();
-    const result=Promise.allSettled(this.relays.map(relay=>this.checkpointBundleAt(relay,event,parts,true))).then(results=>{
+    const result=Promise.allSettled(this.relays.map(relay=>this.checkpointBundleAt(relay,event,parts,true,options?.retryUnavailable))).then(results=>{
+      options?.retryUnavailable.throwIfAborted();
       for(const result of results)if(result.status==="rejected")throw result.reason;
-    }).finally(()=>{this.barriers.delete(event.id);timings.relayMs+=performance.now()-started;});
-    this.barriers.set(event.id,result);
+    }).finally(()=>{this.barriers.delete(key);timings.relayMs+=performance.now()-started;});
+    this.barriers.set(key,result);
     return result;
   }
   // Explicit, trade-scoped readers reuse this pool/scheduler. No subscription,
