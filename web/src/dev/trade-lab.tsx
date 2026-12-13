@@ -22,6 +22,8 @@ import {marketDataset,labMove,labTrades,labDraft,labOfferPolicy} from "./market-
 import "../ui/app.css";
 import {Brand} from "../ui/Brand";
 import {TradeUpdates} from "../trade/TradeUpdates";
+import {listenForTradeSounds,playTradeUpdate} from "../ui/feedback";
+import {tradeSoundPlayer} from "../trade/update-sound";
 import type {TradeUpdate} from "../trade/update-view";
 import "./trade-lab.css";
 
@@ -44,6 +46,8 @@ const samplePresetDraft:Omit<OfferPreset,"id"|"name">={
 };
 
 function TradePreview() {
+  useEffect(listenForTradeSounds,[]);
+  const soundUpdates=useMemo(()=>tradeSoundPlayer(playTradeUpdate),[]);
   const fixture=useMemo(()=>labFixture(initial),[]),dataset=useMemo(()=>marketDataset(initial),[]);
   const [trades,setTrades]=useState(dataset.trades),[trade,setTrade]=useState<Trade|undefined>(initial.surface==="room"?fixture.trade:undefined);
   const [creating,setCreating]=useState(false),[actors,setActors]=useState(dataset.actors);
@@ -127,6 +131,9 @@ function TradePreview() {
       if(action==="cancel")d.cancellation=labCommand("cancel",actorFor(current));
       if(action==="dispute")d.dispute=labCommand("dispute",actorFor(current));
       projected.details=JSON.stringify(d);onTrade(projected);
+      // The lab skips the intermediate settlement steps and has no live stream.
+      const settled=["completed","refunded","resolved","withdrawn"].includes(projected.state);
+      soundUpdates([{action:settled?"complete":action,state:projected.state,source:"you"}]);
       return {trade:projected};
     },
   };
@@ -157,7 +164,10 @@ function TradePreview() {
     </div></header>}
     {trade?<aside className="trade-detail" aria-label="Trade room" data-trade-panel>
       {trade.state==="matched"&&(fundingRemaining||saleSecured)&&<div className="lab-step-controls" aria-label="Simulated funding events">
-        {(trade.maker!==actorFor(trade)||waitingForBuyer)&&<Button onClick={()=>onTrade(labMove(trade,"funded",clock))}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
+        {(trade.maker!==actorFor(trade)||waitingForBuyer)&&<Button onClick={()=>{
+          onTrade(labMove(trade,"funded",clock));
+          soundUpdates([{action:"payout",state:"funded",source:"peer"}]);
+        }}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
         {fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
       </div>}
       {trade.state!=="matched"&&["funded","payment_sent","cancelling"].includes(trade.state)&&fundingRemaining&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
@@ -171,6 +181,7 @@ function TradePreview() {
         onTrade={onTrade} onActor={()=>{}} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
+      soundUpdates([event]);
       setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
     }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
       onCreate={create} onOwnOffers={()=>nav("offers")}/>:
@@ -195,6 +206,7 @@ function TradePreview() {
       readPolicy={labOfferPolicy} readRate={readRate} onClose={()=>setCreating(false)}
       onCreate={async terms=>{
         const draft=labDraft(terms,clock);
+        soundUpdates([{action:"draft",state:draft.state,source:"you"}]);
         setActors(old=>({...old,[draft.id]:draft.maker}));
         onTrade(draft);setPreferredMethod(undefined);setCloseReview(undefined);
         setTrade(draft);setSurface("offers");setCreating(false);

@@ -1,4 +1,6 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState} from "react";
+import {listenForTradeSounds,playTradeUpdate} from "../ui/feedback";
+import {tradeSoundPlayer} from "./update-sound";
 import {wallet} from "../wallet/client";
 import type {TradeUpdateRead} from "../wallet/storage";
 import {request} from "./client";
@@ -11,6 +13,8 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
   const scope=useRef({actor,heads:new Map<string,TradeUpdate>(),seen:new Map<string,string>(),granted:new Set<string>()});
   if(scope.current.actor!==actor)scope.current={actor,heads:new Map(),seen:new Map(),granted:new Set()};
   const owner=scope.current;
+  const soundUpdates=useMemo(()=>tradeSoundPlayer(playTradeUpdate),[owner]);
+  useEffect(()=>{if(actor)return listenForTradeSounds();},[actor]);
   const current=()=>!!actor&&scope.current===owner;
   const [read,setRead]=useState<{owner:typeof owner; value:TradeUpdateRead}>();
   const [recent,setRecent]=useState<{owner:typeof owner; rows:TradeUpdate[]}>();
@@ -42,15 +46,18 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
   }
   function ingest(rows:TradeUpdate[],live=false){
     if(!current()||!rows.length)return;
-    const attention:TradeUpdate[]=[];
+    const attention:TradeUpdate[]=[],audible:TradeUpdate[]=[];
     for(const row of rows){
       const head=owner.heads.get(row.trade_id);
       if(!head||newerSequence(row.seq,head.seq))owner.heads.set(row.trade_id,row);
       if(!live||!newerSequence(row.seq,owner.seen.get(row.trade_id)??"0"))continue;
       owner.seen.set(row.trade_id,row.seq);
-      if(document.visibilityState==="visible"&&presentTradeUpdate(row).attention&&
+      if(document.visibilityState!=="visible")continue;
+      audible.push(row);
+      if(presentTradeUpdate(row).attention&&
         (visible.current!==row.trade_id||row.action==="chat"))attention.push(row);
     }
+    if(audible.length)soundUpdates(audible);
     setRecent(old=>{
       const rowsBySequence=new Map((old?.owner===owner?old.rows:[]).map(row=>[row.seq,row]));
       for(const row of rows)rowsBySequence.set(row.seq,row);

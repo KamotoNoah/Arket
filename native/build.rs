@@ -8,6 +8,7 @@ fn main() {
             "set_connection",
             "device_vault",
             "share_payment_request",
+            "trade_haptic",
             "tor_progress",
             "leave_wallet",
         ]),

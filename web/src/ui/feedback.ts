@@ -1,46 +1,68 @@
-export type FeedbackCue="selection"|"commit"|"success"|"reject";
-export type FeedbackSettings={sound:boolean;haptics:boolean};
-const key="arket.feedback.v1";
+import {scheduleSound,type Sound} from "./sounds";
+
+export type FeedbackCue="selection"|"commit"|"send"|"success"|"reject";
 let audio:AudioContext|undefined;
-const defaults:FeedbackSettings={sound:true,haptics:true};
-let snapshot:FeedbackSettings|undefined;
 
-function feedbackSettings():FeedbackSettings{
-  if(snapshot)return snapshot;
+// A peer can act before we press a trade button. Unlock Web Audio on a real
+// gesture so a blocked resume never accumulates a backlog of notifications.
+function enableAudio(){
+  if(document.visibilityState!=="visible")return;
   try{
-    const saved=JSON.parse(localStorage.getItem(key)??"null");
-    snapshot={sound:saved?.sound!==false,haptics:saved?.haptics!==false};
-  }catch{snapshot=defaults;}
-  return snapshot;
-}
-const tones:Record<FeedbackCue,readonly [number,number,number?][]>={
-  selection:[[420,0.025]],
-  commit:[[330,0.035],[440,0.045]],
-  success:[[440,0.04],[554,0.05],[659,0.07]],
-  reject:[[250,0.055],[190,0.075]],
-};
-const vibration:Record<FeedbackCue,number|number[]>={selection:8,commit:12,success:[12,35,18],reject:[18,35,18]};
-
-// Progressive browser feedback only. It never represents settlement and its
-// absence/failure never changes an action or state transition.
-export function feedbackCue(kind:FeedbackCue){
-  const settings=feedbackSettings();
-  if(settings.haptics&&"vibrate" in navigator)try{navigator.vibrate(vibration[kind]);}catch{}
-  if(!settings.sound)return;
-  try{
-    audio??=new AudioContext({latencyHint:"interactive"});
-    void audio.resume().then(()=>{
-      const now=audio!.currentTime;let offset=0;
-      for(const [frequency,duration,gain=0.035] of tones[kind]){
-        const oscillator=audio!.createOscillator(),volume=audio!.createGain();
-        oscillator.type="sine";oscillator.frequency.value=frequency;
-        volume.gain.setValueAtTime(0,now+offset);
-        volume.gain.linearRampToValueAtTime(gain,now+offset+0.008);
-        volume.gain.exponentialRampToValueAtTime(0.0001,now+offset+duration);
-        oscillator.connect(volume).connect(audio!.destination);
-        oscillator.start(now+offset);oscillator.stop(now+offset+duration+0.01);
-        offset+=duration+0.018;
-      }
-    }).catch(()=>{});
+    if(!audio||audio.state==="closed")audio=new AudioContext({latencyHint:"interactive"});
+    if(audio.state!=="running")void audio.resume().catch(()=>{});
   }catch{}
+}
+
+export function listenForTradeSounds(){
+  document.addEventListener("click",enableAudio,true);
+  document.addEventListener("keydown",enableAudio,true);
+  return ()=>{
+    document.removeEventListener("click",enableAudio,true);
+    document.removeEventListener("keydown",enableAudio,true);
+    try{void audio?.close().catch(()=>{});}catch{}
+    audio=undefined;
+  };
+}
+
+function playSound(sound:Sound){
+  if(document.visibilityState!=="visible"||audio?.state!=="running")return;
+  try{scheduleSound(audio,sound);}catch{}
+}
+
+const vibration={tick:6,press:12,confirm:[9,52,16],reject:[16,40,8]};
+type Haptic=keyof typeof vibration;
+const mobile=globalThis as typeof globalThis & {
+  arketAndroidShell?:boolean;
+  arketMobileShell?:boolean;
+  __TAURI__?:{core:{invoke:(command:string,args:{kind:Haptic})=>Promise<void>}};
+};
+let haptics:boolean|undefined;
+let lastHaptic=-Infinity;
+export function feedbackHaptic(kind:Haptic,spacing=80){
+  const now=performance.now();
+  if(document.visibilityState!=="visible"||!document.hasFocus()||now-lastHaptic<spacing)return;
+  if(haptics===undefined){
+    try{haptics=JSON.parse(localStorage.getItem("arket.feedback.v1")??"null")?.haptics!==false;}
+    catch{haptics=true;}
+  }
+  if(!haptics)return;
+  lastHaptic=now;
+  try{
+    if(mobile.arketAndroidShell||mobile.arketMobileShell){
+      void mobile.__TAURI__?.core.invoke("trade_haptic",{kind}).catch(()=>{});
+    }else navigator.vibrate?.(vibration[kind]);
+  }catch{}
+}
+
+// Leave room for a deliberate tap. A fast network reply shouldn't buzz twice.
+export function playTradeUpdate(sound:Sound){
+  playSound(sound);
+  if(sound==="matched"||sound==="ready"||sound==="reported")feedbackHaptic("press",650);
+}
+
+// Progressive browser feedback only. Its absence/failure never changes an action.
+export function feedbackCue(kind:FeedbackCue){
+  feedbackHaptic(kind==="reject"?"reject":kind==="commit"?"press":"tick");
+  enableAudio();
+  playSound(kind);
 }

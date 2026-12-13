@@ -30,7 +30,7 @@ import {DeadlineChip,TradeWorking} from "./TradeNavigation";
 import {useNow} from "../ui/time";
 import { Button, Dialog, Disclosure, Empty, Field, HelpTip, Notice } from "../ui/controls";
 import { Check, MessageSquare } from "lucide-react";
-import { feedbackCue } from "../ui/feedback";
+import { feedbackCue, feedbackHaptic } from "../ui/feedback";
 import {DisputePayouts} from "./DisputeAllocation";
 import {depositSats,allocateContributions,validFundingWindow} from "./terms";
 import {OfferAvailabilityControls,type OfferAvailability} from "./TradeLists";
@@ -211,12 +211,16 @@ function ReadyTradeRoom({
   }
   async function renewReturnedOffer(quote=renewOfferQuote){
     if(!quote||current.current.id!==quote.trade.id||current.current.revision!==quote.trade.revision)return;
+    feedbackCue("commit");
     setRenewOfferQuote(undefined);setWorking("Renewing offer…");
     try{
       await wallet.prepareMarketplace();
       const reply=await wallet.tradeAction({trade:quote.trade,action:"renew_offer",rate:quote.rate});
       if(reply.trade&&current.current.id===quote.trade.id)onTrade(reply.trade);
-    }catch(error){setActionError({error:error instanceof Error?error:new Error("Could not renew the offer.")});}
+    }catch(error){
+      setActionError({error:error instanceof Error?error:new Error("Could not renew the offer.")});
+      feedbackCue("reject");
+    }
     finally{setWorking("");}
   }
   function refreshMatchPrice(){
@@ -325,8 +329,8 @@ function ReadyTradeRoom({
       document.visibilityState === "visible" &&
       !!actionArea.current?.getClientRects().length
     )
-      feedbackCue("success");
-  }, [closed]);
+      feedbackHaptic(trade.state==="completed"?"confirm":"tick");
+  }, [closed,trade.state]);
   useEffect(() => {
     if (d.ruling && rulingConsent(trade, actor)) setActionError(undefined);
     const publication=actionError?.publication;
@@ -580,6 +584,7 @@ function ReadyTradeRoom({
   async function paidRenewal(review?:NonNullable<typeof renewalFeeReview>,approving=false){
     const selected=current.current,session=recovery.current.sessionActor;
     if(review&&(review.trade!==selected.id||review.revision!==selected.revision||review.session!==session))return;
+    if(review)feedbackCue("commit");
     checkedRenewal.current=JSON.stringify([session,selected.id,selected.revision]);
     if(review||approving)setWorking(review?"Approving escrow renewal…":"Checking escrow…");
     setRenewalFeedback(undefined);
@@ -597,6 +602,7 @@ function ReadyTradeRoom({
     }catch(error){
       if(recovery.current.sessionActor===session&&current.current.id===selected.id){
         setRenewalFeeReview(undefined);
+        if(review)feedbackCue("reject");
         setRenewalFeedback({trade:selected.id,message:error instanceof Error?error.message:"Could not check escrow renewal."});
       }
     }finally{if(review||approving)setWorking("");}
@@ -604,7 +610,7 @@ function ReadyTradeRoom({
   async function send() {
     const value=draft.text;
     if(!value.trim()||draft.saving)return;
-    feedbackCue("selection");
+    feedbackCue("send");
     clickStart.current=performance.now();observedAfterClick.current={};
     updateDraft(old=>({...old,saving:true,error:undefined}));
     try{
@@ -622,6 +628,7 @@ function ReadyTradeRoom({
       updateDraft(old=>({...old,saving:false,text:old.text===value?"":old.text,
         pending:[...(old.pending??[]),{id,actor,text:value.trim(),pending:true}]}));
     }catch{
+      if(!chatWork.closed&&currentChat.current===chatWork)feedbackCue("reject");
       updateDraft(old=>({...old,saving:false,error:"Message couldn't be saved. Edit it or try sending again."}));
     }
   }
@@ -999,6 +1006,7 @@ function ReadyTradeRoom({
   );
   function reviewFundingClosure(){
     if(!closurePlan||!role)return;
+    feedbackCue("selection");
     setDefaultReview({
       consent:captureTradeReview(trade,actor,state.sessionActor,{action:"cancel_early"},closurePlan),
       makerTimeout:!!closurePlan.details.makerTimeout,

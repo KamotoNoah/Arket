@@ -253,6 +253,18 @@ async fn share_payment_request(text: String, window: WebviewWindow, plugin: Stat
 }
 
 #[tauri::command]
+async fn trade_haptic(kind: String, window: WebviewWindow, plugin: State<'_, Proxy>) -> Result<(), &'static str> {
+    if !matches!(kind.as_str(), "tick" | "press" | "confirm" | "reject")
+        || !window.url().is_ok_and(|url| url.origin().ascii_serialization() == ORIGIN
+            && matches!(url.path(), "/" | "/index.html"))
+    {
+        return Err("Invalid trade feedback request.");
+    }
+    plugin.0.run_mobile_plugin_async("tradeHaptic", serde_json::json!({"kind": kind}))
+        .await.map_err(|_| "Trade feedback unavailable.")
+}
+
+#[tauri::command]
 async fn device_vault(
     action: String,
     binding: String,
@@ -283,7 +295,7 @@ pub fn run() {
             app.manage(Proxy(api.register_android_plugin("org.arket.wallet","ConnectionPlugin")?));
             Ok(())
         }).build())
-        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,share_payment_request,device_vault,tor_progress,leave_wallet])
+        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,share_payment_request,trade_haptic,device_vault,tor_progress,leave_wallet])
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             fs::create_dir_all(&directory)?;

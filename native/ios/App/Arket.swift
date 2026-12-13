@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Network
 import WebKit
 
@@ -16,6 +17,9 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
     private var wallet = false
     private var starting = false
     private var failed = false
+    private let selection = UISelectionFeedbackGenerator()
+    private let press = UIImpactFeedbackGenerator(style: .light)
+    private let outcome = UINotificationFeedbackGenerator()
     private let preference = "connection"
     private var choice: String? { UserDefaults.standard.string(forKey: preference) }
 
@@ -70,6 +74,17 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
               message.frameInfo.securityOrigin.protocol == "arket", message.frameInfo.securityOrigin.host == "localhost",
               let body = message.body as? [String: Any] else { replyHandler(nil, "Invalid caller"); return }
         switch body["command"] as? String {
+        case "trade_haptic" where wallet:
+            guard view.window?.windowScene?.activationState == .foregroundActive,
+                  let args = body["args"] as? [String: Any] else { replyHandler(nil, nil); return }
+            switch args["kind"] as? String {
+            case "tick": selection.selectionChanged()
+            case "press": press.impactOccurred()
+            case "confirm": outcome.notificationOccurred(.success)
+            case "reject": outcome.notificationOccurred(.error)
+            default: replyHandler(nil, "Unknown trade feedback"); return
+            }
+            replyHandler(nil, nil)
         case "connection_choice":
             let status = wallet ? "running" : failed ? "offline" : choice == "tor" ? "starting" : "first"
             replyHandler([choice ?? "", status], nil)

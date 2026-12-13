@@ -1,9 +1,11 @@
 package org.arket.wallet
 
 import android.app.Activity
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.view.HapticFeedbackConstants as Haptic
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -24,6 +26,20 @@ class ProxyEndpoint {
 @TauriPlugin
 class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
     private val vault = DeviceVault(activity)
+
+    @Command
+    fun tradeHaptic(invoke: Invoke) = activity.runOnUiThread {
+        val effect = when (invoke.getArgs().getString("kind")) {
+            "tick" -> if (Build.VERSION.SDK_INT >= 34) Haptic.SEGMENT_TICK else Haptic.CLOCK_TICK
+            "press" -> Haptic.VIRTUAL_KEY
+            "confirm" -> if (Build.VERSION.SDK_INT >= 30) Haptic.CONFIRM else Haptic.VIRTUAL_KEY
+            "reject" -> if (Build.VERSION.SDK_INT >= 30) Haptic.REJECT else Haptic.LONG_PRESS
+            else -> return@runOnUiThread invoke.reject("Unknown trade feedback")
+        }
+        // Use the device's own tuning and respect the system touch feedback setting.
+        if (activity.hasWindowFocus()) activity.window.decorView.performHapticFeedback(effect)
+        invoke.resolve()
+    }
 
     @Command
     fun sharePaymentRequest(invoke: Invoke) = activity.runOnUiThread {

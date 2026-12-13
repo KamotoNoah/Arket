@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Button, Tabs, Empty, Notice } from "./ui/controls";
+import {feedbackCue} from "./ui/feedback";
 import type { ChatDraft, ChatHistoryCache } from "./trade/TradeRoom";
 import {type OfferTerms} from "./trade/catalog";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
@@ -178,6 +179,7 @@ function App() {
   async function createOffer(terms:OfferTerms) {
     if(creatingOffer.current)return;
     creatingOffer.current=true;
+    feedbackCue("commit");
     const session=identity.sessionActor,navigation=navigationVersion.current;
     setCreating(true);setCreateError("");
     try {
@@ -206,7 +208,10 @@ function App() {
         if(navigationVersion.current===navigation)openTrade(reply.trade);
       }
     }catch(e){
-      if(sessionRef.current===session)setCreateError(e instanceof Error?e.message:"Could not prepare the offer.");
+      if(sessionRef.current===session){
+        setCreateError(e instanceof Error?e.message:"Could not prepare the offer.");
+        feedbackCue("reject");
+      }
     }
     finally{creatingOffer.current=false;setCreating(false);}
   }
