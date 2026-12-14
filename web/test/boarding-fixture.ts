@@ -2,13 +2,14 @@ import {join,resolve} from "node:path";
 import {serviceRequestDigest} from "../src/service";
 import {openService,wrapService,ServiceAssembly,replyToken,type ServiceRequest,type ServiceResponse} from "../src/service";
 import {relayFixture} from "./relay-fixture";
+import {getPublicKey} from "nostr-tools/pure";
 import {rename} from "node:fs/promises";
 import {spawn,execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {createServer,type ServerResponse} from "node:http";
 import {once} from "node:events";
-import {SingleKey,Transaction,CSVMultisigTapscript,RestArkProvider,type Identity,type VHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
+import {SingleKey,Transaction,CSVMultisigTapscript,RestArkProvider,type Identity,type UnifiedHTLC,OnchainWallet,P2A,verifyTapscriptSignatures,deserializeExitPackage} from "@arkade-os/sdk";
 import {withdrawalScript} from "../src/wallet/destination";
 import {arkOnly} from "../src/wallet/ark";
 import {finalizeExitTransaction} from "../src/wallet/escrow-exit";
@@ -20,10 +21,7 @@ import {arkFixtureInfo} from "./ark-fixture";
 
 const binary=process.env.ARKET_BOARDING_FIXTURE ?? new URL("../../.local/boarding-fixture",import.meta.url).pathname;
 const root=new URL("../../",import.meta.url).pathname;
-// Prepare the isolated Go helper before timed SDK/browser journeys. Publish
-// atomically: parallel test processes must never execute a half-written inode.
-if(!process.env.ARKET_BOARDING_FIXTURE)await promisify(execFile)("go",["build","-o",`${binary}.${process.pid}`,"./test/boarding-fixture"],{cwd:root+"server"})
-  .then(()=>rename(`${binary}.${process.pid}`,binary));
+let fixtureBuild:Promise<void>|undefined;
 type TreeNode={Txid:string;Tx:string;Children:Record<string,string>};
 type Reply={result?:Record<string,any>;trade?:import("../src/protocol").Trade;error?:string;url?:string;commitment?:string;tree?:TreeNode[];connectors?:TreeNode[];
   signatures?:Record<string,string>;raw?:string;txid?:string;pubkey?:string;nonces?:Record<string,string>};
@@ -33,19 +31,29 @@ const encode=(tx:Transaction)=>Buffer.from(tx.toPSBT()).toString("base64");
 // Only the operator and Bitcoin provider are simulated. The test harness serves
 // the production application/API with real SQL writer locks and durable receipts.
 export async function boardingFixture(options:{fundingLifetime?:number;executor?:boolean;webRoot?:string;recoveryRelays?:string[];autonomousSweptRecovery?:boolean;operator?:SingleKey;
+  marketConfigFile?:string;
   /** Fixture-only business-clock shift in seconds (isolated tests only). */
-  clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;
+  clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;
   verifyArkScripts?:boolean;
   signedSwapCheckpoint?:(script:string)=>boolean;
   bitcoinHandler?:(request:import("node:http").IncomingMessage,response:import("node:http").ServerResponse)=>Promise<boolean>}={}){
+  // The suite runner prebuilds once. Direct SDK/test callers build on first
+  // use and publish atomically when several processes share a checkout.
+  if(!process.env.ARKET_BOARDING_FIXTURE){
+    fixtureBuild??=promisify(execFile)("go",["build","-trimpath","-o",`${binary}.${process.pid}`,"./test/boarding-fixture"],{cwd:root+"server"})
+      .then(()=>rename(`${binary}.${process.pid}`,binary)).catch(error=>{fixtureBuild=undefined;throw error;});
+    await fixtureBuild;
+  }
   // An isolated fixture can shift its business clock so a test obtains a
   // genuinely signed, already-elapsed payment window (never in production).
   const webRoot=resolve(root,options.webRoot||process.env.ARKET_TEST_WEB_ROOT||"web/dist");
   const fundingLifetime=options.fundingLifetime??604672;
   const clockOffset=options.clockOffset??process.env.ARKET_FIXTURE_CLOCK_OFFSET??"";
   const serviceRelay=await relayFixture();
-  const child=spawn(binary,[],{cwd:root,stdio:["pipe","pipe","pipe"],
-    env:{...process.env,...(clockOffset?{ARKET_FIXTURE_CLOCK_OFFSET:String(clockOffset)}:{})}});
+  const config=options.marketConfigFile;
+  const child=spawn(binary,config?[resolve(config)]:[],{cwd:root,stdio:["pipe","pipe","pipe"],
+    env:{...process.env,...(clockOffset?{ARKET_FIXTURE_CLOCK_OFFSET:String(clockOffset)}:{}),
+      ...(config?{ARKET_PAYMENT_POLICY_FILE:"",ARKET_ESCROW_RESERVE_HOURS:"",ARKET_SWIFT_PROFILES:""}:{})}});
   child.stderr.resume();
   const replies:{resolve:(r:Reply)=>void;reject:(e:Error)=>void}[]=[];
   const lines=createInterface({input:child.stdout});
@@ -455,9 +463,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const endpoint=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
   try {
     const arbiterKey=crypto.getRandomValues(new Uint8Array(32));
+    const serviceRecipient=getPublicKey(arbiterKey);
     // Optional backups are offline loopback endpoints unless the case supplies
     // its own relays. Fresh fixture records must never reach public backups.
-    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true});
+    const ready=await rpc({Kind:"serve",Endpoint:endpoint,Signer:signer,Script:info.checkpointTapscript,Key:hex(arbiterKey),WebRoot:webRoot,RecoveryRelays:options.recoveryRelays??["ws://127.0.0.1:1","ws://127.0.0.1:2"],ServiceRelays:[serviceRelay.url,...options.extraServiceRelays??[]],Executor:options.executor===true,BitcoinDisputes:options.bitcoinDisputes===true,Telegram:options.telegram===true});
     let closed=false,dropReply=false,blockedReply:string|undefined;
     const assembly=new ServiceAssembly(),activeRequests=new Map<string,ServiceRequest>();
     const serviceCalls:{operation:string;action?:string;trade?:string;command?:string;takePhase?:string}[]=[];
@@ -465,7 +474,9 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
     serviceRelay.beforeMessage=async message=>{
       if(closed)return false;
       if(message[0]!=="EVENT")return;const event=message[1] as import("nostr-tools/pure").Event;
-      const opened=openService(event,arbiterKey);
+      // Replies are addressed to the client. The relay still verifies them,
+      // but the fixture only needs their reply token to dispatch its hooks.
+      const opened=event.tags.some(tag=>tag[0]==="p"&&tag[1]===serviceRecipient)?openService(event,arbiterKey):undefined;
       if(opened){const request=assembly.add(opened.author,opened.part) as ServiceRequest|undefined;if(!request)return;
         for(const [id,old]of activeRequests)if(old.expires<Date.now()/1000)activeRequests.delete(id);
         if(activeRequests.size>=1024||[...activeRequests.values()].reduce((n,r)=>n+r.payload.length,request.payload.length)>32*1024*1024)throw new Error("Fixture request budget exceeded");activeRequests.set(replyToken(request.id,0),request);
@@ -517,13 +528,16 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       },
       maturity(time:number,unavailable=false){medianTime=time;maturityUnavailable=unavailable;},
       async extendWriter(key:string,seconds=14400){await rpc({Kind:"lease",Key:key,Amount:seconds});},
-      async claimVirtual(script:InstanceType<typeof VHTLC.ScriptV2>,receiver:Identity,preimage:Uint8Array,expectedAmount=10000){
+      async claimVirtual(script:ReturnType<typeof UnifiedHTLC.script>,receiver:Identity,preimage:Uint8Array,expectedAmount=10000){
         const post=async(payload:unknown)=>{const response=await fetch(endpoint+"/offchain",{method:"POST",body:JSON.stringify(payload)});
           if(!response.ok)throw new Error("fixture counterparty interrupted");return response.json();};
+        const {receiverScript,minClaimSat}=script.args;
+        if(!(receiverScript instanceof Uint8Array)||receiverScript.length!==32||minClaimSat!==BigInt(expectedAmount))
+          throw Error("The fixture claim differs from the unified HTLC");
         return pushClaim({getInfo:()=>new RestArkProvider(endpoint).getInfo(),
           submitTx:(signedArkTx,checkpointTxs)=>post({phase:"submit",signedArkTx,checkpointTxs}),
           finalizeTx:async(arkTxid,finalCheckpointTxs)=>{await post({phase:"finalize",arkTxid,finalCheckpointTxs});}},
-          {oneShot:false,contract:script,receiver,preimage,expectedAmount,destinationPkScript:script.options.nonInteractiveParameters!.receiverPkScript,
+          {oneShot:false,contract:script,receiver,preimage,expectedAmount,destinationPkScript:new Uint8Array([0x51,0x20,...receiverScript]),
             vtxos:coins.filter(c=>c.script===hex(script.pkScript)&&!c.isSpent).map(c=>({txid:c.outpoint.txid,vout:c.outpoint.vout,value:Number(c.amount),recoverable:false}))});
       },
       loseArkSubmitReply(){dropArkSubmit=true;},loseArkFinalizeReply(){dropArkFinalize=true;},
@@ -542,6 +556,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       },
       fundOnNextRead(value=42000){fundOnRead=value;},
       boardingTime(value:number){status.block_time=value;},
+      async startTelegram(token:string){return (await rpc({Kind:"telegram-start",Key:token})).result!.text as string;},
       async expireSessions(){return (await rpc({Kind:"expire-sessions"})).result?.expired as number;},
       async expireWriter(key:string,scope?:{trade_id:string;generation:string}){await rpc({Kind:"expire",Key:key,...(scope?{Writer:{key,scope}}:{})});},
       indexExitGraph(material:import("../src/wallet/exit").ExitMaterial){
@@ -561,6 +576,8 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
       loseFinalizeReply(value:boolean){dropFinalize=value;},
       loseRegisterReply(value:boolean){dropRegister=value;},
       loseBatchStream(){loseBatchStream=true;},
+      async expireOffer(id:string){await rpc({Kind:"expire-offer",ID:id});},
+      async monitorEscrow(id?:string,expiresAt?:number){await rpc({Kind:"monitor-escrow",ID:id,Amount:expiresAt});},
       setNextBatchExpiry(seconds:number){nextBatchExpiry=seconds;},
       losePartialReply(){dropPartials=true;},
       failCancellation(value:boolean){dropAbort=value;},

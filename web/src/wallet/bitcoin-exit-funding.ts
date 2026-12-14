@@ -8,6 +8,7 @@ import type {RecoveryHead,RecoveryReplicas} from "./recovery";
 import {recoveryDigest,sameRecoveryValue} from "./recovery-store";
 import {localFinancialReservations} from "./financial";
 import {reservedInputs} from "./input-exclusions";
+import {bitcoinExitFeeLimit,bitcoinExitTotal} from "./bitcoin-dispute";
 import {type BitcoinDisputePreparation,feeRecords,reservedFeeCoins,feeChild,packageIDFor,checkRetainedBitcoinInputs,checkBitcoinInputs,exitFeeParents} from "./bitcoin-recovery";
 import type {WalletKeys} from "./keys";
 
@@ -115,7 +116,7 @@ export async function prepareExitFees(o:ExitFundingSession,materials:EscrowExitM
  const feeRate=retained?.p.feeRate??prior[0]?.feeRate??await o.provider.getFeeRate();o.current();
  if(!Number.isFinite(feeRate)||feeRate<1||feeRate>1000)throw new Error("Bitcoin fee estimate is unavailable. Try again.");
  const options={account,key,feeWallet:o.feeWallet,provider:o.provider,replicas:o.replicas,records:o.records,abort:o.abort,checkpoint,
-  feeRate,maxFee:100000,authority:async()=>o.current(),progress:()=>{}};
+  feeRate,maxFee:bitcoinExitFeeLimit,authority:async()=>o.current(),progress:()=>{}};
  const saved=new Map(prior.map(f=>[raw(f.parent).id,f]));
  const graph=await exitFeeParents(options,materials,saved);o.current();
  const {standaloneRoots}=graph,budget={id,limit:options.maxFee-graph.fixedFees};
@@ -144,7 +145,8 @@ export async function prepareExitFees(o:ExitFundingSession,materials:EscrowExitM
  const reserved=reservedFeeCoins(walletFees);
  for(const input of [...locked,...reservedInputs(local)])reserved.add(`${input.txid}:${input.vout}`);
  const coins=remaining.length?await o.feeWallet.getCoins():[];o.current();
- const quote=quoteExitFunding(o.feeWallet,coins,remaining,feeRate,ancestorFee+(retained?.p.feeSats??0),!!retained,reserved,carry,options.maxFee);
+ const alreadyPaid=retained?bitcoinExitTotal(retained.p.feeSats,ancestorFee):ancestorFee;
+ const quote=quoteExitFunding(o.feeWallet,coins,remaining,feeRate,alreadyPaid,!!retained,reserved,carry,options.maxFee);
  if(quote.funding)return {funding:quote.funding};
 
  // Replay verified journal entries first. Each new fee carries its own

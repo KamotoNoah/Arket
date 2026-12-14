@@ -8,7 +8,7 @@ import type {FinancialJournal,FinancialRecord,FinancialOperation} from "./financ
 import {sharedIntentRepository} from "./input-exclusions";
 import {InMemoryIntentRepository} from "@arkade-os/sdk";
 import type {WriterClient} from "./writer";
-import {offchainFixture} from "../../test/offchain-fixture";
+import {offchainFixture,takeStanding} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {details,fundingTargets} from "../trade/model";
 
@@ -81,7 +81,7 @@ for(const kind of ["claim","fund","refund"] as const)test(`retired Lightning ${k
   const journal={operations,saved:async()=>saved,prepare:async()=>{writes++;throw new Error("Do not change signed records.");}} as unknown as FinancialJournal;
   const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture");
   provider.wallet={} as Wallet;
-  await assert.rejects(provider.resume(id),/saved Lightning work uses a retired execution path/);
+  await assert.rejects(provider.resume(id),/payment contains unsupported instructions/);
   assert.equal(transport,0);
   assert.equal(writes,0);
   assert.equal(JSON.stringify(saved),bytes);
@@ -230,7 +230,7 @@ test("ordinary send owns preparation through SDK selection and releases it on fa
     await started;
     assert.equal(provider.preparing,true);
     await assert.rejects(provider.send(recipient,"1000"),/already being prepared/);
-    await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),/current device authority/);
+    await assert.rejects(provider.fundTrade({} as never,{} as never,[],"publish"),/current device authority/);
     await assert.rejects(provider.resume("fixture"),/preparation is still running/);
     assert.equal(selections,1);assert.equal(sends,1);
   }finally{release();await failed;}
@@ -271,7 +271,7 @@ test("SDK work starting during exclusion reads cannot inherit a foreground prepa
     getSpendableVtxos:async()=>{effects++;return [];},send:async()=>{effects++;return "";},
   } as unknown as Wallet;
   await assert.rejects(provider.send("unused destination","1000"),/wallet operation is finishing/);
-  await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),/wallet operation is finishing/);
+  await assert.rejects(provider.fundTrade({} as never,{} as never,[],"publish"),/wallet operation is finishing/);
   await assert.rejects(provider.recoverOrdinary(),/Wallet signing is active/);
   assert.equal(provider.preparing,false);
   assert.equal(effects,0);
@@ -282,7 +282,7 @@ test("an independent ordinary pending marker routes trade funding to wallet reco
   provider.wallet={isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>({settings:{hasPendingTx:true}})},
     getSpendableVtxos:()=>assert.fail("must not select inputs with an unbound pending payment")} as unknown as Wallet;
   const {WalletPaymentPending}=await import("./types");
-  await assert.rejects(provider.fundTrade({} as never,{} as never,[],"lock"),WalletPaymentPending);
+  await assert.rejects(provider.fundTrade({} as never,{details:"{}"} as never,[],"publish"),WalletPaymentPending);
   assert.equal(provider.preparing,false);
 });
 
@@ -297,8 +297,8 @@ test("trade funding distinguishes a failed provider refresh from insufficient el
     send:()=>assert.fail("must never submit on failed preflight"),
   } as unknown as Wallet;
   const {TradeFundsUnavailable,WalletRefusal}=await import("./types");
-  const {trade,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
-  const attempt=()=>provider.fundTrade({id:trade.id,actor} as never,trade,[{value:33000} as never],"lock");
+  const {trade,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"buyer"},Date.now());
+  const attempt=()=>provider.fundTrade({id:trade.id,actor} as never,trade,[{value:33000} as never],"take",takeStanding(trade.id,actor));
   await assert.rejects(attempt,error=>error instanceof WalletRefusal&&/refresh available Bitcoin/.test(error.message));
   offline=false;
   await assert.rejects(attempt,error=>error instanceof TradeFundsUnavailable&&/enough available Bitcoin/.test(error.message));
@@ -306,8 +306,8 @@ test("trade funding distinguishes a failed provider refresh from insufficient el
 });
 
 test("trade funding reports a local signing failure without exposing the SDK's input identifier",async()=>{
-  const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
-  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
+  const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"buyer"},Date.now());
+  const trade={...sample,state:"listed" as const,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),locks:details(sample).locks.slice(0,1),generation:crypto.randomUUID()})};
   const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
   const provider=new PinnedArkProvider(walletNetwork.url,()=>undefined,"fixture",{
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
@@ -318,7 +318,7 @@ test("trade funding reports a local signing failure without exposing the SDK's i
     send:async()=>{throw new Error("Cannot sign input for delegate contract private-identifier: metadata.signingDescriptor is missing.");},
   } as unknown as Wallet;
   const {WalletRefusal}=await import("./types");
-  await assert.rejects(provider.fundTrade({id:trade.id} as never,trade,targets,"lock"),
+  await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"take",takeStanding(trade.id,actor)),
     error=>error instanceof WalletRefusal&&/signing details are missing/.test(error.message)&&!error.message.includes("private-identifier"));
   assert.equal(provider.preparing,false);
 });

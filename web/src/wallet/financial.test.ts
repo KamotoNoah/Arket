@@ -7,6 +7,11 @@ import { hex } from "../protocol";
 import {timings} from "./timings";
 import { relayFixture } from "../../test/relay-fixture";
 import { offchainFixture, encodePSBT, decodePSBT } from "../../test/offchain-fixture";
+import { earlyCancelFixture } from "../../test/early-cancel-fixture";
+import { preparedPayoutFixture, preparedRenewedReleaseFixture, renewalConsent, renewEscrowFixture, reportPaymentFixture, ruleFixture, tradeCryptoFixture } from "../../test/trade-fixture";
+import { checkpointTrade, details, earlyReturnTrade, ownedPayouts, payoutTemplate, releaseApproval, renewedReleaseDigest } from "../trade/model";
+import { contributionRoles } from "../trade/terms";
+import { prepareBuyerApproval, preparePeerPayout, signDisputeRefresh, signPayout } from "./trade";
 import {
   FinancialJournal,
   financialOperations,
@@ -15,10 +20,11 @@ import {
   finalizationObserved,
   resumeFinancial,
   type FinancialOperation,
+  type SubmitRecord,
 } from "./financial";
-import {type PendingTx} from "./psbt";
+import {financialPSBT, psbtString, withholdCheckpoints, type PendingTx} from "./psbt";
 import { RecoveryOutbox } from "./recovery-outbox";
-import { RecoveryReplicas, recoveryEvent } from "./recovery";
+import { decodeRecovery, RecoveryReplicas, recoveryEvent } from "./recovery";
 import { FinancialPending, ProviderConfirmationRequired } from "./types";
 import { localRecovery, recoveryRecord, saveRecovery, recoveryDigest,recordedTimings,measured,watchRecoveryRecords,retainRecoveryReplica } from "./recovery-store";
 
@@ -817,6 +823,226 @@ test("a superseded receipt cannot retire arbitrary or uncertain financial work",
     assert.equal(f.journal.operations.get(f.id)?.status,"uncertain");
     assert.equal(await recoveryRecord(f.account,`financial:${f.id}:superseded`),undefined);
   }finally{await f.close();}
+});
+
+type ApprovalFixture=Awaited<ReturnType<typeof tradeCryptoFixture>>;
+async function retainApproval(journal:FinancialJournal,f:ApprovalFixture,snapshot=f.trade,payout=f.early){
+  await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
+    {destination:"fixture",owned:ownedPayouts(snapshot,"buyer"),trade:{member:f.buyerMember,snapshot:checkpointTrade(snapshot),
+      pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}});
+  return financialPSBT(payout.signedArkTx).id;
+}
+
+test("replacement approval retries reuse the signed payout for the exact renewed inputs",async()=>{
+  const f=await tradeCryptoFixture(),account=crypto.randomUUID();
+  try{
+    const journal=new FinancialJournal(account,f.buyer.recovery,undefined);
+    const old=await retainApproval(journal,f);
+    await reportPaymentFixture(f);
+    delete f.data.paymentReport;
+    f.trade.state="funded";
+    await renewEscrowFixture(f);
+    const first=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,f.trade,journal,async()=>"fixture",()=>{});
+    const id=financialPSBT(first.payout.signedArkTx).id;
+    assert.notEqual(id,old);
+    const restored=new FinancialJournal(account,f.buyer.recovery,undefined,await localFinancialReservations(account,f.buyer.recovery));
+    const retry=await prepareBuyerApproval(f.wallet,f.buyer,f.buyerMember,{...f.trade,revision:"99"},restored,
+      async()=>assert.fail("retry should reuse the saved destination"),()=>{});
+    assert.deepEqual(retry.payout,first.payout);
+    assert.equal(retry.record.event.id,first.record.event.id);
+    assert.equal(restored.operations.size,2);
+    assert.equal(restored.operations.get(old)?.status,"uncertain");
+  }finally{f.close();}
+});
+
+test("only an observed renewed release retires a buyer approval for the proven previous inputs",async()=>{
+  const f=await tradeCryptoFixture("seller"),account=crypto.randomUUID();
+  try{
+    let journal=new FinancialJournal(account,f.buyer.recovery,undefined);
+    const old=await retainApproval(journal,f);
+    const noDispatch={submitTx:async()=>assert.fail("recipient submitted"),finalizeTx:async()=>assert.fail("recipient finalized")};
+    await assert.rejects(resumeFinancial(journal,noDispatch,old,f.data.operator,async tx=>tx),/recipient approval/);
+    // Same keys, trade, generation and amounts. These outpoints never renewed.
+    const unrelated=structuredClone(f.trade),other=details(unrelated);
+    other.locks[0].txid="ab".repeat(32);
+    unrelated.details=JSON.stringify(other);
+    const unknown=await retainApproval(journal,f,unrelated,await signPayout(f.wallet,f.buyer,f.buyerMember,unrelated));
+    const {id}=await preparedRenewedReleaseFixture(f);
+    await preparePeerPayout(f.wallet,f.buyerMember,f.trade,"fixture",journal);
+    await assert.rejects(resumeFinancial(journal,noDispatch,id,f.data.operator,async tx=>tx),/recipient approval/);
+    await journal.reconcile(async()=>false);
+    assert.equal(journal.operations.get(old)?.status,"uncertain");
+    await assert.rejects(journal.prepare(old,{stage:"superseded",replacement:id}),/exact observed/);
+    // Close after the receipt commits, before reconciliation can retire the
+    // older approval. Unlock must find the exact settlement without a new read.
+    assert.equal(await journal.observe(id,async(_,response)=>response.arkTxid===id),true);
+    journal=new FinancialJournal(account,f.buyer.recovery,undefined,await localFinancialReservations(account,f.buyer.recovery));
+    assert.equal(journal.operations.get(old)?.status,"uncertain");
+    let observations=0;
+    await journal.reconcile(async()=>{observations++;return false;});
+    assert.equal(observations,0);
+    assert.equal(journal.operations.get(id)?.status,"observed");
+    assert.equal(journal.operations.get(old)?.status,"superseded");
+    assert.equal(journal.operations.get(unknown)?.status,"uncertain");
+    await assert.rejects(journal.prepare(unknown,{stage:"superseded",replacement:id}),/exact observed/);
+    const finalPhase=await journal.saved(id,"finalize");
+    assert.ok(finalPhase?.stage==="finalize");
+    for(const target of [journal,new FinancialJournal(account,f.buyer.recovery,undefined)]){
+      await assert.rejects(target.prepare(old,finalPhase),/superseded/);
+      await assert.rejects(target.prepare(old,{stage:"observed",arkTxid:old}),/superseded/);
+      assert.equal(await target.saved(old,"finalize"),undefined);
+      assert.equal(await target.saved(old,"observed"),undefined);
+    }
+    const restored=await localFinancialReservations(account,f.buyer.recovery);
+    assert.equal(restored.find(op=>op.id===old)?.status,"superseded");
+    assert.equal(restored.find(op=>op.id===unknown)?.status,"uncertain");
+    const rows=await localRecovery(account);
+    const heads=()=>new Map(rows.map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]));
+    const missing=heads();
+    missing.delete(`financial:${id}:observed`);
+    assert.throws(()=>financialOperations(missing),/exact observed/);
+    const unmarked=heads();
+    delete (unmarked.get(`financial:${old}:submit`)!.record.payload as SubmitRecord).payment!.trade!.purpose;
+    assert.throws(()=>financialOperations(unmarked),/exact observed/);
+    for(const field of ["paymentReport","readinessProof","releaseConsent"] as const){
+      const changed=heads();
+      const snapshot=(changed.get(`financial:${id}:submit`)!.record.payload as SubmitRecord).payment!.trade!.snapshot;
+      const d=details(snapshot);
+      delete d[field];
+      snapshot.details=JSON.stringify(d);
+      assert.throws(()=>financialOperations(changed),/exact observed/,field);
+    }
+    const partial=heads(),final=partial.get(`financial:${id}:finalize`)!.record.payload;
+    final.request={arkTxid:id,finalCheckpointTxs:(final.response as PendingTx).signedCheckpointTxs};
+    assert.throws(()=>financialOperations(partial),/exact observed/);
+  }finally{f.close();}
+});
+
+for(const [outcome,renewals] of [["release",2],["refund",2],["refund",0]] as const)
+test(`observed cooperative ${outcome} settles buyer approvals ${renewals?"across two verified renewals":"without renewal"}`,async()=>{
+  const f=await tradeCryptoFixture(),account=crypto.randomUUID();
+  try{
+    const journal=new FinancialJournal(account,f.buyer.recovery,undefined),d=f.data;
+    const approvals=[await retainApproval(journal,f)];
+    await reportPaymentFixture(f);
+    // The buyer replaces the authorization before marking fiat sent.
+    delete d.paymentReport;
+    f.trade.state="funded";
+    for(let i=0;i<renewals;i++){
+      await renewEscrowFixture(f);
+      f.early=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);
+      approvals.push(await retainApproval(journal,f));
+      d.payout=f.early;
+      f.trade.details=JSON.stringify(d);
+    }
+    if(outcome==="release"){
+      f.trade.state="payment_sent";
+      d.paymentReport=renewalConsent(f,"buyer","paid",{renewedRelease:renewedReleaseDigest(f.trade,d)});
+      d.releaseConsent=renewalConsent(f,"seller","release",releaseApproval(f.early));
+      f.trade.details=JSON.stringify(d);
+    }else{
+      d.outcome="refund";
+      f.trade.state="refunding";
+      f.trade.details=JSON.stringify(d);
+      const template=payoutTemplate(f.wallet,f.trade);
+      const payout={signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)};
+      d.cancellation=renewalConsent(f,"seller","cancel",{previousState:"funded",payout});
+      d.refundConsent=renewalConsent(f,"buyer","refund",{payout});
+      f.trade.details=JSON.stringify(d);
+      f.early=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);
+    }
+    const {id}=await preparedPayoutFixture(f);
+    if(outcome==="release")assert.equal(approvals.pop(),id);
+    await preparePeerPayout(f.wallet,f.buyerMember,f.trade,"fixture",journal);
+    await journal.reconcile(async()=>false);
+    for(const prior of approvals)assert.equal(journal.operations.get(prior)?.status,"uncertain");
+    await journal.reconcile(async(_,response)=>response.arkTxid===id);
+    const restored=await localFinancialReservations(account,f.buyer.recovery);
+    assert.equal(restored.find(op=>op.id===id)?.status,"observed");
+    for(const prior of approvals)assert.equal(restored.find(op=>op.id===prior)?.status,"superseded");
+    const rows=await localRecovery(account);
+    const heads=()=>new Map(rows.map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]));
+    const changed=heads();
+    const snapshot=(changed.get(`financial:${id}:submit`)!.record.payload as SubmitRecord).payment!.trade!.snapshot;
+    snapshot.details=JSON.stringify({...details(snapshot),...renewals?{renewalHistory:[]}:{refundConsent:undefined}});
+    assert.throws(()=>financialOperations(changed),/exact observed/);
+    if(!renewals){
+      const unmarked=heads();
+      delete (unmarked.get(`financial:${approvals[0]}:submit`)!.record.payload as SubmitRecord).payment!.trade!.purpose;
+      assert.throws(()=>financialOperations(unmarked),/exact observed/);
+      const partial=heads(),final=partial.get(`financial:${id}:finalize`)!.record.payload;
+      final.request={arkTxid:id,finalCheckpointTxs:(final.response as PendingTx).signedCheckpointTxs};
+      assert.throws(()=>financialOperations(partial),/exact observed/);
+    }
+  }finally{f.close();}
+});
+
+for(const executor of ["buyer","seller"] as const)
+test(`an early return by the ${executor} requires all settlement signatures to retire a buyer approval`,async()=>{
+  const f=await earlyCancelFixture("buyer",executor,true),account=crypto.randomUUID();
+  try{
+    const journal=new FinancialJournal(account,f.buyer.recovery,undefined),member=f.buyerMember;
+    const old=financialPSBT(f.early.signedArkTx).id;
+    await journal.preparePayment(withholdCheckpoints(f.early),{destination:"fixture",owned:ownedPayouts(f.initial,"buyer"),
+      trade:{member,snapshot:checkpointTrade(f.initial),pendingProof:f.early.pendingProof,checkpointTxs:f.early.checkpointTxs,purpose:"recipient-approval"}});
+    const owner=f[`${executor}Member`],plan=earlyReturnTrade(f.cancelled,owner.actor),released=details(plan).released!;
+    const payout=await signPayout(f.wallet,f[executor],owner,plan,released),id=financialPSBT(payout.signedArkTx).id;
+    await journal.preparePayment(withholdCheckpoints(payout),{destination:"fixture",owned:ownedPayouts(plan,"buyer"),
+      trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,
+        ...(executor==="seller"?{purpose:"recipient-approval" as const}:{})}});
+    const operatorSign=async(raw:string)=>psbtString(await f.operator.sign(financialPSBT(raw)));
+    const response={arkTxid:id,finalArkTx:await operatorSign(payout.signedArkTx),signedCheckpointTxs:await Promise.all(payout.checkpointTxs.map(operatorSign))};
+    await journal.prepare(id,{protocol:"arket.market.v1",stage:"finalize",request:{arkTxid:id,finalCheckpointTxs:response.signedCheckpointTxs},response});
+    await journal.reconcile(async()=>true);
+    assert.equal(journal.operations.get(old)?.status,"superseded");
+    const rows=await localRecovery(account);
+    const heads=new Map(rows.map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]));
+    heads.get(`financial:${id}:finalize`)!.record.payload.request={arkTxid:id,finalCheckpointTxs:await Promise.all(released.checkpointTxs.map(operatorSign))};
+    assert.throws(()=>financialOperations(heads),/exact observed/);
+  }finally{f.close();}
+});
+
+for(const executor of ["buyer","seller"] as const)
+test(`an observed Ark ruling by the ${executor} settles an intermediate buyer approval`,async()=>{
+  const f=await tradeCryptoFixture(),account=crypto.randomUUID();
+  try{
+    const journal=new FinancialJournal(account,f.buyer.recovery,undefined),d=f.data;
+    await reportPaymentFixture(f);
+    await renewEscrowFixture(f);
+    const previous=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade);
+    const prior=await retainApproval(journal,f,f.trade,previous);
+    await renewEscrowFixture(f);
+    d.dispute=renewalConsent(f,"buyer","dispute",{previousState:"payment_sent",generation:d.generation,locks:d.locks,
+      refresh:await signDisputeRefresh(f.buyer,f.buyerMember,f.trade)});
+    f.trade.state="disputed";
+    const allocation=contributionRoles.map(role=>({role,buyerBps:5000,sellerBps:5000,arbiterBps:0}));
+    const {approved}=await ruleFixture(f,allocation,executor,executor);
+    f.trade.state="adjudicating";
+    const {id,preparation}=await preparedPayoutFixture(f,false);
+    if(executor==="seller")await preparePeerPayout(f.wallet,f.buyerMember,f.trade,"fixture",journal);
+    else{
+      const payout=await signPayout(f.wallet,f.buyer,f.buyerMember,f.trade,approved);
+      await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
+        {destination:"fixture",owned:ownedPayouts(f.trade,"buyer"),trade:{member:f.buyerMember,snapshot:checkpointTrade(f.trade),
+          pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs}});
+      await journal.prepare(id,{stage:"finalize",protocol:"arket.market.v1",request:{arkTxid:id,finalCheckpointTxs:preparation.checkpoints},
+        response:preparation.response});
+    }
+    await assert.rejects(journal.prepare(prior,{stage:"superseded",replacement:id}),/exact observed/);
+    await journal.reconcile(async(_,response)=>response.arkTxid===id);
+    assert.equal(journal.operations.get(prior)?.status,"superseded");
+    const restored=await localFinancialReservations(account,f.buyer.recovery);
+    assert.equal(restored.find(op=>op.id===prior)?.status,"superseded");
+    const rows=await localRecovery(account);
+    const heads=()=>new Map(rows.map(row=>[row.entity,{...row,record:decodeRecovery(f.buyer.recovery,row.event,row.parts)}]));
+    const invalid=heads();
+    const snapshot=(invalid.get(`financial:${id}:submit`)!.record.payload as SubmitRecord).payment!.trade!.snapshot;
+    snapshot.details=JSON.stringify({...details(snapshot),rulingSelection:undefined});
+    assert.throws(()=>financialOperations(invalid),/exact observed/);
+    const partial=heads();
+    partial.get(`financial:${id}:finalize`)!.record.payload.request={arkTxid:id,finalCheckpointTxs:preparation.response.signedCheckpointTxs};
+    assert.throws(()=>financialOperations(partial),/exact observed/);
+  }finally{f.close();}
 });
 
 test("session timing retention performs no storage work and bounds concurrent spans",async()=>{

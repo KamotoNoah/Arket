@@ -24,6 +24,12 @@ test("the saved session follows the idle deadline and is removed once it passes"
     getItem:(key:string)=>store.get(key)??null,setItem:(key:string,value:string)=>{store.set(key,value);},removeItem:(key:string)=>{store.delete(key);}}});
   try{
     const ticket="ab".repeat(32);
+    store.set("arket.wallet.lock-minutes:mutinynet:arket-local-v1","0");
+    store.set("arket.wallet.reload:mutinynet:arket-local-v1",JSON.stringify({ticket,lastActive:1000}));
+    assert.equal(readLockMinutes(),30);
+    assert.equal(readHandoff(30,1000),undefined);
+    assert.equal(store.size,2);
+    store.clear();
     assert.deepEqual(lockOptions,[5,15,30,60,240,720,1440,0]);
     assert.equal(formatLockMinutes(0),"Only when I lock it");assert.equal(formatLockMinutes(5),"5 minutes");
     assert.equal(formatLockMinutes(60),"1 hour");assert.equal(formatLockMinutes(1440),"24 hours");

@@ -7,7 +7,7 @@ import {mkdir} from "node:fs/promises";
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {chromium,expect,type Page,type BrowserContext} from "@playwright/test";
-import {details,participant,binding,sellerPrincipalApproved,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyTradeConsent} from "../web/src/trade/model";
+import {details,participant,binding,lockValue,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyTradeConsent} from "../web/src/trade/model";
 import type {Trade} from "../web/src/protocol";
 import {normalizePhrase,deriveKeys} from "../web/src/wallet/keys";
 import {walletNetwork} from "../web/src/wallet/ark";
@@ -163,9 +163,9 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     verifyTradeConsent(trade);
     const old=JSON.parse(d.pairingConsent!.command.payload).locks[0] as typeof d.locks[number];
     const paired=d.locks.find(lock=>lock.role==="maker_bond");
-    const authorized=financialPSBT(JSON.parse(d.pairingConsent!.command.payload).payout.signedArkTx);
-    if(!paired||old.role!=="maker_bond"||paired.txid!==authorized.id||paired.vout!==0||paired.value!==old.value||
-      authorized.getOutput(0).amount!==BigInt(paired.value)||Buffer.from(authorized.getOutput(0).script!).toString("hex")!==paired.script)
+    const consent=JSON.parse(d.pairingConsent!.command.payload);
+    const operation=makerRole==="seller"?consent.operation:financialPSBT(consent.payout.signedArkTx).id;
+    if(!paired||old.role!=="maker_bond"||paired.txid!==operation||paired.vout!==0||paired.value!==lockValue(trade,d,"maker_bond")||d.locks.length!==2)
       fail("The pairing receipt differs from the retained bond or replacement output.");
     const {vtxos,page}=await new RestIndexerProvider(options.arkURL).getVtxos({outpoints:[old,paired].map(({txid,vout})=>({txid,vout}))});
     const exact=(lock:typeof old)=>vtxos.find(coin=>coin.txid===lock.txid&&coin.vout===lock.vout&&coin.script===lock.script&&BigInt(coin.value)===BigInt(lock.value));
@@ -173,16 +173,8 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
     if(page&&page.current<page.total||vtxos.length!==2||!before?.isSpent||before.arkTxId!==paired.txid||!after||after.isSpent)
       fail("The live indexer did not identify the original bond's exact spender and its unspent replacement.");
     output({phase:"pairing observed",network:"mutinynet",trade:id,revision:trade.revision,
-      original:{txid:old.txid,vout:old.vout},replacement:{txid:paired.txid,vout:paired.vout},bondSats:paired.value,state:trade.state});
+      original:{txid:old.txid,vout:old.vout},replacement:{txid:paired.txid,vout:paired.vout},escrowSats:paired.value,state:trade.state});
     return;
-  }
-  if(makerRole==='seller'&&(await snapshot()).state==='matched'&&!details(await snapshot()).locks.some(l=>l.role==='taker_bond'))
-    await step('buyer bond',buyer,await lockLabel(buyer),()=>expect(room.locator('[data-trade-id]')).toHaveAttribute('data-locked-outputs','2',{timeout:180000}));
-  const funding=await snapshot();
-  if(funding.state==="matched"&&!details(funding).locks.some(l=>l.role==="principal")){
-    const observed=()=>expect(room.locator("[data-trade-id]")).toHaveAttribute("data-locked-outputs","3",{timeout:180000});
-    const button=sellerPrincipalApproved(funding)?undefined:await lockLabel(seller);
-    await step("sale principal"+(makerRole==="buyer"?" + taker bond":""),seller,button,observed);
   }
   if(["matched","funded"].includes((await snapshot()).state))await step("chat readiness",buyer,undefined,async()=>{
     await expect.poll(async()=>(await snapshot()).state,{timeout:180000}).toBe("funded");
@@ -343,9 +335,14 @@ export async function runBitcoinDisputeJourney(page:Page,trade:Trade,options:{bi
 
 async function main(){
   if(process.argv.includes("--help")){
-    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt without another contribution or payout.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195). This run stops before executor selection.\nHidden stdin lines: buyer phrase, buyer device password, seller phrase, seller device password. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
+    process.stdout.write("Mutinynet normal-UI trade validation. Required: --mutinynet-owner-authorized\nOptions: --maker=buyer|seller, --outcome=release|cancel|dispute-buyer|dispute-seller, --resume, --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR.\n--pair-only ends at the observed pairing receipt before settlement.\n--stop-before-review funds escrow, opens a dispute and reports the observed expiry of each lock. Requires a dispute outcome and dedicated --profiles.\n--stop-after-ruling prepares a funded dispute without settlement; requires a dispute outcome, dedicated --profiles and explicit --url on a port other than the development default (8195). This run stops before executor selection.\nPipe the buyer phrase, buyer device password, seller phrase and seller device password privately to stdin, one value per line. Existing profiles and exact pending work are preserved. No mandatory relay audit, account-wide lease or exit collection.\n");return;
   }
   const opt=tradeOptions(process.argv.slice(2)),output:Output=value=>process.stdout.write(JSON.stringify({live:true,samples:1,...value})+"\n");
+  if(process.stdin.isTTY){
+    process.stderr.write("Refusing terminal input. Supply wallet credentials through a private pipe.\n");
+    process.exitCode=1;
+    return;
+  }
   for(const method of ["log","info","warn","error","debug"] as const)console[method]=()=>{};
   const input=createInterface({input:process.stdin,terminal:false}),lines=input[Symbol.asyncIterator](),contexts:BrowserContext[]=[],pages:Page[]=[];
   const traffic:Record<string,{requests:number;requestBytes:number;responseBytes:number;httpMs:number}>={},pending=new Set<Promise<void>>(),tracked=new WeakSet<object>();
@@ -355,9 +352,9 @@ async function main(){
     const config=await configChannel.call<import("../web/src/api.gen").components["schemas"]["WalletNetwork"]>("configuration").finally(()=>configChannel.close());
     if(config.fixture!==false||config.arkURL!==walletNetwork.url||config.signer!==walletNetwork.signer)fail("A non-fixture pinned Mutinynet application is required.");
     await mkdir(opt.root,{recursive:true,mode:0o700});
-    output({phase:"input",status:"Awaiting buyer then seller phrase/password pairs on hidden stdin. Existing profiles and saved operations are preserved."});
+    output({phase:"input",status:"Awaiting buyer then seller phrase/password pairs on piped stdin. Existing profiles and saved operations are preserved."});
     for(const role of ["buyer","seller"]){
-      const phraseLine=await lines.next(),passwordLine=await lines.next();if(phraseLine.done||passwordLine.done)fail("Missing hidden phrase/password pair.");
+      const phraseLine=await lines.next(),passwordLine=await lines.next();if(phraseLine.done||passwordLine.done)fail("Missing phrase/password pair on piped stdin.");
       const phrase=normalizePhrase(phraseLine.value),password=passwordLine.value;
       if(password.length<12)fail("Device password must contain at least 12 characters.");
       phase=role+" unlock/restore";

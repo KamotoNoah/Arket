@@ -32,12 +32,12 @@ test("overlapping admissions reuse one private key and a lost close reply recove
  first=owner();
  const restored=await first.observe(b,actor,{count:1,revision:"3",ready:true,closed:true},open(declarationA).key);
  assert.deepEqual(restored,pending);
- await assert.rejects(first.complete(a,receipt(a,{count:1,signature:grant})),/another trade/);
+ await assert.rejects(first.complete(a,receipt(a,{count:1,signature:grant}),pending.payload),/another trade/);
  const winning=structuredClone(saved!);
  await first.failClosure(b,pending.payload);
  const competing=(await first.observe(b,actor,{count:1,revision:"3",ready:true,closed:false},open(declarationA).key))!;
  assert.notEqual(competing.payload.blinded,pending.payload.blinded);
- await assert.rejects(first.complete(b,receipt(b,{count:1,signature:grant})));
+ await assert.rejects(first.complete(b,receipt(b,{count:1,signature:grant}),competing.payload));
  await first.recoverClosure(open(declarationA).key,winning,{count:1,signature:grant});
  assert.equal((await first.projection()).count,1);
  const next=open(await first.admit(a,actor));
@@ -64,6 +64,35 @@ test("closure refusal leaves the active key available for the next trade",async(
  assert.equal(next.key,original.key);
  assert.equal(next.purpose,"join");
 });
+
+test("a delayed zero-count receipt cannot clear a renewed offer's claim",async()=>{
+ let saved:StandingWindowState|undefined;
+ const owner=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(saved),write:async state=>{saved=structuredClone(state);}});
+ const status={count:0,revision:"1",ready:true,closed:false};
+ const first=open(await owner.admit(a,actor));
+ const oldClaim=(await owner.observe(a,actor,status,first.key))!;
+ await owner.recoverClosure(first.key,await owner.checkpoint(),undefined);
+ const next=open(await owner.admit(a,actor));
+ const current=(await owner.observe(a,actor,status,next.key))!;
+ await assert.rejects(owner.complete(a,receipt(a),oldClaim.payload),/another claim/);
+ assert.equal((await owner.pendingClaim())?.box,current.payload.standing.window.box);
+ await owner.complete(a,receipt(a),current.payload);
+ assert.equal(await owner.pendingClaim(),undefined);
+});
+
+test("admission recovery preserves a newer local window and recognizes an already current one",async()=>{
+ const secret=Array(32).fill(2),previous={window:{secret:Array(32).fill(1),opened:true,count:0}};
+ let state:StandingWindowState=structuredClone(previous);
+ const owner=standingWindowState({issuer:[],service:async()=>service,read:async()=>structuredClone(state),write:async next=>{state=next;}});
+ const checkpoint={window:{secret,opened:false,count:0}},status={count:0,revision:"2",ready:false,closed:false};
+ assert.equal(await owner.recoverAdmission(previous,checkpoint,status),true);
+ const current=structuredClone(state);
+ assert.equal(await owner.recoverAdmission(current,checkpoint,status),false);
+ await assert.rejects(owner.recoverAdmission(previous,checkpoint,status),/changed during recovery/);
+ await assert.rejects(owner.recoverAdmission(current,checkpoint,{...status,closed:true}),/receipt is missing/);
+ assert.deepEqual(state,current);
+});
+
 
 test("the outbox hands a saved claim to one bounded retry owner",async()=>{
  let saved:StandingWindowState|undefined;

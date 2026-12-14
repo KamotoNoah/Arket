@@ -40,10 +40,47 @@ func (f *fixtureIndexer) GetVirtualTxs(context.Context, []string, ...indexer.Pag
 	return &indexer.VirtualTxsResponse{Txs: f.txs}, nil
 }
 
+func TestFundingObservationCoversSellerPairingInputs(t *testing.T) {
+	const size = 100
+	reader := &fixtureIndexer{result: &indexer.VtxosResponse{}}
+	observer := &Observer{Indexer: reader}
+	var outputs []FundingOutput
+	for i := range size {
+		point := types.Outpoint{Txid: strings.Repeat("a1", 32), VOut: uint32(i)}
+		amount := uint64(i + 5000)
+		outputs = append(outputs, FundingOutput{Outpoint: point, Amount: amount, Script: "fixture"})
+		reader.result.Vtxos = append(reader.result.Vtxos, types.Vtxo{Outpoint: point, Amount: amount, Script: "fixture"})
+	}
+	snapshot, err := observer.FundingSnapshot(t.Context(), outputs)
+	if err != nil || len(snapshot) != size {
+		t.Fatal("expected one complete observation", len(snapshot), err)
+	}
+	if coins, err := ExactFundingGroup(snapshot, outputs); err != nil || len(coins) != size {
+		t.Fatal("expected every exact input", err)
+	}
+	for _, invalid := range [][]FundingOutput{nil, {outputs[0], outputs[0]}, append(outputs, FundingOutput{})} {
+		if _, err := observer.FundingSnapshot(t.Context(), invalid); err == nil || reader.calls != 1 {
+			t.Fatal("invalid observation reached the provider")
+		}
+		if _, err := ExactFundingGroup(snapshot, invalid); err == nil {
+			t.Fatal("invalid input group accepted")
+		}
+	}
+	delete(snapshot, outputs[size-1].Outpoint)
+	if _, err := ExactFundingGroup(snapshot, outputs); err == nil {
+		t.Fatal("accepted missing seller wallet input")
+	}
+}
+
 func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
 	script, _ := hex.DecodeString("5120" + "0101010101010101010101010101010101010101010101010101010101010101")
+	cp := wire.NewMsgTx(3)
+	cp.AddTxIn(wire.NewTxIn(&wire.OutPoint{Index: 3}, nil, nil))
+	cp.AddTxOut(wire.NewTxOut(36277, script))
+	checkpoint, _ := psbt.NewFromUnsignedTx(cp)
+	rawCheckpoint, _ := checkpoint.B64Encode()
 	tx := wire.NewMsgTx(3)
-	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+	tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{Hash: cp.TxHash()}, nil, nil))
 	tx.AddTxOut(wire.NewTxOut(12000, script))
 	tx.AddTxOut(wire.NewTxOut(24000, script))
 	tx.AddTxOut(wire.NewTxOut(277, append([]byte{0x6a, 0x20}, script[2:]...))) // SDK-parked change
@@ -68,6 +105,16 @@ func TestCompletionRequiresEveryExactArkOutput(t *testing.T) {
 	check(false)
 	f.result.Vtxos = append(f.result.Vtxos, coin(1, 24000))
 	check(true)
+	spent := types.Vtxo{Outpoint: types.Outpoint{Txid: cp.TxIn[0].PreviousOutPoint.Hash.String(), VOut: 3}, Spent: true, SpentBy: cp.TxID(), ArkTxid: id}
+	f.txs = []string{rawCheckpoint, encoded}
+	if ok, err := o.CompletedSpend(t.Context(), spent); !ok || err != nil {
+		t.Fatal("missing checkpoint spend", err)
+	}
+	spent.VOut++
+	if ok, _ := o.CompletedSpend(t.Context(), spent); ok {
+		t.Fatal("unrelated completed payment accepted as a conflicting spend")
+	}
+	f.txs = []string{encoded}
 	// PSBT metadata grows after provider signing without changing the txid.
 	packet.Unknowns = []*psbt.Unknown{{Key: []byte{0xce}, Value: make([]byte, 49_000)}}
 	large, err := packet.B64Encode()
@@ -184,6 +231,7 @@ type mockBatchClient struct {
 	confirmations    int
 	registrations    int
 	dropOnConfirm    bool
+	shortLifetime    bool
 }
 
 func (m *mockBatchClient) GetInfo(context.Context) (*client.Info, error) {
@@ -273,7 +321,11 @@ func (m *mockBatchClient) RegisterIntent(_ context.Context, proof, _ string) (st
 }
 func (m *mockBatchClient) announceRegistration(id string) {
 	h := sha256.Sum256([]byte(id))
-	m.events <- client.BatchEventChannel{Event: client.BatchStartedEvent{Id: "batch-1", HashedIntentIds: []string{hex.EncodeToString(h[:])}, BatchExpiry: 604672}}
+	event := client.BatchStartedEvent{Id: "batch-1", HashedIntentIds: []string{hex.EncodeToString(h[:])}, BatchExpiry: 604672}
+	if m.shortLifetime {
+		event.BatchExpiry = 86400 - 384 // whole 512-second units, less than 48 hours
+	}
+	m.events <- client.BatchEventChannel{Event: event}
 }
 func (m *mockBatchClient) ConfirmRegistration(_ context.Context, _ string) error {
 	m.confirmations++
@@ -371,7 +423,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 	}
 	forfeitPriv, _ := btcec.NewPrivateKey()
 	checkpoints := RefreshCheckpoints{Registered: func(context.Context, string) error { return nil }, BeforeRegistration: func(context.Context) error { return nil }, BeforeSigning: func(context.Context, string, string) error { return nil }}
-	for index, swept := range [][]bool{{false, false, false}, {true, true, true}, {false, true, false}, {true, true, true}, {false, false, false}, {true}, {false, false, false}, {false, false, false}, {true, true}} {
+	for index, swept := range [][]bool{{false, false}, {true, true}, {false, true}, {true, true}, {false, false}, {true}, {false, false}, {false, false}, {true, true}, {false, false}} {
 		mock := &mockBatchClient{
 
 			info: &client.Info{
@@ -382,14 +434,19 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 			forfeitPub:   forfeitPriv.PubKey(),
 			eventsCapPub: hex.EncodeToString(cosigner.PubKey().SerializeCompressed()),
 			events:       make(chan client.BatchEventChannel, 32),
-			swept:        swept, wrongOutput: index == 3,
+			swept:        swept, wrongOutput: index == 3, shortLifetime: index == 8,
 		}
 		coins := make([]types.Vtxo, len(swept))
 		for i, recoverable := range swept {
 			coins[i] = types.Vtxo{Amount: 5000, ExpiresAt: time.Now().Add(time.Hour), Swept: recoverable}
 		}
 		if index == 4 {
-			coins[1].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+			coins[0].ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+		}
+		if index == 9 {
+			// The first input has expired but neither has been swept. The
+			// operator still assigns two connectors and expects both forfeits.
+			coins[0].ExpiresAt = time.Now().Add(-time.Hour)
 		}
 		mock.info.Fees.IntentFees = arkfee.Config{IntentOffchainInputProgram: "inputType == 'vtxo' && expiry - now() > 518656.0 ? amount * 0.002 : 0.0"}
 		transport := &Transport{client: mock}
@@ -397,36 +454,22 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 		if len(swept) == 1 {
 			authorization = fixture.Withdrawal
 		}
-		if len(swept) == 2 {
-			// Exercise the coordinator ceremony using a synthetic 2-input
-			// registration. Market-level intent signatures are checked upstream.
-			proof, err := psbt.NewFromRawBytes(strings.NewReader(fixture.Refresh.Proof), true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tx := proof.UnsignedTx.Copy()
-			tx.TxIn = tx.TxIn[:3]
-			tx.TxOut = tx.TxOut[:1]
-			tx.TxOut[0].Value = 9999
-			encodeProof := func() string {
-				packet, err := psbt.NewFromUnsignedTx(tx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				encoded, err := packet.B64Encode()
-				if err != nil {
-					t.Fatal(err)
-				}
-				return encoded
-			}
-			authorization.Forfeits = authorization.Forfeits[:2]
-			if _, _, err = transport.RefreshDispute(t.Context(), cosigner, encodeProof(), authorization.Message, authorization.Forfeits, coins, checkpoints); err == nil || mock.registrations != 0 {
-				t.Fatal("reduced refund reached registration")
-			}
-			tx.TxOut[0].Value = 10000
-			authorization.Proof = encodeProof()
+		proof, err := psbt.NewFromRawBytes(strings.NewReader(authorization.Proof), true)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if index == 6 || len(swept) == 2 {
+		if len(proof.Inputs) != len(coins)+1 || len(proof.UnsignedTx.TxOut) != len(coins) || len(authorization.Forfeits) != len(coins) {
+			t.Fatal("each contribution needs one input, output and forfeit")
+		}
+		for i := range coins {
+			point, prevout := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint, proof.Inputs[i+1].WitnessUtxo
+			coins[i].Outpoint = types.Outpoint{Txid: point.Hash.String(), VOut: point.Index}
+			coins[i].Script, coins[i].Amount = hex.EncodeToString(prevout.PkScript), uint64(prevout.Value)
+		}
+		if coins[0].Amount != 5000 || len(coins) == 2 && coins[1].Amount != 105000 {
+			t.Fatal("unexpected deposit or combined seller contribution")
+		}
+		if index == 6 {
 			// The provider accepted the registration. A failed durable handoff
 			// must stop the original coordinator before it confirms or signs.
 			handoff := errors.New("registration receipt was not saved")
@@ -495,6 +538,12 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 			continue
 		}
 		commitTxid, leafTxid, err := transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, checkpoints)
+		if mock.shortLifetime {
+			if err == nil || !strings.Contains(err.Error(), "lifetime") || mock.confirmations != 0 {
+				t.Fatal("short renewal reached confirmation", err)
+			}
+			continue
+		}
 		if index == 4 {
 			var fee *RefreshFeeRequired
 			if !errors.As(err, &fee) || fee.Sats != 10 || mock.registrations != 0 || mock.commitment != nil {
@@ -546,6 +595,51 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 	}
 }
 
+func TestEscrowRefreshPreservesBothContributions(t *testing.T) {
+	for _, scenario := range []string{"exact", "reduced", "redirected", "merged", "duplicate", "reordered", "spent"} {
+		t.Run(scenario, func(t *testing.T) {
+			tx := wire.NewMsgTx(2)
+			tx.AddTxIn(wire.NewTxIn(&wire.OutPoint{}, nil, nil))
+			var coins []types.Vtxo
+			for i, amount := range []int64{5000, 105000} {
+				point := wire.OutPoint{Index: uint32(i + 1)}
+				script := []byte{txscript.OP_1, byte(i)}
+				tx.AddTxIn(wire.NewTxIn(&point, nil, nil))
+				tx.AddTxOut(wire.NewTxOut(amount, script))
+				coins = append(coins, types.Vtxo{
+					Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
+					Amount:   uint64(amount), Script: hex.EncodeToString(script),
+				})
+			}
+			proof, err := psbt.NewFromUnsignedTx(tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, out := range tx.TxOut {
+				proof.Inputs[i+1].WitnessUtxo = wire.NewTxOut(out.Value, out.PkScript)
+			}
+			switch scenario {
+			case "reduced":
+				tx.TxOut[1].Value--
+			case "redirected":
+				tx.TxOut[1].PkScript = tx.TxOut[0].PkScript
+			case "merged":
+				tx.TxOut[0].Value += tx.TxOut[1].Value
+				tx.TxOut = tx.TxOut[:1]
+			case "duplicate":
+				tx.TxIn[2], proof.Inputs[2], tx.TxOut[1], coins[1] = tx.TxIn[1], proof.Inputs[1], tx.TxOut[0], coins[0]
+			case "reordered":
+				coins[0], coins[1] = coins[1], coins[0]
+			case "spent":
+				coins[1].Spent = true
+			}
+			if err := checkEscrowBatch(proof, coins, 0); (err == nil) != (scenario == "exact") {
+				t.Fatalf("unexpected renewal verdict: %v", err)
+			}
+		})
+	}
+}
+
 func TestSponsoredEscrowBatch(t *testing.T) {
 	cosigner, err := btcec.NewPrivateKey()
 	if err != nil {
@@ -563,7 +657,7 @@ func TestSponsoredEscrowBatch(t *testing.T) {
 			var coins []types.Vtxo
 			var prevouts []*wire.TxOut
 			var forfeits []string
-			for i := range 4 {
+			for i := range 3 {
 				key, err := btcec.NewPrivateKey()
 				if err != nil {
 					t.Fatal(err)
@@ -578,7 +672,7 @@ func TestSponsoredEscrowBatch(t *testing.T) {
 				prevouts = append(prevouts, wire.NewTxOut(value, pkScript))
 				amount := int64(value)
 				destination := pkScript
-				if i == 3 {
+				if i == 2 {
 					amount -= fee
 					if scenario == "change_redirected" {
 						destination = prevouts[0].PkScript
@@ -601,7 +695,7 @@ func TestSponsoredEscrowBatch(t *testing.T) {
 				events: make(chan client.BatchEventChannel, 32), swept: make([]bool, len(coins)),
 				wrongOutput: scenario == "tree_altered",
 			}
-			mock.info.Fees.IntentFees.IntentOffchainInputProgram = "3.0"
+			mock.info.Fees.IntentFees.IntentOffchainInputProgram = "4.0"
 			if scenario == "only_change_costs" {
 				mock.info.Fees.IntentFees.IntentOffchainInputProgram = "0.0"
 				mock.info.Fees.IntentFees.IntentOffchainOutputProgram = "amount < 5000.0 ? 12.0 : 0.0"
@@ -639,8 +733,8 @@ func TestSponsoredEscrowBatch(t *testing.T) {
 			switch scenario {
 			case "exact", "resume":
 				if err != nil || commitment == "" || leaf == "" || mock.registrations != 1 ||
-					mock.nonceSubmissions != 1 || len(mock.submittedForf) != 4 {
-					t.Fatalf("sponsored batch did not finish exactly once with four forfeits: %v", err)
+					mock.nonceSubmissions != 1 || len(mock.submittedForf) != 3 {
+					t.Fatalf("sponsored batch did not finish exactly once with three forfeits: %v", err)
 				}
 			case "fee_changed", "only_change_costs":
 				var estimate *RefreshFeeRequired

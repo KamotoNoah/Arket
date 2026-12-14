@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"arket/server/internal/market"
 	"arket/server/internal/wire"
 	"bufio"
 	"context"
@@ -142,7 +141,7 @@ func TestServiceSessionBindsActorToReplyKey(t *testing.T) {
 
 func TestOriginalReceiptSurvivesReplyLossAndApplicationRestart(t *testing.T) {
 	f := fundedCancellation(t, "buyer", "funded")
-	signed := tradeSigned(f.buyer, f.trade, "paid", market.TradePayload{})
+	signed := tradeSigned(f.buyer, f.trade, "paid", paymentApproval(t, f.trade))
 	api := f.buyer.api
 	auth := authSession{Actor: f.buyer.actor, Actors: []string{f.buyer.actor}}
 	if _, err := api.commandReceiptCall(context.Background(), auth, signed); err == nil || err.Code != "receipt_pending" {

@@ -25,6 +25,7 @@ import {
   rulingConsent,
   rulingSigner,
   rulingUsesBitcoin,
+  sameEscrowLocks,
   settlementPlan,
   takeReturnTemplate,
   validateDisputeRefresh,
@@ -130,7 +131,9 @@ export function decryptTradeMessage(cipher:string,conversation:Uint8Array){
 }
 export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,previous?:Payout):Promise<Payout>{
   const plan=settlementPlan(value),d=plan.details,withdrawal=d.outcome==="withdrawal",role=roleOf(plan,member.actor);
-  if(d.outcome==="early_refund"&&(role!==d.executor||!previous&&!d.sellerDefault))throw new Error("Financial early return requires its owner and exact approval.");
+  if(d.renewedRelease&&(d.outcome||plan.state!=="releasing"||role!=="seller"||!previous))
+    throw new Error("Renewed settlement requires the seller and the co-signed payout.");
+  if(d.outcome==="early_refund"&&(role!==d.executor||!previous))throw new Error("Financial early return requires its owner and exact approval.");
   if(d.outcome==="dispute"){
     if(!role||!rulingSigner(plan,role,d))throw new Error("Financial ruling designates the other trader to settle.");
     if(!rulingConsent(plan,member.actor,d)||rulingUsesBitcoin(plan,d))throw new Error("Financial ruling requires your explicit exact consent before signing.");
@@ -146,11 +149,44 @@ export async function signPayout(wallet:Wallet,keys:WalletKeys,member:TradeMembe
     // consent. Execution still requires both signed consents and the seller.
     if(d.outcome==="refund"&&!previous&&role!=="buyer")verifyRefundConsent(plan,{signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)},true,d);
     const payout=previous?validatePayoutBundle(plan,previous,template,
-      [withdrawal||["dispute","early_refund","pairing"].includes(d.outcome??"")?d.arbiter:participant(plan,"buyer",d).key]):template;
+      [withdrawal||d.renewedRelease||["dispute","early_refund","pairing"].includes(d.outcome??"")?d.arbiter:participant(plan,"buyer",d).key]):template;
     return {signedArkTx:psbtString(await identity.signer.sign(payout.arkTx)),
       checkpointTxs:await Promise.all(payout.checkpoints.map(async cp=>psbtString(await identity.signer.sign(cp)))),
       pendingProof:psbtString(await identity.signer.sign(payout.proof))};
   }finally{identity.raw.fill(0);timings.sdkPreparationMs+=performance.now()-started;}
+}
+
+// A quiet renewal can leave earlier approvals in the journal at the same
+// generation. A retry must disclose the exact approval for the new inputs.
+export async function prepareBuyerApproval(wallet:Wallet,keys:WalletKeys,member:TradeMember,value:TradeInput,
+  journal:FinancialJournal,destination:()=>Promise<string>,current:()=>void,preSigned?:Payout){
+  const plan=settlementPlan(value),d=plan.details;
+  if(d.outcome||roleOf(plan,member.actor)!=="buyer"||member.id!==plan.trade.id||member.generation!==d.generation)
+    throw new Error("Financial payout needs the current buyer's approval.");
+  const template=d.readinessProof?payoutTemplate(wallet,plan):undefined;
+  const id=template?.arkTx.id??[...journal.operations.values()].find(op=>{
+    const saved=op.stages.get("submit"),payment=saved?.stage==="submit"?saved.payment?.trade:undefined;
+    return payment?.purpose==="recipient-approval"&&payment.member.id===member.id&&payment.member.generation===d.generation;
+  })?.id;
+  const saved=id?await journal.saved(id,"submit"):undefined;
+  current();
+  if(saved){
+    if(saved.stage!=="submit"||saved.protocol!=="arket.market.v1"||saved.payment?.trade?.purpose!=="recipient-approval")
+      throw new Error("Financial trade buyer authorization is missing.");
+    const retained=saved.payment.trade;
+    if(retained.member.actor!==member.actor||retained.member.id!==member.id||retained.member.generation!==d.generation||
+      retained.member.address!==member.address||!sameEscrowLocks(details(retained.snapshot).locks,d.locks))
+      throw new Error("Financial saved buyer approval differs from the exact secured contributions.");
+    if(!retained.checkpointTxs)throw new Error("Financial trade exact buyer checkpoint shares are missing.");
+    const payout={...saved.request,checkpointTxs:retained.checkpointTxs,pendingProof:retained.pendingProof};
+    validatePayoutBundle(plan,payout,template??payoutTemplate(wallet,plan),[participant(plan,"buyer",d).key]);
+    return {payout,record:await journal.preparePayment(saved.request,saved.payment,current)};
+  }
+  if(id&&journal.operations.has(id))throw new Error("Financial trade buyer authorization is missing.");
+  const payout=preSigned??await signPayout(wallet,keys,member,plan);
+  const record=await journal.preparePayment(withholdCheckpoints({signedArkTx:payout.signedArkTx,checkpointTxs:payout.checkpointTxs}),
+    {destination:await destination(),owned:ownedPayouts(plan,"buyer",d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:payout.pendingProof,checkpointTxs:payout.checkpointTxs,purpose:"recipient-approval"}},current);
+  return {payout,record};
 }
 
 export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeMember,candidate:Trade,locks:LockedOutput[]):Promise<Payout>{
@@ -194,9 +230,9 @@ export async function preparePeerPayout(wallet:Wallet,member:TradeMember,value:T
   const id=financialPSBT(d.released.signedArkTx).id;
   let submit=await journal.saved(id,"submit");current();
   if(!submit){
-    // Refund/ruling/early-return consent already retains these exact public
-    // bytes. This read-only record grants the recipient no execution authority.
-    if(!["refund","dispute","early_refund"].includes(d.outcome??""))throw new Error("Financial trade needs the exact saved buyer authorization.");
+    // After renewal the buyer approved the distribution, not these new inputs.
+    // Import only after the complete signed preparation was verified above.
+    if(!d.renewedRelease&&!["refund","dispute","early_refund"].includes(d.outcome??""))throw new Error("Financial trade needs the exact saved buyer authorization.");
     await journal.preparePayment(withholdCheckpoints({signedArkTx:d.released.signedArkTx,checkpointTxs:d.released.checkpointTxs}),{destination,owned:ownedPayouts(plan,role,d),trade:{member,snapshot:checkpointTrade(plan),pendingProof:d.released.pendingProof,checkpointTxs:d.released.checkpointTxs,purpose:"recipient-approval"}},current);
     submit=await journal.saved(id,"submit");current();
   }

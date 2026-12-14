@@ -7,11 +7,25 @@ import {offchainFixture} from "../../test/offchain-fixture";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly} from "./ark";
 import {installOwnedContract} from "./trade";
-import {verifyTapscriptSignatures,Transaction} from "@arkade-os/sdk";
+import {SingleKey,verifyTapscriptSignatures,Transaction} from "@arkade-os/sdk";
+import {schnorr,secp256k1} from "@noble/curves/secp256k1.js";
 import {hex} from "../protocol";
 import {sharedIntentRepository} from "./input-exclusions";
 import type {FinancialOperation} from "./financial";
 
+test("SDK escrow and wallet identities sign messages without crypto.subtle",async t=>{
+  const {bitcoin}=deriveKeys(newPhrase());
+  const descriptors=await HDDescriptorProvider.create(bitcoin,new InMemoryWalletRepository());
+  const signer=await resolveDescriptorSigner(descriptors.materializeDescriptorAt(3),bitcoin,descriptors);
+  const random={getRandomValues:crypto.getRandomValues.bind(crypto)};
+  t.mock.getter(globalThis,"crypto",()=>random);
+  assert.equal(globalThis.crypto.subtle,undefined);
+  const digest=crypto.getRandomValues(new Uint8Array(32));
+  for(const identity of [SingleKey.fromRandomBytes(),bitcoin,signer]){
+    assert.ok(schnorr.verify(await identity.signMessage(digest,"schnorr"),digest,await identity.xOnlyPublicKey()));
+    assert.ok(secp256k1.verify(await identity.signMessage(digest,"ecdsa"),digest,await identity.compressedPublicKey(),{prehash:false}));
+  }
+});
 
 for(const delegated of [false,true])for(const interrupted of ["submit","finalize"] as const)test(`SDK lost-${interrupted} lifecycle and fresh HD ${delegated?"delegated":"ordinary"} signing`,async t=>{
   const phrase=newPhrase(),keys=deriveKeys(phrase);

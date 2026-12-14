@@ -47,7 +47,7 @@ func TestStandingWindowAccounting(t *testing.T) {
 	const actor = "fixture-persona"
 	key := strings.Repeat("a", 64)
 	for _, trade := range []string{"standing-test-a", "standing-test-b", "standing-test-c"} {
-		_, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES ($1,'draft','buyer',$2,15000,'EUR',1000,'fixture',true)`, trade, actor)
+		_, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES ($1,'draft','buyer',$2,15000,'EUR',1000,$3,true)`, trade, actor, market.PolicyID)
 		must(err)
 	}
 	must(openStandingWindow(ctx, tx, key, 4))
@@ -110,7 +110,7 @@ func TestStandingWindowJoinAndCloseRace(t *testing.T) {
 	key := strings.Repeat("b", 64)
 	const trade, actor = "standing-test-race", "fixture-persona"
 	if err := inTx(func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES ($1,'draft','buyer',$2,15000,'EUR',1000,'fixture',true)`, trade, actor); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES ($1,'draft','buyer',$2,15000,'EUR',1000,$3,true)`, trade, actor, market.PolicyID); err != nil {
 			return err
 		}
 		return openStandingWindow(ctx, tx, key, 3)

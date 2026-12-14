@@ -10,7 +10,7 @@ import {hex,fiat} from "../protocol";
 import {makerPenalty,selectTradeAmount,details,checkpointTrade,verifyTradeConsent,tradeCommandBytes,matchProofBytes,timingProofBytes,type TradeCommand} from "./model";
 import {NETWORK,COORDINATOR,POLICY} from "../protocol";
 import {signTrade} from "../wallet/keys";
-import {tradeCryptoFixture} from "../../test/trade-fixture";
+import {reportPaymentFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 
 const rate=(currency="USD",value="100000"):ExchangeRate=>({currency,rate:value,as_of:new Date().toISOString(),source:"Yadio",signature:""});
 test("the full 80-currency catalog round-trips exact minor units",()=>{
@@ -57,7 +57,7 @@ test("both parties bind the premium and checkpoint recovery keeps it without rep
     const proof={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
     if(action==="draft")d.makerConsent=proof;else d.takerConsent=proof;
    }
-   f.trade.details=JSON.stringify(d);
+   await reportPaymentFixture(f);
    const restored=checkpointTrade(f.trade);verifyTradeConsent(restored);
    assert.equal(details(restored).premiumBps,premiumBps);
    const selected=selectTradeAmount(restored,fiat,rate("USD","125000"));
@@ -75,10 +75,10 @@ test("both parties bind the premium and checkpoint recovery keeps it without rep
  }
 });
 test("a coordinator-signed rate binds currency, source and age, without expiring retained consent",async()=>{
- const key=SingleKey.fromRandomBytes(),quote=rate(),authority=hex(await key.xOnlyPublicKey());
+ const key=SingleKey.fromRandomBytes(),quote={...rate(),source:"market"},authority=hex(await key.xOnlyPublicKey());
  quote.signature=hex(await key.signMessage(sha256(rateBytes(quote))));verifyRate(quote,authority,true);
  for(const changed of [{currency:"EUR"},{rate:"80000"},{source:"Other"},{signature:"00".repeat(64)}])assert.throws(()=>verifyRate({...quote,...changed},authority));
- const old={...quote,as_of:"2020-01-01T00:00:00Z"};old.signature=hex(await key.signMessage(sha256(rateBytes(old))));
+ const old={...quote,source:"Yadio",as_of:"2020-01-01T00:00:00Z"};old.signature=hex(await key.signMessage(sha256(rateBytes(old))));
  assert.throws(()=>verifyRate(old,authority,true));verifyRate(old,authority);
  const observed=Date.parse(old.as_of);
  assert.ok(takeRateUsable(old,observed+14*60_000-1));
@@ -139,7 +139,7 @@ test("replacement payment artwork matches its recorded original source",async()=
 
 test("multiple offered rails and public duration survive exact consent and checkpoint restore",async()=>{
  const f=await tradeCryptoFixture();try{
-  const d=f.data;d.paymentMethods=["ach","wise"];d.paymentOptions=[{method:"ach",class:"regular",seconds:86400},{method:"wise",class:"regular",seconds:86400}];d.publicDuration=21600;d.paymentMethod="wise";
+  const d=f.data;d.paymentMethods=["ach","wise"];d.paymentOptions=[{method:"ach",class:"regular",seconds:86400},{method:"wise",class:"regular",seconds:86400,chatSeconds:14400}];d.publicDuration=21600;d.paymentMethod="wise";
   d.matchProof!.signature=hex(await f.arbiter.signMessage(sha256(matchProofBytes(f.trade.id,d))));
   const timing={...d.timingProof!,method:d.paymentMethod};
   timing.signature=hex(await f.arbiter.signMessage(sha256(timingProofBytes(f.trade.id,d.generation,timing))));
@@ -148,7 +148,14 @@ test("multiple offered rails and public duration survive exact consent and check
    const command:TradeCommand={command_id:crypto.randomUUID(),action,actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,paymentMethod:action==="draft"?"ach":"wise",window:86400,principal:"100000",fiat:"10000",rate:d.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:d.generation,makerRole:"buyer"}:{})})};
    const proof={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};if(action==="draft")d.makerConsent=proof;else d.takerConsent=proof;
   }
-  const restored=checkpointTrade({...f.trade,details:JSON.stringify(d)});verifyTradeConsent(restored);
+  await reportPaymentFixture(f);
+  const restored=checkpointTrade(f.trade);verifyTradeConsent(restored);
+  assert.equal(details(restored).paymentOptions?.[1].chatSeconds,14400);
+  for(const chatSeconds of [undefined,3600,0,-1,604801]){
+   const changed=details(restored);
+   changed.paymentOptions![1].chatSeconds=chatSeconds;
+   assert.throws(()=>verifyTradeConsent({...restored,details:JSON.stringify(changed)}),/payment options/i);
+  }
   for(const changed of [{paymentMethods:["wise"]},{paymentMethods:["ach","wise","cash"]},{paymentMethod:"cash"},{publicDuration:43200}])assert.throws(()=>verifyTradeConsent({...restored,details:JSON.stringify({...details(restored),...changed})}));
  }finally{f.close();}
 });

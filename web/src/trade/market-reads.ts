@@ -1,5 +1,5 @@
 import type {Trade} from "../protocol";
-import {needsEscrowRenewal,type TradeDetails} from "./model";
+import {escrowRenewalAt,needsEscrowRenewal,type TradeDetails} from "./model";
 import {hasPayoutPreparation} from "./lifecycle";
 import {closedTrade,mergeTrades} from "./view";
 
@@ -19,6 +19,7 @@ export function marketCompleteness(options:{
     recoverable?:boolean;
     notification?:{revision:bigint};
     matched?:boolean;
+    renewal?:boolean;
   }>();
   const listingVersions=new Map<string,ListingVersion>();
   // Full details join the device's encrypted display cache in one batch per
@@ -50,10 +51,11 @@ export function marketCompleteness(options:{
     if(!previous||revision>previous.revision){
       const d=JSON.parse(trade.details) as TradeDetails;
       cacheDetails(trade);
-      const wasMatched=progress.matched;
+      const wasMatched=progress.matched,wasRenewing=progress.renewal;
       progress.revision=revision;
       progress.matched=trade.state==="matched";
-      progress.recoverable=trade.state==="releasing"||progress.matched||wasMatched||needsEscrowRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
+      progress.renewal=escrowRenewalAt(trade,d)!==undefined;
+      progress.recoverable=trade.state==="releasing"||progress.matched||wasMatched||progress.renewal||wasRenewing||needsEscrowRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
       loadedDetails.set(trade.id,progress);
       options.opened?.(trade.id);
     }

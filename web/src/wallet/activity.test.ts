@@ -257,7 +257,7 @@ test("public SDK history view never invokes Bitcoin; snapshots coalesce and inva
 });
 
 test("committed SDK hints and reset reconciliation reuse freshness; opening and explicit Refresh stay provider-backed",async()=>{
-  const ages:number[]=[],filter={type:["default","vhtlc"]},options={requireSynced:true,unspentOnly:false};
+  const ages:number[]=[],filter={type:["default","arkade"]},options={requireSynced:true,unspentOnly:false};
   let notify!:(event:unknown)=>void,degraded=false,version=0;
   const manager={
     onContractEvent(callback:(event:unknown)=>void){notify=callback;return ()=>{};},

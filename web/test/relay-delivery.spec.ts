@@ -24,7 +24,7 @@ test.beforeAll(startExitVerifier);
 const operatorDeliveryRecords = (page: Page) => page.evaluate(async () => {
   const names: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open("arket.v2.recovery.mutinynet:arket-local-v1:operator-deliveries", 5);
+    const request = indexedDB.open("arket.v3.mutinynet:arket-local-v1.recovery:operator-deliveries");
     request.onsuccess = () => {
       const db = request.result;
       const all = db.transaction("records").objectStore("records").getAllKeys();
@@ -38,7 +38,7 @@ const operatorDeliveryRecords = (page: Page) => page.evaluate(async () => {
 const canonicalRecords = (page: Page) => page.evaluate(async () => {
   const found: string[] = [];
   for (const { name } of await indexedDB.databases())
-    if (name?.startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))
+    if (name?.startsWith("arket.v3.mutinynet:arket-local-v1.recovery:"))
       await new Promise<void>(resolve => {
         const request = indexedDB.open(name!);
         request.onsuccess = () => {
@@ -53,14 +53,14 @@ const canonicalRecords = (page: Page) => page.evaluate(async () => {
   return found;
 });
 const seedMember = (page: Page, member: unknown) => page.evaluate(async member => {
-  const request = indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");
+  const request = indexedDB.open("arket.v3.mutinynet:arket-local-v1.market-operations");
   const db = await new Promise<IDBDatabase>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
   try { await new Promise<void>((resolve, reject) => { const tx = db.transaction("members", "readwrite"); tx.objectStore("members").put(member); tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); }); } finally { db.close(); }
 }, member);
 const retainedContext = (page: Page, tradeID: string) => expect.poll(async () => page.evaluate(async tradeID => {
   let found = false;
   for (const { name } of await indexedDB.databases())
-    if (name?.startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))
+    if (name?.startsWith("arket.v3.mutinynet:arket-local-v1.recovery:"))
       await new Promise<void>(resolve => {
         const request = indexedDB.open(name!);
         request.onsuccess = () => {
@@ -358,6 +358,7 @@ test("relay delivery: ordinary payments and trades work with every relay down", 
     await expect(room).toHaveAttribute("data-locked-outputs", "2", { timeout: 30000 });
     await confirmTradeAction(maker, "Lock 100,000 sats");
     await expect(maker.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(taker.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await taker.getByRole("button", { name: /^I've sent / }).click();
     await taker.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
     await expect(room).toHaveAttribute("data-trade-state", "payment_sent", { timeout: 30000 });

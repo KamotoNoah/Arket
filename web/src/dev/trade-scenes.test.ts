@@ -16,7 +16,7 @@ test("lab scenes cover the current trade states with coherent money for both mak
     assert.equal(new Set(details(trade).locks.map(lock=>lock.role)).size,details(trade).locks.length);
     if(trade.state!=="listed"||viewer===maker)assert.equal(roleOf(trade,actor),selection.viewer);
     if(details(trade).allocation){
-      const total=details(trade).locks.reduce((sum,lock)=>sum+BigInt(lock.value),0n),allocation=allocateContributions(details(trade).locks,details(trade).allocation!);
+      const total=details(trade).locks.reduce((sum,lock)=>sum+BigInt(lock.value),0n),allocation=allocateContributions(trade,details(trade).allocation!);
       assert.equal(allocation.buyer+allocation.seller+allocation.arbiter,total);
     }
     // A sample must never double as an executable financial authorization.

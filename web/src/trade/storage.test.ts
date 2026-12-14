@@ -2,6 +2,29 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {pendingCommands,writeCommand,read} from "./storage";
+import {loadVault} from "../wallet/vault";
+import {localRecovery} from "../wallet/recovery-store";
+
+test("a fresh profile ignores previous test sign-ins, commands and recovery without deleting them",async()=>{
+ const previous=[
+  ["arket.v2.vault:mutinynet:arket-local-v1","vault","current"],
+  ["arket.v2.market-operations:mutinynet:arket-local-v1","members","offer"],
+  ["arket.v2.recovery.mutinynet:arket-local-v1:alice","records","trade:offer"],
+ ];
+ for(const [name,store,key] of previous){
+  await new Promise<void>((resolve,reject)=>{
+   const open=indexedDB.open(name);
+   open.onupgradeneeded=()=>open.result.createObjectStore(store).put({id:key},key);
+   open.onsuccess=()=>{open.result.close();resolve();};
+   open.onerror=()=>reject(open.error);
+  });
+ }
+ assert.equal(await loadVault(),undefined);
+ assert.equal(await read("members","offer"),undefined);
+ assert.deepEqual(await localRecovery("alice"),[]);
+ const current=await indexedDB.databases();
+ for(const [name] of previous)assert.ok(current.some(db=>db.name===name&&db.version===1));
+});
 
 test("pending commands page within signed trade/account scope and keep retries beyond 100",async t=>{
  const trade=crypto.randomUUID(),actor=crypto.randomUUID();
@@ -49,7 +72,7 @@ test("pending commands require the deployment on initial save and on replay",asy
   await assert.rejects(writeCommand(row,()=>{}),/different deployment/);
   // Simulate a misplaced on-disk row independently of the normal write path.
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
-   const req=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");
+   const req=indexedDB.open("arket.v3.mutinynet:arket-local-v1.market-operations");
    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
   });
   try{

@@ -1,6 +1,7 @@
 # How Arket works
 
 For help using the app, open **Help → Help Center** or read [Your first trade](../web/src/help/guides/start/first-trade.md).
+For local development, desktop and mobile builds, or coordinator configuration, see [Build and run Arket](setup.md).
 
 1. [System map and responsibilities](system-map.md) follows a wallet payment and a trade through the
    services that handle them.
@@ -62,7 +63,7 @@ diagnostics do not load the recorder.
 Run the relay separately from the Arket app bundle. From the source checkout,
 `node scripts/prepare-strfry.mjs` builds or verifies the pinned stock executable
 and the Arket write-policy plugin and exposes both under `.local/`.
-Launch them together with `node scripts/relay.mjs --db "$ARKET_ARTIFACTS/relay" --port 8196`.
+Launch them together with `node scripts/relay.mjs --db "$(node scripts/artifact-root.mjs)/relay-dev" --port 8196`.
 Keep the LMDB directory across restarts. [The relay manifest](../relay/strfry.json)
 pins the source, dependencies, alternate download URLs and checksums. Pass
 `--rebuild` to the preparation script to rebuild the executable from those
@@ -136,10 +137,10 @@ that URL to the signed authentication event for that backup route. For a new
 user-selected relay that requires NIP-42, set its canonical service URL to the
 exact onion WebSocket address users enter.
 
-Build scripts resolve artifacts from `ARKET_ARTIFACTS` or the `.local/artifacts`
-symlink. Point it to an existing directory; set `ARKET_ARTIFACT_MOUNT` if the volume
+Build scripts create `.local/artifacts` by default. To use a different directory,
+set `ARKET_ARTIFACTS` to an existing path. Set `ARKET_ARTIFACT_MOUNT` if the volume
 must be mounted. Native scripts can take a descriptor path explicitly or read
-`ARKET_DEPLOYMENT_DESCRIPTOR` from the environment or `.env`; see `.env.example`.
+`ARKET_DEPLOYMENT_DESCRIPTOR` from the environment or `.env`. See [the template](../.env.example).
 The descriptor remains the single source of build-time coordinator identity and routes.
 
 To build the web package and both installed apps together, pass the target web
@@ -207,8 +208,8 @@ including bond, observation, input exclusion, VTXO, outpoint, PSBT and CSV.
 
 ## Questions to start with
 
-- Who signs before I pay the seller? Both traders sign to lock their own contributions. The buyer then signs the exact payout before the payment step opens. See the [normal trade sequence](../CONTRACTS.md#5-a-normal-trade-step-by-step).
-- Can the arbitrator spend my deposit alone? No. Spending a matched escrow with the arbitrator requires a trader’s signature as well. For an online spend, the Ark provider also signs. See the [escrow branches](../CONTRACTS.md#2-what-the-escrow-contract-actually-is).
-- How does Arket decide who took an offer? The coordinator accepts one verified, funded take and records the match in PostgreSQL. Your wallet checks the coordinator’s authenticated reply. See [authority and HTTP](nostr-and-authority.md#2-authority-does-not-require-a-separate-http-check).
+- Who signs before I pay the seller? Both traders sign to lock their own contributions. The buyer’s wallet verifies both outputs and signs the exact payout and one free renewal before payment opens. See the [normal trade sequence](../CONTRACTS.md#5-a-normal-trade-step-by-step).
+- Can the arbitrator spend my deposit alone? No. In funded escrow the arbitrator needs a trader’s signature, plus the provider online. The original unpaired maker deposit is different. After its signed timeout the arbitrator and provider can spend it together. See the [escrow branches](../CONTRACTS.md#2-what-the-escrow-contract-actually-is).
+- How does Arket decide who took an offer? The coordinator accepts one verified, funded take and records the match in PostgreSQL. The offer stays visible while takers fund. Losing takers can recover their own contribution. See [authority and HTTP](nostr-and-authority.md#2-authority-does-not-require-a-separate-http-check).
 - Does an ordinary Ark payment go through Nostr? No. Your wallet sends the payment through the Ark SDK and provider. The wallet uses Nostr for marketplace requests and encrypted recovery records. See [what uses other transports](nostr-and-authority.md#8-what-does-not-use-the-marketplace-nostr-channel).
 - What if I lose the connection after approving a payment? Reopen the saved payment to check whether it went through. Sending again could pay the recipient twice. For other outages, see [failure behavior](system-map.md#5-what-an-outage-means).

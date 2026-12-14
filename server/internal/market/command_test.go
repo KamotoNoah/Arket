@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestSignedTradePayloadShape(t *testing.T) {
+	for _, valid := range []string{`{}`, `{"count":1,"blinded":"a"}`, ` {"directFunding":{"fundingWindow":10800}} `} {
+		if _, err := DecodeTradePayload(valid); err != nil {
+			t.Fatalf("rejected payload %s", valid)
+		}
+	}
+	for _, invalid := range []string{`null`, `{} {}`, `{}?`, `[]`, `{"extra":true}`, `{"directFunding":{"fundingWindow":10800,"extra":false}}`, `{"locks":[{"extra":1}]}`} {
+		if _, err := DecodeTradePayload(invalid); err == nil {
+			t.Fatalf("accepted payload %s", invalid)
+		}
+	}
+}
+
 func TestOfferResumeAtExpiry(t *testing.T) {
 	const generation = "aaaaaaaa-0000-4000-8000-000000000000"
 	trade := wire.Trade{Id: "offer", Maker: "maker", State: "paused", Revision: "2"}

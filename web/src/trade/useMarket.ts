@@ -1,4 +1,4 @@
-import {DEPLOYMENT} from "../deployment";
+import {APP_STORAGE} from "../deployment";
 import {inactiveDraft} from "./catalog";
 import {useNow} from "../ui/time";
 import { useCallback,useMemo,useEffect, useEffectEvent, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import {
   savedTradeFailure,
 } from "./client";
 import { all, rememberTrades, type TradeView } from "./storage";
-import type { Session, Snapshot, Trade } from "../protocol";
+import {POLICY,type Session,type Snapshot,type Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade,mergeTrades} from "./view";
@@ -21,11 +21,11 @@ type Page={next?:string;loaded:boolean;loading:boolean;error:string};
 type ReadTarget = {kind:Exclude<TradeRead,"detail">;id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
 // Only the public snapshot/stream populates this display fallback. It does
 // not seed live revision checks, authenticated pages, or take admission.
-const publicCacheKey=`arket.market.public-listings:${DEPLOYMENT}`;
+const publicCacheKey=`${APP_STORAGE}.public-listings`;
 function savedPublicListings():Trade[]{
   try{
     const rows:unknown=JSON.parse(localStorage.getItem(publicCacheKey)??"null");
-    if(Array.isArray(rows))return rows.filter(row=>row?.state==="listed"&&typeof row.id==="string"&&
+    if(Array.isArray(rows))return rows.filter(row=>row?.policy_id===POLICY&&row.state==="listed"&&typeof row.id==="string"&&
       typeof row.revision==="string"&&/^\d+$/.test(row.revision)&&!row.recipient_recovery&&!row.taker).slice(0,50);
   }catch{}
   return [];
@@ -47,7 +47,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const owned=trades.find(row=>row.id===selection.id);
     return owned?mergeTrades([selection],[owned])[0]:selection;
   },[selection,trades]);
-  const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined);
+  const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
+    session?.actor===actor?trades:[]);
   const [error, setError] = useState("");
   const [authenticationError,setAuthenticationError]=useState("");
   const [publicError,setPublicError]=useState(""),[privateError,setPrivateError]=useState("");
@@ -198,16 +199,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     // Only this observer's freshly authorized active page can suppress details.
     // Display caches and membership hints never establish a revision.
     let activeDetails=new Map<string,string>();
-    async function recentSnapshot<T>(){
-      if(activeDetails.size){
-        try{return await request<T>("snapshot",{recent:true,known:Object.fromEntries(activeDetails)});}
-        catch(error){
-          // Older coordinators reject unknown request fields.
-          if(!current()||!(error instanceof RequestError)||error.status!==400)throw error;
-        }
-      }
-      return request<T>("snapshot",{recent:true});
-    }
+    const recentSnapshot=<T,>()=>request<T>("snapshot",{recent:true,known:activeDetails.size?Object.fromEntries(activeDetails):undefined});
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
       const satisfied=()=>target.kind!=="recent"&&target.kind!=="updateHeads"&&revision!==undefined&&hasRevision(target.kind,target.id,revision);
@@ -237,7 +229,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           await refresh<TradeUpdatePage>({kind:"updateHeads",ids},page=>{
             if(accountScope.current!==scope)return;
             updates.grant(ids);
-            updates.ingest(page.updates);
+            updates.ingest(page.updates,"heads");
           });
         }
       }finally{checkingUpdateHeads=false;}
@@ -413,7 +405,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         },error=>{
           if(disposed||accountScope.current!==scope)return;
           if(updateBatch.length){
-            updates.ingest(updateBatch,true);
+            updates.ingest(updateBatch,"live");
             updateBatch=[];
           }
           setConnected(!error);
@@ -449,16 +441,21 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           ...[...owned].filter(id=>{const view=views.current.get(id);return view&&!closedTrade(view);})]);
         setReady(true);
         const failed=new Set<string>(),granted=new Set<string>(),ids=[...priority];
+        const grantOwned=async(batch:string[])=>{
+          const needed=batch.filter(id=>!granted.has(id));
+          if(!needed.length)return;
+          const results=await grantBatch(needed);
+          results.forEach((result,i)=>{
+            if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));
+            else granted.add(needed[i]);
+          });
+        };
         activeGrants=(async()=>{
           // Show the first authorized trades promptly, then reconcile the complete set.
           // This active pass never enumerates history. The bounded recent
           // projection below grants at most ten additional personas.
           for(let offset=0;offset<Math.max(1,ids.length)&&!disposed;offset+=4){
-            const batch=ids.slice(offset,offset+4),results=await grantBatch(batch);
-            results.forEach((result,i)=>{
-              if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));
-              else granted.add(batch[i]);
-            });
+            await grantOwned(ids.slice(offset,offset+4));
             if(disposed)return;
             if(offset===0||offset+4>=ids.length){
               await loadPage("active",true);if(disposed)return;setOwnReady(true);
@@ -497,14 +494,11 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         // display cache or outgoing operations. Bounded authenticated summaries
         // supply exact locators; the worker checks durable journal admission.
         const unknown=[...owned].filter(id=>
-          !priority.has(id)&&!currentActiveIDs.has(id)&&!hasRevision("detail",id)&&!hasRevision("recipient",id));
+          !currentActiveIDs.has(id)&&!hasRevision("detail",id)&&!hasRevision("recipient",id));
         for(let offset=0;offset<unknown.length&&!disposed;offset+=4){
-          const batch=unknown.slice(offset,offset+4),results=await grantBatch(batch);if(disposed)return;
-          await Promise.all(batch.map(async(id,i)=>{
-            const grant = results[i];
-            if(grant.status==="rejected"){failed.add(savedTradeFailure(grant.reason));return;}
-            await discoverRecipient(id);
-          }));
+          const batch=unknown.slice(offset,offset+4);
+          await grantOwned(batch);if(disposed)return;
+          await Promise.all(batch.filter(id=>granted.has(id)).map(id=>discoverRecipient(id)));
         }
         if(current()&&failed.size)setPrivateError("Some saved trades couldn’t be loaded. " + [...failed].join(" ") + " This is separate from wallet spending permission.");
       }catch(error){if(current())setPrivateError(error instanceof Error?error.message:"Could not load saved trades.");}

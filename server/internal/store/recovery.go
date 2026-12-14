@@ -82,8 +82,8 @@ func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*Tak
 	return &grant, nil
 }
 
-// PrepareTake locks the same listing as match and availability. The receipt
-// grants this exact attempt permission to proceed and leaves the listing public.
+// PrepareTake records one wallet's exact authorization. It neither reserves
+// the offer nor changes its public projection. Match commits the funded winner.
 func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, rate market.RateQuote,
 	standing *market.StandingPresentation, value wire.StoredCoordinatorRecovery, window *market.StandingWindowProof, settlementValid bool, grant ...TakeWriterGrant) (wire.StoredCoordinatorRecovery, error) {
 	tx, err := s.Pool.Begin(ctx)
@@ -123,7 +123,7 @@ func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, rate marke
 	}
 	if !retained {
 		d, err := market.ReadDetails(current)
-		if !settlementValid || err != nil || d.DirectFunding == nil || market.RetiredTradeHeld(current) || current.State != "listed" || current.Revision != c.ExpectedRevision ||
+		if !settlementValid || err != nil || d.DirectFunding == nil || current.State != "listed" || current.Revision != c.ExpectedRevision ||
 			market.OfferExpired(d, time.Now().Unix()) || market.VerifyRate(rate, d.Arbiter, true) != nil {
 			return refuse()
 		}

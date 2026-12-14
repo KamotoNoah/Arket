@@ -1,4 +1,6 @@
 import {test,expect} from "@playwright/test";
+import {expectStanding} from "./standing-helpers";
+import {observeWallet} from "../../scripts/live-lightning";
 import {ArkAddress} from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
 import {receiveArkAddress, createWallet,navigate,prepareOfferReview,confirmOffer,confirmTradeAction,openSavedTrade,restoreWallet,takeOffer} from "./helpers";
@@ -61,6 +63,7 @@ test("two matched trades reconcile one maker reputation without another admissio
  const f=await boardingFixture(),contexts=await Promise.all([0,1,2].map(()=>browser.newContext()));
  try{
   const [maker,...takers]=await Promise.all(contexts.map(async context=>{
+   await observeWallet(context);
    const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
    await page.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
@@ -77,7 +80,7 @@ test("two matched trades reconcile one maker reputation without another admissio
   for(const taker of takers){
    await navigate(maker,"Market");await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
    await prepareOfferReview(maker,{role:"seller"});await confirmOffer(maker);
-   const room=maker.locator("[data-trade-id]");await expect(room).toHaveAttribute("data-trade-state","draft");
+   const room=maker.locator("[data-trade-id]");await expect(room).toHaveAttribute("data-trade-state","draft",{timeout:30000});
    const id=(await room.getAttribute("data-trade-id"))!;ids.push(id);
    await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
    await expect(room).toHaveAttribute("data-trade-state","listed",{timeout:30000});
@@ -99,7 +102,7 @@ test("two matched trades reconcile one maker reputation without another admissio
    await confirmTradeAction(maker,"Release Bitcoin");
    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("completed");
    await navigate(maker,"Market");
-   await expect(maker.locator("[data-standing]")).toHaveText(`Reputation New · ${index+1}`,{timeout:30000});
+   await expectStanding(maker,index+1);
    if(index===0){
     expect((await f.trade(ids[1]!)).state).toBe("funded");
     expect(makerClosures.size).toBe(0);

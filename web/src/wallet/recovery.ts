@@ -292,7 +292,7 @@ export function decodeRecovery(key: Uint8Array, value: Event, parts:Event[]=[]):
 export function terminalRecoveryRecord(record:RecoveryRecord) {
   if(record.revision!==1||record.parent!==null)return false;
   const {entity,payload}=record;
-  const financial=/^financial:([0-9a-f]{64}):(observed|boarding-aborted|superseded|admission-refused)$/.exec(entity);
+  const financial=/^financial:([0-9a-f]{64}):(observed|boarding-aborted|superseded|admission-refused|sale-retired)$/.exec(entity);
   if(financial)return payload.stage===financial[2]&&(financial[2]==="superseded"
     ? typeof payload.replacement==="string"&&/^[0-9a-f]{64}$/.test(payload.replacement)
     : payload.arkTxid===financial[1]&&(financial[2]!=="admission-refused"||typeof payload.submitDigest==="string"&&/^[0-9a-f]{64}$/.test(payload.submitDigest)));
@@ -1059,10 +1059,10 @@ export class RecoveryReplicas {
     try{exits = [...events.values()].filter(event => {
       try {
         const record = decodeRecord(author,conversation,event,events);
-        const financial=/^financial:[0-9a-f]{64}:(submit|finalize|observed|superseded|admission-refused|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(record.entity);
+        const financial=/^financial:[0-9a-f]{64}:(submit|finalize|observed|superseded|admission-refused|sale-retired|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(record.entity);
         return record.revision === 1 && record.parent === null && (record.entity.startsWith("exit:") ||
           record.entity.startsWith("exit-combined:") || record.entity.startsWith("bitcoin:") || record.entity.startsWith("bitcoin-preparation:") || record.entity.startsWith("lightning:") ||
-          record.entity.startsWith("renewal-sponsor:") || record.entity.startsWith("lightning-send:") || !!financial&&financial[1]===record.payload.stage ||
+          record.entity.startsWith("renewal-sponsor:") || record.entity.startsWith("seller-funding:") || record.entity.startsWith("lightning-send:") || !!financial&&financial[1]===record.payload.stage ||
           record.entity.startsWith("bitcoin-outcome:")&&record.payload.kind==="bitcoin-dispute-delivery");
       } catch { return false; }
     });}finally{conversation.fill(0);}

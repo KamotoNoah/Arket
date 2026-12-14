@@ -17,16 +17,15 @@ import {
   verifyTapscriptSignatures,
   type SendParams,
   type ArkadeInfo,
-  type Wallet,
-  DefaultVtxo,
-  VHTLCV2ContractHandler,
+  ArkadeContractHandler,
+  collectContracts,
   contractSigner,
 } from "@arkade-os/sdk";
 import { escrowScript, makerBondScript } from "./contracts";
-import {lightningSendContract,pushRefundWithoutReceiver,requestLightningSend,LIGHTNING_SEND_PAIR} from "@arkade-os/swap/protocol";
-import {arkFixtureInfo} from "../../test/ark-fixture";
-import {fixtureInvoice} from "../../test/lightning-fixture";
-import {lightningInvoice} from "./invoice";
+import {pushRefundWithoutReceiver} from "@arkade-os/swap/protocol";
+import {fixtureHtlc,fixtureInvoice} from "../../test/lightning-fixture";
+import {fixtureHtlcVersion} from "../../test/swap-record";
+import {swapClientFixture} from "../../test/swap-client-fixture";
 import { hex } from "../protocol";
 
 const vector = JSON.parse(
@@ -34,50 +33,57 @@ const vector = JSON.parse(
 );
 const unhex = (value: string) => new Uint8Array(Buffer.from(value, "hex"));
 
-test("public Lightning send verifies its quote, persists public refund locators and reconstructs the same contract without funding",async t=>{
-  const sender=SingleKey.fromRandomBytes(),server=SingleKey.fromRandomBytes(),solver=SingleKey.fromRandomBytes(),emulator=SingleKey.fromRandomBytes();
-  const senderKey=await sender.xOnlyPublicKey(),serverKey=await server.xOnlyPublicKey(),solverKey=await solver.xOnlyPublicKey();
-  const refundScript=new DefaultVtxo.Script({pubKey:senderKey,serverPubKey:serverKey,csvTimelock:{type:"seconds",value:2048n}});
-  const address=new ArkAddress(serverKey,refundScript.pkScript.slice(2),"tark").encode();
-  let writes=0,quotes=0,forged=false;
-  t.mock.method(sender,"sign",async()=>{throw new Error("A quote must not add Bitcoin spending signatures.");});
-  const wallet={identity:sender,async getAddress(){return address;},async getOperatorInfo(){return info;},async getContractManager(){return {async createContract(){writes++;}};}} as unknown as Wallet;
-  const info={...arkFixtureInfo(),signerPubkey:"02"+hex(serverKey)};
-  t.mock.method(globalThis,"fetch",async(input:RequestInfo|URL)=>{
-    assert.equal(new URL(String(input)).pathname,"/v1/info");return Response.json(info);
+test("public Lightning send verifies its quote and restores the exact refund contract before submission",async t=>{
+  const f=await swapClientFixture(t,"prepared",true),address=await f.wallet.getAddress();
+  const script=hex(ArkAddress.decode(address).pkScript);
+  f.setCoins([{...f.coins[0],txid:"dd".repeat(32),script,contractScript:script,value:50000}]);
+  await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});await f.start();
+  const transport=f.solver.transport,request=transport.requestQuote.bind(transport);
+  let refundAddress="",corrupt:"address"|"amount"|"version"|undefined;
+  t.mock.method(transport,"requestQuote",async(payload:Record<string,unknown>)=>{
+    refundAddress=(payload.profile as {refund_address:string}).refund_address;
+    const reply=await request(payload);
+    if(corrupt==="address")reply.profile.lockup_address=address;
+    if(corrupt==="amount")reply.profile.amount="9999";
+    if(corrupt==="version")delete reply.contract_version;
+    return reply;
   });
-  const invoice=lightningInvoice(fixtureInvoice("20".repeat(32),10000));
-  const transport={async requestQuote(payload:Record<string,unknown>){
-    quotes++;const p=payload.profile as {client_refund_pubkey:string;refund_address:string},now=Math.floor(Date.now()/1000),refund=now+10800;
-    const receiverPkScript=new Uint8Array([0x51,0x20,...solverKey]);
-    const script=lightningSendContract({solverPubkey:solverKey,senderPubkey:unhex(p.client_refund_pubkey),operatorPubkey:serverKey,
-      paymentHash:invoice.paymentHash,refundLocktime:refund,claimDelay:2048,refundWithoutReceiverDelay:16384,
-      emulatorPubkey:await emulator.xOnlyPublicKey(),refundPkScript:ArkAddress.decode(p.refund_address).pkScript,receiverPkScript});
-    return {v:1 as const,type:"rfq_quote" as const,rfq_id:String(payload.rfq_id),pair:LIGHTNING_SEND_PAIR,
-      solver_pubkey:hex(solverKey),from_amount:10100,to_amount:10000,valid_until:now+300,refund_locktime:refund,
-      profile:{receiver_pk_script:hex(receiverPkScript),refund_without_receiver_delay:16384,
-        lockup_address:forged?address:new ArkAddress(serverKey,script.pkScript.slice(2),"tark").encode()}};
-  },async status(){return null;},async close(){}};
-  const quote=await requestLightningSend(wallet,transport,{invoice,emulatorPubkey:"02"+hex(await emulator.xOnlyPublicKey())});
-  assert.equal(quote.fundAmount,10100);assert.equal(writes,1);assert.equal(quotes,1);
-  const saved=JSON.parse(JSON.stringify({params:VHTLCV2ContractHandler.serializeParams(quote.script.options),descriptor:quote.secrets.descriptor,
-    address:quote.address,refundAddress:quote.refundAddress,validUntil:quote.quote.valid_until}));
-  const restored=VHTLCV2ContractHandler.createScript(saved.params),signer=await contractSigner(wallet,saved.descriptor);
-  assert.equal(hex(restored.pkScript),hex(ArkAddress.decode(saved.address).pkScript));
-  assert.equal(hex(await signer.xOnlyPublicKey()),hex(restored.options.sender));
-  assert.equal(hex(restored.options.nonInteractiveParameters!.senderPkScript),hex(ArkAddress.decode(saved.refundAddress).pkScript));
-  forged=true;
-  await assert.rejects(requestLightningSend(wallet,transport,{invoice,emulatorPubkey:"02"+hex(await emulator.xOnlyPublicKey())}));
-  assert.equal(writes,1,"a forged lockup cannot be registered or funded");
+  const signing=t.mock.method(f.wallet.identity,"sign");
+  for(const [i,field] of (["address","amount","version"] as const).entries()){
+    corrupt=field;
+    const hash=String(21+i).repeat(32);
+    await assert.rejects(f.client.quote({to:fixtureInvoice(hash,10000)}));
+    const rejected=f.solver.quotes.get(hash)!.script;
+    assert.equal((await collectContracts(f.wallet.contractRepository,{script:hex(rejected)})).length,0);
+  }
+  corrupt=undefined;
+  const to=fixtureInvoice("20".repeat(32),10000);
+  const quote=await f.client.quote({to});
+  assert.equal(quote.give.amount,10100n);
+  assert.equal(quote.take.amount,10000n);
+  assert.equal(signing.mock.callCount(),0,"quoting must not sign a Bitcoin spend");
+  assert.equal(f.sdk.calls.submit.length,0);
+  assert.equal(await f.store.getSwapRecord(quote.id),undefined);
+  await assert.rejects(f.client.accept(quote),/fixture storage unavailable at prepared/);
+  const saved=JSON.parse(JSON.stringify(await f.record(quote.id)));
+  assert.equal(saved.contractVersion,fixtureHtlcVersion);
+  const restored=ArkadeContractHandler.createScript(saved.lockupParams);
+  const signer=await contractSigner(f.wallet,saved.profile.signer.signingDescriptor);
+  assert.equal(hex(restored.pkScript),hex(ArkAddress.decode(saved.lockupAddress).pkScript));
+  assert.deepEqual(restored.args.sender,await signer.xOnlyPublicKey());
+  assert.deepEqual(restored.args.senderScript,ArkAddress.decode(refundAddress).pkScript.slice(2));
+  assert.equal(restored.args.minClaimSat,10100n);
+  assert.equal(restored.args.claimFeeCapSat,0n);
+  assert.equal(f.sdk.calls.submit.length,0,"a forged or unrecorded lockup cannot be funded");
 });
 
 test("public Lightning refund sets exact CLTV but has no authoritative maturity preflight",async()=>{
-  const [sender,receiver,server,emulator]=Array.from({length:4},()=>SingleKey.fromRandomBytes());
+  const [sender,receiver,server]=Array.from({length:3},()=>SingleKey.fromRandomBytes());
   const refundLocktime=Math.floor(Date.now()/1000)-60,chainMTP=refundLocktime-3600;
   const senderKey=await sender.xOnlyPublicKey(),serverKey=await server.xOnlyPublicKey();
-  const script=lightningSendContract({senderPubkey:senderKey,solverPubkey:await receiver.xOnlyPublicKey(),operatorPubkey:serverKey,
-    emulatorPubkey:await emulator.xOnlyPublicKey(),paymentHash:"10".repeat(32),refundLocktime,claimDelay:2048,refundWithoutReceiverDelay:8192,
-    receiverPkScript:new Uint8Array([0x51,0x20,...await receiver.xOnlyPublicKey()]),refundPkScript:new Uint8Array([0x51,0x20,...senderKey])});
+  const script=fixtureHtlc({sender:senderKey,receiver:await receiver.xOnlyPublicKey(),operatorKey:serverKey,
+    paymentHash:"10".repeat(32),refundLocktime,exitDelay:2048,amount:10000,
+    receiverPkScript:new Uint8Array([0x51,0x20,...await receiver.xOnlyPublicKey()]),senderPkScript:new Uint8Array([0x51,0x20,...senderKey])});
   let submits=0,finalizes=0;
   const checkpoint=CSVMultisigTapscript.encode({pubkeys:[serverKey],timelock:{type:"seconds",value:4096n}});
   await assert.rejects(pushRefundWithoutReceiver({async getInfo(){return {checkpointTapscript:hex(checkpoint.script),network:"regtest",forfeitPubkey:"02"+hex(serverKey)} as ArkadeInfo;},
@@ -135,9 +141,9 @@ test("public SDK reproduces the shared six-leaf escrow and distinct maker bond",
   const bond = makerBondScript(keys[0], keys[2], keys[3], {
     type: "seconds",
     value: 86_016n,
-  });
+  }, vector.contract.penalty_at);
   assert.equal(hex(bond.pkScript), vector.contract.maker_bond_pk_script);
-  assert.equal(bond.scripts.length, 2);
+  assert.equal(bond.scripts.length, 3);
   assert.throws(() =>
     escrowScript(keys[0], keys[0], keys[2], keys[3], {
       type: "seconds",

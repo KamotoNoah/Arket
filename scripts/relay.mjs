@@ -1,6 +1,6 @@
 // Shared stock-strfry configuration, launch and real EOSE readiness for checks
 // and preview setup. The production service executes strfry directly.
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,realpathSync} from 'node:fs';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
@@ -43,7 +43,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  writeFileSync(config,relayConfig({db:resolve(v.db),port,bind:v.bind,policy:resolve(v.policy),serviceURL:v['service-url']}));
  if(v['config-only'])process.exit(0);
  // Stock strfry can exit before logging from deeply nested qualification checkouts.
- const binary=v.binary.includes('/')?resolve(v.binary):v.binary;
+ const binary=v.binary.includes('/')?realpathSync(v.binary):v.binary;
  const child=spawn(binary,['--config',resolve(config),'relay'],{stdio:'inherit',cwd:'/'});
  for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>child.kill(signal));
  const exited=new Promise(resolve=>{child.once('error',error=>{console.error(error.message);resolve(1);});child.once('exit',(code,signal)=>resolve(code??(signal?1:0)));});

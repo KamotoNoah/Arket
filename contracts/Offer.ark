@@ -1,0 +1,15 @@
+contract Offer(pubkey maker, pubkey arbiter, int penaltyAt) {
+    function spend(signature m, signature a, signature op) tapscript {
+        require(checkMultisig([maker, arbiter, operator], [m, a, op]));
+    }
+
+    function exit(signature m, signature a) tapscript {
+        require(older(operatorExitDelay));
+        require(checkMultisig([maker, arbiter], [m, a]));
+    }
+
+    function timeout(signature a, signature op) tapscript {
+        require(after(penaltyAt));
+        require(checkMultisig([arbiter, operator], [a, op]));
+    }
+}

@@ -1,12 +1,47 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = fileURLToPath(new URL("native-bootstrap.mjs", import.meta.url));
+test("local configuration and signing files stay out of Git and native staging", t => {
+  const root = mkdtempSync(join(tmpdir(), "arket-source-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "input");
+  const stage = join(root, "stage");
+  const privateFiles = [
+    ".work/film.mp4", ".local/profile/wallet.db", ".settings/session.json",
+    ".env", ".env.local", "operator/arbiter.key.standing", "operator/arbiter.key.service",
+    "operator/signing.p12", "operator/secret.token", "web/playwright-report/data.zip",
+  ];
+  const shared = ["web/src/main.tsx", "scripts/native-bootstrap.mjs"];
+  for (const name of [...privateFiles, ...shared, ".github/workflows/checks.yml", ".env.example"]) {
+    const file = join(source, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "fixture");
+  }
+  writeFileSync(join(source, ".gitignore"), readFileSync(new URL("../.gitignore", import.meta.url)));
+  const run = (cmd, args) => {
+    const result = spawnSync(cmd, args, { cwd: source, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  run("git", ["init", "--quiet", "--template="]);
+  const listed = run("git", ["-c", "core.excludesFile=/dev/null", "ls-files", "--others", "--exclude-standard"]);
+  assert.deepEqual(listed.trim().split("\n").sort(),
+    [".env.example", ".gitignore", ".github/workflows/checks.yml", ...shared].sort());
+  if (spawnSync("rsync", ["--version"]).error?.code === "ENOENT") {
+    t.diagnostic("Skipped the native staging check because rsync is unavailable.");
+    return;
+  }
+  const copy = fileURLToPath(new URL("native-web.sh", import.meta.url));
+  run("bash", ["-euc", 'source "$1"; copy_build_source "$PWD" "$2"', "stage", copy, stage]);
+  for (const name of privateFiles) assert.equal(existsSync(join(stage, name)), false, name);
+  for (const name of shared) assert.equal(readFileSync(join(stage, name), "utf8"), "fixture");
+});
 const identity = { network: "mutinynet", service: "a".repeat(64) };
 const tor = `wss://${"b".repeat(56)}.onion/relay`;
 const web = { ...identity, relays: ["/relay"] };
@@ -85,9 +120,13 @@ test("backup authentication aliases are bundled only for installed routes", t =>
   const canonical = "ws://127.0.0.1:8195/relay";
   const destination = join(directory, "bundled.json");
   const input = join(directory, "input.json");
-  const result=run(write(input,{...android,backupAuthRelays:{[tor]:canonical}}),destination);
+  const backupAuthRelays = { [android.relays[0]]: canonical, [tor]: canonical };
+  const relays = [...android.relays, "wss://public.example.test/"];
+  const result=run(write(input,{...android,relays,backupAuthRelays}),destination);
   assert.equal(result.status,0,result.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(destination,"utf8")).backupAuthRelays,{[tor]:canonical});
+  const bundled = JSON.parse(readFileSync(destination,"utf8"));
+  assert.deepEqual(bundled.backupAuthRelays,backupAuthRelays);
+  assert.deepEqual(bundled.relays,relays);
   const unknown=run(write(input,{...android,backupAuthRelays:{"wss://other.example/relay":canonical}}),destination);
   assert.notEqual(unknown.status,0);
   assert.match(unknown.stderr,/installed relay routes/);
@@ -123,6 +162,19 @@ test("both installed Tor wallets can read bootstrap progress", () => {
   assert.equal(canRead("android", "connection"), true);
   assert.equal(canRead("linux", "main"), true);
   assert.equal(canRead("linux", "connection"), false);
+});
+
+for (const permission of ["allow-trade-notification", "allow-open-telegram"])
+test(`${permission} is limited to the installed wallet windows`, () => {
+  const config = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
+  const windows = platform => config.app.security.capabilities
+    .filter(capability => (!capability.platforms || capability.platforms.includes(platform)) &&
+      capability.permissions.includes(permission))
+    .flatMap(capability => capability.windows);
+  for (const platform of ["linux", "macOS", "windows"]) assert.deepEqual(windows(platform), ["main"]);
+  // Android reuses the setup WebView. The command also checks route admission.
+  assert.deepEqual(windows("android"), ["connection"]);
+  assert.deepEqual(windows("iOS"), []);
 });
 
 test("native wallets can reach the operator, explorer and renewal executor on each network", () => {

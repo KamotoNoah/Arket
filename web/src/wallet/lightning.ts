@@ -1,12 +1,12 @@
-import {NETWORK} from "../deployment";
+import {CHAIN,NETWORK} from "../deployment";
 import mainnetSolver from "./mainnet-solver.json" with { type: "json" };
 import {arkBalanceView} from "./ark";
 import { paymentAmount } from "../protocol";
 import {FinancialPending,WalletRefusal,lightningAttemptStatus,lightningRecordIssue,type WalletState, type WalletCommand} from "./types";
 import type { WalletKeys } from "./keys";
-import { arkade, ArkAddress, contractSigner, claimWithPreimageIdentity,
+import { ArkAddress, contractSigner, claimWithPreimageIdentity,
   HDDescriptorProvider,InMemoryWalletRepository,deriveDescriptorLeafPubKey,resolveDescriptorSigner,Transaction,scriptFromTapLeafScript,
-  TxWeightEstimator,serializeExitPackage,type OnchainWallet,
+  TxWeightEstimator,serializeExitPackage,OnchainWallet,
   type MnemonicIdentity,type Wallet } from "@arkade-os/sdk";
 import { ripemd160 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -16,8 +16,9 @@ import {SwapRefusal,QuoteExpired,QuoteVerificationFailed,DiscoverySnapshotUnavai
 import { hex, unhex } from "../protocol";
 import { type RecoveryHead, type RecoveryRecord } from "./recovery";
 import { queueRecovery } from "./recovery-store";
-import { signedExitAncestors,finalizeExitTransaction } from "./escrow-exit";
-import { verifyExitGraph,mergeExitRoots,readExitPackage,exitInputs,type ExitMaterial } from "./exit";
+import { captureExitAncestors,signedExitAncestors,finalizeExitTransaction } from "./escrow-exit";
+import { bitcoinExitProvider,exitCollectionReader,fundingAncestors,prepareSavedOwnedExit,requireExitCoverage,savedOwnedExit,
+  verifyExitMaterial,verifyExitGraph,mergeExitRoots,readExitPackage,exitInputs,type ExitMaterial } from "./exit";
 
 // Only closed SDK categories and bounded numeric refusal facts cross the worker.
 // Provider text may contain the full invoice; never expose its raw message/cause.
@@ -68,7 +69,7 @@ export function lightningExitTerms(record:CorridorSwapRecord){
     if(!(value instanceof Uint8Array)||value.length!==size)throw new Error("Lightning recovery contract argument differs.");
     return value;
   }
-  const script=lockup instanceof arkade.ArkadeProgramScript?{
+  const script={
     pkScript:lockup.pkScript,
     options:{
       refundLocktime:lockup.args.refundLocktime,
@@ -80,12 +81,6 @@ export function lightningExitTerms(record:CorridorSwapRecord){
     unilateralClaim:()=>lockup.functionByName("unilateralClaim")!.tapLeafScript,
     unilateralRefundWithoutReceiver:()=>lockup.functionByName("unilateralRefundWithoutReceiver")!.tapLeafScript,
     payoutScript:hex(Uint8Array.of(0x51,0x20,...arg(lockup.args.receiverScript,32))),
-  }:{
-    pkScript:lockup.pkScript,
-    options:lockup.options,
-    unilateralClaim:()=>lockup.unilateralClaim(),
-    unilateralRefundWithoutReceiver:()=>lockup.unilateralRefundWithoutReceiver(),
-    payoutScript:record.lockupParams.nonInteractiveClaimReceiverPkScript,
   };
   const descriptor=rfqSignerOf(native)?.signingDescriptor,incoming=record.kind==="lightning_receive";
   const expectedAmount=Number(record.take.amount),fundAmount=Number(record.give.amount);
@@ -227,6 +222,35 @@ export async function prepareCombinedClaim(materials:ExitMaterial[],records:Map<
 // The SDK client owns observation, durable attempts and its polling cadence.
 // Arket projects its current records; it keeps no duplicate swap registry.
 type ReceivingConnection = Awaited<ReturnType<typeof import("./ark").connectArk>>;
+// The SDK stores the signed funding transaction and checkpoints. Reuse them
+// and the inputs' verified ancestry before asking an indexer for a fresh graph.
+async function saveLightningRefund(wallet:Wallet,keys:WalletKeys,record:CorridorSwapRecord,current:()=>void) {
+  const txid=record.fundingTxid;
+  if(!txid||record.kind!=="lightning_send"||["settled","refunded","failed"].includes(record.state))return;
+  const attempt=record.attempts?.find(a=>a.kind==="fund")?.transaction;
+  if(attempt&&attempt.id!==txid)throw new Error("Lightning recovery funding transaction differs.");
+  const coin={txid,vout:0,value:Number(record.give.amount),script:record.lockupPkScript};
+  const destination=(await OnchainWallet.create(wallet.identity,CHAIN.sdk,wallet.onchainProvider)).address;
+  if(await savedOwnedExit(keys.accountID,keys.recovery,coin,destination))return;
+  const {script,descriptor}=lightningExitTerms(record);
+  const identity=await contractSigner(wallet,descriptor);
+  if(hex(await identity.xOnlyPublicKey())!==hex(script.options.sender)||hex(wallet.operatorPubkey)!==hex(script.options.server))
+    throw new Error("Lightning refund signer or operator differs.");
+  const finalArkTx=attempt?.response?.finalArkTx,checkpoints=attempt?.finalCheckpointTxs;
+  const covered=attempt&&finalArkTx&&checkpoints
+    ?await requireExitCoverage(keys.accountID,keys.recovery,attempt,destination).catch(()=>undefined):undefined;
+  current();
+  const reader=exitCollectionReader(bitcoinExitProvider,()=>{current();return true;});
+  const {transactions,roots}=covered&&finalArkTx&&checkpoints
+    ?fundingAncestors(covered,checkpoints,finalArkTx)
+    :await captureExitAncestors(wallet,coin,reader);
+  current();
+  const material=await prepareSavedOwnedExit(wallet,coin,transactions,roots,destination,{identity,params:record.lockupParams!});
+  if(covered)await verifyExitGraph(material);
+  else await verifyExitMaterial(material,undefined,reader);
+  current();
+  await queueRecovery(keys.accountID,keys.recovery,`exit:${material.outpoint}`,material,false,current);
+}
 type LightningProgressIssue="provider"|"restored"|"attempt_missing"|"record_changed";
 // One display projection for live updates and lazy receipt inspection. Reading
 // a saved record never resumes the manager or grants financial authority.
@@ -299,6 +323,7 @@ export class ReceivingSession {
   private backupRequests=new Set<string>();
   private backupWork?:Promise<void>;
   private receiverCheck?:AbortController;
+  private readonly receiverLifetime=new AbortController();
   private closed=false;
   constructor(private readonly options:ReceivingOptions){}
   get pending(){return this.work;}
@@ -315,6 +340,7 @@ export class ReceivingSession {
     if(this.closed||connection!==this.options.connection())throw new Error("Wallet session changed.");
   }
   close(){
+    this.receiverLifetime.abort();
     this.receiverCheck?.abort();
     this.closed=true;this.subscription?.();this.backupRequests.clear();this.quote=undefined;
     void this.client?.[Symbol.asyncDispose]();this.client=undefined;
@@ -339,6 +365,7 @@ export class ReceivingSession {
           const stored=await connection.swaps.getSwapRecord(next);this.current(connection);
           if(!stored)throw new Error("Saved Lightning backup record is unavailable.");
           await queueRecovery(this.options.keys.accountID,this.options.keys.recovery,`rfq:${next}`,{...stored},false,()=>this.current(connection));
+          if(stored.family==="rfq")await saveLightningRefund(connection.wallet,this.options.keys,stored,()=>this.current(connection));
         }catch(error){
           if(!this.closed)this.backupRequests.add(next);
           throw error;
@@ -450,7 +477,7 @@ export class ReceivingSession {
         throw new WalletRefusal("Connect your wallet and complete account recovery before creating an invoice.");
       if(command.reusable){
         const {receiverLnurl}=await import("./lnurl-receiver");
-        const value=await receiverLnurl(connection.wallet,AbortSignal.timeout(30000));
+        const value=await receiverLnurl(connection.wallet,AbortSignal.any([this.receiverLifetime.signal,AbortSignal.timeout(30000)]));
         this.current(connection);
         return value;
       }

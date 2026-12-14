@@ -1,4 +1,4 @@
-import {takeAmountIssue} from "./terms";
+import {takeAmountIssue,validEconomics,type TradeEconomics} from "./terms";
 import catalog from "../../../server/internal/market/catalog.json" with {type:"json"};
 export const currencies=catalog.currencies;
 export const paymentMethods=catalog.methods;
@@ -35,7 +35,7 @@ export function validContractDescription(text: unknown): text is string {
     Array.from(text).length <= CONTRACT_DESCRIPTION_LIMIT;
 }
 
-export type OfferTerms={paymentOptions?:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve?:number;window?:number;fundingWindow?:number};
+export type OfferTerms={economics?:TradeEconomics;paymentOptions?:import("./payment-timing").PaymentOption[];contractDescription?:string;role:"buyer"|"seller";principal:string;minimum:string;fiat:string;minimumFiat:string;currency:string;paymentMethod:string;paymentMethods:string[];publicDuration:number;appearance:string;rate:ExchangeRate;premiumBps?:number;swift?:import("./payment-timing").SWIFTProfile;reserve?:number;window?:number;fundingWindow?:number;autoPairSellerMaxSats?:string};
 function premiumFactor(premiumBps:number):bigint {
  if(!Number.isInteger(premiumBps)||premiumBps < -9999||premiumBps > 99900)throw new Error("Choose a premium between -99.99% and 999%, with up to two decimal places.");
  return BigInt(10000+premiumBps);
@@ -78,10 +78,11 @@ export function satsForFiat(minor:string,quote:ExchangeRate,premiumBps=0):string
 
 // The live quote is monotone in fiat minor units. Restrict the advertised
 // interval to amounts with a legal principal and a spendable normal payout.
-export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premium:number,makerBond:string,sellerMaker:boolean){
+export function quotedOfferRange(low:string,high:string,rate:ExchangeRate,premium:number,makerBond:string,sellerMaker:boolean,economics?:TradeEconomics){
+ if(!validEconomics(economics))return;
  const minimum=Number(low),maximum=Number(high);
  const bond=BigInt(makerBond);
- const issue=(minor:number)=>takeAmountIssue(BigInt(satsForFiat(String(minor),rate,premium)),bond,sellerMaker);
+ const issue=(minor:number)=>takeAmountIssue(BigInt(satsForFiat(String(minor),rate,premium)),bond,sellerMaker,economics);
  function firstWhere(predicate:(problem:ReturnType<typeof takeAmountIssue>)=>boolean){
    let a=minimum,b=maximum+1;
    while(a<b){const mid=Math.floor((a+b)/2);if(predicate(issue(mid)))b=mid;else a=mid+1;}

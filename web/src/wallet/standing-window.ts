@@ -6,7 +6,8 @@ import {blindStanding,finalizeStanding,standingTier,verifyStanding,type Standing
 import type {Receipt} from "../protocol";
 
 export class StandingClosurePending extends Error {
-  constructor(readonly trade:string){super("Reputation is recovering a saved update. Check again shortly.");}
+  readonly code="standing_pending";
+  constructor(readonly trade:string){super("Your previous trade is still updating. Try again shortly.");}
 }
 
 type StandingWindowIntent={purpose:"open";initial:{new:true}|StandingPass}|{purpose:"join"|"close"};
@@ -84,8 +85,8 @@ export function standingWindowState(options:{
         return envelope(w.secret,service,w.opened?{purpose:"join"}:{purpose:"open",initial:state.pass??{new:true}},trade,actor);
       });
     },
-    async statusProof(trade:string,actor:string){
-      const service=await options.service(),state=await options.read();
+    async statusProof(trade:string,actor:string,checkpoint?:StandingWindowState){
+      const service=await options.service(),state=checkpoint??await options.read();
       if(!state?.window)return;
       const window=state.window;
       return {proof:envelope(window.secret,service,{purpose:"join"},trade,actor),generation:hex(ed25519.getPublicKey(Uint8Array.from(window.secret)))};
@@ -119,9 +120,11 @@ export function standingWindowState(options:{
       state.window.closing=undefined;
       await options.write(state);
     });},
-    complete(trade:string,receipt:Receipt){return ordered(async()=>{
+    complete(trade:string,receipt:Receipt,payload:WindowClaim){return ordered(async()=>{
       const w=(await options.read())?.window,closing=w?.closing;
       if(!closing||closing.trade!==trade||receipt.trade.id!==trade)throw new Error("The saved reputation receipt belongs to another trade.");
+      // A zero-count receipt has no blind signature to distinguish offer cycles.
+      if(closing.payload.standing.window.box!==payload.standing.window.box)throw new Error("The saved reputation receipt belongs to another claim.");
       await saveReplacement(closing,receipt.standing);
     });},
     recoverClosure(generation:string,checkpoint:StandingWindowState,grant:Receipt["standing"]){return ordered(async()=>{
@@ -130,6 +133,22 @@ export function standingWindowState(options:{
       if(!archived?.closing||hex(ed25519.getPublicKey(Uint8Array.from(archived.secret)))!==generation)
         throw new Error("The replacement belongs to a different reputation record.");
       await saveReplacement(archived.closing,grant);
+    });},
+    recoverAdmission(expected:StandingWindowState,source:StandingWindowState,status:WindowStatus){return ordered(async()=>{
+      const current=await options.read();
+      if(JSON.stringify(current)!==JSON.stringify(expected)||current?.window?.closing)
+        throw new Error("Reputation changed during recovery. Check the current record again.");
+      const window=source.window;
+      if(!window||window.secret.length!==32||!Number.isInteger(status.count)||status.count<0||status.count>options.issuer.length||
+          !/^\d{1,19}$/.test(status.revision))throw new Error("Invalid reputation observation.");
+      if(status.closed){
+        if(!window.closing||!status.closure||window.closing.payload.count!==status.count)throw new Error("The saved reputation receipt is missing.");
+        await saveReplacement(window.closing,status.closure.signature?{count:status.count,signature:status.closure.signature}:undefined);
+      }else{
+        if(current?.window?.opened&&current.window.secret.every((byte,i)=>byte===window.secret[i]))return false;
+        await options.write({window:{secret:window.secret,count:status.count,revision:status.revision,opened:true}});
+      }
+      return true;
     });},
     async checkpoint(){
       return ordered(async()=>{
@@ -173,10 +192,6 @@ export function standingWindowState(options:{
       return 4000+5000*++attempts;
     },
     resumeRetries(){attempts=readFailures=0;},
-    async pendingTrades(){
-      const closing=(await options.read())?.window?.closing;
-      return closing?[closing.trade]:[];
-    },
     async projection(){
       const state=await options.read(),count=state?.window?.count??state?.pass?.count??0;
       return {count,tier:standingTier(count)};

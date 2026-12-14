@@ -65,7 +65,7 @@ function TradePreview() {
   });
   const rulingTrade=useMemo(()=>labFixture({...initial,scene:"disputed"}).trade,[]);
   const [allocation,setAllocation]=useState(()=>allocationDraft(returnContributions(initial.maker))),[permission,setPermission]=useState<RulingApprovers>("either"),[rulingReview,setRulingReview]=useState(false);
-  let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(details(rulingTrade).locks,reviewedAllocation);}catch{reviewedAllocation=undefined;}
+  let reviewedAllocation;try{reviewedAllocation=allocationFromDraft(allocation);allocateContributions(rulingTrade,reviewedAllocation);}catch{reviewedAllocation=undefined;}
   const [preferredMethod,setPreferredMethod]=useState<string>();
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const actorFor=(current:Trade)=>actors[current.id]??fixture.actor;
@@ -149,7 +149,7 @@ function TradePreview() {
   if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
   const roomTerms=trade&&details(trade);
   const fundingRemaining=(roomTerms?.fundingDeadline??0)>clock/1000;
-  const saleSecured=!!roomTerms?.makerBondPaired&&roomTerms.locks.some(lock=>lock.role==="principal");
+  const saleSecured=!!roomTerms?.makerBondPaired&&roomTerms.locks.length===2;
   const waitingForBuyer=trade?.maker_role==="buyer"||!!roomTerms?.makerBondPaired;
   return <main className="lab-frame-page" data-lab-preview>
     {surface==="room"?<h1 className="lab-frame-caption">Visual preview · sample funds</h1>:<p className="lab-frame-caption">Visual preview · sample funds</p>}
@@ -178,7 +178,7 @@ function TradePreview() {
       <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel="Back to your trades" onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
       <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
         available={initial.scenario!=="stale"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
-        onTrade={onTrade} onActor={()=>{}} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
+        onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
       soundUpdates([event]);

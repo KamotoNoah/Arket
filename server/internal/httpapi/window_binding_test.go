@@ -142,7 +142,7 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	}
 	release := func(expected int) {
 		t.Helper()
-		f.seller.call(t, "command", tradeSigned(f.seller, f.current(), "release", market.TradePayload{Payout: &f.release}), expected, nil)
+		f.seller.call(t, "command", tradeSigned(f.seller, f.current(), "release", releaseApproval(t, f.release)), expected, nil)
 	}
 
 	// While the trade could still legally release, tampering either stored
@@ -186,6 +186,11 @@ func TestTradeTimingProofFailsClosedInLockedTransitions(t *testing.T) {
 	undercut := open
 	undercut.Window = 3600
 	settleDetails(t, f.db, f.trade.Id, &undercut)
+	release(409)
+	// The payout and readiness proof alone predate the buyer's payment.
+	unreported := open
+	unreported.PaymentReport = nil
+	settleDetails(t, f.db, f.trade.Id, &unreported)
 	release(409)
 
 	// The tampered trade never executed: restoring the accepted terms returns
@@ -234,13 +239,26 @@ func TestReleaseAndPaymentReportingSurviveTheAgreedTimePassing(t *testing.T) {
 		t.Fatalf("read-only transcript differs: %+v", transcript)
 	}
 	// The buyer can still report a payment already sent.
-	f.buyer.call(t, "command", tradeSigned(f.buyer, f.current(), "paid", struct{}{}), 200, nil)
+	late := f.current()
+	f.buyer.call(t, "command", tradeSigned(f.buyer, late, "paid", paymentApproval(t, late)), 200, nil)
 	if state := f.current().State; state != "payment_sent" {
 		t.Fatalf("state after late payment report = %s", state)
 	}
 	// The seller can still approve the exact normal payout after verifying
 	// receipt, and the accepted receipt stays replayable afterwards.
-	release := tradeSigned(f.seller, f.current(), "release", market.TradePayload{Payout: &f.release})
+	for _, field := range []string{"operation", "digest", "duplicate"} {
+		approval := releaseApproval(t, f.release)
+		switch field {
+		case "operation":
+			approval.Operation = strings.Repeat("01", 32)
+		case "digest":
+			approval.PayoutDigest = strings.Repeat("02", 32)
+		case "duplicate":
+			approval.Payout = &f.release
+		}
+		f.seller.call(t, "command", tradeSigned(f.seller, f.current(), "release", approval), 409, nil)
+	}
+	release := tradeSigned(f.seller, f.current(), "release", releaseApproval(t, f.release))
 	f.seller.call(t, "command", release, 200, nil)
 	if state := f.current().State; state != "releasing" && state != "completed" {
 		t.Fatalf("state after release past the agreed time = %s", state)
@@ -384,12 +402,12 @@ func TestEscrowFollowUpSurvivesRetry(t *testing.T) {
 }
 
 func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
-	f := fundedCancellationFixture(t, "buyer", "matched", "", true)
+	f := fundedCancellationFixture(t, "buyer", "matched", "", true, true)
 	d, _ := market.ReadDetails(f.trade)
 	var ready wire.Receipt
 	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh}), 200, &ready)
 	var sent wire.Receipt
-	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", market.TradePayload{}), 200, &sent)
+	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", paymentApproval(t, ready.Trade)), 200, &sent)
 	before, _ := market.ReadDetails(sent.Trade)
 	for i := range f.reader.coins {
 		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
@@ -421,6 +439,14 @@ func TestQuietRenewalPreservesPaymentReportAndClock(t *testing.T) {
 	if batch.calls != 1 || after.ReadinessProof == nil || after.Payout != nil || got.State != "payment_sent" || after.Deadline != before.Deadline || after.Locks[0].Txid != batch.leafTxid {
 		t.Fatalf("quiet renewal did not preserve payment state: calls %d, state %s, renewed %v", batch.calls, got.State, after.ReadinessProof != nil)
 	}
+	if !market.CanRestorePayment(got, after) {
+		t.Fatal("authenticated renewed escrow blocked a cooperative return")
+	}
+	forged := after
+	forged.ReadinessProof = nil
+	if market.CanRestorePayment(got, forged) {
+		t.Fatal("missing renewal proof authorized a return")
+	}
 	var saved wire.Receipt
 	f.seller.call(t, "command", tradeSigned(f.seller, got, "renew_escrow", market.TradePayload{Generation: after.Generation, Locks: after.Locks, Refresh: f.nextRefresh}), 200, &saved)
 	next, _ := market.ReadDetails(saved.Trade)
@@ -437,7 +463,7 @@ func TestQuietRenewalMissingReceiptFencesReleaseAcrossRestart(t *testing.T) {
 	d, _ := market.ReadDetails(f.trade)
 	var ready, sent wire.Receipt
 	f.buyer.call(t, "command", tradeSigned(f.buyer, f.trade, "payout", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Payout: &f.release, Refresh: f.refresh}), 200, &ready)
-	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", market.TradePayload{}), 200, &sent)
+	f.buyer.call(t, "command", tradeSigned(f.buyer, ready.Trade, "paid", paymentApproval(t, ready.Trade)), 200, &sent)
 	d, _ = market.ReadDetails(sent.Trade)
 	for i := range f.reader.coins {
 		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
@@ -457,7 +483,7 @@ func TestQuietRenewalMissingReceiptFencesReleaseAcrossRestart(t *testing.T) {
 	if batch.calls != 1 {
 		t.Fatalf("submitted %d registrations", batch.calls)
 	}
-	f.seller.call(t, "command", tradeSigned(f.seller, sent.Trade, "release", market.TradePayload{Payout: &f.release}), 409, nil)
+	f.seller.call(t, "command", tradeSigned(f.seller, sent.Trade, "release", releaseApproval(t, f.release)), 409, nil)
 	if got := f.current(); got.State != "payment_sent" || got.Revision != sent.Trade.Revision {
 		t.Fatal("release advanced an escrow with unknown registration")
 	}

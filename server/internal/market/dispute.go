@@ -86,12 +86,12 @@ func PayoutPeer(d TradeDetails) string {
 }
 
 func RulingApproved(t wire.Trade, d TradeDetails, s Submission) error {
-	if len(d.Locks) != 3 || d.Outcome != "dispute" || d.Ruling == nil || d.Dispute == nil || !VerifyArbiter(*d.Ruling, d.Arbiter) {
+	if !d.MakerBondPaired || !validEscrows(t, d, d.Locks) || d.Outcome != "dispute" || d.Ruling == nil || d.Dispute == nil || !VerifyArbiter(*d.Ruling, d.Arbiter) {
 		return errors.New("missing exact arbiter ruling")
 	}
 	opening := d.Dispute.Command
 	var opened TradePayload
-	if opening.Action != "dispute" || opening.TradeId != t.Id || Role(t, opening.Actor) == "" || !ValidateTradeCommand(opening) || !Verify(opening.Actor, d.Dispute.Signature, TradeCommandBytes(opening)) || json.Unmarshal([]byte(opening.Payload), &opened) != nil || opened.Generation != d.Generation || len(opened.Locks) != 3 || !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling"}, opened.PreviousState) {
+	if opening.Action != "dispute" || opening.TradeId != t.Id || Role(t, opening.Actor) == "" || !ValidateTradeCommand(opening) || !Verify(opening.Actor, d.Dispute.Signature, TradeCommandBytes(opening)) || json.Unmarshal([]byte(opening.Payload), &opened) != nil || opened.Generation != d.Generation || len(opened.Locks) != EscrowLockCount || !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling"}, opened.PreviousState) {
 		return errors.New("invalid exact dispute opening")
 	}
 	if opened.Refresh != nil {
@@ -123,7 +123,7 @@ func RulingApproved(t wire.Trade, d TradeDetails, s Submission) error {
 			return errors.New("ruling branch missing")
 		}
 	}
-	amounts, e := AllocateContributions(d.Locks, *d.Allocation)
+	amounts, e := AllocateContributions(t, *d.Allocation)
 	if e != nil || p.FeeSats != strconv.FormatInt(amounts[2], 10) {
 		return errors.New("platform dispute fee differs from contribution allocation")
 	}
@@ -289,21 +289,29 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 			return errors.New("batch requires the original taker")
 		}
 		var err error
-		outputs, err = takeReturnOutputs(d)
+		outputs, err = takeReturnOutputs(t, d)
 		if err != nil {
 			return err
 		}
 	} else if d.Outcome == "early_refund" {
-		if d.EarlyCancellation == nil || d.EarlyCancellation.SellerDefault || actor == d.EarlyCancellation.Consent.Command.Actor || role != d.Executor || !slices.Equal(locks, d.Locks) {
+		early := d.EarlyCancellation
+		if early == nil || role != d.Executor || !slices.Equal(locks, d.Locks) {
 			return errors.New("batch return requires the independent contributor")
+		}
+		if early.MakerTimeout {
+			if d.MakerBondPaired || t.State != "refunding" || t.Taker == nil || actor != *t.Taker || actor != early.Consent.Command.Actor || !authorizedPenalty(t, d) {
+				return errors.New("timeout batch requires the original unpaired taker")
+			}
+		} else if actor == early.Consent.Command.Actor {
+			return errors.New("a cancellation penalty cannot be bypassed in a batch")
 		}
 		var err error
 		outputs, err = earlyReturnOutputs(t, d)
 		if err != nil || len(outputs) != 1 {
 			return errors.New("batch return requires one exact wallet output")
 		}
-	} else if !d.MakerBondPaired || (role != "buyer" && role != "seller") || count != 3 {
-		return errors.New("dispute refresh requires a paired participant and three locks")
+	} else if !d.MakerBondPaired || (role != "buyer" && role != "seller") || !validEscrows(t, d, locks) {
+		return errors.New("dispute refresh requires a paired participant and two locks")
 	}
 	sponsored := refresh.FeeSats > 0
 	batchSize := count
@@ -322,7 +330,7 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		outputCount = len(outputs)
 	}
 	proof, err := ParsePSBT(refresh.Proof)
-	if err != nil || len(proof.Inputs) != batchSize+1 || len(proof.UnsignedTx.TxOut) != outputCount {
+	if err != nil || !matchesIntentProof(proof, batchSize, outputCount) {
 		return errors.New("dispute refresh proof differs")
 	}
 	requiredKeys := append([]string{Person(t, d, role).Key}, required...)
@@ -343,30 +351,20 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		}
 		skipKeys = append(skipKeys, k)
 	}
-	leafIndex := 1
-	if withdrawal || role == "seller" {
-		leafIndex = 0
-	}
 	for i, locked := range locks {
 		contract, e := Contract(t, d, locked.Role)
 		if e != nil {
 			return e
 		}
-		index := leafIndex
-		if locked.Role == "maker_bond" && !d.MakerBondPaired {
-			index = 0
+		wantLeaf, e := contract.Closures[paymentPath(d, locked.Role, role)].Script()
+		if e != nil {
+			return e
 		}
-		wantLeaf, _ := contract.Closures[index].Script()
 		in := proof.Inputs[i+1]
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
-		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || !bytes.Equal(in.TaprootLeafScript[0].Script, wantLeaf) || in.SighashType != txscript.SigHashAll {
+		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo.Value != locked.Value ||
+			hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || !bytes.Equal(in.TaprootLeafScript[0].Script, wantLeaf) {
 			return errors.New("dispute refresh proof input differs")
-		}
-		if i == 0 {
-			in0 := proof.Inputs[0]
-			if in0.WitnessUtxo == nil || hex.EncodeToString(in0.WitnessUtxo.PkScript) != locked.Script || len(in0.TaprootLeafScript) != 1 || !bytes.Equal(in0.TaprootLeafScript[0].Script, wantLeaf) || in0.SighashType != txscript.SigHashAll {
-				return errors.New("dispute refresh proof commitment input differs")
-			}
 		}
 		if outputs == nil {
 			out := proof.UnsignedTx.TxOut[i]
@@ -381,7 +379,10 @@ func validateDisputeRefresh(t wire.Trade, d TradeDetails, locks []Lock, actor st
 		fPoint := forfeit.UnsignedTx.TxIn[0].PreviousOutPoint
 		fIn := forfeit.Inputs[0]
 		wantSighash := txscript.SigHashAll | txscript.SigHashAnyOneCanPay
-		if fPoint.Hash.String() != locked.Txid || fPoint.Index != locked.Vout || forfeit.UnsignedTx.TxIn[0].Sequence != btcwire.MaxTxInSequenceNum || fIn.WitnessUtxo == nil || fIn.WitnessUtxo.Value != locked.Value || hex.EncodeToString(fIn.WitnessUtxo.PkScript) != locked.Script || fIn.SighashType != wantSighash || len(fIn.TaprootLeafScript) != 1 || !bytes.Equal(fIn.TaprootLeafScript[0].Script, wantLeaf) || len(fIn.TaprootScriptSpendSig) == 0 {
+		if fPoint.Hash.String() != locked.Txid || fPoint.Index != locked.Vout || forfeit.UnsignedTx.TxIn[0].Sequence != btcwire.MaxTxInSequenceNum ||
+			fIn.WitnessUtxo == nil || fIn.WitnessUtxo.Value != locked.Value || hex.EncodeToString(fIn.WitnessUtxo.PkScript) != locked.Script ||
+			fIn.SighashType != wantSighash || len(fIn.TaprootLeafScript) != 1 || fIn.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion ||
+			!bytes.Equal(fIn.TaprootLeafScript[0].Script, wantLeaf) || len(fIn.TaprootScriptSpendSig) == 0 {
 			return errors.New("dispute refresh forfeit input differs")
 		}
 		for _, sig := range fIn.TaprootScriptSpendSig {
@@ -414,12 +415,10 @@ func validateSponsoredRenewalInput(d TradeDetails, locks []Lock, refresh Dispute
 	in := proof.Inputs[index+1]
 	point := proof.UnsignedTx.TxIn[index+1].PreviousOutPoint
 	change := proof.UnsignedTx.TxOut[index]
-	if in.WitnessUtxo == nil || in.WitnessUtxo.Value <= refresh.FeeSats ||
+	if in.WitnessUtxo.Value <= refresh.FeeSats ||
 		change.Value != in.WitnessUtxo.Value-refresh.FeeSats || change.Value < 330 ||
 		txscript.GetScriptClass(in.WitnessUtxo.PkScript) != txscript.WitnessV1TaprootTy ||
-		!bytes.Equal(change.PkScript, in.WitnessUtxo.PkScript) || len(in.TaprootLeafScript) != 1 ||
-		in.SighashType != txscript.SigHashAll || len(in.TaprootScriptSpendSig) != 1 ||
-		in.TaprootScriptSpendSig[0].SigHash != txscript.SigHashAll {
+		!bytes.Equal(change.PkScript, in.WitnessUtxo.PkScript) || len(in.TaprootScriptSpendSig) != 1 {
 		return errors.New("sponsored renewal changes the approved fee input or wallet change")
 	}
 	for _, lock := range locks {
@@ -454,7 +453,8 @@ func validateSponsoredRenewalInput(d TradeDetails, locks []Lock, refresh Dispute
 	const sighash = txscript.SigHashAll | txscript.SigHashAnyOneCanPay
 	if fin.WitnessUtxo == nil || fin.WitnessUtxo.Value != in.WitnessUtxo.Value ||
 		!bytes.Equal(fin.WitnessUtxo.PkScript, in.WitnessUtxo.PkScript) || fin.SighashType != sighash ||
-		len(fin.TaprootLeafScript) != 1 || !bytes.Equal(fin.TaprootLeafScript[0].Script, in.TaprootLeafScript[0].Script) ||
+		len(fin.TaprootLeafScript) != 1 || fin.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion ||
+		!bytes.Equal(fin.TaprootLeafScript[0].Script, in.TaprootLeafScript[0].Script) ||
 		len(fin.TaprootScriptSpendSig) != 1 || fin.TaprootScriptSpendSig[0].SigHash != sighash ||
 		!bytes.Equal(fin.TaprootScriptSpendSig[0].XOnlyPubKey, owner) ||
 		forfeit.UnsignedTx.TxOut[0].Value != in.WitnessUtxo.Value+330 ||
@@ -540,7 +540,7 @@ func CurrentEscrowRenewal(d TradeDetails) (EscrowRenewal, bool) {
 // the same contributions at their new outpoints. The store checks the receipt.
 func (a EscrowRenewal) ReplacedBy(t wire.Trade, d TradeDetails) bool {
 	if a.Consent == nil || d.Renewal == nil || a.Consent.Command != d.Renewal.Command ||
-		a.Consent.Signature != d.Renewal.Signature || d.Dispute == nil || len(a.Locks) != 3 ||
+		a.Consent.Signature != d.Renewal.Signature || d.Dispute == nil || len(a.Locks) != EscrowLockCount ||
 		a.Generation != d.Generation || a.Dispute != d.Dispute.Command.CommandId {
 		return false
 	}
@@ -569,15 +569,21 @@ func DisputeRefreshProofBytes(t wire.Trade, d TradeDetails, p DisputeRefreshProo
 }
 
 func VerifyDisputeRefreshProof(t wire.Trade, d TradeDetails, openedLocks []Lock, refresh *DisputeRefresh) error {
-	p := d.RefreshProof
-	if p == nil || refresh == nil || d.Dispute == nil || !ValidKey(p.CommitmentTxid) || p.RefreshedAt <= 0 || len(p.Locks) != 3 || !slices.Equal(p.Locks, d.Locks) {
+	if refresh == nil || d.Dispute == nil {
+		return errors.New("dispute refresh proof is incomplete")
+	}
+	return verifyRefreshContinuation(t, d, openedLocks, d.RefreshProof)
+}
+
+func verifyRefreshContinuation(t wire.Trade, d TradeDetails, openedLocks []Lock, p *DisputeRefreshProof) error {
+	if !d.MakerBondPaired || !validEscrows(t, d, openedLocks) || p == nil || !ValidKey(p.CommitmentTxid) || p.RefreshedAt <= 0 || len(p.Locks) != EscrowLockCount || !slices.Equal(p.Locks, d.Locks) {
 		return errors.New("dispute refresh proof is incomplete")
 	}
 	leafTxid := d.Locks[0].Txid
 	if !ValidKey(leafTxid) || slices.ContainsFunc(openedLocks, func(l Lock) bool { return l.Txid == leafTxid }) {
 		return errors.New("dispute refresh output transaction is invalid")
 	}
-	for i := 0; i < 3; i++ {
+	for i := range openedLocks {
 		orig, curr := openedLocks[i], d.Locks[i]
 		if curr.Role != orig.Role || curr.Value != orig.Value || curr.Script != orig.Script || curr.Txid != leafTxid || curr.Vout != uint32(i) {
 			return errors.New("dispute refresh changes an escrow contribution")

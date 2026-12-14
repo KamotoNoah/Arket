@@ -26,7 +26,7 @@ export function followHelpLink(event: MouseEvent<HTMLElement>) {
   navigateToHelp(link.hash);
 }
 
-function navigateToHelp(hash: string) {
+export function navigateToHelp(hash: string) {
   if (hash === location.hash) return;
   const depth = helpRoute() === undefined ? 0 : history.state?.helpDepth;
   history.pushState({ ...history.state, helpDepth: typeof depth === "number" ? depth + 1 : undefined }, "", hash);
@@ -34,11 +34,16 @@ function navigateToHelp(hash: string) {
 }
 
 export function returnToArket() {
-  if (history.state?.helpDepth > 0) {
-    history.go(-history.state.helpDepth);
+  // A long Help session can evict the wallet entry. history.length also
+  // counts forward entries, so use the current index when it's available.
+  const { navigation } = window as Window & { navigation?: { currentEntry: NavigationHistoryEntry | null } };
+  const depth = history.state?.helpDepth;
+  const available = navigation?.currentEntry?.index ?? history.length - 1;
+  if (depth > 0 && depth <= available) {
+    history.go(-depth);
   } else {
-    // A guide opened directly has no wallet entry to go back to.
-    history.replaceState(history.state, "", location.pathname + location.search);
+    // Direct links and expired entries both need to close Help in place.
+    history.replaceState({ ...history.state, helpDepth: undefined }, "", location.pathname + location.search);
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }
 }

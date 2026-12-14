@@ -11,7 +11,7 @@
 | --- | --- |
 | Buyer, B | Sends fiat outside Arket and receives Bitcoin. |
 | Seller, S | Supplies Bitcoin and confirms receiving fiat. |
-| Arbitrator, A | Reviews disputes and co-signs the authorized outcome. The combined Arket coordinator/arbitrator service holds this authority. |
+| Arbitrator, A | Reviews disputes and co-signs authorized transactions, including release after verified renewal. The combined Arket coordinator/arbitrator service holds this authority. |
 | Ark provider, P | Runs the Ark protocol, co-signs online Ark transactions and supplies protocol observations. This is a different service from Arket. |
 
 The maker creates the offer. The taker accepts it. Either can be the buyer or the seller.
@@ -29,17 +29,29 @@ so new funding cannot silently reuse an old contract identity.
 | Nostr seal signature | Who sent the encrypted application message. It does not authorize the enclosed financial action by itself. |
 | Scoped writer signatures | Which device may submit this trade's exact saved operation and phase. They are not an ordinary-wallet spending requirement. |
 
-A signed "I've paid" command is the buyer's statement. It is not a bank receipt
-and cannot move escrow funds alone.
+The buyer's signed **I've sent** report can also authorize the same distribution
+after escrow renewal. It cannot prove fiat receipt or move escrow funds alone.
 
 Source: [keys.ts](web/src/wallet/keys.ts), [signed-byte formats](api/signing.md),
 [trade.ts](web/src/wallet/trade.ts).
 
 ## 2. What the escrow contract actually is
 
-The contract is a Bitcoin Taproot output with several spending branches. A
-branch specifies whose signatures are required, sometimes with a relative
-timelock. The SDK builds these scripts and transactions.
+The [Arkade compiler build](scripts/compile-contracts.mjs) gives the wallet and
+coordinator the same three policies. The wallet SDK builds the transactions.
+
+| Program | Where the rules apply |
+| --- | --- |
+| [Offer.ark](contracts/Offer.ark) | The maker's publication deposit. Its Taproot branches enforce signatures and time locks before pairing. |
+| [Escrow.ark](contracts/Escrow.ark) | The taker's contribution from funding and the maker's contribution after pairing. Each output uses the six signing paths below. |
+| [Release.ark](contracts/Release.ark) | Local checks in the wallet and coordinator for both ordinary and renewed sale payouts. No extra spending branch is installed. |
+
+The [two escrow outputs](docs/adr/0001-separate-escrow-contributions.md)
+have distinct outpoints. Each trader can recover an eligible return without
+the other trader online. Settlement spends both. The signatures bind exact
+transactions, while the wallet and coordinator compare them with the signed
+trade terms. The provider participates in Ark spends without running the
+local release program.
 
 An Ark VTXO is a virtual transaction output supported by an underlying
 transaction graph. Spending it inside Ark does not require a new Bitcoin
@@ -88,28 +100,33 @@ has three spending paths.
 | Online spend after the signed latest match time plus funding window | A + P |
 | Direct Bitcoin spend after its CSV delay | Maker + A |
 
-Once the taker has locked their deposit, the maker's wallet and arbitrator
-authorize a same-value transaction into the full paired escrow. The provider
-co-signs that transaction. This action is called `pair_bond`.
+After a funded match, `pair_bond` moves the deposit into the paired contract.
+A buyer-maker moves the same amount. A seller-maker adds wallet inputs for
+the sale and receives any spendable change at the agreed address. The wallet
+owner and provider sign the added inputs.
 
-Pairing spends the original deposit and creates a new output for the same amount. The coordinator
-cannot change the original script by editing the trade in its database.
+**The publication deposit is the exception to the trader-signature rule.**
+After its fixed timeout, A and P can spend that output without a new maker
+signature. The script checks the time and signers. Arket checks entitlement.
+An expired, unmatched offer qualifies for a full return. A missed maker
+deadline can instead lead to a separately admitted penalty. The timed branch
+cannot spend the taker's output, the seller's wallet reserve or either paired
+output.
 
-Pairing matters for disputes. After it completes, either designated trader can
-settle with the arbitrator and provider, including when the other trader is
-absent. Before pairing, the delayed branch lets the arbitrator and provider settle an admitted maker no-show claim while the maker is offline. The script enforces the time and signers. The coordinator checks the accepted match and missed funding deadline, returns the taker’s contribution separately, and splits the matched maker deposit between taker and platform. At the maximum fiat amount the full posted maker deposit is at risk. For a partial fill, the penalty follows the accepted fiat fraction of that deposit, rounded down, with a 660-sat minimum penalty and at least 330 sats returned to the maker. Voluntary early cancellation by the maker uses the same amount. An unmatched listing never qualifies for a claim.
-Arket does not admit the trade to fiat payment until pairing and the other
-required funding are observed.
+The penalty follows the signed schedule. At the defaults a full fill puts
+the whole maker deposit at risk. For a partial fill Arket scales it by the
+accepted fiat fraction, rounds down, and keeps the penalty at least 660 sats
+while leaving at least 330 sats of maker change. A voluntary early maker
+cancellation uses the same calculation.
 
 ## 4. Where the money goes
 
-A fully funded trade has three contributions, even when two are created by
-one transaction:
+Two outputs hold three accounting contributions. The seller’s output combines the sale amount and the seller’s deposit.
 
 | Contribution | Who supplies it | Amount |
 | --- | --- | --- |
-| Maker deposit | Maker | 5% of the offer's maximum, fixed in sats at publication. |
-| Taker deposit | Taker | 5% of the accepted Bitcoin amount. |
+| Maker deposit | Maker | Signed percentage (default 5%) of the offer's maximum, fixed in sats at publication. |
+| Taker deposit | Taker | Signed percentage (default 5%) of the accepted Bitcoin amount. |
 | Sale principal | Seller | The accepted Bitcoin amount. |
 
 Currency-priced offers show an approximate sat amount until acceptance. The
@@ -119,8 +136,8 @@ lowers it. Both roles use the same rule. The premium is part of the price,
 separate from trading fees, and both participants sign it. That fixes the trade's
 sats. Later price changes do not reprice it or change the original maker deposit.
 
-Normal completion returns each deposit minus that participant's trading fee:
-0.5% of the accepted principal for the maker and 1% for the taker. The wallet and
+Normal completion returns each deposit minus that participant's signed trading fee.
+The [default schedule](market.example.jsonc) charges 0.5% of the accepted principal for the maker and 1% for the taker. The wallet and
 coordinator check that each final settlement output reaches 330 sats before
 admitting a new take. Marketplace fees are separate from any applicable
 network fee.
@@ -148,60 +165,62 @@ draft -> listed -> matched -> funded -> payment_sent -> releasing -> completed
          observed  accepted   for fiat                  in progress
 ```
 
-An unmatched maker can pause `listed -> paused` and explicitly resume `paused -> listed`.
-Pausing hides the offer without moving funds; resuming freshly checks the same publication
-deposit. Either state can withdraw directly. If Ark reports the publication bond expired or
-swept and recoverable, the maker approves a zero-fee batch returning that exact
-bond to their original wallet. The maker and arbiter sign. The coordinator
-retains registration and batch receipts and checks both the retired input and
-the exact return output before marking the offer withdrawn. Pause, match and
-withdrawal serialize under the same trade-row lock. A losing funded take can recover its exact contribution to the
-original payer. When Ark reports a swept contribution, the payer can approve a
-zero-fee batch returning the full amount to the original address. The offline
-peer of an early cancellation can use the same batch mechanism for their own
-return. Each authorization reserves its original inputs. Retries resume the
-saved registration or check the saved commitment and wallet output.
-[Return authorizations](api/signing.md#early-cancellation-and-independent-returns).
-
-A trade detail request can advance an approved swept-bond withdrawal and return
-the updated recovery summary in the same reply.
+The maker posts a deposit first. The taker funds one output before competing
+for the offer. Pairing secures the maker's side. Only verified funding and
+the buyer's signed payout and renewal permission open fiat payment.
 
 ### Step 1. Create and publish the offer
 
-The maker chooses the side, up to eight named payment methods, currency amount or range, premium and chat
-timer. After reviewing the terms, they confirm their trade persona to create an
+The maker chooses the side, payment methods, currency amount or range, premium
+and timing within the market's limits. After reviewing the terms, they confirm their trade persona to create an
 unfunded draft. A separate approval locks the publication deposit. Their persona
 signs the exact market terms.
 
 Mandatory marketplace standing admission happens before funding. A new
 participant uses the explicit New state under the same rules as everyone else.
 
-The SDK constructs funding from the maker's ordinary wallet into the publication
-deposit. The wallet saves the exact operation before dispatch. The Go service
+The SDK funds the publication deposit from the maker's wallet. The wallet
+saves the exact operation before dispatch. The Go service
 checks scoped execution authority and retains the encrypted recovery record.
 It forwards the authorized SDK submit/finalize requests to the Ark provider.
 
-The browser and coordinator check the exact Ark funding output. The coordinator
-then records the offer as `listed`. A button click or relay acknowledgement
-does not establish that the deposit exists.
+**Optional automatic funding.** A seller listing one fixed fiat amount can
+set aside the quoted sale amount when publishing. For a 100,000-sat quote
+and a 5,000-sat bond, the transaction locks 5,000 sats under the offer
+contract and sends 100,000 sats to the seller's own trade address. Only the
+bond is subject to the no-show penalty. The seller needs both amounts up front, and
+the shared transaction links the bond to the wallet output.
 
-`Trades` keeps the maker's drafts, open and paused offers in **Your offers**, separately
-from **In progress**. Paused offers survive reload and account restore, retain their exact
-deposit and persona, and remain absent from the public market until explicitly resumed.
+Arket keeps that output out of ordinary payments while reserved. Pausing the
+offer keeps the reservation. It ends when the wallet records use or retirement
+of the reserve, or at the signed latest match time plus the funding window.
+An offer can expire in the order book earlier.
+
+The browser and coordinator check the exact Ark funding output. The coordinator
+lists the offer only if the deposit has enough lifetime. Otherwise it stays
+paused. The maker can pause, resume or withdraw an unmatched listing. Pause,
+match and withdrawal compete under the same row lock.
+
+At expiry the maker can withdraw the deposit or renew the offer at the current
+price. If the required deposit is exactly unchanged, the maker can transfer it
+directly to a fresh contract. Publication still requires verified coverage.
+Otherwise the maker withdraws first and reviews a new deposit. Relisting
+creates a new generation and clears the previous seller reserve approval.
 
 ### Step 2. Accept the offer
 
 The taker reviews the exact amount, rate, fees, window and trade persona.
-For new offers the maker can be offline when the contribution is funded and
-matched. Retired advance-pairing offers are read-only.
+The maker can be offline when the contribution is funded and matched.
 When the taker confirms funding, their persona signs the acceptance and the required standing
 declaration. Confirmation may reuse
 an SDK payout address prepared during review; preparation admits no participant or funds.
-The worker prepares the exact contribution and a payer-signed full return. The coordinator
+The buyer taking a sale locks one deposit. The seller taking a buy offer locks
+the deposit and the full sale in one output. The worker prepares the exact
+contribution and a payer-signed full return. The coordinator
 admits the standing declaration and retains the encrypted checkpoint before the scoped
-writer can submit the SDK transaction. The offer remains available during preparation.
+writer can submit the SDK transaction. The offer remains visible and anyone can still take it during preparation. Only a verified funded match takes it off the market.
 
-Match independently verifies the taker's exact scripts, values and outpoints and
+Match independently verifies the taker's exact script, value and outpoint and
 checks the maker's bond in one bounded provider read. Under the offer row lock, the coordinator rechecks remaining
 coverage, commits one winner, and retains its signed observation with the accepted
 consent and receipt. There is no separate Observe request. Not-yet-eligible funding
@@ -213,46 +232,64 @@ When recovery needs a direct command receipt lookup, the wallet checks before re
 funding and again before dispatch. The invocation that just created the command and observed
 its funding sends directly after retaining the transport. An authenticated funding refusal
 permits a new transport over the same signed command. [Saved match dispatch](web/src/wallet/trade-runtime.ts).
-For a losing funded take, the payer and arbitrator can
-authorize the full return through the actual escrow leaf with the Ark provider. The payer
-can recover the original consent and phases on a fresh profile with both peers offline.
+For a losing funded take, the payer and arbitrator can authorize a full
+return with the Ark provider. The payer can recover the original consent
+and phases on a fresh profile without the maker or winning taker online.
 
-The state becomes `matched`. This fixes the trade terms, but **does not start
-the payment clock** and does not yet authorize fiat instructions.
+The state becomes `matched`. The buyer can send messages. The seller can
+send messages once the sale is funded, immediately for a seller-taker or
+after pairing for a seller-maker. **Wait for payment readiness before
+sending fiat.** The payment and chat timers have yet to start.
 
-### Step 3. Lock the remaining contributions and pair the maker deposit
+### Step 3. Secure the matched trade
 
-The seller-taker's winning contribution already includes the deposit and principal as
-separate outputs in one SDK transaction. The seller-maker explicitly funds the principal
-after matching.
+The seller-taker’s single output already contains the deposit and principal. A buyer-maker can authorize the same-value deposit move at publication. Their wallet signs after unlock and verification of the winning take.
 
-All contributions are funded with spendable Ark from Wallet. A seller-maker who
-needs more funds can receive Bitcoin in Wallet and wait for its Ark conversion
-before returning to approve the principal. That conversion is not a trade
-contribution; only the independently observed escrow output secures it.
+The seller-maker's wallet pairs the deposit and exact principal together.
+With a reserve, the unlocked wallet can do this automatically before the
+funding deadline. The fiat amount stays fixed. The accepted rate determines
+the sats needed. If the sale needs fewer sats, spendable change returns to
+the maker. An insufficient, unavailable or short-lived reserve requires
+review. So does change below the provider minimum or 330 sats. For example,
+a 99,900-sat match against a 100,000-sat reserve leaves 100 sats of dust.
+The seller may need another wallet input to make change spendable.
+The funding deadline still applies.
 
-The buyer-maker can authorize the same-value move at publication. Their device
-signs after unlock and verification of the winning take. The seller-maker chooses
-**Lock sale Bitcoin** and reviews the deposit move and exact principal together. The
-wallet observes the move before funding principal. The arbitrator co-signs the
-deposit move, and the maker's wallet continues through the Ark provider.
-Pairing requires the maker, arbitrator and Ark provider.
-Either trader can record the completed move through **Check progress** once Ark
-shows the exact paired output. Its current spendability is checked separately
-when a later action needs to spend it.
+The wallet records the signed transaction, checkpoints and pending proof for
+recovery. The coordinator checks every input and the change address before
+co-signing. Either trader can record the paired output once Ark reports it.
 
-If the funding window ends before the maker authorizes pairing, the taker can
+If the funding window ends without an accepted pairing, the taker can
 recover their full contribution using the taker and arbitrator signers with the
-Ark provider. The return spends only the taker inputs. The coordinator records the separate maker penalty at claim admission and settles it when the publication bond matures.
+Ark provider. The return spends only the taker's output. The coordinator
+records the separate maker penalty at claim admission and can settle it
+once the publication bond matures. At publication, the wallet and coordinator
+require the full reserve beyond both the payment coverage deadline and the
+signed maker timeout. A longer draft can put the timeout last.
+
+If the taker's contribution has expired, the taker can sign a batch return
+to their original address. Until the provider sweeps the input, the batch still
+requires its connector and signed forfeit. The coordinator verifies the full amount and the
+retired input independently. If the provider already swept the maker deposit,
+the penalty may remain pending. This does not block the taker's own return.
+
+If pairing was accepted before the cutoff, the taker's unlocked wallet can
+request completion at or after the deadline. The coordinator recovers or
+submits the same transaction and checks Ark for its exact output, including
+after a lost finalization reply.
+If another confirmed spend of a seller wallet input makes the pairing
+impossible, the taker can use the original timeout process once the coordinator
+verifies the conflict, the intact maker deposit and the absence of a pending pairing.
 
 Arket verifies the actual output references, scripts, values and eligibility.
 The coordinator's "funded" label cannot substitute for those observations.
 
 ### Step 4. The buyer pre-signs the exact normal payout
 
-After all three contributions and pairing are verified, the buyer's wallet
-builds and signs the exact normal payout through SDK APIs. This includes its
-checkpoint transactions and the proof used for pending-transaction recovery.
+The buyer's wallet prepares the exact payout, its two checkpoints, the
+pending-transaction lookup proof and a separate zero-fee renewal for both
+inputs. A buyer-maker can prepare the payout while pairing finishes. The
+coordinator checks the paired outputs before admitting the payout.
 
 The browser durably saves this authorization before disclosing it. The
 `payout` command carries it to the coordinator, which checks the expected
@@ -263,39 +300,66 @@ deposit/fee outputs. They have not given a blank cheque to the seller.
 The seller's signature and provider participation are still missing.
 
 This accepted transition sets `funded`, records `paymentReadyAt`, and signs
-the timing proof. The payment-and-confirmation clock starts here.
+the timing proof. The payment and chat clocks start here.
 
 ### Step 5. Exchange instructions and report payment
 
 Once the trade is funded, the traders use encrypted chat to exchange payment details. The buyer pays the seller outside Arket using the method in the offer.
 
-The buyer's "I've paid" action signs a `paid` command. The coordinator records
-`payment_sent`. No escrow signatures are supplied by the bank, and Arket
-cannot infer fiat receipt from that state.
+The buyer chooses **I've sent** and signs a `paid` command. The coordinator records
+`payment_sent`. The seller still needs to check their own account.
+
+Every payment report includes `renewedRelease`.
+The digest binds the network, coordinator, policy, compiled release policy
+code hash, trade, funding generation,
+payment readiness time, seller, both original outpoints and the ordered
+amounts and destination scripts for the buyer, seller and fees. The buyer thereby
+approves the same distribution if renewal changes the inputs. This approval
+uses the buyer's persona key and supplies no Bitcoin spending signature.
 
 ### Step 6. The seller confirms receipt and releases
 
-The seller checks receipt outside Arket, then approves the exact payout.
-Their persona signs `release`. The wallet verifies that consent before adding
-the seller's Bitcoin signatures to the saved transaction.
+After checking the full payment, the seller's persona signs `release`. The
+wallet verifies this consent before adding the seller's Bitcoin signatures.
+Both paths use the same [release policy](contracts/Release.ark). It checks the
+version, locktime, input sequences, both escrow contributions behind the
+checkpoints, all three payouts and the zero-value anchor.
 
-For a fully paired normal trade, the selected spend branch is **B + S + P**.
-The arbitrator is not an additional required escrow signer on this branch.
-The coordinator still validates the operation and controls its own market
-transition.
+- **Current buyer-signed payout (B + S + P).** The seller references the saved
+  payout by its Ark transaction ID (`operation`) and `payoutDigest`. The digest
+  is SHA-256 over a JSON array containing `arket.release.v1` followed by the
+  unsigned transaction IDs for the Ark payout, its two checkpoints in order
+  and the proof used to look up a pending transaction. This
+  avoids sending the buyer's PSBTs again. The wallet still checks the exact
+  inputs, outputs, spending branches and signatures.
+- **Renewed inputs with the buyer's signed payment approval (S + A + P).**
+  If the original payout no longer applies and there is no current buyer-signed
+  payout, the seller sends the exact replacement payout, checkpoints and proof
+  with the same `renewedRelease` digest. The coordinator and wallet verify both
+  signed commands, every renewal and the unchanged distribution. The
+  arbitrator co-signs through the existing seller branch. No ruling or second buyer
+  signature is needed. The seller and provider must still sign.
+
+These approval checks run in the [coordinator](server/internal/market/renewed_release.go)
+and [wallet](web/src/trade/model.ts). The provider receives an ordinary
+two-input transaction. The Bitcoin script enforces the selected
+signers. It cannot check a payment report or a bank balance.
 
 The executing wallet saves the exact submission and final phase, then commits
 the verified provider response and final checkpoints through `prepared`.
 Its SQL receipt must match the saved finalize phase before dispatch; a lost
 reply is reconciled through the same command. The buyer can be offline.
 
-On reopening or fresh phrase restore, the buyer recovers their original encrypted
-authorization and this immutable preparation through the existing coordinator
-archive and journal, including for completed trades. Recovery verifies and saves
-the final phase, then independently observes its outputs. It creates no new
-signatures or submissions. Until the recipient retains a copy, recovery depends
-on coordinator retention and availability; the phrase alone cannot recreate
-missing transaction material. See [trade recovery](web/src/wallet/trade.ts) and
+On reopening or phrase restore, the buyer recovers the saved preparation,
+including for completed trades. Ordinary release also requires the buyer's
+encrypted authorization for that transaction. For **S + A + P** release after
+renewal, the buyer's wallet can import the replacement transaction after
+verifying its signed preparation, renewal history and both traders' approvals.
+It stores a recipient record that cannot initiate a payment. Recovery saves the
+final phase and independently observes the outputs without signing or submitting
+again. Until the recipient retains a copy, recovery depends on coordinator
+retention and availability. The phrase alone cannot recreate missing transaction
+material. See [trade recovery](web/src/wallet/trade.ts) and
 [session orchestration](web/src/wallet/trade-runtime.ts).
 
 Recovery discovery also checks older owned memberships outside the ten recent trades.
@@ -321,10 +385,6 @@ cannot initiate a second payout. An ordinary Wallet Bitcoin withdrawal or
 supported Lightning payment has its own destination, input selection, fee review,
 consent and receipt. It does not change the completed trade.
 
-An uncertain external experiment is evidence only: the signed records and
-original inputs remain reserved, but there is no marketplace continuation or
-replacement executor.
-
 Source for this sequence:
 [trade-runtime.ts](web/src/wallet/trade-runtime.ts),
 [financial.ts](web/src/wallet/financial.ts),
@@ -334,33 +394,30 @@ Source for this sequence:
 
 ### Every state a trade can have
 
-The line at the top of this section is the happy path. A trade row admits the
-states below. These are trade-state transitions, not transport states. A signed command
-proposes the next state and the store checks and commits it under the trade-row
-lock. Provider observation remains separate from the locked commit.
+The store checks each transition under the trade-row lock. Provider observation
+remains separate from the locked commit.
 
 | State | Entered by | Left by | What it means |
 | --- | --- | --- | --- |
-| `draft` | The maker's `draft` command | `publish` → `listed` or `paused`, after the maker bond is observed and standing admitted | Signed offer terms. Funding can be reserved here; `discard` only marks an unfunded draft inactive. |
-| `listed` | `publish` (maker) | `pause` → `paused`; the winning `match` (taker) → `matched`; `withdraw` (maker) → `withdrawing` | Publicly matchable until the public timer ends. |
-| `paused` | `pause` (maker), or a funded `publish` with insufficient lifetime | `resume` → `listed`, after the same bond is observed again; `withdraw` → `withdrawing` | Hidden from the market; the bond stays locked. |
-| `matched` | `match` (taker); exactly one take is committed | `payout` (buyer) → `funded`; `cancel` (either trader) → `cancelling`; `cancel_early` → `refunding`; `dispute` → `disputed` once fully secured | Terms are fixed. `pair_bond`, `funding` and `lock` secure contributions here without changing the state. No payment clock runs. The seller can open the conversation while the secured trade awaits the buyer's payout authorization; the locked store still admits new messages only in its writable states. |
-| `funded` | `payout` (buyer): all three locks and pairing observed, payout authorization accepted | `paid` (buyer) → `payment_sent`; `cancel` → `cancelling`; `dispute` → `disputed` | Payment-ready. The payment window runs and both traders can chat. |
+| `draft` | Maker `draft`, including a fresh offer generation | Publication or observed deposit rollover → `listed` or `paused` | Funding can be reserved here. Only an unfunded, unreserved draft can be discarded. |
+| `listed` | Publication, rollover or resume | Pause, funded match, withdrawal or expired-offer renewal | Publicly matchable until the public timer ends. |
+| `paused` | Maker pause, insufficient coverage or a swept automatic return awaiting maker action | Resume before expiry, withdrawal or expired-offer renewal | Hidden from the market. The deposit stays locked. |
+| `matched` | The winning taker's `match` | Buyer `payout` → `funded`, `cancel` → `cancelling`, `cancel_early` → `refunding`, or eligible `dispute` → `disputed` | `pair_bond` authorizes the maker's contribution. `complete` records the observed pairing. Payment awaits the buyer's payout approval. |
+| `funded` | `payout` (buyer): both locks and pairing observed, payout authorization accepted | `paid` (buyer) → `payment_sent`; `cancel` → `cancelling`; `dispute` → `disputed` | Payment-ready. The payment window runs and both traders can chat. |
 | `payment_sent` | `paid` (buyer) | `release` (seller) → `releasing`; `cancel` → `cancelling`; `dispute` → `disputed` | The buyer reports fiat sent; this is not bank proof. |
 | `releasing` | `release` (seller) | `complete` → `completed`, after the payout's exact Ark observation | The seller approved; the payout is being finalized. |
 | `completed` | `complete` | Nothing; terminal | The normal payout is observed. |
-| `withdrawing` | `withdraw` (maker of a listed or paused offer) | `complete` → `withdrawn` | The bond return is being finalized. |
-| `withdrawn` | `complete` | Nothing; terminal | The full maker bond is back, with no fee. |
-| `cancelling` | `cancel` (either trader), from `matched`, `funded` or `payment_sent` | `decline` (peer) or `retract` (author) → the previous state; `refund` (the other trader) → `refunding`; `dispute` → `disputed`; eligible `funding` → `matched` | A cooperative cancellation is proposed, not yet accepted. A funding reservation can displace an unaccepted pre-readiness proposal. |
-| `refunding` | `refund` (the other trader's consent), or `cancel_early` (one trader alone) | `complete` → `refunded` after observation of the authorized returns | Early-cancellation legs are independent. Seller-default closure has one authorized return. |
-| `refunded` | `complete` | Nothing; terminal | All authorized returns are observed. |
-| `disputed` | `dispute` (either trader), from `matched` once fully secured, `funded`, `payment_sent` or `cancelling` | `accept_ruling` (a permitted trader) → `adjudicating`; `evidence` and `ruling` advance the case here without changing the state | The case is open and chat is frozen. |
-| `adjudicating` | `accept_ruling`, or `bitcoin` in the isolated acceptance runtime only | `complete` → `resolved` | The executor is selected; the award is being executed. |
+| `withdrawing` | Maker `withdraw` or timed return of an expired unmatched deposit | Verified return → `withdrawn`. A confirmed sweep before automatic registration can restore `paused`. | The deposit return is being finalized. |
+| `withdrawn` | Observed withdrawal | Ends this offer generation. An expired offer can be renewed in a fresh generation. | The full maker deposit is back. |
+| `cancelling` | Either trader's `cancel` from `matched`, `funded` or `payment_sent` | `decline` or `retract` → previous state, `refund` → `refunding`, or `dispute` → `disputed` | An observed renewal retires an unaccepted cancellation proposal and restores the prior payment state. |
+| `refunding` | Peer `refund` or unilateral `cancel_early` | All required returns observed → `refunded` | Each early return can complete independently. A maker timeout also requires the separate penalty settlement. |
+| `refunded` | Observed returns | Terminal | All authorized returns are observed. |
+| `disputed` | After the funding deadline, either trader can use `dispute` from a secured `matched`, `funded`, `payment_sent` or `cancelling` trade | Ark acceptance or Bitcoin settlement authorization → `adjudicating` | Chat is frozen. Evidence, ruling and Bitcoin branch selection keep the case here. |
+| `adjudicating` | Ark `accept_ruling` or authorized `bitcoin` | Observed completion → `resolved`. A permitted renewal before Ark execution → `disputed`. | Only the selected trader can execute the award. |
 | `resolved` | `complete` | Nothing; terminal | The ruling's Ark payout is observed, or its Bitcoin payout is confirmed. |
 
-`cancel_early` also carries the funding-closure decisions in
-[ARCHITECTURE](ARCHITECTURE.md#funding-deadline-and-returns): the maker never
-secured the post-match bond, or the seller never attempted principal.
+The taker can use `cancel_early` if the maker misses the
+[pairing deadline](ARCHITECTURE.md#funding-deadline-and-returns).
 `prepared` commits the payout preparation inside `releasing`, `refunding` and
 `adjudicating` without changing the state, and `chat` never changes it.
 
@@ -372,38 +429,45 @@ Source: [market transitions](server/internal/market/transition.go),
 
 ## 6. Other ways a trade ends
 
-| Outcome | Who approves and signs | What must be observed |
-| --- | --- | --- |
-| Withdraw an unmatched offer | Maker authorizes the exact return. Maker + A + P spend the publication deposit. SQL prevents withdrawal from racing an accepted match. | The full maker deposit returns without a trading fee or penalty. |
-| Unilateral cancellation before payment readiness | Cancelling participant and arbiter sign only that participant's inputs. The peer later signs their own return with the arbiter. | The cancelling trader loses their confirmed deposit, half to the peer and half to the coordinator. The odd satoshi goes to the peer. Sale principal returns intact. Neither return needs the other trader's signature. |
-| Cooperative cancellation | Both participants sign the exact returns. The transaction must satisfy the actual scripts of the observed deposits, including any still-unpaired maker deposit. | The observed funds return to their original owners. Pending funding is reconciled first. |
-| Ordinary Ark dispute | The arbitrator signs the exact ruling. The first permitted trader whose approval commits explicitly accepts and signs. That selected trader + A + P spend the fully paired escrows. | The exact award outputs exist in Ark. The absent trader's signature and recovery acknowledgement are not required. |
-| Direct Bitcoin dispute | Separate reviewed authorization, signatures, fees, graph verification and Bitcoin execution are required. | Bitcoin confirmation of the exact payout. |
+**Unmatched offer.** The maker can withdraw from either a listed or paused
+offer. After the signed timeout the coordinator can return an expired,
+unmatched deposit with the maker offline if the output remains usable.
+If the provider confirms a sweep before that operation registers and no
+pending transaction exists, the offer stays private and the maker can
+authorize a batch withdrawal.
+
+**Independent returns.** A recoverable publication deposit, losing take,
+winning taker's timeout return or non-cancelling peer's contribution can use
+a signed zero-fee batch. The owner and arbitrator authorize only that
+contribution. The coordinator checks that the batch retired the original
+input and returned the full value to the agreed wallet. A cancellation
+penalty cannot be bypassed through this route.
+[Return authorizations](api/signing.md#early-cancellation-and-independent-returns).
 
 ### Spend-path audit
 
-`B` = buyer, `S` = seller, `A` = Arket arbiter, `P` = Ark provider. These are
-transaction signers, not the full list of market approvals. For example, accepting
-an offer identifies the winning taker; that receipt is not a signature spending the
-maker's bond. The table describes economic outputs. For Ark payout transactions,
+`B` = buyer, `S` = seller, `A` = Arket arbiter, `P` = Ark provider. The table
+lists transaction signers and economic outputs. For Ark payout transactions,
 [`ValidatePayout`](server/internal/market/funded.go) also requires the exact SDK
 anchor, checkpoint bindings and selected input leaves. Amounts are integer sats;
 a matching total does not make different destination scripts interchangeable.
 
 | Spend | Exact input → authorized outputs | Signers and where to check |
 | --- | --- | --- |
-| Pair maker bond | Original publication-bond outpoint → the full observed value at the paired script derived from the matched buyer and seller, arbiter, operator and exit delay. No principal moves in this transaction. | Maker + A + P. [Wallet template](web/src/trade/model.ts) (`bondPairingTrade`, `payoutTemplate`); [coordinator](server/internal/httpapi/trade.go) (`pair_bond`); [signed substitution tests](server/internal/market/funded_test.go) (`TestPairBondRejectsValidMakerSignatureForDifferentDestination`). |
-| Normal release | All three paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
-| Dispute payout | All three paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |
-| Unmatched withdrawal | Original publication bond only → full value to the maker's script. | Maker + A + P. [Output check and full-return test](server/internal/market/funded_test.go) (`TestUnmatchedWithdrawalReturnsOnlyFullMakerBond`). |
-| Losing take return | Only the rejected payer's exact funded contribution(s) → their full sum to the payer's script. | Payer + A + P. [Wallet template](web/src/trade/model.ts) (`takeReturnTemplate`); [return admission and signing](server/internal/market/take.go). |
-| Early cancellation | One participant's inputs per return. The cancelling leg returns any principal intact and splits that participant's confirmed deposit between peer and coordinator (odd sat to peer). The independent peer leg returns its contributions intact. | That leg's participant + A + P; never the offline peer's inputs. [Per-leg plan and checks](server/internal/market/early_cancel.go); [independent-return tests](server/internal/httpapi/early_cancel_test.go). |
+| Pair maker bond | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Wallet](web/src/wallet/mixed-pairing.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
+| Normal release | Both paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
+| Release after verified renewal | Both replacement locks → the same amounts and scripts as normal release, including both fees. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
+| Dispute payout | Both paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |
+| Unmatched withdrawal | Original publication deposit → full value to the maker's script. | Maker + A + P, or A + P for the [timed return](server/internal/market/maker_penalty.go). |
+| Losing take or maker timeout | Taker output → full contribution to the taker's script. | Taker + A + P. [Losing take](server/internal/market/take.go) · [Timeout claim](server/internal/market/early_cancel.go) |
+| Maker penalty | Unpaired deposit → signed penalty split between taker and platform, with any remaining change to the maker. | A + P after the publication timeout. [Claim checks](server/internal/market/maker_penalty.go) |
+| Early cancellation | One output per trader. The cancelling side returns any principal intact and divides the agreed penalty between peer and coordinator, returning any unused deposit. The peer recovers their contribution separately. | Each return requires its owner + A + P. [Checks](server/internal/market/early_cancel.go) · [Tests](server/internal/httpapi/early_cancel_test.go) |
 | Cooperative cancellation | Observed original locks only → one return per funded owner, summing that owner's observed contributions. | Both traders approve exact returns; paired inputs use B + S + P, and any unpaired maker bond also needs A on its input. [Output and leaf checks](server/internal/market/funded.go); [matched-subset tests](server/internal/httpapi/trade_test.go) (`TestMatchedCancellationReturnsOnlyObservedContributions`). |
-| Dispute renewal | Three existing paired locks → the same three escrow scripts and values at new outpoints, not a payout. | The requesting trader + A sign the scoped registration and forfeits; P executes the batch. [Wallet construction](web/src/wallet/trade.ts) (`signDisputeRefresh`); [registration and forfeit checks](server/internal/market/dispute.go) (`ValidateDisputeRefresh`); [replacement checks](server/internal/httpapi/trade_test.go) (`TestDisputeRefreshAdmissionAndArbiterReviewRefresh`). |
-| Paid dispute renewal | Three paired locks and one wallet VTXO → the same three escrow contributions plus change to the payer's input script. | The payer approves the exact fee and signs their wallet input. A co-signs the three escrow inputs. The coordinator retains the fee input and verifies all replacements against the recorded batch. [Fee review](web/src/wallet/trade-runtime.ts) · [Paid authorization checks](server/internal/market/dispute.go) · [Batch receipt](server/internal/store/trade.go) |
+| Free renewal | Both locks → the same two escrow scripts and values at new outpoints. | One trader + A sign the registration and forfeits. P executes the batch. [Wallet](web/src/wallet/trade.ts) · [Coordinator](server/internal/market/dispute.go) |
+| Sponsored renewal | Both locks and one wallet VTXO → the same two escrow outputs plus change to the payer's input script. | The sponsoring trader and A authorize renewal. The sponsor also signs the wallet input covering the exact fee. P executes the batch. [Fee review](web/src/wallet/trade-runtime.ts) · [Batch receipt](server/internal/store/trade.go) |
 
 If an accepted Ark ruling needs renewal before the writer has recorded a
-payout operation, the selected trader can authorize a renewal of the three
+payout operation, the selected trader can authorize a renewal of both
 locks. The coordinator fences the old payout before starting the batch. The
 renewed payout keeps the award and executor and requires fresh consent to its
 new inputs. Payouts with unresolved dispatch remain on their exact recovery
@@ -411,18 +475,19 @@ path. See [renewal admission](server/internal/httpapi/trade.go) and the
 [dispatch fence](server/internal/store/trade.go).
 
 **Without P:** none of the fast Ark spends above can finish on their fast leaf.
-The [actual Taproot leaves](web/src/wallet/contracts.ts) give the original maker
+The [generated Taproot leaves](web/src/wallet/contracts.gen.ts) give the original maker
 bond a delayed Maker + A path, and paired outputs delayed B + S, B + A, and
 S + A paths. Those leaves authorize signers after the delay; they do not require
 the Ark payout destinations. A leaf's existence does not prove that Arket has the
 material and supported provider path to execute the Bitcoin spend. The direct
 Bitcoin dispute executor requires the operator to open recovery for that ruling.
 
-Cooperative cancellation does not require overlapping sessions: the buyer supplies
-their refund signature with their own request or acceptance. The second accepted
-consent atomically adds the arbiter signature, and the seller can later execute
-the saved return. Refund, Ark ruling and independent early-return recipients import
-the signed consent and preparation into read-only recovery records. Those records
+Cooperative cancellation can happen across separate sessions. The buyer signs
+the refund with their request or acceptance. The arbitrator adds a signature
+only for a still-unpaired publication deposit. The seller can then execute
+the saved return. Recipients of refunds, Ark rulings, independent early returns
+and seller/arbitrator releases after renewal import the signed approvals and
+preparation into read-only recovery records. Those records
 cannot dispatch a payment. Each early-return leg has its own preparation and observed
 completion; an unfinished peer return does not delay an authorized independent return.
 After their own confirmed early return, that trader sees a cancelled receipt and can
@@ -430,8 +495,8 @@ recover their existing reputation for another offer. The shared trade and the pe
 uncollected contributions remain pending; no input is unlocked by the display status.
 
 For a dispute, the arbitrator allocates seller principal, buyer deposit and seller
-deposit separately. Every row splits 100% between buyer, seller and arbitrator using
-integer basis points. Largest-remainder rounding runs per contribution, then one SDK
+deposit separately. Each row divides 10,000 basis points among the buyer, seller
+and arbitrator. Largest-remainder rounding runs per contribution, then one SDK
 transaction aggregates each recipient's sats. Nonzero final outputs must meet the
 330-sat minimum. Return contributions gives the principal to its seller and each
 actual deposit to its owner exactly. The arbitrator column is the entire fee; no
@@ -494,62 +559,80 @@ Source: [withholdCheckpoints](web/src/wallet/psbt.ts),
 
 ## 8. The clocks have different purposes
 
-An unfunded offer draft expires after 30 minutes; any reserved funding remains retained.
-The separate public timer starts at publication and prevents new matches when it ends,
-including while paused. It never returns funds automatically: the maker closes the offer
-with the original exact return flow. The chat timer still starts only when payment is ready.
+The public listing clock, funding deadline and deposit timeout can all end at
+different times. Under the [default market settings](market.example.jsonc)
+an unfunded draft lasts 30 minutes. An existing funding reservation survives
+draft expiry.
 
-
-| Clock | Starts or derives from | Meaning |
+| Clock | Starts or derives from | Effect |
 | --- | --- | --- |
-| Payment-and-confirmation window | Coordinator's signed payment-readiness transition | Time agreed for the buyer to send fiat and seller to receive, check and confirm it. Minimum four hours. |
-| Escrow CSV delay | Bitcoin confirmation history of the output being spent | Earliest use of that relative-timelock branch with the required pair of signatures. |
-| Provider checkpoint reclaim delay | Bitcoin confirmation history of the checkpoint output | When the provider's competing reclaim branch becomes eligible. It is not a delay the trader should automatically wait out. |
-| VTXO expiry | Ark round/output terms | Protocol lifetime and renewal/recovery conditions. It does not extend an already-running checkpoint reclaim clock. |
-| Request or writer timeout | Transport/session rules | Bounds work or device authority. It does not prove an operation was cancelled. |
+| Public listing | Publication plus the chosen duration, capped at the signed latest match time | The default is 24 hours. Pausing keeps the clock running. Expiry closes matching and leaves the deposit locked until a return or rollover settles. |
+| Maker funding | Actual match time plus the signed funding window | New pairing closes at the deadline. An accepted pairing can still complete. A taker can claim a missed pairing, or either trader can open a dispute once both outputs are secured. |
+| Publication deposit timeout | Latest permitted match time plus that same funding window | A + P can use the timed branch for an unmatched return or an admitted penalty. The taker's own timeout return can proceed earlier. |
+| Payment and confirmation | Signed payment readiness | The buyer sends fiat and the seller checks receipt. A missed deadline proves neither payment nor default. Reporting and release remain possible. |
+| Chat | Same readiness time, even if messages started earlier | Chat closes at the agreed deadline, which defaults to the payment deadline. Dispute or closure can freeze it earlier. |
+| Escrow expiry | Earliest expiry of the actual Ark outputs | Determines when renewal may be needed. Renewal leaves the payment and chat clocks unchanged. |
+| Bitcoin delays | Confirmation history of each output | The escrow exit and provider checkpoint reclaim have independent relative delays. Renewing an Ark output cannot reset an existing reclaim clock. |
+| Request or writer timeout | Transport or device lease | A timeout leaves any uncertain spend reserved. |
 
-The current built-in payment windows are:
+The fastest method offered sets the funding choices. The payment method the
+taker selects determines the payment window. These are the built-in defaults.
 
-| Method class | Default | Maximum |
-| --- | --- | --- |
-| Instant | 6 hours | 24 hours |
-| Regular | 24 hours | 48 hours |
-| Slow | 72 hours | 7 days |
+| Method class | Funding default | Payment default | Payment range |
+| --- | --- | --- | --- |
+| Instant | 2½ hours | 6 hours | 4–24 hours |
+| Regular | 3 hours | 24 hours | 24–48 hours |
+| Slow | 3 hours | 72 hours | 48–168 hours |
 
-The minimum is 4 hours for instant, 24 for regular, and 48 for slow. Regular SEPA always requires at least 48 elapsed hours.
-SWIFT uses the signed duration of the operator's configured route. The maker
-deposit must cover the public timer, funding window, largest offered chat
-window and a 102-hour dispute reserve. An offer with insufficient coverage
-stays private and the maker can withdraw the existing bond.
+Regular SEPA requires at least 48 hours. SWIFT follows the signed route.
+The maker deposit must cover the listing, funding window, longest offered
+payment or chat duration and dispute reserve. At match the coordinator
+checks coverage for the selected method. At readiness both outputs must
+still cover the later deadline plus the reserve, normally 102 hours.
+The wallet prefers longer-lived funding inputs for escrow.
 
-Before fiat payment opens, the coordinator verifies that both deposits and the principal have known Ark lifetimes covering the signed chat deadline plus the dispute reserve. Escrow funding selects the latest-expiring eligible wallet VTXOs first, while ordinary wallet sends keep earliest-expiring selection. When a participant opens a dispute, their wallet also signs a zero-fee batch refresh (`register` proof plus `SIGHASH_ALL | SIGHASH_ANYONECANPAY` partial forfeit PSBTs) back into the same three paired 2-of-3 escrow outputs. A ruling requires at least 48 hours of observed escrow lifetime. On Mutinynet, review estimates the minimum fee from the operator’s current policy before starting a new registration. Opening the dispute authorizes renewal of those inputs for zero sats. When the trader clicks **Approve dispute payment**, the wallet checks whether renewal is due. If Ark requires a fee, it shows the exact fee and wallet change for approval before registration. If renewal already blocks the platform from issuing a ruling, the trader can review that fee in the open case. A saved registration resumes under its original authorization. The case stays open for evidence. A later review checks the original attempt and verifies the three replacement outputs. During planned shutdown the coordinator lets active batches finish within their existing deadline. If it receives the registration ID and the database write fails, it checks the receipt and retries saving that same ID. Either trader can approve another renewal of the current escrow inputs while
-the case is disputed. If a ruling is awaiting a trader's approval, the platform
-reissues the same award and permitted signers against the replacement inputs.
-An accepted payout continues under its existing recovery rules. A lost provider
-registration reply can leave a batch pending indefinitely. [Review and renewal](server/internal/httpapi/arbiter.go) · [Durable receipt](server/internal/store/trade.go)
+### Renewal while a trade is open
 
-Payment readiness requires a buyer-signed, zero-fee renewal permission bound to the three current contributions. Renewal replaces their outpoints and invalidates the original buyer payout. A replacement buyer payout must spend the observed renewed outputs under the original terms and keeps the original payment report and deadline. Each subsequent quiet-trade renewal retains the participant’s signed authorization and the coordinator’s proof for its replacement outputs, so a restored wallet can trace them back to the original contributions. A returning seller can request arbitration on the renewed locks. A stale registration with an unknown outcome retains its reservation. The signed registration does not authorize deleting an Ark intent.
+- **Permission.** The buyer signs a zero-fee renewal with the initial
+  payout. An opening dispute supplies a new permission for that pair.
+  The trader signs the registration and partial forfeits. The arbitrator
+  co-signs. The provider executes the batch.
+- **Timing.** The coordinator can use a saved free permission within
+  48 hours of the earliest expiry, or for recoverable swept outputs.
+  Both traders can be offline for that batch. A ruling needs at least
+  48 hours of observed escrow lifetime.
+- **Continuity.** Arket verifies that the recorded batch retired both inputs
+  and recreated both scripts and amounts. A renewal clears obsolete payout
+  signatures and retires any pending cancellation proposal. The original
+  deadlines and any signed payment report survive.
+- **Next approval.** Each replacement pair needs a new signature. Either
+  unlocked wallet can verify eligible replacements and approve the next
+  free renewal in the background. An already selected award requires the
+  selected trader's explicit review.
+- **Fees.** The coordinator rechecks the provider's policy. Any charge
+  requires a separate wallet input and approval of the exact fee and change.
+  Before registration a verified change can retire that approval. A lost
+  registration reply can leave the batch pending indefinitely. Retries use
+  the original receipt and keep uncertain inputs reserved.
 
-After a quiet renewal, an unlocked participant wallet verifies the replacement outputs during trade follow-up and signs one free renewal for those outputs. A payment-ready trade that needs a positive fee uses the same exact-fee review as a dispute. Either participant can sponsor it from a separate wallet input. The coordinator rechecks zero-fee eligibility before registration.
+Before the payment report, the buyer's wallet can sign a replacement payout.
+After the report the seller can follow [Step 6](#step-6-the-seller-confirms-receipt-and-releases)
+with the buyer offline. The coordinator retains the signed authorizations
+and replacement proofs for verification after restore.
 
-The coordinator monitor advances eligible disputed and payment-ready escrows inside the 48-hour renewal window, including when neither wallet is online.
+[Window policy](server/internal/market/window.go) ·
+[Renewal review](server/internal/httpapi/arbiter.go) ·
+[Batch receipts](server/internal/store/trade.go) ·
+[Replacement proofs](api/signing.md#renewal-consent-and-replacement-proof)
 
-The maker chooses fixed windows in whole hours within the advertised range. Operator configuration can change the advertised policy; accepted
-signed terms remain fixed. At the signed deadline the transcript becomes read-only. Expiry does not prove nonpayment. It does not
-automatically refund, penalize, invalidate a payment report or block an
-otherwise valid seller release.
+### Bitcoin delays
 
-CSV is a Bitcoin relative timelock. Time-based CSV uses chain median-time-past
-rules and encoded units, not the browser's wall clock. Always read the actual
-saved script and chain state. Values from one test server are not universal
-Ark constants.
+Time-based CSV uses chain median-time-past and encoded units. A confirmed
+provider reclaim can invalidate a conflicting descendant spend. Check the
+actual script and chain state before relying on a delayed branch.
 
-A confirmed provider reclaim can invalidate a conflicting descendant spend.
-The reclaim delay, marketplace payment window and VTXO expiry are independent.
-
-Source: [window policy](server/internal/market/window.go),
-[Bitcoin script verifier](server/internal/bitcoin/scripts.go),
-[Bitcoin dispute execution](web/src/wallet/bitcoin-dispute.ts).
+[Bitcoin script verifier](server/internal/bitcoin/scripts.go) ·
+[Bitcoin dispute execution](web/src/wallet/bitcoin-dispute.ts)
 
 ## 9. Ordinary wallet contracts are separate
 
@@ -579,19 +662,15 @@ Source: [SDK connection](web/src/wallet/ark.ts),
 
 ## 10. What is enabled and what remains limited
 
-Ordinary Ark arbitration remains enabled for eligible escrows. On both networks, the operator can open Bitcoin recovery for the current unsettled ruling. An eligible trader selects the Bitcoin branch and hands the verified payout to the coordinator.
+Both supported networks allow ordinary Ark arbitration. The Arket operator
+can open Bitcoin recovery for a specific unsettled ruling. An eligible
+trader selects that branch, reviews the transaction and fees, and hands the
+verified payout to the coordinator. Completion needs the required signatures,
+transaction history, usable delayed inputs and Bitcoin confirmation.
 
-The separate swept-escrow investigation proved provider acceptance of a
-registration, not payout settlement. After a lost registration reply, the
-pinned SDK cannot recover the required provider intent UUID through its
-supported path. Recovering that UUID alone also would not restore the original
-random MuSig signing session.
-
-The original authorizations, pending registration and input exclusions remain
-retained. There is no supported application path that automatically turns
-that failed Bitcoin authorization into a fresh cooperative settlement.
-
-The recovery phrase restores derived keys. It cannot recreate missing signed history, a lost one-time
-signing session or an output that has already been spent. Recovery depends on the saved transaction
-material and what the provider and blockchain can still execute. Confirming a registration alone does
-not establish that the payout settled.
+A phrase restores keys. Recovering an interrupted operation also requires
+the signed history and any necessary provider records. A lost registration
+reply can leave the intent ID unknown. Recovering that ID alone cannot
+reconstruct a lost one-time MuSig signing session. Arket keeps the original
+authorization and input reservations while the outcome is uncertain.
+Standalone recovery without Arket remains outside the supported workflow.

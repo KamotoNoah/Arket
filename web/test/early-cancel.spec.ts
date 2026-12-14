@@ -1,10 +1,9 @@
 import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
-import {financialPSBT} from "../src/wallet/psbt";
 import {hex} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
-import {createWallet,restoreWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openSavedTrade,unlockWallet} from "./helpers";
+import {createWallet,restoreWallet,connectWallet,navigate,confirmOffer,prepareOfferReview,confirmTradeAction,openSavedTrade,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 import {details,checkpointTrade,verifyTradeConsent} from "../src/trade/model";
 import {deriveKeys} from "../src/wallet/keys";
 import {uiCapture,uiReflow} from "./ui-review";
@@ -23,13 +22,13 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
  };
  const unlock=async(page:typeof maker)=>{const field=page.getByLabel("Wallet password",{exact:true}),open=page.locator("[data-application].is-unlocked");await field.or(open).first().waitFor();if(!await open.isVisible()){await field.fill("fixture-only-password");await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}await navigate(page,"Trades");};
  try{
-  for(const page of [maker,taker]){
-   await page.goto(f.url);phrases.set(page,await createWallet(page));await connectWallet(page);
+  await setupParticipants([maker,taker],async page=>{
+   await page.goto(f.url);phrases.set(page,await createConnectedWallet(page));
    await page.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
    await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("300,000");
    await navigate(page,"Market");
-  }
+  });
   await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(maker,{role:makerRole});await confirmOffer(maker);
   await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
@@ -50,6 +49,8 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
     if(command?.action==="payout"){reached=true;return false;}
    });
    await confirmTradeAction(maker,"Lock 100,000 sats");
+   // Payout can only start after the seller's principal reaches the coordinator.
+   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
    await expect.poll(()=>reached).toBe(true);
    expect(details(await f.trade(id)).payout).toBeUndefined();
    // Interrupt the in-flight command. The durable recipient approval must
@@ -161,7 +162,7 @@ test(`early cancellation ${makerRole} maker, ${canceller} cancels, independent r
  }finally{await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();}
 });
 
-test("paired seller default returns the exact deposits with the seller offline",async({browser})=>{
+test("the buyer can observe a complete seller pairing with the seller offline",async({browser})=>{
  test.setTimeout(180000);
  // Leave a short real window to pair before the signed funding deadline.
  const f=await boardingFixture({clockOffset:60-3*3600,verifyArkScripts:true});
@@ -196,38 +197,26 @@ test("paired seller default returns the exact deposits with the seller offline",
   await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(beforePairing+1);
   const pairing=details(await f.trade(id));
   expect(pairing.outcome).toBe("pairing");
-  const pairedOutput=financialPSBT(pairing.released!.signedArkTx).id;
+  const pairedOutput=JSON.parse(pairing.pairingConsent!.command.payload).operation;
+  expect(pairedOutput).toMatch(/^[0-9a-f]{64}$/);
   await expect.poll(()=>f.coins.some(coin=>coin.outpoint.txid===pairedOutput&&coin.outpoint.vout===0)).toBe(true);
   await maker.goto("about:blank");
   stop();
-  await buyer.getByRole("button",{name:"Check progress",exact:true}).click();
+  await expect(buyer.getByRole("button",{name:"Check progress",exact:true})).toHaveCount(0);
   await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
   expect(f.calls.finalizeArk).toBe(beforePairing+1);
   const matched=await f.trade(id),inputs=details(matched).locks;
   expect(inputs.map(lock=>lock.role)).toEqual(["maker_bond","taker_bond"]);
-  const before=f.calls.finalizeArk;
-  const closed=buyer.getByRole("button",{name:"Review funding closure",exact:true});
-  await expect(closed).toBeVisible({timeout:70000});
-  await closed.click();
-  const review=buyer.getByRole("dialog",{name:"Close the funding window?"});
-  await expect(review).toContainText("7,500 sats");
-  await expect(review).toContainText("2,500 sats");
-  f.loseArkFinalizeReply();
-  await review.getByRole("button",{name:"Confirm funding closure",exact:true}).click();
-  await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe("refunded");
-  const settled=await f.trade(id),d=details(settled),leg=d.earlyCancellation!.returns[matched.taker!];
-  expect(d.earlyCancellation?.sellerDefault).toBe(true);
-  verifyTradeConsent(checkpointTrade(settled));
-  const payout=financialPSBT(leg.payout.signedArkTx);
-  expect(leg.observed).toBe(payout.id);
+  expect(inputs.map(lock=>lock.value)).toEqual([105000,5000]);
+  expect(inputs[0].txid).toBe(pairedOutput);
+  await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+  const secured=await f.trade(id);
+  verifyTradeConsent(checkpointTrade(secured));
+  expect(details(secured).earlyCancellation).toBeUndefined();
   for(const lock of inputs)
-   expect(f.coins.find(coin=>coin.outpoint.txid===lock.txid&&coin.outpoint.vout===lock.vout)).toMatchObject({isSpent:true,arkTxid:payout.id});
-  expect(f.coins.filter(coin=>coin.outpoint.txid===payout.id).map(coin=>[coin.amount,coin.script])).toEqual([
-   ["7500",hex(ArkAddress.decode(d.taker!.address).pkScript)],["2500",hex(ArkAddress.decode(d.feeAddress).pkScript)],
-  ]);
-  expect(f.calls.finalizeArk).toBe(before+1);
-  await buyer.reload();await unlockWallet(buyer);await openSavedTrade(buyer,id,true);
-  await expect(buyer.getByRole("heading",{name:"Funding closed",exact:true})).toBeVisible();
-  expect(f.calls.finalizeArk).toBe(before+1);
+   expect(f.coins.find(coin=>coin.outpoint.txid===lock.txid&&coin.outpoint.vout===lock.vout)).toMatchObject({amount:String(lock.value),script:lock.script,isSpent:false});
+  await buyer.reload();await unlockWallet(buyer);await openSavedTrade(buyer,id);
+  await expect(buyer.getByRole("button",{name:/^I've sent /})).toBeEnabled();
+  expect(f.calls.finalizeArk).toBe(beforePairing+1);
  }finally{await makerContext.close();await buyerContext.close();await f.close();}
 });

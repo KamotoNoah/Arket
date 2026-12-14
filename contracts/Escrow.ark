@@ -1,0 +1,29 @@
+// Payout, renewal and Bitcoin recovery use the named paths below.
+contract Escrow(pubkey buyer, pubkey seller, pubkey arbiter) {
+    function sellerRuling(signature s, signature a, signature op) tapscript {
+        require(checkMultisig([seller, arbiter, operator], [s, a, op]));
+    }
+
+    function buyerRuling(signature b, signature a, signature op) tapscript {
+        require(checkMultisig([buyer, arbiter, operator], [b, a, op]));
+    }
+
+    function release(signature b, signature s, signature op) tapscript {
+        require(checkMultisig([buyer, seller, operator], [b, s, op]));
+    }
+
+    function sellerExit(signature s, signature a) tapscript {
+        require(older(operatorExitDelay));
+        require(checkMultisig([seller, arbiter], [s, a]));
+    }
+
+    function buyerExit(signature b, signature a) tapscript {
+        require(older(operatorExitDelay));
+        require(checkMultisig([buyer, arbiter], [b, a]));
+    }
+
+    function jointExit(signature b, signature s) tapscript {
+        require(older(operatorExitDelay));
+        require(checkMultisig([buyer, seller], [b, s]));
+    }
+}

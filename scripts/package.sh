@@ -36,6 +36,9 @@ if [[ -n "$suffix" ]]; then
   [[ $("$staging/$name/bin/arket" -release-profile) == "$expected" ]] || { echo "Coordinator identity differs from browser release" >&2; exit 1; }
 fi
 cp web/admin-case.cjs "$staging/$name/admin-case.cjs"
+cp market.example.jsonc "$staging/$name/"
+mkdir -p "$staging/$name/docs"
+cp docs/market-prices.md "$staging/$name/docs/"
 cp -R web/dist "$staging/$name/web"
 node scripts/package-js-notices.mjs "$staging/$name/JS-NOTICES.txt"
 node scripts/package-go-notices.mjs "$staging/$name/GO-NOTICES.txt" "${build_tags[@]}"
@@ -50,7 +53,7 @@ if [[ -f "$bundle/.env" ]]; then env_args=(-env-file "$bundle/.env"); fi
 exec "$bundle/bin/arket" "${env_args[@]}" -web "$bundle/web" "$@"
 LAUNCHER
 chmod +x "$staging/$name/arket"
-tar -czf "$staging/$name.tar.gz" -C "$staging" "$name"
+tar --owner=0 --group=0 --numeric-owner -czf "$staging/$name.tar.gz" -C "$staging" "$name"
 (cd "$staging" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 mv "$staging/$name.tar.gz" ".local/$name.tar.gz"
 mv "$staging/$name.tar.gz.sha256" ".local/$name.tar.gz.sha256"

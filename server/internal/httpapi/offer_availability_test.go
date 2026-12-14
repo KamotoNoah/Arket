@@ -6,6 +6,7 @@ import (
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
@@ -161,6 +162,114 @@ func TestDirectFundingStandingReservation(t *testing.T) {
 func offerGeneration(trade wire.Trade) market.TradePayload {
 	d, _ := market.ReadDetails(trade)
 	return market.TradePayload{Generation: d.Generation}
+}
+
+func TestLosingTakeAfterOfferRenewal(t *testing.T) {
+	for _, path := range []string{"ordinary", "swept"} {
+		t.Run(path, func(t *testing.T) {
+			api, maker, taker, listed, _, reader := listedOffer(t, "buyer")
+			p := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil, path == "swept")
+			refresh := p.Refresh
+			p.Refresh = nil
+			signed := taker.prepareFixtureTake(t, listed, p)
+
+			// The taker goes offline after funding. The maker withdraws the
+			// expired offer and renews it under the same ID with a fresh key.
+			d, err := market.ReadDetails(listed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.PublicUntil, d.Outcome = time.Now().Unix()-1, "withdrawal"
+			market.PutDetails(&listed, d)
+			old := wire.Trade{Id: listed.Id}
+			if err := api.Store.Pool.QueryRow(t.Context(), `UPDATE arket_v1.trades
+				SET state='withdrawn',details=$2,revision=revision+1 WHERE id=$1 RETURNING revision::text`, listed.Id, listed.Details).Scan(&old.Revision); err != nil {
+				t.Fatal(err)
+			}
+			next, err := market.NewAuthority("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			person := d.Maker
+			person.Key = next.PublicKey
+			var renewed wire.Receipt
+			maker.call(t, "command", tradeSigned(maker, old, "draft", market.TradePayload{
+				Minimum: *listed.MinimumSats, Principal: listed.PrincipalSats, Fiat: listed.FiatMinor, MakerRole: string(listed.MakerRole),
+				Person: &person, RenewFrom: d.Generation, Generation: "33333333-0000-4000-8000-000000000001",
+			}), 200, &renewed)
+			taker.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signed}, 409, nil)
+			taker.call(t, "command", signed, 409, nil)
+			writer := newWriter(t, taker.key)
+			writer.scope = scopedCommand(wire.WriterCommand{Key: taker.actor}, listed.Id).Scope
+			writer.scope.Generation = d.Generation
+			writer.authority = d.Arbiter
+			taker.call(t, "writer", writer.sign("status", "0", "", "", ""), 200, nil)
+			var pending wire.Failure
+			taker.call(t, "writer", writer.sign("reconcile", "0", p.Operation, "submit", randomToken()), 409, &pending)
+			if pending.Code != "writer_unobserved" {
+				t.Fatal("reconciliation did not reach the Ark observer", pending.Code)
+			}
+			taker.call(t, "writer", writer.sign("claim", "0", "", "", ""), 200, nil)
+			for _, op := range []string{p.Operation, randomToken()} {
+				taker.call(t, "writer", writer.sign("authorize", "1", op, "submit", randomToken()), 403, nil)
+			}
+			request := map[string]any{"phase": "return", "signed": signed}
+			if path == "ordinary" {
+				var approved market.Submission
+				first := taker.call(t, "take", request, 200, &approved)
+				if approved.SignedArkTx == "" || string(first) != string(taker.call(t, "take", request, 200, nil)) {
+					t.Fatal("lost the exact return authorization")
+				}
+				tx, err := market.ParsePSBT(approved.SignedArkTx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				submit, err := json.Marshal(struct {
+					SignedArkTx   string   `json:"signedArkTx"`
+					CheckpointTxs []string `json:"checkpointTxs"`
+				}{approved.SignedArkTx, approved.CheckpointTxs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				transport := &executionTransport{}
+				api.Offchain = transport
+				taker.call(t, "execute", executionCommand(writer, "1", tx.UnsignedTx.TxID(), "submit", string(submit)), 200, nil)
+				if transport.submits != 1 {
+					t.Fatal("the archived take's return could not be submitted")
+				}
+			} else {
+				if refresh == nil {
+					t.Fatal("missing batch fixture")
+				}
+				for i := range reader.coins {
+					if reader.coins[i].Txid == p.Operation {
+						reader.coins[i].Swept = true
+					}
+				}
+				proof, err := market.ParsePSBT(refresh.Proof)
+				if err != nil {
+					t.Fatal(err)
+				}
+				output := proof.UnsignedTx.TxOut[0]
+				mock := &mockDisputeRefresher{reader: reader, locks: []market.Lock{{Script: hex.EncodeToString(output.PkScript), Value: output.Value}}, commitmentTxid: strings.Repeat("ab", 32), leafTxid: strings.Repeat("cd", 32)}
+				api.Offchain = mock
+				request["refresh"] = refresh
+				var receipt store.BatchReturnReceipt
+				taker.call(t, "take", request, 200, &receipt)
+				if receipt.Returned != mock.leafTxid || receipt.Commitment != mock.commitmentTxid {
+					t.Fatal("missing exact batch return")
+				}
+			}
+			current, err := api.Store.PublicTrade(t.Context(), listed.Id)
+			if err != nil || current.Revision != renewed.Trade.Revision || current.State != "draft" || *current.Details != *renewed.Trade.Details {
+				t.Fatal("old take changed the renewed offer", err)
+			}
+			status, err := api.Store.StandingStatus(t.Context(), listed.Id, taker.actor, taker.standingWindowKey())
+			if err != nil || status == nil || !status.Ready || status.Count != 0 {
+				t.Fatal("losing take did not release its standing reservation", err)
+			}
+		})
+	}
 }
 
 func TestOfferAvailabilityExactReceiptsAndAuthority(t *testing.T) {

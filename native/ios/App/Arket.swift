@@ -74,6 +74,17 @@ final class WalletController: UIViewController, WKNavigationDelegate, WKScriptMe
               message.frameInfo.securityOrigin.protocol == "arket", message.frameInfo.securityOrigin.host == "localhost",
               let body = message.body as? [String: Any] else { replyHandler(nil, "Invalid caller"); return }
         switch body["command"] as? String {
+        case "open_telegram" where wallet && !starting:
+            guard view.window?.windowScene?.activationState == .foregroundActive,
+                  message.frameInfo.request.url?.path == "/index.html",
+                  let args = body["args"] as? [String: Any],
+                  let link = args["link"] as? String,
+                  link.range(of: #"\Ahttps://t\.me/[A-Za-z][A-Za-z0-9_]{4,31}\?start=[A-Za-z0-9_-]{43}\z"#,
+                             options: .regularExpression) != nil,
+                  let url = URL(string: link) else { replyHandler(nil, "Invalid Telegram link"); return }
+            UIApplication.shared.open(url, options: [:]) { opened in
+                replyHandler(nil, opened ? nil : "Could not open Telegram")
+            }
         case "trade_haptic" where wallet:
             guard view.window?.windowScene?.activationState == .foregroundActive,
                   let args = body["args"] as? [String: Any] else { replyHandler(nil, nil); return }

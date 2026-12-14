@@ -1,18 +1,21 @@
 import {useEffect, useMemo, useRef, useState} from "react";
+import type {Trade} from "../protocol";
 import {listenForTradeSounds,playTradeUpdate} from "../ui/feedback";
 import {tradeSoundPlayer} from "./update-sound";
 import {wallet} from "../wallet/client";
 import type {TradeUpdateRead} from "../wallet/storage";
 import {request} from "./client";
 import {newerSequence,presentTradeUpdate,type TradeUpdate,type TradeUpdatePage} from "./update-view";
+import {useTradeNotifications} from "./useTradeNotifications";
 
 const PAGE_SIZE=30;
 const unread=(read:TradeUpdateRead|undefined,event:TradeUpdate)=>!!read&&newerSequence(event.seq,read.trades[event.trade_id]??read.baseline??"0");
 
-export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undefined){
+export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undefined,trades:Trade[]){
   const scope=useRef({actor,heads:new Map<string,TradeUpdate>(),seen:new Map<string,string>(),granted:new Set<string>()});
   if(scope.current.actor!==actor)scope.current={actor,heads:new Map(),seen:new Map(),granted:new Set()};
   const owner=scope.current;
+  const notifications=useTradeNotifications(actor,trades);
   const soundUpdates=useMemo(()=>tradeSoundPlayer(playTradeUpdate),[owner]);
   useEffect(()=>{if(actor)return listenForTradeSounds();},[actor]);
   const current=()=>!!actor&&scope.current===owner;
@@ -44,15 +47,17 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
       if(current())setError({owner,message:"Read positions could not be saved on this device."});
     });
   }
-  function ingest(rows:TradeUpdate[],live=false){
+  function ingest(rows:TradeUpdate[],source:"live"|"heads"|"history"){
     if(!current()||!rows.length)return;
+    const away=notifications?.away()??(document.visibilityState!=="visible");
+    if(source!=="history")notifications?.ingest(rows,away);
     const attention:TradeUpdate[]=[],audible:TradeUpdate[]=[];
     for(const row of rows){
       const head=owner.heads.get(row.trade_id);
       if(!head||newerSequence(row.seq,head.seq))owner.heads.set(row.trade_id,row);
-      if(!live||!newerSequence(row.seq,owner.seen.get(row.trade_id)??"0"))continue;
+      if(source!=="live"||!newerSequence(row.seq,owner.seen.get(row.trade_id)??"0"))continue;
       owner.seen.set(row.trade_id,row.seq);
-      if(document.visibilityState!=="visible")continue;
+      if(away)continue;
       audible.push(row);
       if(presentTradeUpdate(row).attention&&
         (visible.current!==row.trade_id||row.action==="chat"))attention.push(row);
@@ -72,18 +77,19 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
     ingest,
     grant:(ids:string[])=>{if(current())for(const id of ids)owner.granted.add(id);},
     historyVersion:owner.granted.size,
-    start:(baseline:string)=>retain({baseline}),
+    start:(baseline:string)=>{if(current()){notifications?.start(baseline);retain({baseline});}},
     mark:(event:TradeUpdate)=>retain({trade:event.trade_id,through:event.seq}),
     unread:(event:TradeUpdate)=>unread(position,event),
     hasUnread:[...owner.heads.values()].some(event=>unread(position,event)),
     recent:recent?.owner===owner?recent.rows:[],
     cues:cue?.owner===owner?cue.rows:[],
+    requestNotifications:notifications?.browser?.request,
     dismiss,
     error:error?.owner===owner?error.message:undefined,
     history:async(before?:string)=>{
       const page=await request<TradeUpdatePage>("changes",{history:true,...(before?{before}:{})});
       if(!current())throw new Error("Wallet session changed.");
-      ingest(page.updates);
+      ingest(page.updates,"history");
       return page;
     },
   };

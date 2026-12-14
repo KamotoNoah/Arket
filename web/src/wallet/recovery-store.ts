@@ -1,4 +1,4 @@
-import {DEPLOYMENT} from "../deployment";
+import {APP_STORAGE} from "../deployment";
 import { NETWORK } from "../protocol";
 import type { Event } from "nostr-tools/pure";
 import { recoveryDigest, decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryRecord } from "./recovery";
@@ -47,16 +47,14 @@ export function sameRecoveryValue(left:unknown,right:unknown){
 }
 const dbFor = (actor: string) =>
   new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(`arket.v2.recovery.${DEPLOYMENT}:${actor}`, 5);
+    const request = indexedDB.open(`${APP_STORAGE}.recovery:${actor}`, 1);
     request.onupgradeneeded = () => {
-      const records = request.result.objectStoreNames.contains("records")
-        ? request.transaction!.objectStore("records")
-        : request.result.createObjectStore("records", { keyPath: "entity" });
-      if(!records.indexNames.contains("outbox")) records.createIndex("outbox", ["background", "pending"]);
-      if(!records.indexNames.contains("outputs")) records.createIndex("outputs","outputs",{multiEntry:true});
+      const records = request.result.createObjectStore("records", { keyPath: "entity" });
+      records.createIndex("outbox", ["background", "pending"]);
+      records.createIndex("outputs","outputs",{multiEntry:true});
       // Incomplete coordinator pages are durable, but not admitted financial
       // records. Unlock/audits never mistake an orphan finalize for an operation.
-      if(!request.result.objectStoreNames.contains("imports"))request.result.createObjectStore("imports",{keyPath:"id"});
+      request.result.createObjectStore("imports",{keyPath:"id"});
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () =>
@@ -187,6 +185,15 @@ export async function saveRecovery(
         const previous = current.result as SavedRecord | undefined;
         try{guard();if(expected!==undefined&&(previous?.event.id??null)!==expected)throw new Error("Recovery record changed before commit.");}
         catch(error){failure=error as Error;tx.abort();return;}
+        // A second tab can finish the same operation during a receipt read.
+        // Check both directions in the transaction that inserts the phase.
+        const phase=!previous&&/^(financial:[0-9a-f]{64}:)(admission-refused|finalize)$/.exec(record.entity);
+        if(phase){
+          const other=records.getKey(phase[1]+(phase[2]==="finalize"?"admission-refused":"finalize"));
+          other.onsuccess=()=>{
+            if(other.result!==undefined){failure=new Error("Financial refusal conflicts with finalization.");tx.abort();}
+          };
+        }
         const write=()=>{
           try{
             guard();

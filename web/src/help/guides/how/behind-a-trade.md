@@ -1,36 +1,61 @@
 # Who can move the Bitcoin in escrow?
 
-The buyer, the seller and Arket’s arbitrator each hold a different key. Once the trade is funded, releasing the Bitcoin on Ark takes two of those three signatures plus the Ark provider’s signature. On an ordinary sale, the buyer and seller sign at different times.
+Once the trade is secure, each escrow output requires two of three signatures. The buyer and seller normally sign the payout. Arket’s arbitrator can sign with the seller for an approved release after renewal, or with either trader in a dispute. The Ark provider also co-signs transfers on Ark.
 
-![From listing to release, the maker posts a deposit, the taker and maker secure the trade, the buyer authorizes the payout and reports payment, and the seller releases the Bitcoin with the Ark provider.](../../../../public/assets/help/diagrams/escrow-lifecycle.svg)
+## What am I signing?
 
-## What locks when we match?
+Sofa Owl offers to sell 100,000 sats for $100 by bank transfer. Herb Rabbit wants to buy them. Before Rabbit accepts the offer, Arket asks for approval to lock a 5,000-sat deposit.
 
-The **maker** locks a deposit when posting the offer. It has its own contract because there’s no trading partner yet. The **taker** locks their deposit when accepting. If the taker is selling, their wallet also locks the Bitcoin for sale.
+1. Follow the [VTXO inputs](ark.md) on the left of the review diagram to the **Outputs** on the right.
+2. Tap **Sign** in the middle to see what your signature would approve. Opening this explanation won’t move any funds.
+3. Tap **2 of 3** beside the deposit to see who can spend it later.
 
-The maker now moves their original deposit into the matched trade. The new contract includes both traders’ keys. The maker, arbitrator and Ark provider sign this move. [Follow the deposit through a 100,000-sat sale](escrow-movements.md).
+![The 2 of 3 popup lists buyer and seller, buyer and Arket, or seller and Arket.](../../../../public/assets/help/screens/escrow-spend-permission.webp "Under this multisignature contract, neither Owl nor Arket can spend Rabbit’s deposit alone.")
 
-- **If the maker is buying**, their unlocked wallet can sign the move when it sees the match.
-- **If the maker is selling**, they open the room and approve the deposit move and the Bitcoin for sale. The buyer waits until the room is ready for payment.
+### Inspect: Why is my first deposit different when I post an offer?
 
-If the maker misses the funding deadline, the taker can [claim a return](../problems/timers.md). The original deposit has a separate [timeout rule](coordinator.md).
+When Owl posts the offer, there’s no buyer yet. The question mark beside **Locked deposit** explains the rules for this first deposit. Once Rabbit accepts, Owl’s wallet combines the full 5,000 sats with the 100,000 sats for sale. Arket and the Ark provider co-sign the transfer into escrow.
 
-## Why can the buyer go offline after paying?
+The original deposit has a timeout. After the last possible match time plus the funding window, Arket’s arbitrator and the provider can spend it together without Owl’s signature. They can return it in full if nobody matched or pay a claim if Owl [missed the funding deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds).
 
-Before payment opens, the buyer’s wallet checks all three contributions and signs one exact payout. Its signature fixes the recipients, amounts and funds being spent. The payment clock starts when Arket verifies that authorization.
+## When does the Bitcoin move?
 
-The buyer then pays outside Arket and reports sending the money. The seller checks their own payment account, chooses **Release Bitcoin** and confirms. Their wallet adds its signature to the saved payout, and the provider co-signs. The buyer can be offline. The receipt appears once Arket sees the payout arrive.
+Before Rabbit [pays the $100](../start/first-trade.md#pay-the-seller), Rabbit’s wallet checks both deposits and the 100,000 sats for sale. It signs a payout that fixes how much each person will get and where the Bitcoin will go.
 
-![A seller lists 100,000 sats. With both deposits, 110,000 sats enter escrow. At release the buyer receives 104,000 sats, the seller receives 4,500 sats and the platform receives 1,500 sats.](../../../../public/assets/help/diagrams/escrow-receipt.svg "In this example the seller posted the offer. Each trader’s fee comes out of their deposit.")
+Rabbit sends the bank transfer and chooses **I’ve sent**. All 110,000 sats stay locked. Owl checks the bank account, sees that the full $100 has arrived and chooses **Release Bitcoin**. Confirming the release adds Owl’s signature.
 
-## What happens if the sale doesn’t go ahead?
+![Of the 110,000 sats in escrow, Rabbit receives 104,000 sats, Owl gets 4,500 back and Arket receives 1,500 in trading fees.](../../../../public/assets/help/diagrams/escrow-receipt.svg "Rabbit gets the 100,000 sats purchased plus 4,000 back from the deposit. Owl keeps the $100 and gets 4,500 sats back.")
 
-If you both agree to cancel, both wallets approve returning the locked contributions to their original owners. There’s no trading fee. An outside payment, such as a bank transfer, has to be resolved separately.
+The [trading fees](../market/deposits-fees.md) come out of the deposits. [Follow each transaction in this sale](escrow-movements.md) to see what both wallets sign.
 
-In a dispute, the arbitrator signs the ruling and an eligible trader approves the payout. The Ark provider co-signs the transfer. The arbitrator and one trader can therefore settle the trade even if the other trader disagrees. [See how the arbitrator weighs evidence and divides the funds](../problems/cancel-dispute.md).
+### Inspect: How does this differ from a Lightning hold invoice?
 
-## Can the contract be used on Bitcoin itself?
+A Lightning hold invoice keeps a payment pending. Each channel along its route reserves funds and a slot for a hashed timelock contract (HTLC) until the payment settles, gets cancelled or times out.
 
-Each contribution is an Ark virtual transaction output (**VTXO**), backed by signed Bitcoin transactions. A [saved exit](../wallet/bitcoin-exit.md) can move escrow onto Bitcoin. The contract has a waiting period that starts when the output confirms there. Once it passes, the same pairs of keys can spend without the provider.
+If Rabbit used Lightning to fund the wallet, that payment finished before the trade began. The Bitcoin stays locked in a contract on Ark, so even a three-day bank transfer leaves the Lightning route free.
 
-If your trade is still on Ark and the room mentions expiry, [see how renewal works](escrow-renewal.md).
+## What happens when escrow renews?
+
+Renewal replaces both Ark outputs with new ones of the same value under the same rules. If that happens before the buyer reports payment, the buyer’s unlocked wallet prepares a fresh payout automatically.
+
+When you confirm **I’ve sent**, you also approve the same amounts and destinations after renewal. Once the seller sees the full payment, they can release the Bitcoin with Arket’s arbitrator and the Ark provider while you’re offline.
+
+Your payment deadline stays the same. If you already reported payment, **don’t pay again**.
+
+![The payment window ends first. The renewal window opens 48 hours before the earliest Ark output expires.](../../../../public/assets/help/diagrams/escrow-clocks.svg "Renewal leaves the payment deadline unchanged. A payment you’ve already reported still counts.")
+
+### Inspect: Who pays for renewal?
+
+The buyer’s initial approval covers one free renewal while both traders are offline. After a renewal, either trader’s unlocked wallet can authorize the next eligible free renewal, even from Home.
+
+If the provider requires a fee, choose **Review escrow renewal fee** or, in a dispute, **Review required escrow renewal** when offered. The fee comes from the approving trader’s wallet. The amounts in escrow stay intact.
+
+## What does a dispute request authorize?
+
+The contract can check signatures, but it can’t tell whether Rabbit’s $100 reached Owl’s bank. If the traders disagree, either can [open a dispute](../problems/cancel-dispute.md).
+
+Tap **Request** in the review to see both permissions. You’re asking Arket to decide who gets the Bitcoin and allowing one free renewal of the current escrow.
+
+![The buyer signs a dispute request and allows Arket to co-sign a free escrow renewal if needed.](../../../../public/assets/help/screens/dispute-signing-permission.webp "“Automatic co-sign” covers renewal. The Bitcoin stays locked while the arbitrator reviews the evidence.")
+
+The ruling names who can approve. Check both payouts and the platform dispute fee before choosing **Approve dispute payment**. One eligible trader can approve even if the other disagrees.

@@ -9,7 +9,7 @@ import (
 
 func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades WHERE id>$1 AND ((state='refunding' AND (details::jsonb#>>'{earlyCancellation,penalty,at}')::bigint <= $2 AND details::jsonb#>>'{earlyCancellation,penalty,observed}' IS NULL) OR (state='withdrawing' AND details::jsonb->'expiryReturn' IS NOT NULL) OR (state='draft' AND details::jsonb->'rollover' IS NOT NULL) OR
-    (state IN ('listed','paused') AND taker IS NULL AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2 AND (details::jsonb->>'latestMatchAt')::bigint+(details::jsonb#>>'{directFunding,fundingWindow}')::bigint <= $2)) ORDER BY id LIMIT 12`, after, now)
+    (state IN ('listed','paused') AND taker IS NULL AND (details::jsonb->>'publicUntil')::bigint BETWEEN 1 AND $2 AND (details::jsonb->>'latestMatchAt')::bigint+(details::jsonb#>>'{directFunding,fundingWindow}')::bigint <= $2)) ORDER BY id LIMIT $3`, after, now, EscrowMonitorPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -28,6 +28,16 @@ func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) 
 // A concurrent taker return can advance the revision while the operator is
 // responding. Reload under the row lock and change only the same penalty.
 func (s *Store) SaveMakerPenalty(ctx context.Context, id, operation, final string, observed bool) error {
+	return s.saveMakerPenalty(ctx, id, operation, final, observed, nil)
+}
+
+// Serialize registration and sweep recovery for the reserved maker bond.
+// A monitor must never clear the reservation while another submits it.
+func (s *Store) RegisterExpiredReturn(ctx context.Context, id, operation string, register func() (checkpoint string, swept bool, err error)) error {
+	return s.saveMakerPenalty(ctx, id, operation, "", false, register)
+}
+
+func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final string, observed bool, register func() (string, bool, error)) error {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -61,7 +71,25 @@ func (s *Store) SaveMakerPenalty(ctx context.Context, id, operation, final strin
 	if p.Observed || (!observed && p.FinalCheckpoint != "") {
 		return nil
 	}
-	if observed {
+	if register != nil {
+		if d.ExpiryReturn == nil || t.State != "withdrawing" || d.Outcome != "withdrawal" || d.ReleaseConsent != nil || d.Released != nil {
+			return errors.New("expired return reservation changed")
+		}
+		checkpoint, swept, err := register()
+		if err != nil {
+			return err
+		}
+		if swept == (checkpoint != "") {
+			return errors.New("expected one expired return result")
+		}
+		if swept {
+			// The maker can now authorize the exact batch withdrawal. Keep
+			// the expired listing off the order book.
+			t.State, d.Outcome, d.ExpiryReturn = "paused", "", nil
+		} else {
+			p.FinalCheckpoint = checkpoint
+		}
+	} else if observed {
 		p.Observed = true
 		if d.ExpiryReturn != nil {
 			t.State = "withdrawn"

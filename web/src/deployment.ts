@@ -5,6 +5,9 @@ import {releaseIdentity} from "./release";
 export const NETWORK = releaseIdentity?.network ?? "mutinynet";
 export const COORDINATOR = releaseIdentity?.coordinator ?? "arket-local-v1";
 export const DEPLOYMENT = `${NETWORK}:${COORDINATOR}`;
+// Scope local trade records and sign-in state to the deployment.
+// Key derivation, account locks and SDK reservations keep their own domains.
+export const APP_STORAGE = `arket.v3.${DEPLOYMENT}`;
 export const isBitcoinMainnet = (network: components["schemas"]["DeploymentNetwork"]) => network === "mainnet";
 
 export const CHAIN = Object.freeze(NETWORK === "mainnet" ? {

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="432" height="405" viewBox="0 0 320 300" role="img" aria-labelledby="title desc">
-  <title id="title">Three checkpoints feed one payout</title>
-  <desc id="desc">Each escrow output is spent by its own checkpoint. The Ark payout spends output zero of all three checkpoints. Of 110,000 sats, 104,000 go to the buyer, 4,500 to the seller and 1,500 to the platform.</desc>
+  <title id="title">Two checkpoints feed one payout</title>
+  <desc id="desc">Each escrow output is spent by its own checkpoint. The Ark payout spends output zero of both checkpoints. Of 110,000 sats, 104,000 go to the buyer, 4,500 to the seller and 1,500 to the platform.</desc>
   <style>
     text { font: 16px system-ui, sans-serif; fill: #f3f1ee; }
     .label { font-size: 15px; fill: #d4d1d4; }
@@ -10,20 +10,20 @@
   <text x="13" y="26" class="label">Locked in escrow</text>
   <text x="155" y="26" class="label">Checkpoint outputs</text>
   <g fill="#29282a">
-    <rect x="150" y="38" width="128" height="28" rx="4"/>
-    <rect x="150" y="74" width="128" height="28" rx="4"/>
-    <rect x="150" y="110" width="128" height="28" rx="4"/>
+    <rect x="150" y="48" width="128" height="36" rx="4"/>
+    <rect x="150" y="100" width="128" height="36" rx="4"/>
   </g>
-  <text x="13" y="58">Seller deposit</text><text x="13" y="94">Buyer deposit</text><text x="13" y="130">Bitcoin for sale</text>
+  <text x="13" y="61">Seller deposit</text><text x="13" y="81">and sale</text>
+  <text x="13" y="124">Buyer deposit</text>
   <g fill="none" stroke-width="2" stroke-linejoin="round">
-    <path d="M124 52h20m-5-4 5 4-5 4" stroke="#eeb387"/>
-    <path d="M124 88h20m-5-4 5 4-5 4" stroke="#b5c2d5"/>
-    <path d="M124 124h20m-5-4 5 4-5 4" stroke="#e4dfba"/>
-    <path d="M278 52h21v97h-80v13m-5-6 5 6 5-6 M278 88h21 M278 124h21" stroke="#d4d1d4"/>
+    <path d="M124 66h20m-5-4 5 4-5 4" stroke="#f2ca86"/>
+    <path d="M124 118h20m-5-4 5 4-5 4" stroke="#a8c3e8"/>
+    <path d="M278 66h21v83h-80v13m-5-6 5 6 5-6 M278 118h21" stroke="#d4d1d4"/>
   </g>
-  <text x="161" y="58">5,000 sats</text><text x="161" y="94">5,000 sats</text><text x="161" y="130">100,000 sats</text>
+  <text text-anchor="end" x="265" y="72">105,000 sats</text>
+  <text text-anchor="end" x="265" y="124">5,000 sats</text>
   <rect x="12" y="168" width="296" height="120" rx="6" fill="#232326" stroke="#514c50"/>
-  <text x="23" y="192" class="strong">One payout spends all three</text>
+  <text x="23" y="192" class="strong">One payout spends both</text>
   <path d="M23 202h274" stroke="#514c50"/>
   <text x="23" y="225">To buyer</text><text x="297" y="225" text-anchor="end">104,000 sats</text>
   <text x="23" y="250">To seller</text><text x="297" y="250" text-anchor="end">4,500 sats</text>

@@ -1,21 +1,31 @@
-# What does Nostr do in Arket?
+# Who can read my messages on Nostr?
 
-Nostr carries messages between your wallet, the marketplace and your backup services. When you take an offer or send a chat message, Arket handles the connection for you. You don’t need to set up a Nostr account.
+When Sofa Owl sends Herb Rabbit bank details in the trade chat, only Owl and Rabbit can read the message unless one shares it. Arket knows the trade, sender and time.
 
-![Your wallet sends encrypted messages through Nostr relays. The coordinator reads market requests, the two traders read their chat, and your wallet reads its recovery copies.](../../../../public/assets/help/diagrams/nostr-messages.svg)
+Nostr is how your wallet sends messages through servers called **relays**. Who can read a message depends on who it’s meant for.
 
-## Who sees an offer or a chat message?
+![A relay delivers encrypted messages. Arket reads an offer or match request, the other trader reads chat and a restored wallet reads its own backups.](../../../../public/assets/help/diagrams/nostr-messages.svg)
 
-When you take an offer, your wallet sends a signed request to the marketplace through a **relay**, a server that receives and passes on Nostr messages. Arket’s coordinator checks the request, records who got the match and sends back a signed reply. Public offer instructions are visible to anyone browsing the market.
+## Where should I share payment details?
 
-Chat has another layer of encryption. For example, when a seller sends bank details, the coordinator can see which trade the message belongs to. Only the two traders have the keys to read the text. In a [dispute](../problems/cancel-dispute.md), either trader can share the complete saved chat with the arbitrator alongside their statement.
+Anyone browsing Market can read **Public instructions**. Owl can use that space to ask for a bank transfer in US dollars. Once the trade is secure, Owl sends Rabbit the account number in chat.
 
-## Who can read a recovery copy?
+If either trader [opens a dispute](../problems/cancel-dispute.md), Arket closes the chat. Under **Share chat with the platform**, each trader can send the complete conversation to the arbitrator or choose **Share no chat**. You can’t pick individual messages. Your partner decides whether to share their copy.
 
-Your wallet encrypts its saved trade and payment records before copying them to its backup relays. On a new device, your wallet uses your recovery phrase to recover the key that reads those records. Keep the original [backup service addresses](../wallet/backups.md) so it knows where to look.
+### Inspect: How does chat stay private?
 
-## What can a relay tell about a payment?
+Owl’s wallet encrypts the text using both traders’ chat keys, then wraps it in a separate encrypted request to Arket. The coordinator opens the outer request to deliver the message. The text inside stays encrypted until Rabbit’s wallet reads it.
 
-A relay can see when a connection sends an encrypted message and the routing tags on its envelope. It can delay delivery or stop keeping a copy. The wallet uses NIP-44 encryption and NIP-59 gift wraps for marketplace requests and checks the reply against the coordinator’s public key.
+The wallet uses NIP-44 for encryption and NIP-59 to wrap requests for delivery.
 
-A relay acknowledgement only means the relay accepted the message. If you’re waiting for Bitcoin, open the [original payment](../problems/pending.md) to see what the wallet has confirmed. If you’re waiting for a bank transfer, check the account where you expect it to arrive.
+## What does a relay know?
+
+The relay can see where a message is going, when it arrives and how large it is. It can also delay or drop a message.
+
+Suppose two buyers try to take Owl’s offer. Both might get a receipt from a relay. That just means the relay accepted their requests. Arket’s coordinator records one match, and Rabbit’s wallet checks the coordinator’s signed reply to confirm who got the offer.
+
+## Can anyone see my past trades?
+
+You can look up your receipts in **Activity → Trade history**. A new partner gets your [standing](../start/animal-names.md#how-does-standing-work) without a list of your trades. Arket can link personas used in the same session and trades that share a standing pass.
+
+Your wallet encrypts its backup copies before sending them to relays. A backup relay can tell which copies belong together, but can’t read them. On a new device, your [service addresses](../wallet/backups.md) tell the wallet where to look and your recovery phrase gives it the key to read the copies.

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {generateSecretKey} from "nostr-tools";
+import {generateSecretKey,getPublicKey} from "nostr-tools";
 import {queueRecovery,pendingReplication,recoveryRecord,saveRecovery} from "./recovery-store";
 import {decodeRecovery} from "./recovery";
 import {deriveKeys,newPhrase,tradeActor} from "./keys";
@@ -51,7 +51,7 @@ function fixture(options:{context?:(trade:any)=>Promise<void>;claim?:(trade:any)
   },
  });
  const entries=()=>ownerFor().entries;
- const trade=(revision="1")=>({id:crypto.randomUUID(),revision,state:"completed",details:{ruling:{id:"fixture"}}});
+ const trade=(revision="1")=>({id:crypto.randomUUID(),revision,state:"completed",details:{generation:"one",ruling:{id:"fixture"}}});
  return {keys,journal,state,entries,trade,changed,close(){state.outbox?.close();for(const owner of owners.values())owner.close();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}};
 }
 
@@ -60,7 +60,7 @@ test("confirmed independent cancellation accounts standing once while the peer r
  const f=fixture({claim:async trade=>{claims++;assert.equal(trade.state,"refunding");},recovery:async()=>{recovered++;}});
  try{
   const id=crypto.randomUUID(),actor=tradeActor(f.keys,id);
-  const data={outcome:"early_refund",earlyCancellation:{returns:{[actor]:{preparation:{}}}}};
+  const data={generation:"one",outcome:"early_refund",earlyCancellation:{returns:{[actor]:{preparation:{}}}}};
   const trade={id,maker:actor,taker:"other",state:"refunding",revision:"1",details:JSON.stringify(data)};
   f.state.observeTrade(trade);await f.state.retainObservedTrade(id,f.keys,f.journal);
   assert.equal(claims,0,"accepted preparation alone does not finish the participant");
@@ -71,6 +71,21 @@ test("confirmed independent cancellation accounts standing once while the peer r
   await f.state.retainObservedTrade(id,f.keys,f.journal);
   assert.equal(claims,1);assert.equal(recovered,2);
  }finally{f.close();}
+});
+
+test("withdrawals of successive listings each claim once while an earlier receipt is still in flight",async()=>{
+ const held=gate(),started=gate(),revisions:string[]=[];
+ const f=fixture({claim:async trade=>{revisions.push(trade.revision);started.resolve();await held.promise;}});
+ try{
+  const first={...f.trade(),state:"withdrawn"};
+  const next={...first,revision:"5",details:{generation:"two",outcome:"withdrawal"}};
+  f.state.observeTrade(first);await started.promise;
+  f.state.observeTrade(next);held.resolve();
+  await f.state.retainObservedTrade(first.id,f.keys,f.journal);
+  f.state.observeTrade({...next,revision:"6"});
+  await f.state.retainObservedTrade(first.id,f.keys,f.journal);
+  assert.deepEqual(revisions,["1","5"]);
+ }finally{held.resolve();f.close();}
 });
 
 test("durable backups publish and retry while standing is held; close rejects stale preparation",async t=>{
@@ -235,9 +250,15 @@ test("newer context survives a held claim, whose exact original row is retained"
 });
 
 test("completed observation duplicates perform no production recovery or standing storage work",async t=>{
- const f=fixture({durable:true}),owner=standingOwner(f.keys,f.keys.accountID,[],async()=>false),id=crypto.randomUUID();
- await owner.admit({trade:id,role:"maker"});await owner.settle({trade:id,role:"maker"});
- f.state.trades=()=>({account:(trade:any)=>owner.claim(trade.id,trade.state,"actor",async()=>{throw Error("No financial command expected.");},async()=>{await owner.projection();})});
+ const f=fixture({durable:true}),id=crypto.randomUUID(),actor=tradeActor(f.keys,id),service=getPublicKey(generateSecretKey());
+ const owner=standingOwner(f.keys,[],{service:async()=>service,current:()=>{}});
+ await owner.admit(id,actor);
+ f.state.trades=()=>({account:async(trade:any)=>{
+  const scope=(await owner.statusProof(id,actor))!;
+  const claim=(await owner.observe(id,actor,{count:0,revision:"1",ready:true,closed:false},scope.generation))!;
+  await owner.complete(id,{trade,command_id:crypto.randomUUID()},claim.payload);
+  await owner.projection();
+ }});
  const trade={...f.trade(),id,state:"withdrawn"};
  try{
   f.state.observeTrade(trade);await f.state.retainObservedTrade(id,f.keys,f.journal);
@@ -289,7 +310,7 @@ test("terminal recipient recovery retries independently, coalesces hints and kee
  const f=fixture({recovery:async()=>{if(++saves===1)throw Error("recipient commit aborted");}});
  const box=f.state.createOutbox(f.keys,f.journal,{relays:["fixture"],replicationReady:()=>true,replicate:async()=>{published++;return ["fixture"];}});f.state.outbox=box;
  try{
-  const trade={...f.trade(),details:{preparation:{exact:"retained"}}};
+  const trade={...f.trade(),details:{generation:"one",preparation:{exact:"retained"}}};
   f.state.observeTrade(trade);await assert.rejects(f.state.retainObservedTrade(trade.id,f.keys,f.journal),/commit aborted/);
   await queueRecovery(f.keys.accountID,generateSecretKey(),"ready:independent",{kind:"exit"});
   for(let i=0;i<20;i++){f.state.observeTrade(trade);await box.flush();}
@@ -304,7 +325,7 @@ test("terminal recipient recovery retries independently, coalesces hints and kee
 test("held recipient import retains a newer observation and rejects late account results",async()=>{
  const held=gate(),started=gate();let saves=0;
  const f=fixture({recovery:async()=>{if(++saves===1){started.resolve();await held.promise;}}});
- const trade={...f.trade(),details:{preparation:{exact:"retained"}}};
+ const trade={...f.trade(),details:{generation:"one",preparation:{exact:"retained"}}};
  try{
   f.state.observeTrade(trade);await started.promise;
   for(let i=0;i<20;i++)f.state.observeTrade(trade);

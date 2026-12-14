@@ -1,45 +1,61 @@
 # Where does the Bitcoin go during a trade?
 
-You list 100,000 sats. A buyer takes the whole offer at the listed rate. You each lock a 5,000-sat deposit. When you secure the sale, Arket moves your existing deposit into the matched trade.
+Sofa Owl is selling 100,000 sats to Herb Rabbit for $100. With a 5,000-sat deposit from each trader, that puts 110,000 sats in escrow. A single payout settles the sale and returns both deposits after fees.
 
-![Total locked rises from 5,000 to 10,000 sats. Pairing replaces the seller’s deposit at the same value. Funding the sale brings the total to 110,000. It stays there until release.](../../../../public/assets/help/diagrams/escrow-movements.svg)
+Owl locks a deposit to publish the offer. Rabbit locks another to accept it. After the match, Owl moves the deposit and the 100,000 sats for sale into the [two-of-three escrow](behind-a-trade.md) in one transaction.
 
-## What does each approval sign?
+![First Owl locks 5,000 sats, then Rabbit locks another 5,000. Owl moves the first deposit and adds 100,000 sats. All 110,000 sats stay locked until release.](../../../../public/assets/help/diagrams/escrow-movements.svg "Follow Owl’s first 5,000 sats. The deposit moves when Owl secures the trade, so Owl only pays it once.")
 
-A signed message records a decision. A **PSBT** (partially signed Bitcoin transaction) lets wallets collect the signatures for a Bitcoin transaction. [See the signature popup](signing-permissions.md).
+## What does each signature do?
 
-### Inspect: Publish · Lock your 5,000 sats
+A trader can sign a message to record a decision, such as telling the seller they’ve paid. Spending Bitcoin takes a separate signature. The wallets use the **partially signed Bitcoin transaction** (PSBT) format to collect signatures on the same transaction.
 
-Saving the draft signs the offer terms. Publishing locks the deposit. Your wallet and the Ark provider sign a funding PSBT and one checkpoint per wallet input.
+### Inspect: Publish · Owl locks 5,000 sats
 
-The listing contract gives the arbitrator and provider a [timed right to spend this deposit](coordinator.md) together.
+When Owl saves the draft, the wallet signs the offer terms. Publishing the offer is the step that spends Bitcoin from Owl’s wallet.
 
-### Inspect: Accept · Lock the buyer’s 5,000 sats
+To fund the deposit, Owl’s wallet and the Ark provider sign a funding transaction and one intermediate transaction for each input. Each intermediate transaction is called a **checkpoint**.
 
-The buyer signs the match terms and funds their deposit the same way. Before sending it, their escrow key signs a **return to their own address**. The arbitrator and provider can complete that return if someone else wins the offer or the buyer makes a valid claim after you miss the funding deadline.
+### Inspect: Accept · Rabbit locks 5,000 sats
 
-### Inspect: Secure · Move your deposit, then fund the sale
+The offer stays visible and open to other takers during preparation. Before funding, Rabbit signs the terms and a transaction that can return all 5,000 sats to Rabbit’s own address.
 
-One confirmation covers **two spends**. You, the arbitrator and the provider sign the pairing transaction. It moves your existing 5,000 sats under the matched trade’s rules. Once your wallet sees that replacement, it funds the 100,000 sats in a separate wallet transaction.
+Arket checks the funded deposits and confirms one match. If someone else wins, the arbitrator and the Ark provider can complete Rabbit’s return. Rabbit can also [claim a return](../problems/trade-payment.md#how-do-i-recover-locked-funds) if Owl misses the funding deadline.
+
+### Inspect: Secure · Owl locks the Bitcoin for sale
+
+Owl chooses **Confirm and secure trade**. In one transaction, the wallet combines the original 5,000-sat deposit with 100,000 sats from Owl’s wallet. Owl, the arbitrator and the Ark provider sign to move the deposit. The result is a single 105,000-sat escrow output. Rabbit’s deposit stays in its own output.
+
+If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting. Rabbit’s unlocked wallet would move Rabbit’s deposit into escrow. If someone else won that match, Owl’s signed return would cover all 105,000 sats.
 
 ### Inspect: Ready to pay · Authorize the payout and one free renewal
 
-The buyer’s wallet checks all three locked outputs. It automatically signs one payout PSBT, three checkpoint PSBTs and a lookup proof. This fixes who gets paid and how much. The sats stay locked.
+Rabbit’s wallet checks both escrow outputs, then signs one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
 
-For [one free renewal](escrow-renewal.md), it signs a separate registration proof and three partial **forfeit PSBTs**. These let the coordinator and provider retire those outputs and renew all three with the same amounts and spending rules.
+For [escrow renewal](behind-a-trade.md#what-happens-when-escrow-renews), the wallet also signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider replace both outputs once for free, with the same amounts and spending rules.
 
-### Inspect: I’ve sent · Report the outside payment
+### Inspect: I’ve sent · Rabbit reports the payment
 
-The buyer signs a message telling you they’ve paid. This step creates no Bitcoin PSBT. Check your payment account before releasing the Bitcoin.
+Rabbit sends $100 through the bank and chooses **I’ve sent**. The signed message asks Owl to check for the transfer and authorizes the same payout if escrow renews. All 110,000 sats stay locked.
 
-### Inspect: Release · Complete the buyer’s saved payout
+### Inspect: Release · Owl completes the payout
 
-Your wallet signs the release message, then your escrow key co-signs the buyer’s saved payout, checkpoints and lookup proof. Your wallet verifies the provider’s signatures before sending the completed checkpoints. The buyer can be offline.
+Once the full $100 arrives, Owl chooses **Release Bitcoin** and confirms the amounts. Owl’s signed message identifies Rabbit’s saved payout, checkpoints and lookup proof. The wallet uses a separate escrow key to co-sign them.
 
-## Inside the payout PSBTs
+After renewal, if Rabbit has no signed payout for the new outputs, Owl’s wallet proposes one. Arket verifies Rabbit’s payment report and each renewal. Owl, Arket’s arbitrator and the provider sign. The wallet and Arket check the same recipients, amounts and fees on both release paths.
 
-![Each deposit and the sale amount feeds its own checkpoint. One payout spends the three checkpoint outputs together, paying the buyer 104,000 sats, the seller 4,500 sats and the platform 1,500 sats.](../../../../public/assets/help/diagrams/escrow-checkpoints.svg)
+## Why two checkpoints for one payout?
 
-Each checkpoint spends one original escrow output. The payout spends the first output of each checkpoint. Your 500-sat fee and the buyer’s 1,000-sat fee come out of the deposits.
+The [Ark outputs](ark.md) hold 105,000 sats from Owl and 5,000 from Rabbit. Each checkpoint spends one of those outputs. The payout then spends the first output of each checkpoint, settling the sale and returning both deposits after fees in one transaction.
 
-Pairing and the buyer’s deposit return each use one Ark transaction, one checkpoint and one lookup proof. The proof (`get-pending-tx`) lets the wallet look up an interrupted transfer.
+![One payout spends both checkpoint outputs together. Rabbit receives 104,000 sats, Owl gets 4,500 back and Arket receives 1,500 sats.](../../../../public/assets/help/diagrams/escrow-checkpoints.svg "Owl posted the offer and pays 500 sats. Rabbit took it and pays 1,000 sats. Both fees come out of the deposits.")
+
+### Inspect: How can I tell the two deposits apart?
+
+In the signing review, tap the copy icon beside an input to get its **outpoint**. It identifies the transaction that created the deposit and the position of the output in that transaction, counting from zero.
+
+### Inspect: What happens if the connection drops?
+
+The wallet saves the signed checkpoints and holds back the traders’ checkpoint signatures until it verifies the Ark provider’s reply. If the reply goes missing, a signed lookup proof (`get-pending-tx`) lets the wallet check the original transfer.
+
+Owl’s transaction uses one checkpoint for the original deposit and one for each wallet input. Rabbit’s deposit return needs one checkpoint. Each transaction has its own lookup proof.

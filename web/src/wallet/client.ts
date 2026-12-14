@@ -448,6 +448,11 @@ export const wallet = {
   send: (address:string,amount:string) => rpc({method:"send",address,amount}),
   resumePayment: (id:string) => rpc({method:"resumePayment",id}),
   prepareTradeExit: (request: import("./contracts").EscrowExitRequest) => rpc({ method:"prepareTradeExit",request }),
+  telegram:async(request:import("./telegram").TelegramRequest)=>{
+    const {telegram}=await send({method:"telegram",request});
+    if(!telegram)throw new Error("Telegram settings are unavailable. Reopen Settings to try again.");
+    return telegram;
+  },
   tradeIDs:(display?:(reply:WalletReply)=>void)=>send({method:"tradeIDs"},[],display),
   tradeStart:(terms:import("../trade/catalog").OfferTerms)=>rpc({method:"tradeStart",terms}),
   tradeAction:(request:import("./types").TradeActionRequest)=>rpc({...request,method:"tradeAction"}),

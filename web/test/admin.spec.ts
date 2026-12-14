@@ -5,10 +5,9 @@ import {CoordinatorChannel,channelSessionBytes,type ServiceConnection} from "../
 import { test, expect } from "@playwright/test";
 import { SingleKey } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
-import { tradeCryptoFixture } from "./trade-fixture";
+import { paymentCommandFixture, tradeCryptoFixture } from "./trade-fixture";
 import { signTrade } from "../src/wallet/keys";
-import { tradeCommandBytes, type TradeCommand } from "../src/trade/model";
-import { NETWORK, COORDINATOR, hex } from "../src/protocol";
+import { hex } from "../src/protocol";
 import { uiCapture } from "./ui-review";
 import {createPersona} from "../src/ui/animals/identity.mjs";
 import {Transaction} from "@arkade-os/sdk";
@@ -110,13 +109,13 @@ for(const makerRole of ["buyer","seller"] as const)for(const width of [1440,390]
  const context=await browser.newContext({viewport:{width,height:width===390?844:900},reducedMotion:"reduce"});const page=await context.newPage();
  let financialCalls=0;const errors:string[]=[];page.on("pageerror",error=>errors.push(error.name));
  try{
-  f.trade.state="funded";f.data.maker.appearance="ab".repeat(32);f.data.taker!.appearance="cd".repeat(32);f.trade.details=JSON.stringify(f.data);await network.installTrade(f.trade);
+  f.data.maker.appearance="ab".repeat(32);f.data.taker!.appearance="cd".repeat(32);
+  const {signed}=await paymentCommandFixture(f);await network.installTrade(f.trade);
   const buyerActor=f.buyerMember.actor;
   const channel=new CoordinatorChannel(await(await context.request.get(network.url+"/service.json")).json() as ServiceConnection);
   const challenge=await channel.call<{nonce:string}>("challenge");
   const auth=await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:buyerActor,signature:signTrade(channelSessionBytes(challenge.nonce,buyerActor,channel.publicKey),f.buyer,f.trade.id)});channel.session=auth.token;
-  const paid:TradeCommand={command_id:crypto.randomUUID(),trade_id:f.trade.id,actor:buyerActor,action:"paid",expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:"{}"};
-  await channel.call("command",{command:paid,signature:signTrade(tradeCommandBytes(paid),f.buyer,f.trade.id)});channel.close();
+  await channel.call("command",signed);channel.close();
   network.serviceHook(async(request,phase)=>{if(phase==="request"&&["command","execute","arbiter"].includes(request.operation))financialCalls++;});
   await page.goto(network.url+"/#admin");await loginFixtureAdmin(page,network.arbiterKey);
   await page.getByRole("tab",{name:"All trades",exact:true}).click();const search=page.getByRole("searchbox",{name:"Search",exact:true});await search.fill(f.trade.id);await search.press("Enter");
@@ -130,8 +129,14 @@ for(const makerRole of ["buyer","seller"] as const)for(const width of [1440,390]
   await expect(page.getByRole("tooltip")).toContainText("do not replace funding, quorum or settlement verification");
   await uiCapture(page,`admin-inspector/${makerRole}-${width}`,"signature-help",true);
   await page.keyboard.press("Escape");await expect(page.getByRole("tooltip")).toHaveCount(0);
-  await expect(inspector.getByText("Buyer bond",{exact:true})).toBeVisible();await expect(inspector.getByText("Seller bond",{exact:true})).toBeVisible();
-  await expect(inspector).toContainText(f.data.locks[0].txid+":0");
+  const outputs=inspector.locator(".admin-inspector-section").filter({has:page.getByRole("heading",{name:"Bonds & escrow outputs"})}).getByRole("article");
+  await expect(outputs).toHaveCount(2);
+  for(const role of ["buyer","seller"] as const){
+   const lock=f.data.locks.find(item=>item.role===(makerRole===role?"maker_bond":"taker_bond"))!;
+   const output=outputs.filter({hasText:role==="seller"?"Seller bond and sale Bitcoin":"Buyer bond"});
+   await expect(output.getByText(role==="seller"?"105,000 sats":"5,000 sats",{exact:true})).toBeVisible();
+   await expect(output).toContainText(lock.txid+":"+lock.vout);
+  }
   const txid=Transaction.fromPSBT(Uint8Array.from(Buffer.from(f.early.signedArkTx,"base64"))).id;await expect(inspector).toContainText(txid);
   const signature=inspector.locator(".admin-inspector-record").filter({hasText:"Release authorized"});await expect(signature.getByText("Signature matches",{exact:true})).toBeVisible();await signature.getByText("Signature & exact references",{exact:true}).click();await expect(signature).toContainText(f.data.releaseConsent!.signature);
   await signature.scrollIntoViewIfNeeded();await uiCapture(page,`admin-inspector/${makerRole}-${width}`,"signature-details",true);

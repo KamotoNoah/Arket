@@ -6,6 +6,8 @@ import (
 	"arket/server/internal/deployment"
 	"arket/server/internal/httpapi"
 	"arket/server/internal/market"
+	"arket/server/internal/marketconfig"
+	"arket/server/internal/marketprice"
 	"arket/server/internal/store"
 	"context"
 	"encoding/base64"
@@ -119,6 +121,7 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "HTTPS private key")
 	servicePin := flag.String("service-pubkey", pin.Service, "expected public key of the service signing file")
 	arbiterPin := flag.String("arbiter-pubkey", "", "expected public key of the arbiter signing file")
+	checkMarket := flag.Bool("check-market-config", false, "validate market settings without starting the coordinator or connecting to services")
 	checkSchema := flag.Bool("check-schema", false, "check the existing database schema without changes or starting the server")
 	descriptor := flag.String("treasury-descriptor", pin.TreasuryDescriptor, "public BIP86 receive descriptor")
 	adminKey := flag.String("admin-pubkey", "", "Amber dashboard public key (hex)")
@@ -151,17 +154,14 @@ func main() {
 	if *serviceRelays == "" {
 		*serviceRelays = os.Getenv("ARKET_SERVICE_RELAYS")
 	}
-	if err := market.ConfigurePaymentPolicy(os.Getenv("ARKET_PAYMENT_POLICY_FILE")); err != nil {
-		slog.Error("Invalid payment policy", "error", err)
+	prices, err := marketconfig.Load(os.Getenv("ARKET_MARKET_CONFIG_FILE"))
+	if err != nil {
+		slog.Error("invalid market settings", "error", err)
 		os.Exit(1)
 	}
-	if err := market.ConfigureEscrowReserve(os.Getenv("ARKET_ESCROW_RESERVE_HOURS")); err != nil {
-		slog.Error("Invalid escrow reserve", "error", err)
-		os.Exit(1)
-	}
-	if err := market.ConfigureSWIFT(os.Getenv("ARKET_SWIFT_PROFILES")); err != nil {
-		slog.Error("Invalid SWIFT profiles", "error", err)
-		os.Exit(1)
+	if *checkMarket {
+		fmt.Println("Market settings valid")
+		return
 	}
 	if err := validateLocal(*addr, *origin, *web); err != nil {
 		slog.Error("local configuration is invalid", "error", err)
@@ -287,6 +287,9 @@ func main() {
 			os.Exit(1)
 		}
 		api.TradeAuthority = authority
+		if !*fixture {
+			api.MarketPrices = marketprice.Start(ctx, prices)
+		}
 		loadStanding := market.LoadStandingAuthority
 		if deployment.Mainnet {
 			loadStanding = market.LoadExistingStandingAuthority
@@ -337,6 +340,18 @@ func main() {
 		mux.Handle("/", frontend)
 		frontend = mux
 	}
+	bot, err := configuredTelegram(ctx, db)
+	if err != nil {
+		slog.Error("Telegram configuration error", "error", err)
+		os.Exit(2)
+	}
+	if bot != nil {
+		if *serviceRelays == "" {
+			slog.Error("Telegram settings require coordinator relay service")
+			os.Exit(2)
+		}
+		api.TelegramUsername = bot.Username
+	}
 	// Initialize handlers and diagnostic metadata before admitting relay work.
 	handler := api.Handler(frontend)
 	if *serviceRelays != "" {
@@ -359,9 +374,10 @@ func main() {
 	}
 	defer listener.Close()
 	slog.Info("Arket local coordinator ready", "address", listener.Addr().String(), "fixture", *fixture)
+	waitTelegram := runTelegram(ctx, db, bot)
 	go db.CleanExpiredSessions(ctx)
 	go api.MonitorEscrow(ctx)
-	go api.MonitorBitcoinHandoffs(ctx)
+	go api.MonitorBitcoinHandoffs(ctx, 5*time.Second, 15*time.Second)
 	served := make(chan error, 1)
 	go func() {
 		if *tlsCert != "" {
@@ -381,6 +397,7 @@ func main() {
 	_ = srv.Shutdown(shutdown)
 	done()
 	api.WaitDisputeRenewals()
+	waitTelegram()
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		slog.Error("http server failed", "error", serveErr)
 		os.Exit(1)

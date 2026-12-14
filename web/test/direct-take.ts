@@ -13,7 +13,7 @@ import {
   verifyTapscriptSignatures, type OffchainTxAttempt
 } from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
-import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt} from "../src/protocol";
+import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt, type Trade} from "../src/protocol";
 import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
 import {DEFAULT_FUNDING_WINDOW} from "../src/trade/terms";
 import {ESCROW_RESERVE} from "../src/trade/payment-timing";
@@ -119,7 +119,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       principal:"200000",fiat:"20000",person:await maker.person(member)};
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,fundingWindow:DEFAULT_FUNDING_WINDOW+1}}),/funding window supported/);
     await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:undefined}),/funding window supported/);
-    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_rail_retired"});
+    await assert.rejects(makerCommand("draft","0",{...draftTerms,directFunding:{...directFunding,bitcoinTakes:true}}),{code:"trade_payload"});
     const draft=await makerCommand("draft","0",draftTerms);
     verifyTradeConsent(draft);
     assert.deepEqual(details(draft).directFunding,directFunding);
@@ -151,7 +151,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       const standing=newStanding(owner.actor);
       const reviewPayload={...offerTerms,rate:reviewedRate,person,generation,principal:selected.principal_sats,fiat};
       const targets=fundingTargets(candidate,owner.actor).map((target,vout)=>({...target,vout}));
-      const expectedRoles=makerRole==="seller"?["taker_bond"]:["taker_bond","principal"];
+      const expectedRoles=["taker_bond"];
       assert.deepEqual(targets.map(target=>target.binding.role),expectedRoles);
       const amount=targets.reduce((sum,target)=>sum+target.value,0);
       assert.equal(amount,Number(selected.taker_bond_sats)+(makerRole==="buyer"?Number(selected.principal_sats):0));
@@ -183,6 +183,13 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
               const saved=await takeCall<StoredCoordinatorRecovery>("prepare",signed);
               assert.deepEqual(await takeCall("status",signed),{state:"prepared",otherWinner:false,awaitingMatch:true});
               assert.deepEqual(await takeCall("prepare",signed),saved);
+              if(i===0){
+                // Signed preparation and exact retries must not reserve the
+                // public listing or change its revision before funding.
+                const book=await takers[1].channel.call<{trades:Trade[]}>("snapshot",{listed:true});
+                assert.equal(f.calls.submitArk,0);
+                assert.equal(book.trades.find(t=>t.id===id&&t.state==="listed")?.revision,listed.revision);
+              }
               await assert.rejects(p.channel.call("command",signed),/funding is not yet eligible/);
               assert.equal((await f.trade(id)).state,"listed");
             }
@@ -269,7 +276,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     assert.throws(()=>verifyTradeConsent(checkpointTrade({...current,details:JSON.stringify(tampered)})),/changed its funding deadline/);
     const rebound=details(current);
     rebound.locks[1].txid="ee".repeat(32);
-    assert.throws(()=>verifyTradeConsent(checkpointTrade({...current,details:JSON.stringify(rebound)})),/changed the observed take outputs/);
+    assert.throws(()=>verifyTradeConsent(checkpointTrade({...current,details:JSON.stringify(rebound)})),/changed the observed take output/);
     assert.ok(win);
     assert.deepEqual(details(current).locks,[makerBond,...win.locks]);
     assert.equal(details(current).fundingDeadline,details(current).matchedAt!+directFunding.fundingWindow);

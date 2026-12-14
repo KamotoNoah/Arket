@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -19,6 +20,9 @@ import (
 
 //go:embed schema.sql
 var schema string
+
+//go:embed telegram.sql
+var telegramSchema string
 
 //go:embed follow_up.sql
 var followUpSchema string
@@ -84,47 +88,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186201)`); err != nil {
 		return err
 	}
-	// The canonical schema is created in one transaction. Reopening an
-	// initialized store checks the follow-up index before taking any DDL locks.
+	// Initialize all required tables and indexes in one transaction. Opening
+	// an existing store checks the schema without modifying financial tables.
 	var initialized bool
 	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL`).Scan(&initialized); err != nil {
 		return err
 	}
 	if !initialized {
-		if _, err = tx.Exec(ctx, schema); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS arket_v1.offer_cycles (
- trade_id text NOT NULL REFERENCES arket_v1.trades(id),generation text NOT NULL,maker text NOT NULL,
- standing_window text,snapshot jsonb NOT NULL,PRIMARY KEY(trade_id,generation))`); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, pendingTakesSchema); err != nil {
-		return err
-	}
-	var listingColumn bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_attribute WHERE attrelid='arket_v1.events'::regclass AND attname='listing' AND NOT attisdropped)`).Scan(&listingColumn); err != nil {
-		return err
-	}
-	if !listingColumn {
-		if _, err = tx.Exec(ctx, `ALTER TABLE arket_v1.events ADD COLUMN listing jsonb`); err != nil {
-			return err
-		}
-	}
-	var followUpReady bool
-	if err = tx.QueryRow(ctx, `SELECT to_regprocedure('arket_v1.escrow_follow_up_due(text)') IS NOT NULL
-		AND to_regclass('arket_v1.trades_follow_up_due') IS NOT NULL`).Scan(&followUpReady); err != nil {
-		return err
-	}
-	if !followUpReady {
-		if _, err = tx.Exec(ctx, followUpSchema); err != nil {
-			return err
-		}
-	}
-	if s.Treasury != nil {
-		if _, err = tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS arket_v1.treasury (descriptor text PRIMARY KEY, last_index integer NOT NULL CHECK(last_index>=0))"); err != nil {
-			return err
+		for _, ddl := range []string{schema, pendingTakesSchema, telegramSchema, followUpSchema} {
+			if _, err = tx.Exec(ctx, ddl); err != nil {
+				return err
+			}
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -133,10 +107,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.CheckSchema(ctx)
 }
 
-// Validate retained stores without rewriting terms or taking DDL locks. Preview
-// replacement uses the same read-only check before stopping the running service.
+// CheckSchema validates the same schema for startup and read-only preflight.
 func (s *Store) CheckSchema(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades LIMIT 0;
+SELECT descriptor,last_index FROM arket_v1.treasury LIMIT 0;
+SELECT listing FROM arket_v1.events LIMIT 0;
+SELECT trade_id,generation,maker,standing_window,snapshot FROM arket_v1.offer_cycles LIMIT 0;
+SELECT trade_id,revision,operation FROM arket_v1.pending_takes LIMIT 0;
+SELECT arket_v1.escrow_follow_up_due(details) FROM arket_v1.trades LIMIT 0;
+SELECT point,trade_id,generation,operation_id FROM arket_v1.trade_bitcoin_inputs LIMIT 0;
 SELECT trade_id,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
 SELECT transport_key FROM arket_v1.sessions LIMIT 0;
 SELECT serial,trade_id,actor,count FROM arket_v1.standing_spent LIMIT 0;
@@ -144,25 +123,20 @@ SELECT trade_id,actor,count FROM arket_v1.standing_issued LIMIT 0;
 SELECT window_key,count,revision,closed,close_actor,close_command,close_account,close_archive FROM arket_v1.standing_windows LIMIT 0;
 SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.standing_window_trades LIMIT 0`)
 	if err != nil {
-		return fmt.Errorf("coordinator schema is incomplete; reconcile the database with schema.sql before starting (saved records must be preserved): %w", err)
+		return fmt.Errorf("coordinator schema is incomplete: %w", err)
 	}
-	var availability bool
-	if err = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check' AND pg_get_constraintdef(oid) LIKE '%''paused''%')`).Scan(&availability); err != nil || !availability {
-		return fmt.Errorf("coordinator state constraint needs the explicit backed-up offer-availability deployment step; saved records must be preserved")
+	var availability, policy bool
+	if err = s.Pool.QueryRow(ctx, `SELECT
+ EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''paused''%'),
+ EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_policy_id_check' AND convalidated
+   AND pg_get_expr(conbin,conrelid)=format('(policy_id = %L::text)', $1::text))`, market.PolicyID).Scan(&availability, &policy); err != nil {
+		return err
 	}
-	// The canonical dispute reservation insert has no writer-key column.
-	// An old mandatory column would fail the insert after approval; do not
-	// start on that schema or rewrite it as part of startup.
-	var extraRequired bool
-	err = s.Pool.QueryRow(ctx, `SELECT EXISTS (
- SELECT 1 FROM information_schema.columns WHERE table_schema='arket_v1'
- AND table_name='trade_bitcoin_inputs' AND column_name='key'
- AND is_nullable='NO' AND column_default IS NULL)`).Scan(&extraRequired)
-	if err != nil {
-		return fmt.Errorf("check retained dispute reservation schema: %w", err)
+	if !policy {
+		return fmt.Errorf("incompatible trade policy: use a fresh database for %s", market.PolicyID)
 	}
-	if extraRequired {
-		return fmt.Errorf("arket_v1.trade_bitcoin_inputs.key is required without a default, but the current dispute reservation has no writer key; retained data must not be rewritten at startup")
+	if !availability {
+		return errors.New("trade state constraint does not support paused offers")
 	}
 	return nil
 }
@@ -171,13 +145,13 @@ SELECT trade_id,actor,window_key,operation,writer_key,outcome FROM arket_v1.stan
 func (s *Store) Seed(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
  (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,minimum_sats,maximum_sats,maximum_fiat_minor)
- VALUES ('00000000-0000-4000-8000-000000000001','listed','seller',repeat('a',64),150000,'USD',12500,'arket-market-v4',true,150000,150000,12500),
- ('00000000-0000-4000-8000-000000000002','listed','buyer',repeat('b',64),200000,'USD',16600,'arket-market-v4',true,200000,200000,16600)
- ON CONFLICT DO NOTHING`)
+ VALUES ('00000000-0000-4000-8000-000000000001','listed','seller',repeat('a',64),150000,'USD',12500,$1,true,150000,150000,12500),
+ ('00000000-0000-4000-8000-000000000002','listed','buyer',repeat('b',64),200000,'USD',16600,$1,true,200000,200000,16600)
+ ON CONFLICT DO NOTHING`, market.PolicyID)
 	return err
 }
 
-const tradeFields = `id, revision::text, state, maker_role, maker, taker, principal_sats::text, fiat_currency, fiat_minor::text, policy_id, fixture, minimum_sats::text, maximum_sats::text, maximum_fiat_minor::text, trade_window`
+const tradeFields = `id, revision::text, state, maker_role, maker, taker, principal_sats::text, fiat_currency, fiat_minor::text, policy_id, fixture, minimum_sats::text, maximum_sats::text, maximum_fiat_minor::text, trade_window, economics`
 const tradeColumns = tradeFields + `, details`
 const tradeSummary = tradeFields + `, NULL::text`
 
@@ -192,22 +166,13 @@ const tradeRecoverySummary = tradeFields + `, jsonb_build_object(
    'consent',jsonb_build_object('command',jsonb_build_object('actor',recovery_details#>'{earlyCancellation,consent,command,actor}')),
    'returns',(SELECT jsonb_object_agg(key,jsonb_build_object('preparation',jsonb_build_object('response',jsonb_build_object('arkTxid',value#>'{preparation,response,arkTxid}'))))
      FROM jsonb_each(recovery_details#>'{earlyCancellation,returns}'))) END)::text`
-const currentTrades = `policy_id='` + market.PolicyID + `'`
 
 func scanTrade(row pgx.Row, extra ...any) (wire.Trade, error) {
 	t, err := scanTradeRecord(row, extra...)
 	if err != nil {
 		return t, err
 	}
-	return tradeWithFees(t, market.Fees)
-}
-
-func tradeWithFees(t wire.Trade, fees func(int64) (int64, int64, error)) (wire.Trade, error) {
-	sats, err := market.Decimal(t.PrincipalSats)
-	if err != nil {
-		return t, err
-	}
-	maker, taker, err := fees(sats)
+	maker, taker, err := market.TradeFees(t)
 	if err != nil {
 		return t, err
 	}
@@ -218,11 +183,11 @@ func tradeWithFees(t wire.Trade, fees func(int64) (int64, int64, error)) (wire.T
 	return t, nil
 }
 
-// Inspection reads stored terms without applying today's pricing to retained funds.
+// Inspection projects the stored fields even when financial details cannot be decoded.
 func scanTradeRecord(row pgx.Row, extra ...any) (wire.Trade, error) {
 	var t wire.Trade
 	var tradeWindow *int64
-	fields := []any{&t.Id, &t.Revision, &t.State, &t.MakerRole, &t.Maker, &t.Taker, &t.PrincipalSats, &t.FiatCurrency, &t.FiatMinor, &t.PolicyId, &t.Fixture, &t.MinimumSats, &t.MaximumSats, &t.MaximumFiatMinor, &tradeWindow, &t.Details}
+	fields := []any{&t.Id, &t.Revision, &t.State, &t.MakerRole, &t.Maker, &t.Taker, &t.PrincipalSats, &t.FiatCurrency, &t.FiatMinor, &t.PolicyId, &t.Fixture, &t.MinimumSats, &t.MaximumSats, &t.MaximumFiatMinor, &tradeWindow, &t.Economics, &t.Details}
 	err := row.Scan(append(fields, extra...)...)
 	if err != nil {
 		return t, err
@@ -254,9 +219,27 @@ func listingSummary(t wire.Trade) (wire.Trade, error) {
 	return wire.Trade{Id: t.Id, Revision: t.Revision, State: t.State, MakerRole: t.MakerRole, Maker: t.Maker,
 		PrincipalSats: t.PrincipalSats, MinimumSats: t.MinimumSats, MaximumSats: t.MaximumSats, MaximumFiatMinor: t.MaximumFiatMinor,
 		FiatCurrency: t.FiatCurrency, FiatMinor: t.FiatMinor, PolicyId: t.PolicyId, Fixture: t.Fixture,
-		MakerBondSats: t.MakerBondSats, TakerBondSats: t.TakerBondSats, MakerFeeSats: t.MakerFeeSats, TakerFeeSats: t.TakerFeeSats,
+		Economics: t.Economics, MakerBondSats: t.MakerBondSats, TakerBondSats: t.TakerBondSats, MakerFeeSats: t.MakerFeeSats, TakerFeeSats: t.TakerFeeSats,
 		ListingDisplay: &wire.ListingDisplay{MinimumFiat: d.MinimumFiat, PremiumBps: d.PremiumBps, PublicUntil: d.PublicUntil, Methods: d.PaymentMethods, Appearance: d.Maker.Appearance}}, nil
 }
+
+// Only the seller who authorized a mixed pairing needs the private spend.
+// Other readers track output zero using the authenticated pairing receipt.
+func participantView(t wire.Trade, actors []string) (wire.Trade, error) {
+	if t.Details == nil || t.State != "matched" || t.MakerRole != "seller" || slices.Contains(actors, t.Maker) {
+		return t, nil
+	}
+	d, err := market.ReadDetails(t)
+	if err != nil {
+		return wire.Trade{}, err
+	}
+	if d.Outcome == "pairing" {
+		d.Released = nil
+		market.PutDetails(&t, d)
+	}
+	return t, nil
+}
+
 func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, after string, history bool, through string) (wire.Snapshot, error) {
 	out := wire.Snapshot{Trades: []wire.Trade{}}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -299,7 +282,7 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	}
 	// IDs are immutable: state/revision changes cannot move a pagination boundary.
 	// This is an entity list, not a timestamped payment ledger.
-	where += ` AND NOT (state='draft' AND (coalesce((details::jsonb->>'discardedAt')::bigint,0)>0 OR (coalesce((details::jsonb->>'draftExpiresAt')::bigint,0)>0 AND (details::jsonb->>'draftExpiresAt')::bigint<=extract(epoch from clock_timestamp()) AND coalesce(jsonb_array_length(details::jsonb->'locks'),0)=0 AND coalesce(details::jsonb->'funding','{}'::jsonb)='{}'::jsonb))) AND ` + currentTrades
+	where += ` AND NOT (state='draft' AND (coalesce((details::jsonb->>'discardedAt')::bigint,0)>0 OR (coalesce((details::jsonb->>'draftExpiresAt')::bigint,0)>0 AND (details::jsonb->>'draftExpiresAt')::bigint<=extract(epoch from clock_timestamp()) AND coalesce(jsonb_array_length(details::jsonb->'locks'),0)=0 AND coalesce(details::jsonb->'funding','{}'::jsonb)='{}'::jsonb)))`
 	rows, err := tx.Query(ctx, `SELECT `+columns+` FROM `+from+` WHERE `+where+` ORDER BY id LIMIT 51`, args...)
 	if err != nil {
 		return out, err
@@ -318,6 +301,10 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 			}
 		}
 		if !listed {
+			t, e = participantView(t, actors)
+			if e != nil {
+				return out, e
+			}
 			encoded, err := json.Marshal(t)
 			if err != nil {
 				return out, err
@@ -343,7 +330,7 @@ func (s *Store) Snapshot(ctx context.Context, actors []string, listed bool, afte
 	return out, tx.Commit(ctx)
 }
 func (s *Store) Listing(ctx context.Context, id string) (wire.Trade, error) {
-	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 AND state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp())) AND `+currentTrades, id))
+	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 AND state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`, id))
 }
 func (s *Store) Trade(ctx context.Context, actors []string, id string, summary bool) (wire.Trade, error) {
 	columns, projection := tradeColumns, ""
@@ -354,8 +341,11 @@ func (s *Store) Trade(ctx context.Context, actors []string, id string, summary b
 	}
 	var seq *string
 	var at *time.Time
-	trade, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2)) AND `+currentTrades, id, actors), &seq, &at)
+	trade, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2))`, id, actors), &seq, &at)
 	trade.EventSeq = seq
+	if err == nil && !summary {
+		trade, err = participantView(trade, actors)
+	}
 	if err == nil && summary {
 		d, e := market.ReadDetails(trade)
 		if e != nil {
@@ -501,7 +491,7 @@ func (s *Store) RecentTrades(ctx context.Context, account string, known map[stri
 	rows, err := s.Pool.Query(ctx, `WITH recent AS (
  SELECT e.trade_id,max(e.seq) AS sequence,max(e.occurred_at) AS at
  FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
- WHERE e.kind='trade_changed' AND e.occurred_at IS NOT NULL AND `+currentTrades+`
+ WHERE e.kind='trade_changed' AND e.occurred_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM arket_v1.commands c WHERE c.actor=$1 AND c.command_id LIKE 'recovery:%'
  AND convert_from(c.result,'UTF8')::jsonb#>>'{recovery,trade_id}'=t.id
  AND (convert_from(c.result,'UTF8')::jsonb#>>'{recovery,actor}'=t.maker OR convert_from(c.result,'UTF8')::jsonb#>>'{recovery,actor}'=t.taker))
@@ -525,6 +515,10 @@ func (s *Store) RecentTrades(ctx context.Context, account string, known map[stri
 		// the committed event metadata and every changed revision intact.
 		if revision, ok := known[trade.Id]; ok && revision == trade.Revision {
 			trade.Details = nil
+		}
+		trade, err = participantView(trade, nil)
+		if err != nil {
+			return out, err
 		}
 		encoded, err := json.Marshal(trade)
 		if err != nil {

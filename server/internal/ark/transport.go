@@ -93,6 +93,9 @@ func (t *Transport) PendingOffchainTx(ctx context.Context, id, proof string) (st
 	}
 	for _, p := range pending {
 		if p.Txid == id {
+			if p.FinalArkTx == "" || len(p.SignedCheckpointTxs) == 0 {
+				return "", nil, errors.New("pending Ark transaction is incomplete")
+			}
 			return p.FinalArkTx, p.SignedCheckpointTxs, nil
 		}
 	}

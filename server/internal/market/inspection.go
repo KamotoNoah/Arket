@@ -8,18 +8,15 @@ import (
 	"arket/server/internal/wire"
 )
 
-// InspectionFees covers the full principal range retained in the trades table.
-// Admission, signing and settlement continue to use Fees.
-func InspectionFees(sats int64) (maker, taker int64, err error) {
-	return fees(sats, 15_000)
-}
-
 // Read-only, allowlisted projection of retained financial records. No chat,
 // evidence ciphertext, recovery payloads, provider calls or execution authority.
 func InspectTrade(t wire.Trade) wire.AdminTrade {
 	out := wire.AdminTrade{Id: t.Id, Revision: t.Revision, State: string(t.State), PolicyId: t.PolicyId,
-		PrincipalSats: t.PrincipalSats, FiatMinor: t.FiatMinor, FiatCurrency: string(t.FiatCurrency), CurrentPolicy: t.PolicyId == PolicyID,
+		PrincipalSats: t.PrincipalSats, FiatMinor: t.FiatMinor, FiatCurrency: string(t.FiatCurrency),
 		Participants: []wire.AdminParticipant{}, Escrows: []wire.AdminEscrow{}, Signatures: []wire.AdminSignature{}, Transactions: []wire.AdminTransaction{}}
+	if t.PolicyId != PolicyID {
+		return out
+	}
 	d, err := ReadDetails(t)
 	if err != nil {
 		return out
@@ -59,18 +56,13 @@ func InspectTrade(t wire.Trade) wire.AdminTrade {
 			out.Participants = append(out.Participants, wire.AdminParticipant{Role: service.role, Key: service.key, Actor: service.key})
 		}
 	}
-	if out.CurrentPolicy {
-		maker, taker := strconv.FormatInt(Bond(t, "maker_bond"), 10), strconv.FormatInt(Bond(t, "taker_bond"), 10)
-		out.MakerBondSats = &maker
-		out.TakerBondSats = &taker
-		if sats, e := Decimal(t.PrincipalSats); e == nil {
-			mf, tf, e := InspectionFees(sats)
-			if e == nil {
-				m, f := strconv.FormatInt(mf, 10), strconv.FormatInt(tf, 10)
-				out.MakerFeeSats = &m
-				out.TakerFeeSats = &f
-			}
-		}
+	maker, taker := strconv.FormatInt(Bond(t, "maker_bond"), 10), strconv.FormatInt(Bond(t, "taker_bond"), 10)
+	out.MakerBondSats = &maker
+	out.TakerBondSats = &taker
+	if mf, tf, e := TradeFees(t); e == nil {
+		m, f := strconv.FormatInt(mf, 10), strconv.FormatInt(tf, 10)
+		out.MakerFeeSats = &m
+		out.TakerFeeSats = &f
 	}
 	escrow := func(lock Lock, recorded bool) {
 		out.Escrows = append(out.Escrows, wire.AdminEscrow{Role: lock.Role, ValueSats: strconv.FormatInt(lock.Value, 10), Outpoint: lock.Txid + ":" + strconv.FormatUint(uint64(lock.Vout), 10), Script: lock.Script, Recorded: recorded})
@@ -110,7 +102,7 @@ func InspectTrade(t wire.Trade) wire.AdminTrade {
 		}
 		out.Signatures = append(out.Signatures, wire.AdminSignature{Actor: c.Actor, Action: string(c.Action), CommandId: c.CommandId, Revision: c.ExpectedRevision, Digest: digest, Signature: s.Signature, Verified: valid})
 	}
-	for _, s := range []*wire.SignedTradeCommand{&d.MakerConsent, d.TakerConsent, d.PairingConsent, d.ReleaseConsent, d.Cancellation, d.RefundConsent, d.Dispute, d.Renewal, d.PriorRuling, d.PriorRulingConsent, d.Ruling} {
+	for _, s := range []*wire.SignedTradeCommand{&d.MakerConsent, d.TakerConsent, d.PairingConsent, d.PaymentReport, d.ReleaseConsent, d.Cancellation, d.RefundConsent, d.Dispute, d.Renewal, d.PriorRuling, d.PriorRulingConsent, d.Ruling} {
 		signature(s)
 	}
 	if d.Bitcoin != nil {

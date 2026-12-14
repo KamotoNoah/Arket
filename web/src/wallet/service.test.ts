@@ -467,19 +467,23 @@ test("a stalled frame retains only its own route capacity after healthy replies"
 });
 
 for(const financial of [false,true])test(`partial Go ${financial?"original command receipt":"read reply"} resumes across seconds and interleaved retries`,{skip:!process.env.ARKET_TEST_DATABASE_URL},async()=>{
- const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture}=await import("../../test/trade-fixture");
- const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service"),{tradeCommandBytes}=await import("../trade/model");
+ const {boardingFixture}=await import("../../test/boarding-fixture"),{tradeCryptoFixture,reportPaymentFixture}=await import("../../test/trade-fixture");
+ const {SingleKey}=await import("@arkade-os/sdk"),{signTrade}=await import("./keys"),{channelSessionBytes}=await import("../service");
  const operator=SingleKey.fromRandomBytes(),network=await boardingFixture({operator});
  const f=await tradeCryptoFixture("buyer",undefined,undefined,SingleKey.fromPrivateKey(network.arbiterKey.slice()),financial,operator);
  const channel=new CoordinatorChannel(await(await fetch(network.url+"/service.json")).json());
  try{
-  f.trade.details=JSON.stringify({...f.data,transportFixture:"café 日本語 ".repeat(6000)});if(financial)f.trade.state="funded";
+  if(financial)await reportPaymentFixture(f);
+  const signed=f.data.paymentReport;
+  if(signed){
+   f.trade.state="funded";
+   delete f.data.paymentReport;
+   f.trade.details=JSON.stringify(f.data);
+  }else f.trade.details=JSON.stringify({...f.data,transportFixture:"café 日本語 ".repeat(6000)});
   await network.installTrade(f.trade,{fundOutputs:false});
   const challenge=await channel.call<{nonce:string}>("challenge");
   channel.session=(await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:f.buyerMember.actor,signature:signTrade(channelSessionBytes(challenge.nonce,f.buyerMember.actor,channel.publicKey),f.buyer,f.trade.id)})).token;
-  const command={command_id:crypto.randomUUID(),action:"paid" as const,actor:f.buyerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,network:"mutinynet" as const,coordinator:"arket-local-v1" as const,payload:"{}"};
-  const signed={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
-  const attempt=financial?channel.prepare("command",signed):channel.prepare("trade",{id:f.trade.id});
+  const attempt=signed?channel.prepare("command",signed):channel.prepare("trade",{id:f.trade.id});
   const original:{event:import("nostr-tools/pure").Event;part:NonNullable<ReturnType<typeof openService>>["part"]}[]=[],retry:typeof original=[];
   let second=false;
   const previous=network.serviceRelay.beforeMessage;
@@ -504,11 +508,13 @@ for(const financial of [false,true])test(`partial Go ${financial?"original comma
   await assert.rejects(channel.send(attempt,AbortSignal.timeout(650)));
   await until(()=>original.length>1&&original.length===original[0]!.part.n);
   await wait(1100);second=true;
-  const restored=restoreServiceAttempt(savedServiceAttempt(attempt),financial?signed:{id:f.trade.id},channel.publicKey);
+  const restored=restoreServiceAttempt(savedServiceAttempt(attempt),signed??{id:f.trade.id},channel.publicKey);
   const result=await channel.send(restored,AbortSignal.timeout(3000));assert.equal(result.status,200);
   assert.equal(retry[0]!.part.e,original[0]!.part.e);
   assert.equal(retry[0]!.part.g,original[0]!.part.g);
   if(financial){
+   assert.ok(signed);
+   const {command}=signed;
    const receipt=JSON.parse(result.payload);assert.equal(receipt.command_id,command.command_id);assert.equal(receipt.trade.state,"payment_sent");
    assert.equal((await network.trade(f.trade.id)).revision,String(BigInt(f.trade.revision)+1n));
    assert.equal((await channel.call<{command_id:string}>("receipt",signed)).command_id,command.command_id);

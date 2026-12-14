@@ -56,7 +56,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
   expect(publishIDs.size).toBe(1);
   const maker=(await f.trade(id)).maker;
   if(!ordinary)await expect.poll(()=>page.evaluate(async({id,actor})=>{
-   const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1"),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   const open=indexedDB.open("arket.v3.mutinynet:arket-local-v1.market-operations"),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
    try{return await new Promise<number>((resolve,reject)=>{const count=db.transaction("commands").objectStore("commands").index("pendingAction").count(IDBKeyRange.bound(["pending",id,actor,"publish",""],["pending",id,actor,"publish","\uffff"]));count.onsuccess=()=>resolve(count.result);count.onerror=()=>reject(count.error);});}finally{db.close();}
   },{id,actor:maker})).toBe(0);
   const calls=f.serviceCalls.slice(before.service);
@@ -79,7 +79,7 @@ for(const ordinary of [false,true])test(`create, clear isolated data, ${ordinary
     await f.fundVirtual(ArkAddress.decode(address).pkScript,300000);await expect(taker.locator("[data-wallet-balance]")).toContainText("300,000");
     await navigate(taker,"Market");await taker.locator(`[data-offer-id="${id}"]`).click();
     const count=f.serviceCalls.length,started=performance.now();await takeOffer(taker);
-    await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(ordinary?3:2);
+    await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(2);
     if(!ordinary)await confirmTradeAction(page,/^Lock [\d,]+ sats$/);
     await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
     console.info(JSON.stringify({fixture:"restored first acceptance",ordinary:!ordinary,maker:ordinary?"buyer":"seller",elapsedMs:Math.round(performance.now()-started),feedbackDOMMs:Number(await taker.locator("[data-trade-state]").getAttribute("data-feedback-ms")),calls:f.serviceCalls.slice(count).map(c=>c.operation+(c.action?":"+c.action:"")),live:false}));

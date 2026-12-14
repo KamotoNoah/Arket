@@ -19,6 +19,7 @@ var catalog struct {
 	}
 	Methods []struct {
 		ID    string
+		Name  string
 		Class string
 	}
 }
@@ -39,6 +40,15 @@ func CurrencyDecimals(code string) (int, bool) {
 }
 func ValidPaymentMethod(method string) bool {
 	return MethodClass(method) != ""
+}
+
+func PaymentMethodName(id string) string {
+	for _, method := range catalog.Methods {
+		if method.ID == id {
+			return method.Name
+		}
+	}
+	return ""
 }
 
 // MethodClass reads a method's settlement-speed class from the shared
@@ -79,6 +89,9 @@ func PublicationDeadline(d TradeDetails, now, bondExpiry int64) int64 {
 	}
 	coverage := OfferCoverageWindow(d)
 	if d.DirectFunding != nil {
+		// A long draft can put the signed maker timeout past the last
+		// possible payment deadline. Keep the reserve after both.
+		coverage = max(coverage, d.LatestMatchAt-deadline+d.ReserveSeconds())
 		coverage += d.DirectFunding.FundingWindow
 	}
 	if bondExpiry < deadline+coverage {

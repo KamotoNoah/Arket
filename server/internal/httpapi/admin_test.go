@@ -101,7 +101,7 @@ func TestAdminInspectionUsesStoredTermsAndScopedPagedTimeline(t *testing.T) {
 		return out
 	}
 	out := load("trade", "", f.trade.Id)
-	if out.Inspection == nil || out.Inspection.Id != f.trade.Id || len(out.Inspection.Escrows) != 3 || out.Inspection.PrincipalSats != "100000" || len(out.Inspection.Participants) != 4 || len(out.Inspection.Transactions) == 0 {
+	if out.Inspection == nil || out.Inspection.Id != f.trade.Id || len(out.Inspection.Escrows) != market.EscrowLockCount || out.Inspection.PrincipalSats != "100000" || len(out.Inspection.Participants) != 4 || len(out.Inspection.Transactions) == 0 {
 		t.Fatal("missing organized financial projection")
 	}
 	if len(out.Activity) != 50 || out.Next == nil {
@@ -131,7 +131,7 @@ func TestAdminInspectionUsesStoredTermsAndScopedPagedTimeline(t *testing.T) {
 	}
 }
 
-func TestAdminRetainedPrincipalBelowCurrentMinimum(t *testing.T) {
+func TestAdminResolvedTradeFeesAndReview(t *testing.T) {
 	db, _ := setup(t)
 	ctx := context.Background()
 	const id = "10000000-0000-4000-8000-000000000001"
@@ -145,7 +145,7 @@ func TestAdminRetainedPrincipalBelowCurrentMinimum(t *testing.T) {
 	}
 	_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
 		(id,state,maker_role,maker,principal_sats,maximum_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
-		VALUES ($1,'resolved','buyer',repeat('c',64),16881,30000,'USD',10000,$2,true,$3),
+		VALUES ($1,'resolved','buyer',repeat('c',64),123457,140000,'USD',10000,$2,true,$3),
 		       ('10000000-0000-4000-8000-000000000002','disputed','buyer',repeat('d',64),100000,100000,'USD',10000,$2,true,'{}')`, id, market.PolicyID, string(details))
 	if err != nil {
 		t.Fatal(err)
@@ -165,34 +165,23 @@ func TestAdminRetainedPrincipalBelowCurrentMinimum(t *testing.T) {
 		var found, current bool
 		for _, tr := range trades {
 			if tr.Id == id {
-				found = tr.Details == nil && tr.PrincipalSats == "16881" && tr.MakerFeeSats == "85" &&
-					tr.TakerFeeSats == "169" && tr.MakerBondSats == "1500" && tr.TakerBondSats == "845"
+				found = tr.Details == nil && tr.PrincipalSats == "123457" && tr.MakerFeeSats == "618" &&
+					tr.TakerFeeSats == "1235" && tr.MakerBondSats == "7000" && tr.TakerBondSats == "6173"
 			}
 			if tr.State == "disputed" && tr.MakerFeeSats == "500" && tr.TakerFeeSats == "1000" {
 				current = true
 			}
 		}
 		if !found || !current {
-			t.Fatalf("%s lost a retained or current trade", view)
+			t.Fatalf("%s lost a resolved or disputed trade", view)
 		}
 	}
 	inspection := load("trade", id).Inspection
-	if inspection == nil || inspection.MakerFeeSats == nil || *inspection.MakerFeeSats != "85" || inspection.TakerFeeSats == nil || *inspection.TakerFeeSats != "169" {
+	if inspection == nil || inspection.MakerFeeSats == nil || *inspection.MakerFeeSats != "618" || inspection.TakerFeeSats == nil || *inspection.TakerFeeSats != "1235" {
 		t.Fatal("inspection fees differ from the summary")
-	}
-	if _, _, err := market.Fees(16881); err == nil {
-		t.Fatal("a retained record must not lower the current minimum")
-	}
-	if _, err := db.PublicTrade(ctx, id); err == nil {
-		t.Fatal("trade execution accepted a below-minimum principal")
 	}
 	if _, failure := a.reviewCase(ctx, id, "review"); failure != nil {
 		t.Fatalf("resolved case unavailable for review: %v", failure)
-	}
-	for _, op := range []string{"ruling", "delivery", "open-bitcoin"} {
-		if _, failure := a.reviewCase(ctx, id, op); failure == nil {
-			t.Fatalf("%s bypassed the minimum", op)
-		}
 	}
 	w := httptest.NewRecorder()
 	a.adminCase(w, httptest.NewRequest("POST", "/api/admin/review", strings.NewReader(`{"trade":"`+id+`"}`)), "review")
@@ -215,7 +204,7 @@ func TestAdminBoundedSummariesEventsAndSafeRequestLogs(t *testing.T) {
 		if i == 52 {
 			state = "resolved"
 		}
-		_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,$2,'buyer',repeat('c',64),100000,'USD',10000,'arket-market-v4',true,'private-recovery-and-evidence')`, id, state)
+		_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,$2,'buyer',repeat('c',64),100000,'USD',10000,$3,true,'private-recovery-and-evidence')`, id, state, market.PolicyID)
 		if err != nil {
 			t.Fatal(err)
 		}

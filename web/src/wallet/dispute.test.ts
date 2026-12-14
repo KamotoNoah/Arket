@@ -83,7 +83,7 @@ for(const maker of ["buyer","seller"] as const)for(const allocation of [
  const f=await disputeCryptoFixture(maker);try{
   const rows=contributionRoles.map(role=>({role,...allocation}));
   const {template,approved}=await ruleFixture(f,rows,"buyer","buyer");
-  const amounts=allocateContributions(f.data.locks,rows);
+  const amounts=allocateContributions(f.trade,rows);
   const executor=payoutExecutor(f.trade),full=await signPayout(f.wallet,f[executor],f[`${executor}Member`],f.trade,approved);
   validatePayoutBundle(f.trade,full,template,[f.data.arbiter,participant(f.trade,executor).key]);
   const outputs=payouts(f.trade);assert.equal(outputs.reduce((sum,out)=>sum+out.amount,0n),110000n);
@@ -237,7 +237,7 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
   verifyDispute(f.trade);
   assert.deepEqual(originalDisputeLocks(f.trade),originalLocks);
   // Tampered refresh message or forfeit is rejected even before refresh execution.
-  for(const bad of [{...refresh,message:"{}"},{...refresh,forfeits:[refresh.forfeits[0],refresh.forfeits[0],refresh.forfeits[2]]}]){
+  for(const bad of [{...refresh,message:"{}"},{...refresh,forfeits:[refresh.forfeits[0],refresh.forfeits[0]]}]){
    const c={...command,payload:JSON.stringify({generation:f.data.generation,previousState:"payment_sent",locks:originalLocks,refresh:bad})};
    const tampered={...f.data,dispute:{command:c,signature:signTrade(tradeCommandBytes(c),keys,f.trade.id)}};
    assert.throws(()=>verifyDispute({...f.trade,details:JSON.stringify(tampered)}),/refresh/);
@@ -249,7 +249,7 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
     priorRulingConsent:f.data.rulingConsents![member.actor],
     priorRulingSelection:f.data.rulingSelection
   };
-  // Simulate arbiter refresh into a new leaf txid with the exact same 3 escrow scripts/values.
+  // Simulate arbiter refresh into a new leaf txid with the same two escrow scripts and values.
   const leafTxid=hex(crypto.getRandomValues(new Uint8Array(32))),commitmentTxid=hex(crypto.getRandomValues(new Uint8Array(32)));
   const refreshedLocks=originalLocks.map((lock,vout)=>({...lock,txid:leafTxid,vout}));
   const proof={commitmentTxid,locks:refreshedLocks,refreshedAt:Math.floor(Date.now()/1000),signature:""};
@@ -257,6 +257,8 @@ for(const opener of ["buyer","seller"] as const)test(`dispute refresh binds orig
   proof.signature=hex(await f.arbiter.signMessage(sha256(disputeRefreshProofBytes(f.trade,f.data,proof))));
   f.trade.details=JSON.stringify(f.data);
   verifyDispute(f.trade);
+  const reordered=proof.locks.map(({value,txid,vout,role,script})=>({value,txid,vout,role,script}));
+  verifyDispute(f.trade,{...f.data,refreshProof:{...proof,locks:reordered}});
   assert.deepEqual(originalDisputeLocks(f.trade),originalLocks);
   Object.assign(f.data,prior);
   const {approved}=await ruleFixture(f,allocation,"either",opener);

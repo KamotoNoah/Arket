@@ -1,0 +1,230 @@
+# Build and run Arket
+
+Run these commands from the repository root unless a step specifies another directory.
+For a walkthrough of the app, see [Your first trade](../web/src/help/guides/start/first-trade.md).
+
+- [Local development and tests](#local-development)
+- [Telegram alerts](#telegram-alerts)
+- [Pinned browser releases](#build-a-pinned-browser-release)
+- [Coordinator and web bundle](#build-and-run-the-app-bundle)
+- [Release status](#release-status)
+- [Desktop and mobile packages](#installed-app-packages)
+- [Market settings](#coordinator-market-settings) and [payment windows](#payment-windows-and-maker-deposits)
+- [Local escrow regtest](#local-escrow-regtest)
+
+## Local development
+
+Use Linux amd64, Node 24.22.1–26, Go 1.26.12 or newer, and Docker with Compose. Browser tests use Chromium. Build scripts default to `.local/artifacts/` for caches, toolchains and temporary files. To use an existing directory on another disk, set `ARKET_ARTIFACTS` before installation in the repository-root `.env` or your environment. Set `ARKET_ARTIFACT_MOUNT` to the mount point to stop those scripts if the volume is absent. Compose data and package archives still use `.local/`.
+
+```sh
+npm ci
+npm run build
+```
+
+Installation checks the patched SDK and Swap packages and prepares the Nostr dependency. The build checks the generated escrow code. After editing [contract sources](../contracts/), run `npm run generate:contracts` and review both the Go and TypeScript changes. Use `npm run generate` for contracts and API bindings together.
+
+The coordinator uses PostgreSQL and a separately provisioned Nostr relay. Copy [`.env.example`](../.env.example) to `.env` if you have not already done so. Uncomment the local `ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` entries. If you change the Compose port, update both the port and the database URL before starting PostgreSQL.
+
+Start PostgreSQL and the pinned relay from the checkout root.
+
+```sh
+docker compose -p arket-dev up -d --wait
+node scripts/prepare-strfry.mjs
+node scripts/relay.mjs --db "$(node scripts/artifact-root.mjs)/relay-dev" --port 8196
+```
+
+In another terminal, run the coordinator from the checkout root.
+
+```sh
+(cd server && go run ./cmd/arket -env-file ../.env -fixture)
+```
+
+This fixture seeds simulated listings and disables coordinator settlement. Use the [local escrow regtest](#local-escrow-regtest) for funded scenarios.
+
+Use a fresh database and a new test wallet for `arket-market-v5`. The coordinator
+rejects an incompatible database without changing its trades. This build opens
+separate browser storage for sign-in, trades, recovery and public listings.
+Earlier test records stay on disk. There is no migration. Use a new test phrase
+because wallet keys and SDK reservations are still tied to the same account.
+
+Fresh Compose databases receive the local Mutinynet identity during initialization. The coordinator checks the identity before starting. For separate deployments, run the following from the repository root as a PostgreSQL administrator, once per fresh database. This example provisions Mutinynet.
+
+```sh
+psql -X -d postgres -v database=arket_mutinynet -v app_role=arket_mutinynet_app \
+  -v network=mutinynet -v coordinator=arket-local-v1 -f server/db/provision.sql
+```
+
+Configure authentication for the new login through your database credential manager. Use its connection string for the coordinator. The same script accepts a distinct mainnet database, role and coordinator ID. Each coordinator binary accepts only its compiled network identity.
+
+Open <http://127.0.0.1:8195> for the app and Help Center. For a frontend development session, start the coordinator with `-addr 127.0.0.1:8086` and run `npm run dev`. Vite serves the app on 8195 and proxies service configuration to the coordinator. Use `npm run preview` in place of the development server to inspect a build. Both frontend commands require port 8195. Stop the two foreground services with Ctrl+C and run `docker compose -p arket-dev down` to stop PostgreSQL.
+
+Run `npm run typecheck`, `npm test`, or `./scripts/check.sh` from the checkout. For a standalone browser test run, install Chromium with `npx playwright install chromium`, run `npm run package` to create the archive exercised by the suite, then run `npm run test:browser`. See [How Arket works](README.md) for the system map, protocol, and relay configuration.
+
+Use `npm run test:browser -- --list` to discover cases without starting the test services. For a focused run, pass a spec or title, for example `npm run test:browser -- web/test/bitcoin-recovery.spec.ts -g maturity`. The runner schedules independent cases across up to eight workers, sized to available CPU and memory. Cases using the shared coordinator run one at a time. Use `--workers=1` for a serial run. UI review captures default to one worker. For a distributed full run, start one Playwright shard on each independent runner, for example `npm run test:browser -- --shard=1/4` through `--shard=4/4`. Each runner needs its own checkout, package and test services. All four shards must pass.
+
+See the [API specification](../api/openapi.yaml), [contributor guide](../CONTRIBUTING.md) and [security reporting policy](../SECURITY.md).
+
+## Telegram alerts
+
+Open **Settings → Telegram alerts** in an unlocked wallet. Choose **Trade updates**,
+**New offers**, or both. Tap **Connect Telegram**, open the bot in a private chat
+and tap **Start**. Enter the six digits from the bot in Arket within ten minutes,
+then tap **Enable alerts**. Use **Send test** to check the connection.
+
+An offer matches if it satisfies every condition in any one of your filters.
+**Buy** finds sellers and **Sell** finds buyers. Amounts use the selected
+currency. A range matches if there is at least one amount both sides accept.
+Premium bounds include their endpoints and may be negative. An empty bound
+leaves that end open. For example, a USD 50–100 filter matches USD 80–150.
+Up to eight filters can be saved, and overlapping matches give one alert.
+
+Alerts continue when the app is closed or locked. The coordinator associates
+your private Telegram chat with your account. Telegram receives short trade
+identifiers, brief status messages and matching public offer details. Check the
+current trade in Arket before acting. The bot never asks for a recovery phrase
+or takes payment instructions. Turn off both switches and save to pause.
+**Disconnect Telegram** or `/stop` removes the link and filters. Messages already
+delivered to Telegram remain in the chat.
+
+### Coordinator setup
+
+1. [Create a dedicated bot with BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token).
+   Use a separate bot for each deployment. Save the token alone in a file outside
+   the checkout, readable by the coordinator service user with mode `0600` or
+   `0400`. Keep it out of browser builds, command arguments and source control.
+2. Set both variables below in the coordinator environment or its `-env-file`.
+   Use the public username without the leading `@`. Run a single poller per bot.
+   The coordinator uses the existing service relays for settings and outbound
+   HTTPS to `api.telegram.org` for [long polling](https://core.telegram.org/bots/api#getupdates)
+   and delivery. A bot with a webhook configured cannot use long polling.
+
+   ```sh
+   ARKET_TELEGRAM_BOT_USERNAME=YourArketBot
+   ARKET_TELEGRAM_TOKEN_FILE=/run/secrets/arket-telegram
+   ```
+
+3. Restart the coordinator. The settings screen enables linking once the bot's
+   identity and polling connection are verified. With both variables unset the
+   integration stays disabled. To rotate a token, replace the private file for
+   the same bot and restart. The database binds subscriptions to that bot ID.
+
+## Build a pinned browser release
+
+Pass `ARKET_WEB_RELEASE` to the build command or export it in the invoking shell. The browser build reads release and proxy-preview pins from the process environment. Set `ARKET_WEB_RELEASE` to a JSON object containing the exact HTTPS origin, the wire network, the stable coordinator ID and the coordinator’s 64-character lowercase hex Nostr public key. Obtain the key from the deployment operator. With the public key in `SERVICE_PUBKEY`, run the following command.
+
+```sh
+ARKET_WEB_RELEASE="{\"origin\":\"https://mutinynet.market.example\",\"network\":\"mutinynet\",\"coordinator\":\"arket-local-v1\",\"service\":\"$SERVICE_PUBKEY\"}" npm run build
+```
+
+On each public browser startup the release checks the origin and fetches a fresh same-origin `/service.json` before loading the wallet. An unavailable or mismatched descriptor blocks startup, including offline unlock, until verification succeeds. Local development builds open on loopback. The native shell uses its installed configuration. Both release profiles open the wallet after verifying the coordinator identity. Run `node scripts/test-web-release.mjs` to exercise both profiles with reserved example domains in Chromium.
+
+For a Mutinynet preview behind an HTTPS reverse proxy, set `ARKET_WEB_PROXY_PREVIEW` to JSON containing `network`, `coordinator` and `service` and run `npm run build`. The build pins the service identity and uses the browser's HTTPS origin to fetch `/service.json` and connect to `/relay`. If the backup relay uses a separate canonical address for owner authentication, set `backupAuthRelay` in the same JSON to its configured NIP-42 service URL. The proxy should preserve the browser-facing Host and forward WebSocket upgrades. This build also supports local loopback over HTTP.
+
+## Build and run the app bundle
+
+For the administration dashboard, set an HTTPS `-origin`, configure `-admin-pubkey` with the operator’s Amber public key and keep Node.js 22 or newer on the coordinator’s `PATH`. The package includes the private case helper beside the web directory. Amber authenticates the session. The coordinator verifies the selected case and signs confirmed rulings with its arbiter key.
+
+Run `npm run package` to create a checksummed Linux archive under `.local/`.
+The archive includes the coordinator, web app, verifier, and notices.
+Provision PostgreSQL and the relay separately using the commands above, or set
+`ARKET_DATABASE_URL` and `ARKET_SERVICE_RELAYS` for your own services. The coordinator
+launcher reads the bundle’s `.env`. Exported environment values take precedence. The relay
+URLs must be reachable from the coordinator and browser.
+To smoke-test an **unpinned local archive** with a disposable database, run
+`./arket -fixture` from the extracted directory and open <http://127.0.0.1:8195>. Public packages reject fixture mode.
+
+For a public package, pass `ARKET_WEB_RELEASE` to `npm run package`. Include `treasuryDescriptor` when using indexed fee addresses. The packager builds both halves for the selected network. Verify the extracted coordinator with `./arket -release-profile`. Configure persistent service and arbiter keys and two or three reachable relay routes for recovery. Mainnet also requires TLS, distinct public key pins and pre-existing standing issuers. See [deployment isolation and pilot gates](mainnet-readiness.md).
+
+## Release status
+
+This is a local release candidate. Run `npm run qualify -- <commit>` to check a clean worktree for a specific commit. The script runs the [full checks](../scripts/check.sh), verifies generated files and writes the log, checksums and packages under the artifact root’s `qualification/` directory. Local uncommitted changes stay outside that run.
+
+Qualification extracts the public mainnet and Mutinynet packages, checks their compiled coordinator identities and exercises pinned browser startup in Chromium. Set `ARKET_RELEASE_PROFILES` to a JSON object keyed by `mainnet` and `mutinynet` containing the two public release descriptors when qualifying deployment artifacts. Without descriptors the checks use reserved example origins and test keys. Only promote artifacts built for your own origins and keys.
+
+Monitor `/healthz` for process liveness and `/readyz` for a recent signed relay round trip and database availability. On mainnet and Mutinynet, the Amber-authenticated operator can open Bitcoin recovery for a specific unsettled ruling. The eligible trader must select it and provide the authorized payout before the coordinator can settle it. Funded mainnet settlement and exit recovery still require separate pilot qualification. The coordinator archive includes Go and JavaScript dependency notices.
+
+
+## Installed app packages
+
+Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Actions, select **Run workflow** and choose one platform or `all`. Each selected platform produces separate Mainnet and Mutinynet downloads. The outputs are an arm64 Android APK, Linux x86-64 executable tarball, Windows installer, macOS disk image, and unsigned iPhone IPA (iOS 17+, requires signing). Each download includes the source commit and SHA-256 checksum.
+
+Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. Include the public `treasuryDescriptor` in the native descriptor when the coordinator uses indexed fee addresses. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
+
+## Coordinator market settings
+
+The coordinator starts with built-in defaults. Copy [market.example.jsonc](../market.example.jsonc)
+to a private operator location and set `ARKET_MARKET_CONFIG_FILE` in the coordinator environment.
+The file accepts a JSON object with optional full-line `//` comments. Relative paths start at
+the process working directory. You can keep just the fields you want to override.
+
+From the repository root, validate the file without a database, wallet, signing key or network connection.
+
+```sh
+mkdir -p .local
+cp -n market.example.jsonc .local/market.jsonc
+export ARKET_MARKET_CONFIG_FILE="$PWD/.local/market.jsonc"
+(cd server && go run ./cmd/arket -check-market-config)
+```
+
+Restart the coordinator with the same environment to apply changes. Each draft keeps
+its own signed economics and payment options through matching,
+settlement, cancellation and recovery. If an expired offer no longer qualifies, create
+a new offer and review its terms. New rate observations use the configured
+[background price feeds](market-prices.md). By default prices more than 5%
+from the currency median are excluded before averaging. Change that cutoff with
+`market_price_outlier_bps`.
+
+| Setting | Default | How to change it |
+| --- | --- | --- |
+| Trade size | 22,000–5,000,000 sats | Set `min_sats` and `max_sats`. The coordinator checks the offer range and the accepted price. |
+| Fees | 0.5% maker + 1% taker | Set `maker_fee_bps` and `taker_fee_bps`, or set `platform_fee_bps` to their combined rate. Each trader’s fee rounds up to whole sats. |
+| Deposits and penalties | 5% deposit, full matched deposit at risk, equal split | Set `deposit_bps`, `slash_bps` and `slash_platform_bps`. The platform share rounds down. |
+| Offer form | Up to four compatible methods, −10% to +50% premium | Restrict currencies, payment methods, method count, premium range and fiat cap. SWIFT requires a route profile. |
+| Deadlines | Draft 30 minutes, listing 3–24 hours | Set listing bounds and default, draft lifetime, funding choices, chat duration and payment hours per speed class. |
+
+One basis point is 0.01%. A combined rate alone assigns one third to the maker
+(rounded down in basis points) and the rest to the taker. With one role and the total,
+the coordinator calculates the other role. If you supply all three, they must agree.
+The platform receives one combined output. At the minimum trade size, settlement,
+penalty shares and any change must each remain spendable at 330 sats or more.
+For example, lowering the minimum to 10,000 sats works with a 20% deposit, a
+1.5% maker fee and a 2% taker fee. The validation command checks these constraints.
+
+Set `payment`, `escrow_reserve_hours` and `swift_profiles` in the same market
+file. If you omit the file, the coordinator uses the built-in defaults.
+
+### Payment windows and maker deposits
+
+The fastest offered method determines the maker’s funding choices. Defaults are 2, 2½ or 3 hours for instant methods, and 2–8 whole hours for regular and slow methods. Preparing a take leaves the offer visible and available to others. The coordinator verifies funded contributions and confirms one match. Losing takers have signed returns covering their full contribution. The match starts funding and opens chat. Sellers can write once the sale amount is locked.
+
+The seller locks the principal and deposit together. The buyer locks the other deposit. Once Arket verifies the buyer’s signed payout against both outputs, the payment window starts. A category’s `chat_hours` value of zero follows that payment deadline. A positive value sets a separate chat window from the same start. Both outputs must cover the longer window plus the reserve, 102 hours by default.
+
+Regular SEPA requires at least 48 elapsed hours. SWIFT uses a configured route for the chosen currency with a duration of 24–168 hours. Check the [timing and coverage rules](trade-chat-implementation.md) before changing these settings.
+
+If the maker fails to secure a match, the taker can claim after the funding deadline once pending funding is reconciled. The taker’s original contribution returns independently. The penalty transaction spends the original maker deposit at or after the signed latest match time plus the funding window. This can be later than the claim. By default the platform takes half the matched penalty rounded down and the taker gets the remainder. Any unused deposit returns to the maker.
+
+An unmatched listing incurs no penalty. Public expiry stops matching. After the separate deposit timeout the coordinator can return the full deposit automatically while it remains spendable on Ark. Expired or swept deposits may require a maker-signed batch.
+
+The VTXO enforces the earliest spend time and requires both the arbitrator and Ark operator to sign the penalty path. The coordinator enforces claim eligibility and the allocation. Those two signers acting together after maturity can choose different outputs. An unavailable operator can delay collection.
+
+### Local escrow regtest
+
+Use a separate Ark regtest stack and disposable, funded CLI wallet. The [escrow runner](../scripts/test-escrow-regtest.mjs) expects `arkd` on `http://127.0.0.1:7070` and a wallet in `/tmp/arket-renew-e2e` inside that container pointing to `http://localhost:7070`. It needs at least 25,200 synthetic sats and exclusive use of the wallet. From the repository root, run
+
+```sh
+node scripts/test-escrow-regtest.mjs
+```
+
+The runner checks the network and signer, then requires the original balance to return between tests. An interrupted run can strand test funds. The local development Compose file supplies only PostgreSQL.
+
+To run the first test alone from `server/`, use `ARKET_TEST_LOCAL_PENALTY=1 go test ./internal/market -run '^TestMakerPenaltyRegtest$' -count=1`. Only this standalone test supports overriding `ARKET_REGTEST_ARK_URL`, `ARKET_REGTEST_ARK_CONTAINER` and `ARKET_REGTEST_ARK_DATADIR`.
+
+The penalty test funds two 5,000-sat deposits. After an early claim is rejected, it moves the first deposit to a renewed offer and withdraws it. The second deposit exercises the mature claim. The provider may index a submission after returning its ID. The test retries an empty pending lookup with the original proof, checks the exact transaction and verifies the finalized outputs through the indexer.
+
+To run the second test alone from `server/`, use `ARKET_TEST_LOCAL_PAIRING=1 go test ./internal/httpapi -run '^TestSellerPairingRegtest$' -count=1`.
+
+The test drops the first successful submit reply and recovers by transaction ID. It verifies the seller’s combined funding and ordinary release, full returns to losing takers of both roles, and both refund outputs when a buyer posts the offer and the traders agree to cancel.
+
+The runner’s final test uses a temporary build pinned to the local provider’s forfeit script. The seller reserves the sale amount and the buyer stops signing after the payment report. The test drives two batches immediately and verifies every replacement and payout. A separate disputed trade checks the buyer and arbitrator signing together, the rounded awards and the platform dispute fee after a lost reply. The browser suite checks the renewal schedule and recovery after missed notifications.
+
+On a local arkd v0.9.26 stack, a PostgreSQL deadlock during a multi-input transfer left the deposit missing from the index even though the provider recorded finalization. Check the provider logs and original transaction before repeating a failed funding attempt. Limiting `ARKD_PG_DB_MAX_OPEN_CONN` and `ARKD_PG_DB_MAX_IDLE_CONN` to 2 avoided the deadlock in repeated local tests. This setting is specific to the test stack and does not repair existing missing outputs.

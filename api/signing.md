@@ -1,10 +1,10 @@
 # Arket v1 signed bytes
 
-Ed25519 authenticates a **market persona**, not an Ark wallet or spending key.
-Signatures are lowercase hexadecimal (64 bytes); public keys are lowercase
-hexadecimal (32 bytes). UUIDs use lowercase canonical text. Money and revisions
-are canonical unsigned decimal strings, at most 18 digits, with no leading zero
-except `0`. Current trade commands use this separate domain:
+Ed25519 authenticates a **market persona**. Spending requires separate Bitcoin
+signatures. Persona signatures and public keys use lowercase hexadecimal for
+64 and 32 bytes respectively. UUIDs use lowercase canonical text. Revisions and
+decimal amount strings use at most 18 digits, with no leading zero except `0`.
+The current trade policy is `arket-market-v5`. The command domain is
 
 ```text
 ["arket.trade-command.v1",network,coordinator,action,command_id,actor,trade_id,expected_revision,payload]
@@ -25,22 +25,28 @@ The base `rate` remains the coordinator-signed observation; exact conversion use
 acceptance retains it with the fresh base quote and fixed sats. Recovery checkpoints
 retain the premium and both original consents. Trading fees remain separate.
 
-Every new draft and funded take binds `directFunding` to the exact `fundingWindow` in
-seconds (3,600–28,800 in increments of 300) and optional `autoPairBuyer` for
-buyer-maker offers. The coordinator refuses commands that set `bitcoinTakes`
-or `advancePairing` to `true`. The wallet-funded take additionally binds `take`
-(payer role, Ark rail, return address and account binding), the exact contribution
-outpoints and the payer's return signatures. An offer without these signed funding
-terms cannot accept a new match. Accepted command receipts and signed records are
-retained. Compute the account binding as the lowercase SHA-256 digest of the
-following UTF-8 JSON array.
+A custom `economics` schedule is present in the trade and both the signed draft and
+match payloads. It binds `minSats`, `maxSats`, `depositBps`, `makerFeeBps`, `takerFeeBps`,
+`slashBps` and `slashPlatformBps` as integers. Omission on both payloads and the row
+denotes the original values 22000, 5000000, 500, 50, 100, 10000 and 5000 respectively.
+A new draft must match the coordinator’s advertised schedule. A match must use the
+schedule already signed by that offer’s maker. Deposits and individual fees round up
+to whole sats. The coordinator receives the sum of the two fees on settlement.
+
+Both the draft and funded take bind `directFunding` to `fundingWindow` in
+seconds (7,200–86,400 in increments of 1,800) and any maker approval for
+`autoPairBuyer` or `autoPairSellerMaxSats`. The fastest offered payment category
+sets the choices at draft creation. The funded take also binds `take` (payer
+role, Ark rail, return address and account binding), the single contribution
+outpoint and the payer's return signatures. The account binding is the
+lowercase SHA-256 digest of this UTF-8 JSON array.
 
 ```text
 ["arket.take-account.v1",account,trade_id,generation]
 ```
 
 Before funding, the signed recovery envelope binds the same account and take
-command digest. Match reads the exact taker outputs and maker bond. After the
+command digest. Match reads the exact taker output and maker bond. After the
 locked revision, coverage and winner/return checks, the coordinator signs the
 observation with its BIP340 key in the same transaction that commits the match.
 The signed message is the SHA-256 digest of the following UTF-8 JSON array.
@@ -50,7 +56,8 @@ The signed message is the SHA-256 digest of the following UTF-8 JSON array.
 ```
 
 The timestamps in the signed array are decimal strings in UTC seconds. The
-observation must cover the funding window, the selected method’s maximum chat duration and the signed escrow reserve.
+observation must cover the funding window, the longer of the selected method’s
+payment and chat durations, and the signed escrow reserve.
 An accepted receipt retains the observation alongside the original take consent.
 
 Operator reads use the `admin` service operation with the same command encoding and BIP340
@@ -64,7 +71,7 @@ For channel authentication, a fresh observer key held only in the unlocked worke
 signs this separate JSON array:
 
 ```text
-["arket.session-channel.v1","mutinynet","arket-local-v1",nonce,actor,reply_key]
+["arket.session-channel.v1",network,coordinator,nonce,actor,reply_key]
 ```
 
 The nonce is random, server-issued, valid for two minutes, and consumed once.
@@ -83,7 +90,7 @@ Each trade persona grants that observer access through the `authorize` operation
 It signs this separate array with a new server-issued one-use nonce:
 
 ```text
-["arket.session-actor.v1","mutinynet","arket-local-v1",nonce,session_observer,trade_actor]
+["arket.session-actor.v1",network,coordinator,nonce,session_observer,trade_actor]
 ```
 
 The signature is bound to both keys. A trade command signature cannot grant session
@@ -94,7 +101,7 @@ grants provide authorization, not network anonymity. Trade persona/chat children
 are independently derived from the phrase and canonical trade UUID.
 
 Device coordination uses the `writer` operation with a separate Ed25519 key derived
-under `arket.keys.v1` / `mutinynet:coordination:0`. Both this coordination key and
+under `arket.keys.v1` / `<network>:<coordinator>:coordination:0`. Both this coordination key and
 the device's Ed25519 key sign the same bytes. The device key is derived from the
 unlocked coordination key and a public per-installation salt; reload keeps that
 device identity, while fresh storage creates a different device:
@@ -145,9 +152,10 @@ incomplete observations remain retryable. It uploads no wallet recovery record.
 Claims expire after two minutes; a different owner or reacquisition after expiry
 increments the fence. Exact authorization/dispatch records bind the device and
 fence as well as the operation digest. Authorized uncertain work blocks handover
-beyond lease expiry; finalization requires a dispatched submit. Only observed
-completion or unused-authorization cancellation clears it. These records coordinate application authority only:
-they cannot revoke retained wallet keys or prevent direct Ark transactions. The
+beyond lease expiry. Finalization requires a dispatched submit. Observed
+completion or cancellation of unused authority clears it. A proven conflicting
+seller spend can also retire that exact pairing as described below. These
+records cannot revoke retained wallet keys or prevent direct Ark transactions. The
 application enforces this for guarded saved operations and scoped marketplace
 dispatch. New ordinary sends use the SDK lifecycle and shared input exclusions,
 without a coordinator lease or mandatory relay/exit-collection prerequisite.
@@ -176,26 +184,58 @@ proofs use BIP340 Schnorr signatures over SHA-256 of:
 
 ```text
 ["arket.rate.v1",network,coordinator,currency,rate,as_of,source]
-arket.match.v4|coordinator|network|policy|tradeID|generation|window|matchedAt|method|chatCap|reserve|routeCurrency|routeLabel
+arket.match.v4|coordinator|network|policy|tradeID|generation|window|matchedAt|method|paymentCap|reserve|routeCurrency|routeLabel
 arket.timing.v2|coordinator|network|policy|tradeID|generation|window|paymentReadyAt|deadline|method|sendBy
 ```
 
-The maker signs the method, class and elapsed duration for each payment option. Timing uses the option selected at match and the signed payment-ready timestamp. Regular SEPA requires at least 48 hours. Elapsed windows encode zero for send-by. Maker and taker commands both bind the SWIFT profile if offered.
+Maker and taker commands bind each payment option's method, class, payment
+duration in `seconds` and optional `chatSeconds`. Both clocks start at the
+signed payment-ready timestamp for the method selected at match. A matched
+buyer can already chat. The seller can chat once their sale is funded.
+Chat never authorizes sending fiat. Without
+`chatSeconds`, chat closes at the payment deadline. Neither clock changes
+the ability to report or confirm a payment. Regular SEPA requires at least
+48 hours. Elapsed windows encode zero for send-by. Maker and taker commands
+both bind the SWIFT profile if offered.
 
 Each chat message commits to its plaintext with SHA-256 of
 `["arket.chat-opening.v1",network,coordinator,trade_id,generation,actor,text,salt]`.
-Opening a dispute binds a zero-fee refresh proof over
-`["arket.dispute-refresh.v1",coordinator,network,policy,trade_id,generation,...]`.
 
-The `renew_escrow` command binds the dispute, generation and three current
-outpoints to a fresh participant-signed zero-fee refresh. A swept publication
-bond uses the `withdraw` command with the generation, original lock and a
-maker-signed batch proof for the full amount at the maker's approved address.
+### Renewal consent and replacement proof
+
+At payment readiness the buyer's `payout` includes a zero-fee `refresh` over
+both current locks. Opening a dispute requires a fresh authorization from the
+trader opening it. Each `renew_escrow` binds the generation, both current locks
+and any applicable dispute. The trader signs the exact registration and partial
+forfeits. The arbitrator co-signs and the provider executes the batch.
+
+After observing the original inputs retired and the same two values and scripts
+in the recorded batch, the coordinator signs SHA-256 of the UTF-8 JSON array
+
+```text
+[domain,coordinator,network,policy,trade_id,generation,command_id,consent_digest,commitment_txid,refreshed_at,locks]
+```
+
+`arket.readiness-refresh.v1` binds the applicable payout or renewal consent.
+`arket.dispute-refresh.v1` binds the dispute-opening command. The consent
+digest hashes the command bytes followed by its raw signature. Each replacement
+lock is an object in field order `role,txid,vout,value,script`. The first
+output is the maker's and the second is the taker's.
+[Proof encoding](../server/internal/market/dispute.go) · [Wallet verification](../web/src/trade/model.ts).
+
+One authorization can run with both traders offline. A subsequent renewal
+requires a fresh participant signature on the replacement inputs. An unlocked
+wallet can supply eligible free approvals automatically. A paid renewal binds a
+separate sponsor input, exact fee and change. A verified fee change or unusable
+input before registration can retire that approval with `409 renewal_fee_changed`.
+An attempt that may have registered keeps its input reserved.
 
 The browser persists each exact signed trade command before dispatch. PostgreSQL
 stores accepted and semantic rejection results under `(actor, command_id)`.
-An exact retry returns the original response bytes; changed intent under the same
-ID fails. Signature/domain validation happens before looking up results.
+An exact retry reads the stored result. The coordinator can replace a previous
+success with a definitive refusal for a stopped sponsorship or a provably
+impossible seller pairing. Changed intent under the same ID fails. Signature
+and domain validation precede receipt lookup.
 
 Snapshots return a decimal cursor from the same PostgreSQL snapshot as their
 entities. Authenticated Nostr changes reads resume with `after` set to the last
@@ -254,16 +294,53 @@ The independently observed contribution can match while the maker is offline.
 The match command freezes the amount and funding window under the offer lock.
 The committed receipt carries the signed match stamp and take observation.
 
-For a buyer-maker, the offer's signed `autoPairBuyer` term authorizes the wallet
-after publication to pair the same-value bond when the device unlocks and
-verifies the winning contribution. After matching, the maker's `pair_bond`
-command binds the matched revision, original bond and same-value paired escrow
-output. A combined seller review adds `securePrincipal` equal to the matched sale
-amount. The maker's wallet executes the co-signed pairing. Either participant's
-`complete` command can record the exact output observed by Ark. The seller
-needs that recorded pairing before preparing the separate principal transaction. If the
-funding cutoff passes without an accepted pairing, the winning taker signs
-`cancel_early` with `makerTimeout` and the original signed return. The server
+Preparation keeps the offer visible and open to competing takes. A buyer locks
+the deposit. A seller locks the deposit and sale principal in one output. A
+funded loser can request the exact signed return. The winning contribution
+cannot use that route.
+
+The signed offer fixes the publication deposit timeout at
+`latestMatchAt + directFunding.fundingWindow`. The separate public deadline
+can arrive earlier. After timeout, the arbitrator and provider can spend the
+unpaired deposit together. For an expired unmatched offer the coordinator
+checks the full return to the maker. A recoverable swept bond instead needs
+`withdraw` with the generation, original lock and maker-signed batch proof.
+
+A buyer-maker’s signed `directFunding.autoPairBuyer` authorizes the same-value
+deposit move after unlock and verification of the winning take.
+
+For a new single-amount seller offer, optional `directFunding.autoPairSellerMaxSats`
+must equal the original principal as a decimal string. Both fiat bounds and
+both quoted sat bounds must coincide. The signed limit cannot accompany
+`autoPairBuyer` or `renewFrom`. Publication output 0 is the deposit. Output 1
+returns the limit to the seller's trade address. The wallet reserves that
+outpoint until use, retirement or `latestMatchAt + fundingWindow`.
+
+Automatic signing verifies the original publication, maker, generation,
+fixed fiat amount, accepted rate and funding deadline. Only the maker's
+unlocked wallet may add output 1 to the deposit automatically. A principal
+above the limit, an ineligible reserve or dust change requires manual review.
+
+The seller-maker's `pair_bond` spend combines the publication deposit and
+wallet inputs. Output 0 holds the deposit plus principal. Any change goes
+to the signed maker address. The encrypted command retains the signed payout.
+The taker receives a compact maker signature over `generation`, the original
+`locks`, the unsigned transaction ID in `operation` and the exact
+`securePrincipal`. Either participant’s `complete` command can record the
+verified output.
+
+After the funding cutoff, the taker can request completion of an already
+accepted pairing. The coordinator recovers that exact operation and checks
+its output. If a required seller wallet input was spent elsewhere, the
+coordinator verifies the conflicting spend, intact publication bond, absent
+paired output and absence of a pending pairing. Only then can it retire
+that operation and return `409 pairing_inputs` on its original receipt.
+Silence or a missing output alone leaves the pairing pending.
+
+If the maker remains unpaired with no accepted operation in flight at or
+after `matchedAt + directFunding.fundingWindow`, the winning taker signs
+`cancel_early` with `makerTimeout` and the exact signed return or a
+zero-fee `refresh` for a recoverable contribution. The server
 rechecks the cutoff under the offer lock. The writer admits the exact taker
 return after that closure, including when it has the same transaction ID as the
 losing-take return. The original maker bond is outside the return.
@@ -287,32 +364,66 @@ current invocation. Refusal and dispatch metadata commit together. An attempted
 submission or a restored submission with missing dispatch evidence continues
 through exact recovery.
 
-Marketplace `funding` and `lock` refer to exact Ark wallet submissions and
-independently observed Ark outputs. `release` authorizes the Ark payout already
-bound to the trade. Obsolete external funding or payout fields are refused;
-an existing receipt is read-only evidence, not new dispatch authority.
+Marketplace `funding` reserves the maker’s initial Ark submission. Publication requires independent observation. Reading a receipt grants no new dispatch authority.
+
+### Payment and release
+
+Only the buyer can sign `replace_payout` for verified renewed inputs while
+the trade is still `funded`. The buyer's signed `paid` command must include
+`renewedRelease`. This is the lowercase hex SHA-256 of the UTF-8 JSON array
+defined in [Go](../server/internal/market/renewed_release.go) and
+[TypeScript](../web/src/trade/model.ts). The array starts with
+`"arket.renewed-release.v1"`, network, coordinator, policy, the compiler's
+`codeHash` for [Release.ark](../contracts/Release.ark) including
+the `sha256:` prefix, trade ID, generation,
+payment readiness time and seller actor. Append one array per original lock
+`[role,txid,vout,value,script]`, then one per payout `[value,script]`, in order.
+Values are integer sats. A verified renewal preserves this commitment and the
+payment clock. The seller still checks fiat receipt before approving release.
+
+* With current buyer signatures the seller signs `{operation,payoutDigest}`.
+  The operation is the unsigned Ark transaction ID. The digest hashes the
+  UTF-8 JSON array of `"arket.release.v1"`, the operation, the two checkpoint
+  IDs in order and the pending proof ID. Both sides verify the full transaction,
+  input metadata and required signatures separately. The spending path
+  requires the buyer, seller and provider.
+* When a verified renewal replaces the inputs, the seller signs
+  `{renewedRelease,payout}` with the same buyer commitment and an exact proposal
+  for the replacement inputs. Arket applies the compiled checks locally before
+  the arbitrator co-signs. For sale releases Arket uses the existing seller,
+  arbitrator and provider branch only when no current buyer-signed payout remains. The wallet
+  checks both approvals and the entire sequence of signed renewals before
+  releasing spending signatures. Mixing the two payload formats is invalid.
+
+A signed advance renewal for the same locks can arrive during review. Only the
+seller's own next fee-free approval with unchanged settlement terms permits a
+single retry after a definitive revision conflict. A lost reply requires receipt
+recovery for the original command. Changed outpoints require fresh review.
 
 ### Early cancellation and independent returns
 
 `cancel_early` binds `generation`, `previousState: "matched"`, the original complete
-`locks` array and the exact `payout` PSBT bundle. The locked SQL transition requires
+`locks` array and the exact `payout` PSBT bundle or timeout batch described above. The locked SQL transition requires
 a confirmed cancelling-party bond, no funding/pairing in flight and no payment-ready
 clock or payout approval. For ordinary early cancellation, the cancelling trader's
-confirmed inputs fund the penalty and principal return. The coordinator receives
-floor(bond / 2), and the peer receives the remainder.
+confirmed inputs fund the penalty and principal return. For a full fill, the penalty is
+`ceil(bond × slashBps / 10000)`. For a partial maker fill, first scale the bond by
+`floor(posted × chosenFiat / maximumFiat)`, then apply the percentage. Clamp that
+penalty to leave 330 sats of maker change and cover both recipients' minimum spendable
+amounts. The coordinator receives `floor(penalty × slashPlatformBps / 10000)`.
+The peer receives the remainder. Unused collateral returns to the original owner.
 
 The coordinator checks each funding-closure flag against the authenticated match,
 funding cutoff and exact contribution state before signing. SQL repeats the policy
 check under the row lock. `makerTimeout` gives the winning taker a full return and
-leaves the maker's full bond for a separate return. `sellerDefault` has one return
-executed by the buyer. It returns the buyer's bond and splits the seller-maker's
-paired bond under the funding-closure policy.
+reserves the publication bond for the separately timed maker penalty. A seller-maker’s deposit and principal enter paired escrow together.
 
 `return_cancelled` binds the same generation and original locks plus an exact bundle
 spending only the innocent participant's contributions. For a swept independent return, the peer signs a zero-fee batch proof in
 `refresh`. Its single output pays the sum of the peer’s original contributions
-to their wallet. The command receipt reserves that leg. A progress request
-resumes a saved registration using its co-signed proof and forfeits. A revised
+to their wallet. The command receipt reserves that leg. The coordinator
+monitor or a progress request can resume the saved registration using its
+co-signed proof and forfeits. A revised
 provider expiry affects which forfeits the batch needs. The coordinator checks
 the exact unspent inputs before resuming and records the observed leaf on that leg. A
 missing registration receipt leaves the original attempt pending.
@@ -327,6 +438,8 @@ trader, including compensation paid by the other trader's return.
 
 ## Dispute allocation and selected executor
 
+Either trader can open a case after the original funding window ends, once
+both paired outputs are verified and no conflicting operation is in progress.
 The current ruling payload binds `allocation` as exactly three rows keyed by
 `principal`, `maker_bond` and `taker_bond`. Each has integer `buyerBps`, `sellerBps`
 and `arbiterBps` totaling 10,000. Largest-remainder rounding is per row, with
@@ -335,10 +448,9 @@ buyer/seller/arbiter tie order, before recipient aggregation and final dust chec
 `either`; `bundles` contains exactly those role-specific SDK payout bundles.
 
 `accept_ruling` binds generation, ruling ID, digest and the actor's executor role.
-The isolated Bitcoin preparation choice additionally signs `bitcoinSelection: true`;
-the normal service rejects it while that capability is disabled. Its accepted selection
-has no Ark release bundle. Later fee approval reuses that selected receipt, never another
-consent or an alternate executor.
+Bitcoin preparation additionally signs `bitcoinSelection: true` and requires
+the operator to open recovery for that exact ruling. Its accepted selection
+has no Ark release bundle. Later fee approval reuses the selected receipt.
 Its existing row-locked transition selects one bundle and commits the approval
 receipt. The coordinator signs SHA-256 of these UTF-8 bytes with BIP340:
 
@@ -353,7 +465,7 @@ cannot select or replace a branch. Bitcoin selection also requires operator auth
 
 If an accepted Ark payout needs renewed escrow and has no writer operation or
 payout preparation, the selected trader can sign `renew_escrow` for the current
-generation, dispute and three locks. The coordinator orders the renewal against
+generation, dispute and both locks. The coordinator orders the renewal against
 writer admission and permanently retires the original payout operation before
 registration. Observed replacement locks retain the same scripts and values.
 The prior ruling, consent and selection proof bind the original award and

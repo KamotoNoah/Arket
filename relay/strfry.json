@@ -53,11 +53,13 @@
     {
       "file": "busybox-1.37.0-r31.apk",
       "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r31.apk",
+      "fallbackUrl": "https://mirrors.huaweicloud.com/alpine/v3.24/main/x86_64/busybox-1.37.0-r31.apk",
       "sha256": "0e626fa97cf937fda7bba4ed4dde8e2f2dbb5083ac34e02180cec0c4eba9351b"
     },
     {
       "file": "busybox-binsh-1.37.0-r31.apk",
       "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk",
+      "fallbackUrl": "https://mirrors.huaweicloud.com/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk",
       "sha256": "93f803ae5db6b729c0f66f4afba6e907ccc17d7d5f8b8c3d25bdb4636de2c48a"
     },
     {
@@ -362,6 +364,7 @@
     {
       "file": "zstd-1.5.7-r2.apk",
       "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zstd-1.5.7-r2.apk",
+      "fallbackUrl": "https://mirrors.huaweicloud.com/alpine/v3.24/main/x86_64/zstd-1.5.7-r2.apk",
       "sha256": "774da060da278110a2075de01ecee04fb036033ec19de9f3c36f0283c150a487"
     },
     {
@@ -373,6 +376,7 @@
     {
       "file": "zstd-libs-1.5.7-r2.apk",
       "url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/zstd-libs-1.5.7-r2.apk",
+      "fallbackUrl": "https://mirrors.huaweicloud.com/alpine/v3.24/main/x86_64/zstd-libs-1.5.7-r2.apk",
       "sha256": "23c6065b0049b2406441564bcf0032515a43f78e80d76fcb85535a3803ef5d4e"
     },
     {

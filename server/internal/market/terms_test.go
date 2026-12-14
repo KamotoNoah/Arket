@@ -9,35 +9,37 @@ import (
 )
 
 func TestContributionAllocations(t *testing.T) {
-	locks := []Lock{{Role: "principal", Value: 100001}, {Role: "maker_bond", Value: 10000}, {Role: "taker_bond", Value: 5001}}
+	max := "200000"
+	trade := wire.Trade{PrincipalSats: "100001", MaximumSats: &max}
 	rows := Allocation{{"principal", Shares{6000, 3500, 500}}, {"maker_bond", Shares{6000, 3500, 500}}, {"taker_bond", Shares{6000, 3500, 500}}}
-	amounts, err := AllocateContributions(locks, rows)
+	amounts, err := AllocateContributions(trade, rows)
 	if err != nil || amounts != ([3]int64{69002, 40250, 5750}) {
 		t.Fatalf("row rounding: %v %v", amounts, err)
 	}
 	for _, invalid := range []Allocation{rows[:2], {rows[0], rows[0], rows[2]}, {{"principal", Shares{6001, 3500, 500}}, rows[1], rows[2]}} {
-		if _, err := AllocateContributions(locks, invalid); err == nil {
+		if _, err := AllocateContributions(trade, invalid); err == nil {
 			t.Fatal("invalid matrix accepted")
 		}
 	}
-	locks = []Lock{{Role: "principal", Value: 100000}, {Role: "maker_bond", Value: 5000}, {Role: "taker_bond", Value: 5000}}
+	max = "100000"
+	trade.PrincipalSats = max
 	for i := range rows {
 		rows[i].Shares = Shares{30, 9970, 0}
 	}
-	amounts, err = AllocateContributions(locks, rows)
+	amounts, err = AllocateContributions(trade, rows)
 	if err != nil || amounts[0] != 330 {
 		t.Fatalf("partial dust was rejected: %v %v", amounts, err)
 	}
 	for i := range rows {
 		rows[i].Shares = Shares{29, 9971, 0}
 	}
-	if _, err = AllocateContributions(locks, rows); err == nil {
+	if _, err = AllocateContributions(trade, rows); err == nil {
 		t.Fatal("combined dust accepted")
 	}
 	for i := range rows {
 		rows[i].Shares = Shares{0, 0, 10000}
 	}
-	amounts, err = AllocateContributions(locks, rows)
+	amounts, err = AllocateContributions(trade, rows)
 	if err != nil || amounts != ([3]int64{0, 0, 110000}) {
 		t.Fatal("full arbitration award changed")
 	}

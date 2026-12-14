@@ -7,9 +7,17 @@ import type {Trade} from "../protocol";
 
 // Recipient/amount are already committed by output zero of the exact signed
 // request. Store only the owned-output indices and independent exit destination.
-export type Payment = { destination: string; owned: number[]; lightning?:string;
-  lightningSend?:string;lightningRefund?:string;
+export type Payment = { destination: string; owned: number[];
   trade?:{member:TradeMember;snapshot:Trade;pendingProof:string;checkpointTxs?:string[];purpose?:"recipient-approval";takeFunding?:string} };
+
+// Unknown execution data must never fall through to an ordinary wallet send.
+export function checkPaymentFields(payment:Payment){
+  const {trade}=payment;
+  if(Object.keys(payment).some(key=>key!=="destination"&&key!=="owned"&&key!=="trade")||
+    trade!==undefined&&(!trade||Object.keys(trade).some(key=>!["member","snapshot","pendingProof","checkpointTxs","purpose","takeFunding"].includes(key))||
+      trade.purpose!==undefined&&(trade.purpose!=="recipient-approval"||trade.takeFunding!==undefined)))
+    throw new Error("Financial payment contains unsupported instructions.");
+}
 export type SelectedEligibility = { until:number; coins:Awaited<ReturnType<Wallet["getSpendableVtxos"]>> };
 export async function requireFreshInputs(wallet:Wallet,request:Submit,selection?:SelectedEligibility) {
   // Wallet.send holds selected inputs out of getSpendableVtxos until it returns.
@@ -43,6 +51,7 @@ export function paymentRecipient(request: Submit, operator: string, hrp: string 
     output.script.slice(2), hrp).encode(), amount: output.amount.toString() };
 }
 export function validatePayment(request: Submit, payment: Payment) {
+  checkPaymentFields(payment);
   if(payment.trade){
     verifyTradePayment(request,payment);
     return;
@@ -51,14 +60,6 @@ export function validatePayment(request: Submit, payment: Payment) {
   if (!payment.destination || !Array.isArray(payment.owned) || new Set(payment.owned).size !== payment.owned.length ||
     payment.owned.some(vout => !Number.isInteger(vout) || vout < 0 || vout >= tx.outputsLength) || tx.outputsLength > 3)
     throw new Error("Payment recovery output bindings differ.");
-  if(payment.lightning!==undefined && (!/^[0-9a-f]{64}$/.test(payment.lightning) ||
-    payment.owned.length!==1 || payment.owned[0]!==0))
-    throw new Error("Lightning claim must recover its exact owned payout.");
-  if(payment.lightningSend!==undefined&&(!/^[0-9a-f]{64}$/.test(payment.lightningSend)||payment.lightning!==undefined||
-    !payment.owned.includes(0)||payment.lightningRefund&&(payment.owned.length!==1||payment.owned[0]!==0)))
-    throw new Error("Lightning send must preserve its exact refund recovery.");
-  if(payment.lightningRefund&&!payment.lightningSend)throw new Error("Lightning refund needs its saved quote.");
-  if(payment.lightningRefund&&!/^[0-9a-f]{64}$/.test(payment.lightningRefund))throw new Error("Lightning refund needs its exact funding outpoint.");
   let total = 0n;
   for (let vout = 0; vout < tx.outputsLength; vout++) {
     const output = tx.getOutput(vout);

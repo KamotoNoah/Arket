@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 336 217" width="448" height="289" role="img" aria-labelledby="title description">
+  <title id="title">One input funds a trade deposit</title>
+  <desc id="description">Your wallet spends a 30,000-sat VTXO. In this fee-free example, it sends 5,000 sats into escrow and returns 25,000 sats to you as change.</desc>
+  <style>
+    text { text-anchor: middle; font: 15px system-ui, sans-serif; fill: #cbc9cf; }
+    .amount { font-weight: 600; font-size: 17px; fill: #f4f4f5; }
+    .line { stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+  </style>
+  <rect width="336" height="217" rx="8" fill="#19191b"/>
+  <text x="168" y="30">One VTXO in your wallet</text>
+  <text class="amount" x="168" y="55">30,000 sats</text>
+  <rect x="63" y="69" width="33" height="9" rx="2" fill="#f2ca86"/>
+  <rect x="99" y="69" width="174" height="9" rx="2" fill="#a8c3e8"/>
+  <path class="line" stroke="#f2ca86" d="M80 84v34m-5-5 5 5 5-5"/>
+  <path class="line" stroke="#a8c3e8" d="M186 84v9q0 8 8 8h52q8 0 8 8v9m-5-5 5 5 5-5"/>
+  <rect x="12" y="128" width="147" height="75" rx="6" fill="#252528"/>
+  <rect x="177" y="128" width="147" height="75" rx="6" fill="#252528"/>
+  <text x="85.5" y="154">Trade deposit</text>
+  <text class="amount" x="85.5" y="180">5,000 sats</text>
+  <text x="250.5" y="154">Change to you</text>
+  <text class="amount" x="250.5" y="180">25,000 sats</text>
+</svg>

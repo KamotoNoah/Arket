@@ -33,7 +33,7 @@ test(`Bitcoin percentage award: ${maker} maker, only ${executor} + arbiter sign,
   const summary=await verifyBitcoinDispute(f.trade,f.value);
   assert.equal(summary.poolSats,110000);assert.equal(summary.feeSats,f.value.feeSats);
   assert.deepEqual(summary.awards,[{owner:"buyer",sats:66000},{owner:"seller",sats:33000},{owner:"arbiter",sats:11000}]);
-  assert.equal(f.parent.inputsLength,3);assert.equal(f.parent.outputsLength,4);
+  assert.equal(f.parent.inputsLength,2);assert.equal(f.parent.outputsLength,4);
   assert.equal(Object.keys(f.data.rulingConsents!).length,1,"absent recipient need not consent or sign");
   const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,executor==="buyer"?"seller":"buyer");
   const recipient=executor==="buyer"?"seller":"buyer",restored=deriveKeys(f.phrases[recipient]);
@@ -58,9 +58,9 @@ test("Bitcoin dispute rejects changed payouts, fees, quorum, input order, ancest
    (v:typeof f.value)=>{v.generation=crypto.randomUUID();},
    (v:typeof f.value)=>{v.materials.reverse();},
    (v:typeof f.value)=>{v.materials[0].escrow.paired=undefined;},
-   (v:typeof f.value)=>{v.materials[2].roots={};},
+   (v:typeof f.value)=>{v.materials[1].roots={};},
    (v:typeof f.value)=>{const tx=f.parent.clone();tx.updateOutput(0,{amount:1n},true);v.parent=tx.hex;},
-   (v:typeof f.value)=>{const tx=f.parent.clone(),witness=tx.getInput(2).finalScriptWitness!;witness[0][0]^=1;tx.updateInput(2,{finalScriptWitness:witness},true);v.parent=tx.hex;},
+   (v:typeof f.value)=>{const tx=f.parent.clone(),witness=tx.getInput(1).finalScriptWitness!;witness[0][0]^=1;tx.updateInput(1,{finalScriptWitness:witness},true);v.parent=tx.hex;},
    (v:typeof f.value)=>{v.feeRoots={};},
   ]){const changed=structuredClone(f.value);mutate(changed);
    changed.feeConsent.signature=signTrade(bitcoinDisputeFeeBytes(changed),f.buyer,f.trade.id);
@@ -200,20 +200,20 @@ test("stale sessions and failed local storage cannot admit a Bitcoin delivery",a
  }finally{f.close();}
 });
 test("large signed ancestry is delivered in authenticated parts without truncation",async(t)=>{
- const f=await bitcoinDisputeFixture("seller","seller",contributionRoles.map(role=>({role,buyerBps:3333,sellerBps:3333,arbiterBps:3334})),800);try{
+ const f=await bitcoinDisputeFixture("seller","seller",contributionRoles.map(role=>({role,buyerBps:3333,sellerBps:3333,arbiterBps:3334})),1200);try{
   assert.ok(new TextEncoder().encode(JSON.stringify(f.value)).length>200000);
   const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"buyer");assert.ok(delivery.ciphers.length>1);
   assert.deepEqual((await openBitcoinDispute(f.trade,delivery,f.buyer)).value,f.value);
   await retainBitcoinDispute(f.trade,delivery,f.buyer,()=>{});
   const saved=(await localRecovery(f.buyer.accountID))[0],record=decodeRecovery(f.buyer.recovery,saved.event,saved.parts);
   assert.deepEqual(record.payload.package,f.value);
-  t.diagnostic(JSON.stringify({fixture:"800 unrelated outputs in shared root",packageBytes:new TextEncoder().encode(JSON.stringify(f.value)).length,
+  t.diagnostic(JSON.stringify({fixture:"1200 unrelated outputs in shared root",packageBytes:new TextEncoder().encode(JSON.stringify(f.value)).length,
    deliveryBytes:new TextEncoder().encode(JSON.stringify(delivery)).length,recoveryEventBytes:new TextEncoder().encode(JSON.stringify([saved.event,...saved.parts??[]])).length,
    deliveryParts:delivery.ciphers.length,recoveryParts:saved.parts?.length??0,liveNetwork:false}));
   await assert.rejects(openBitcoinDispute(f.trade,{...delivery,ciphers:delivery.ciphers.slice(1)},f.buyer));
  }finally{f.close();}
 });
-test("a 100% arbitration award preserves the whole pool and needs no zero-award recipient signature",async()=>{
+test("single-recipient ruling conserves the pool and omits zero awards",async()=>{
  const f=await bitcoinDisputeFixture("seller","buyer",contributionRoles.map(role=>({role,buyerBps:0,sellerBps:0,arbiterBps:10000})));try{
   assert.deepEqual((await verifyBitcoinDispute(f.trade,f.value)).awards,[{owner:"arbiter",sats:110000}]);
   const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller");assert.equal((await openBitcoinDispute(f.trade,delivery,f.seller)).summary.poolSats,110000);

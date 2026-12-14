@@ -261,7 +261,7 @@ func StandingDisputeLoss(t wire.Trade, d TradeDetails, actor string) bool {
 	if role == "" {
 		return false
 	}
-	shares, err := AllocateContributions(d.Locks, *d.Allocation)
+	shares, err := AllocateContributions(t, *d.Allocation)
 	if err != nil {
 		return false
 	}

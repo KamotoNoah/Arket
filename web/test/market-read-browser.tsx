@@ -3,16 +3,51 @@ import {act} from "react";
 import {useMarket} from "../src/trade/useMarket";
 import {wallet} from "../src/wallet/client";
 import {all,rememberTrades} from "../src/trade/storage";
-import {NETWORK,COORDINATOR,type Trade,type Change} from "../src/protocol";
+import {POLICY,NETWORK,COORDINATOR,type Trade,type Change} from "../src/protocol";
 import {TradeRoom,type TradeRoomActions} from "../src/trade/TradeRoom";
 import {OfferAvailabilityControls,useOfferAvailability,type OfferAction} from "../src/trade/TradeLists";
 import type {WalletReply} from "../src/wallet/types";
 import {labCommand,labFixture,labRate,LAB_TIME} from "../src/dev/trade-scenes";
-import {details} from "../src/trade/model";
+import {details,tradeMembershipRequired} from "../src/trade/model";
 
 const wait=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 const until=async(check:()=>boolean)=>{for(let i=0;i<200;i++){if(check())return;await act(wait);}throw new Error("Market read fixture did not converge.");};
 const deferred=()=>{let resolve!:(trade:Trade)=>void;const promise=new Promise<Trade>(done=>resolve=done);return {promise,resolve};};
+
+export async function disputeRenewalProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const {trade,state,actor}=labFixture({scene:"disputed",maker:"buyer",viewer:"seller"});
+ const terms=details(trade);terms.followUpAt=Math.floor(Date.now()/1000)-60;
+ const disputed={...trade,details:JSON.stringify(terms)};
+ let checks=0,recoveryOpened=false;
+ const actions:TradeRoomActions={...wallet,prepareMarketplace:async()=>{},tradeAction:async()=>({}),tradeChat:async()=>({messages:[]}),
+  escrowRenewal:async()=>{
+   checks++;
+   if(checks===1)throw new Error("The renewal service could not be reached.");
+   if(!recoveryOpened)throw new Error(tradeMembershipRequired);
+   return {};
+  }};
+ const render=(revision:number)=>root.render(<TradeRoom trade={disputed} ownActor={actor} state={{...state,recoveryRevision:revision}}
+  wallet={actions} readRate={async()=>labRate()} onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}}
+  onRecovery={()=>{recoveryOpened=true;render(1);}} chatRevision={0} receivedAt={0}
+  availability={{state:()=>undefined,change:async()=>{}}}/>);
+ const button=(name:string)=>[...host.querySelectorAll("button")].find(item=>item.textContent===name);
+ try{
+  await act(async()=>render(0));
+  const summary=[...host.querySelectorAll("summary")].find(item=>item.textContent==="Escrow renewal")!;
+  const retry=button("Check escrow renewal")!;
+  const quiet=!retry.checkVisibility()&&!!host.querySelector("textarea")&&!host.textContent?.includes("If payment is still unresolved");
+  await act(async()=>summary.click());
+  await act(async()=>retry.click());
+  const recovery=button("Open backup & recovery")!;
+  const actionable=recovery.checkVisibility()&&!button("Check escrow renewal");
+  await act(async()=>recovery.click());
+  await until(()=>checks===3);
+  await act(async()=>render(1));
+  return {quiet,actionable,recoveryOpened,checks,cleared:!button("Open backup & recovery")&&!host.textContent?.includes("Escrow renewal")};
+ }finally{await act(async()=>root.unmount());host.remove();}
+}
 
 export async function tradeFailureProbe(){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
@@ -36,7 +71,7 @@ export async function tradeFailureProbe(){
  };
  const show=(value:Trade,next=state,connectionProblem=false)=>act(async()=>root.render(
   <TradeRoom trade={value} ownActor={actor} state={next} wallet={actions} readRate={async()=>labRate()}
-   onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} chatRevision={0} receivedAt={0} at={LAB_TIME}
+   onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} onRecovery={()=>{}} chatRevision={0} receivedAt={0} at={LAB_TIME}
    availability={availability} connectionProblem={connectionProblem}/>));
  try{
   wallet.lock();await show(trade);
@@ -47,14 +82,15 @@ export async function tradeFailureProbe(){
   await click("Review funding again");
   const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Secure trade?");
   const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
-  const approved={...trade,details:JSON.stringify({...terms,makerBondPaired:true,pairingConsent:approval})};
+  const approved={...trade,details:JSON.stringify({...terms,outcome:"pairing",pairingConsent:approval})};
   await act(async()=>root.render(null));
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Locking your Bitcoin",funding:true,pending:true}});
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing trade funds…",funding:true,pending:true}});
+  const duplicateFunding=!!button("Lock 100,000 sats");
   const busyStatus=host.querySelector("#trade-next-action")?.textContent;
-  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Locking your Bitcoin",funding:true,pending:false,
+  await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing trade funds…",funding:true,pending:false,
    blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}},true);
   const blockedStatus=host.querySelector("#trade-next-action")?.textContent;
-  return {cancellationRetry,wrongRetry,reviewOpen,calls,busyStatus,blockedStatus,
+  return {cancellationRetry,wrongRetry,reviewOpen,calls,duplicateFunding,busyStatus,blockedStatus,
    walletAction:!!button("Check wallet payment"),
    exactError:host.textContent?.includes("Check the earlier wallet payment before locking more funds."),
    genericError:host.textContent?.includes("Arket couldn’t check this trade’s progress.")};
@@ -117,7 +153,7 @@ export async function marketReadProbe(){
  };
  function Screen({actor}:{actor?:string}){market=useMarket(actor);return <p>{market.trades.map(t=>t.revision+":"+t.state).join(",")}</p>;}
  const show=async(actor:string)=>{await act(async()=>root.render(<Screen actor={actor}/>));await until(()=>market.ownReady&&!market.checking&&market.session?.actor===actor);};
- const trade=(maker_role:"buyer"|"seller",revision:string):Trade=>({id:"71000000-0000-4000-8000-000000000001",revision,state:"matched",maker_role,maker:"a".repeat(64),taker:"b".repeat(64),principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:"arket-market-v4",maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify({marketReadFixture:true,locks:[],payload:"x".repeat(32000)})});
+ const trade=(maker_role:"buyer"|"seller",revision:string):Trade=>({id:"71000000-0000-4000-8000-000000000001",revision,state:"matched",maker_role,maker:"a".repeat(64),taker:"b".repeat(64),principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify({marketReadFixture:true,locks:[],payload:"x".repeat(32000)})});
  const emit=async(revision:string,n=1)=>{await act(async()=>{for(let i=0;i<n;i++)hint({kind:"trade_changed",trade_id:current.id,revision});});};
  const flush=async()=>{for(let i=0;i<8;i++)await act(wait);};
  const reads=()=>calls.filter(call=>call.operation==="trade");
@@ -256,7 +292,10 @@ export async function marketReadProbe(){
    fresh:market.listings.some(row=>row.id===fresh.id),full:market.selected?.details===offerPage[0].details});
   current={...trade("seller","70"),id:crypto.randomUUID(),state:"resolved",recipient_recovery:{generation:"fixture-generation",recipients:{participant:["c".repeat(64)]}}};
   recipientRows=[current,...Array.from({length:10},()=>({...current,id:crypto.randomUUID(),recipient_recovery:{generation:"fixture-generation",recipients:{}}}))];
-  await rememberTrades(recipientRows.map(({id,revision,state})=>({id,revision,state})));
+  // This trade closed while the wallet was away. A stale active badge
+  // must not suppress discovery after ten newer completions.
+  await rememberTrades(recipientRows.map(({id,revision,state})=>id===current.id
+    ?{id,revision:"69",state:"disputed"}:{id,revision,state}));
   let pendingOwned=false;
   wallet.tradeIDs=async()=>({tradeIDs:recipientRows!.map(row=>row.id),pendingTradeIDs:pendingOwned?[current.id]:[]});
   let saved=false,recipientNotices=0;
@@ -359,7 +398,7 @@ export async function chatReadProbe(){
   const selected=market.selected;
   const current=selected&&renewed?{...selected,details:JSON.stringify({...JSON.parse(selected.details!),locks:JSON.parse(selected.details!).locks.map((lock:{txid:string})=>({...lock,txid:"ab".repeat(32)}))})}:selected;
   return current&&<div hidden={!visible}><TradeRoom trade={current} ownActor={actor} state={state}
-   wallet={actions} readRate={async()=>labRate()} onTrade={market.upsert} onActor={()=>{}} onWallet={()=>{}}
+   wallet={actions} readRate={async()=>labRate()} onTrade={market.upsert} onActor={()=>{}} onWallet={()=>{}} onRecovery={()=>{}}
    chatRevision={market.chatRevision} visible={visible} receivedAt={0} at={LAB_TIME}
    availability={{state:()=>undefined,change:async()=>{}}}/></div>;
  }

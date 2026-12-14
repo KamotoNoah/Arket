@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func writerRulingScope(c wire.WriterCommand) string {
+func writerReservationScope(c wire.WriterCommand) string {
 	if c.Scope != nil && (c.Action == "dispatch" || c.Action == "authorize") {
-		return retiredRulingOwner
+		return escrowReservationOwner
 	}
 	return ""
 }
@@ -31,7 +31,7 @@ func savedWriter(ctx context.Context, q interface {
 		SELECT digest,status,result,false AS retired FROM arket_v1.writer_commands WHERE key=$1 AND command_id=$2
 		UNION ALL
 		SELECT digest,status,result,true AS retired FROM arket_v1.commands WHERE actor=$3 AND command_id=$4
-	) AS authority ORDER BY retired DESC LIMIT 1`, market.WriterKey(c), c.CommandId, writerRulingScope(c), retiredRulingCommand(c.OperationId)).Scan(&digest, &saved.Status, &saved.Body, &retired)
+	) AS authority ORDER BY retired DESC LIMIT 1`, market.WriterKey(c), c.CommandId, writerReservationScope(c), retiredOperation(c.OperationId)).Scan(&digest, &saved.Status, &saved.Body, &retired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Result{}, false, nil
 	}
@@ -39,6 +39,9 @@ func savedWriter(ctx context.Context, q interface {
 		return Result{}, false, err
 	}
 	if retired {
+		if saved.Status == 409 {
+			return saved, true, nil
+		}
 		return result(409, wire.Failure{Code: "ruling_renewed", Message: "Review the payout on the renewed escrow."}), true, nil
 	}
 	if digest != market.WriterDigest(c) {
@@ -72,7 +75,7 @@ func writer(ctx context.Context, db interface {
 	defer tx.Rollback(ctx)
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,1)),
 		CASE WHEN $2<>'' THEN pg_advisory_xact_lock(hashtextextended($3,4)) END`,
-		market.WriterKey(c), writerRulingScope(c), c.OperationId); err != nil {
+		market.WriterKey(c), writerReservationScope(c), c.OperationId); err != nil {
 		return Result{}, err
 	}
 	digest := market.WriterDigest(c)
@@ -297,7 +300,7 @@ func writer(ctx context.Context, db interface {
 					break
 				}
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence) VALUES ($1,$2,$3,$4,$5,$6)`, market.WriterKey(c), c.OperationId, c.Phase, c.Digest, c.Device, fence)
+			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.writer_operations(key,operation_id,phase,digest,device,fence,account_key) VALUES ($1,$2,$3,$4,$5,$6,$7)`, market.WriterKey(c), c.OperationId, c.Phase, c.Digest, c.Device, fence, c.Key)
 		}
 		if err != nil {
 			return Result{}, err
@@ -403,17 +406,21 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, recover
 			}()
 			// A NEW statement/snapshot after waiting for the lock is essential:
 			// the competing authorization may have committed while we waited.
+			var trade, generation string
+			if c.Scope != nil {
+				trade, generation = c.Scope.TradeId, c.Scope.Generation
+			}
 			var frozen, renewing bool
 			if err = conn.QueryRow(ctx, `SELECT
-				EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($1::text[])),
+				EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($1::text[]) AND (operation_id<>$3 OR trade_id<>$4 OR generation<>$5)),
 				EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$2 AND command_id IN
 					(SELECT 'retired-ruling-input:'||point FROM unnest($1::text[]) point
 					 UNION ALL SELECT 'renewal-sponsor-input:'||point FROM unnest($1::text[]) point))`,
-				inputs, retiredRulingOwner).Scan(&frozen, &renewing); err != nil {
+				inputs, escrowReservationOwner, c.OperationId, trade, generation).Scan(&frozen, &renewing); err != nil {
 				return Result{}, err
 			}
 			if frozen {
-				return result(409, wire.Failure{Code: "bitcoin_authorized", Message: "The exact Bitcoin outcome is already authorized. Continue its saved recovery; no Ark effect was started."}), nil
+				return result(409, wire.Failure{Code: "bitcoin_authorized", Message: "Another trade already reserved these inputs. Resume its saved transaction."}), nil
 			}
 			if renewing {
 				return result(409, wire.Failure{Code: "ruling_renewed", Message: "The original escrow is reserved for renewal."}), nil
@@ -563,4 +570,49 @@ func (s *Store) WriterEffect(ctx context.Context, key, id, phase string) ([]byte
 	err := s.Pool.QueryRow(ctx, `SELECT effect_result FROM arket_v1.writer_operations
 WHERE key=$1 AND operation_id=$2 AND phase=$3 AND effect_result IS NOT NULL`, key, id, phase).Scan(&payload)
 	return payload, err
+}
+
+// Serialize with every scoped dispatch of this operation. A retained provider
+// reply or an in-flight writer takes precedence over the conflict observation.
+func retirePairingWriter(ctx context.Context, tx pgx.Tx, trade, generation, operation string, refusal Result, digest string) (bool, error) {
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,4))`, operation).Scan(&locked); err != nil || !locked {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, `SELECT key, account_key FROM arket_v1.writer_operations
+		WHERE operation_id=$1 AND phase='submit' AND NOT completed`, operation)
+	if err != nil {
+		return false, err
+	}
+	type owner struct{ key, account string }
+	var writers []string
+	for rows.Next() {
+		var w owner
+		if err := rows.Scan(&w.key, &w.account); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if market.TradeWriterKey(w.account, trade, generation) == w.key {
+			writers = append(writers, w.key)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, key := range writers {
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,1))`, key).Scan(&locked); err != nil || !locked {
+			return false, err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE arket_v1.writer_operations SET completed=true
+			WHERE key=$1 AND operation_id=$2 AND phase='submit' AND effect_result IS NULL AND NOT completed
+			AND NOT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE key=$1 AND operation_id=$2 AND phase<>'submit')`, key, operation)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE arket_v1.wallet_writers SET active_operation='' WHERE key=$1 AND active_operation=$2`, key, operation); err != nil {
+			return false, err
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES($1,$2,$3,$4,$5)`, escrowReservationOwner, retiredOperation(operation), digest, refusal.Status, refusal.Body)
+	return err == nil, err
 }

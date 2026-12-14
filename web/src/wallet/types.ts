@@ -26,6 +26,9 @@ export class FinancialPending extends Error {
 // Local serialization waits for its current owner, not provider retry backoff.
 export class FinancialBusy extends FinancialPending {}
 export class WalletPaymentPending extends FinancialPending {}
+export class PairingObservationPending extends Error {
+  constructor(readonly trade:import("../protocol").Trade){super("Confirming the paired deposit…");}
+}
 export class ProviderConfirmationRequired extends FinancialPending {
   constructor(message = "Waiting for payment confirmation. The funds for this payment are reserved.") { super(message); }
 }
@@ -45,6 +48,7 @@ export class TradeFundsUnavailable extends WalletRefusal {}
 
 export type PublishIssue =
   | {kind:"balance";shortfall:number}
+  | {kind:"recovery"}
   | {kind:"wallet"}
   | {kind:"timing";suggestion?:{publicDuration:number;paymentOptions?:import("../trade/payment-timing").PaymentOption[]}};
 
@@ -98,7 +102,7 @@ export type WalletState = {
   ordinaryCheckNeeded?:boolean;
   inputBindingsKnown?:boolean;
   ordinaryOutcomeUnknown?:boolean;
-  standing?:{count:number;tier:string;note?:string;pendingTrade?:string};
+  standing?:{count:number;tier:string};
   marketRecoveryRequired?:boolean;
   setupAvailable?: boolean;
   boardingEnabled?:boolean;
@@ -206,6 +210,7 @@ export type WalletCommand =
   | { method: "resumePayment"; id:string }
   | { method: "exportExits"; relays: string[] }
   | { method: "prepareTradeExit"; request: import("./contracts").EscrowExitRequest }
+  | {method:"telegram";request:import("./telegram").TelegramRequest}
   | {method:"tradeIDs"}
   | {method:"reviewTrade";trade?:import("../protocol").Trade}
   | {method:"escrowRenewal";trade:import("../protocol").Trade;reviewID?:string}
@@ -244,6 +249,7 @@ export type WalletReply = {
   identity?: { actor: string; chatPublicKey: string };
   exitExport?: Uint8Array<ArrayBuffer>;
   trade?:import("../protocol").Trade;
+  telegram?:import("./telegram").TelegramStatus;
   tradeIDs?:string[];
   pendingTradeIDs?:string[];
   cachedTrades?:import("../protocol").Trade[];

@@ -7,7 +7,7 @@ import {retainedEscrowInputs} from "./boarding";
 import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
 import {CHAIN} from "../deployment";
-import {readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
+import {lightningExitType,readExitPackage,verifyExitGraph,verifyBitcoinRoot,exitInputs,type ExitMaterial} from "./exit";
 import type {BatchRequest} from "./boarding";
 import {saveRecovery,queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {decodeRecovery,type RecoveryRecord,type RecoveryHead} from "./recovery";
@@ -587,7 +587,7 @@ export async function executeVerifiedExit(o:Options,pkg:import("@arkade-os/sdk")
  if(pkg.sweepAddress!==o.feeWallet.address||pkg.mode!=="graph"||pkg.network!==CHAIN.sdk||!Number.isSafeInteger(o.maxFee)||o.maxFee<0||!Number.isFinite(o.feeRate)||o.feeRate<1)
   throw new Error("Bitcoin recovery needs its exact wallet destination, fee rate and explicit fee limit.");
  const lightning=o.lightning&&o.records?await lightningExitPolicy(material,o.records,o.lightning.identity):undefined;
- if(pkg.vtxos[0].path?.startsWith("vhtlc")&&!lightning)
+ if(pkg.vtxos.some(input=>input.path===`${lightningExitType}:unilateral`)&&!lightning)
   throw new Error("Lightning Bitcoin recovery needs its exact saved swap terms.");
  const checkpointHead=async(head:RecoveryHead)=>{
   await replicas.checkpoint(head.event,head.parts);

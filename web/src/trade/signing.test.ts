@@ -4,10 +4,11 @@ import {CLTVMultisigTapscript,CSVMultisigTapscript,MultisigTapscript} from "@ark
 import {hex,type Trade} from "../protocol";
 import type {SigningNode} from "../ui/SigningFlow";
 import {escrowContract,type EscrowBinding} from "../wallet/contracts";
-import {captureTradeReview,tradeReviewIsCurrent,tradeSigningDiagram} from "./signing";
-import {binding,details,earlyReturnTrade,payouts,payoutAmounts} from "./model";
+import {signDisputeRefresh} from "../wallet/trade";
+import {captureTradeReview,reviewAfterRenewalApproval,tradeReviewIsCurrent,tradeSigningDiagram} from "./signing";
+import {binding,details,earlyReturnTrade,payouts,payoutAmounts,selectTradeAmount} from "./model";
 import {returnContributions} from "./terms";
-import {tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
+import {renewalConsent,reportPaymentFixture,renewEscrowFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
 
 function assertEscrowPairs(node:SigningNode,trade:Trade,role:EscrowBinding["role"]){
  const d=details(trade),policy=binding(trade,role),scripts=escrowContract(policy).scripts;
@@ -39,6 +40,9 @@ for(const maker of ["buyer","seller"] as const){
    assert.equal(view.signers.find(s=>s.publicKey===f.sellerMember.actor)?.when,"now");
    assert.deepEqual(view.inputs.map(node=>node.outpoint),details(f.trade).locks.map(lock=>`${lock.txid}:${lock.vout}`));
    assert.equal(view.signers.length,2);
+   const paid=captureTradeReview({...f.trade,state:"funded"},f.buyerMember.actor,"session",{action:"paid"});
+   assert.equal(paid.buyerPayout,tx.getOutput(0).amount);
+   assert.equal(paid.fee,BigInt(maker==="buyer"?f.trade.maker_fee_sats:f.trade.taker_fee_sats));
    assert.equal(view.inputs.reduce((n,i)=>n+BigInt(i.amount!),0n),view.outputs.reduce((n,i)=>n+BigInt(i.amount!),0n));
    assert.equal(JSON.stringify(f.trade),original);
   }finally{f.close();}
@@ -47,20 +51,30 @@ for(const maker of ["buyer","seller"] as const){
   const f=await tradeCryptoFixture(maker);try{
    const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,latestMatchAt:1800000000,directFunding:{fundingWindow:9000},locks:[]})};
    const publish=tradeSigningDiagram(draft,"publish",draft.maker);
-   assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,undefined);
+   assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,draft.maker_bond_sats);
    assert.equal(publish.outputs[0].label,"Locked deposit");assert.equal(publish.inputs[0].outpoint,undefined);
    assertEscrowPairs(publish.outputs[0],draft,"maker_bond");
    assert.deepEqual(publish.signers.map(s=>s.publicKey),[draft.maker]);
    const taker=f[maker==="buyer"?"sellerMember":"buyerMember"].actor;
    const match=tradeSigningDiagram({...draft,state:"listed"},"match",taker,{appearance:"ab".repeat(32)});
-   assert.deepEqual(match.outputs.map(o=>o.amount),maker==="buyer"?[draft.taker_bond_sats,draft.principal_sats]:[draft.taker_bond_sats]);
+   assert.deepEqual(match.outputs.map(o=>o.amount),maker==="buyer"?["105000"]:[draft.taker_bond_sats]);
    assertEscrowPairs(match.outputs[0],f.trade,"taker_bond");
-   if(maker==="buyer")assertEscrowPairs(match.outputs[1],f.trade,"principal");
-   else {
-    const matched={...f.trade,state:"matched" as const,details:JSON.stringify({...d,locks:d.locks.filter(lock=>lock.role!=="principal")})};
+   if(maker==="seller"){
+    const prefunded={...draft,details:JSON.stringify({...details(draft),directFunding:{fundingWindow:9000,autoPairSellerMaxSats:draft.principal_sats}})};
+    const reserve=tradeSigningDiagram(prefunded,"publish",draft.maker);
+    assert.equal(reserve.inputs[0].amount,"105000");
+    assert.deepEqual(reserve.outputs.map(o=>o.amount),["5000","100000"]);
+    assertEscrowPairs(reserve.outputs[0],prefunded,"maker_bond");
+    assert.equal(reserve.outputs[1].spendApproval,undefined);
+    assert.equal(reserve.outputs[1].person?.publicKey,draft.maker);
+    assert.equal(captureTradeReview(prefunded,draft.maker,"session",{action:"publish"}).amount,5000n);
+    const matched={...f.trade,state:"matched" as const,details:JSON.stringify({...d,makerBondPaired:undefined,locks:[{...d.locks[0],value:5000},d.locks[1]]})};
     const lock=tradeSigningDiagram(matched,"lock",matched.maker);
-    assertEscrowPairs(lock.outputs[0],matched,"principal");
-    assert.deepEqual(lock.signers.map(s=>s.publicKey),[matched.maker]);
+    assertEscrowPairs(lock.outputs[0],f.trade,"maker_bond");
+    assert.deepEqual(lock.inputs.map(i=>i.amount),["5000","100000"]);
+    assert.deepEqual(lock.outputs.map(o=>o.amount),["105000"]);
+    assert.equal(lock.signers[0].publicKey,matched.maker);
+    assert.equal(lock.signers[1].platform,true);
    }
    assert.equal(match.signers[0].publicKey,taker);assert.equal(match.signers[0].appearance,"ab".repeat(32));
    assert.equal(match.signers.length,1);
@@ -69,7 +83,7 @@ for(const maker of ["buyer","seller"] as const){
  test(`withdrawal and cooperative return diagrams reuse execution's exact recipients: ${maker}`,async()=>{
   for(const outcome of ["withdraw","refund","unpaired refund"] as const){
    const kind=outcome==="withdraw"?"withdraw":"refund",unpaired=outcome==="unpaired refund";
-   const f=kind==="withdraw"?await withdrawalCryptoFixture(maker):await refundCryptoFixture(maker,undefined,unpaired?["maker_bond"]:undefined);try{
+   const f=kind==="withdraw"?await withdrawalCryptoFixture(maker):await refundCryptoFixture(maker,undefined,unpaired?["maker_bond","taker_bond"]:undefined);try{
     const plan=tradeSigningDiagram(f.trade,kind,f[maker+"Member" as "buyerMember"|"sellerMember"].actor);
     assert.deepEqual(plan.outputs.map(o=>BigInt(o.amount!)),payouts(f.trade).map(o=>o.amount));
     assert.equal(plan.outputs.reduce((n,o)=>n+BigInt(o.amount!),0n),plan.inputs.reduce((n,o)=>n+BigInt(o.amount!),0n));
@@ -80,7 +94,7 @@ for(const maker of ["buyer","seller"] as const){
  });
  test(`independent cancellation never includes the other trader's inputs: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
-   const d=details(f.trade),trade={...f.trade,state:"matched" as const,details:JSON.stringify({...d,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined,payout:undefined,releaseConsent:undefined,locks:d.locks.filter(l=>l.role!=="principal"||maker==="seller")})};
+   const d=details(f.trade),trade={...f.trade,state:"matched" as const,details:JSON.stringify({...d,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined,payout:undefined,releaseConsent:undefined})};
    const actor=trade.maker,own=earlyReturnTrade(trade,actor),review=tradeSigningDiagram(trade,"cancel_early",actor);
    assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payouts(own).map(o=>o.amount));
    assert.equal(review.inputs.length,details(own).locks.length);
@@ -104,7 +118,7 @@ for(const maker of ["buyer","seller"] as const){
    const review=tradeSigningDiagram(trade,"ruling",d.arbiter,{allocation,approvers:"either"});
    assert.equal(review.signers.filter(s=>s.when==="either").length,2);assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
    const bitcoin=tradeSigningDiagram(trade,"bitcoin_ruling",f.buyerMember.actor);
-   assert.ok(bitcoin.inputs.some(node=>node.label==="Trade amount"));
+   assert.ok(bitcoin.inputs.some(node=>node.label==="Sale and seller’s deposit"&&node.amount==="105000"));
    assert.deepEqual(bitcoin.inputs.map(node=>node.outpoint),d.locks.map(lock=>`${lock.txid}:${lock.vout}`));
    assert.deepEqual(bitcoin.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
    assert.deepEqual(bitcoin.signers.map(s=>[s.signs,s.platform??false]),[["Exact payout",false],["Unilateral exit payout",true]]);
@@ -127,9 +141,65 @@ test("a trade review retains its terms and expires with the revision, actor or s
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"session"),true);
   assert.equal(tradeReviewIsCurrent(review,trade,f.sellerMember.actor,"session"),false);
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"next-session"),false);
+  assert.equal(tradeReviewIsCurrent(review,{...trade,event_seq:"99",event_at:"2026-12-13T09:00:00Z"},actor,"session"),true);
+  for(const changed of [
+   {state:"cancelling" as const},{fiat_minor:"10100"},{maker_fee_sats:"1500"},
+   {details:JSON.stringify({...f.data,locks:[...f.data.locks].reverse()})},
+   {details:JSON.stringify({...f.data,generation:crypto.randomUUID()})},
+   {details:undefined},
+  ])assert.equal(tradeReviewIsCurrent(review,{...trade,...changed},actor,"session"),false);
   trade.revision=String(BigInt(trade.revision)+1n);
   trade.details=JSON.stringify({...details(trade),window:(reviewedWindow??0)+3600});
   assert.equal(tradeReviewIsCurrent(review,trade,actor,"session"),false);
   assert.equal(review.terms.window,reviewedWindow);
+ }finally{f.close();}
+});
+
+test("a priced take stays current against its original offer and expires if that offer changes",async()=>{
+ const f=await tradeCryptoFixture("seller");
+ try{
+  const d={...f.data,taker:undefined,acceptedRate:undefined,locks:f.data.locks.slice(0,1)};
+  const offer={...f.trade,state:"listed" as const,taker:undefined,details:JSON.stringify(d)};
+  const quote=selectTradeAmount(offer,offer.fiat_minor,d.rate,d);
+  const actor=f.buyerMember.actor;
+  const review=captureTradeReview(quote,actor,"session",{action:"match",offer,choice:{appearance:"",method:d.paymentMethod}});
+  assert.notEqual(quote.details,offer.details);
+  assert.equal(tradeReviewIsCurrent(review,offer,actor,"session"),true);
+  assert.equal(tradeReviewIsCurrent(review,{...offer,maker_bond_sats:"2500"},actor,"session"),false);
+  assert.equal(tradeReviewIsCurrent(review,{...offer,details:JSON.stringify({...d,contractDescription:"Changed instructions"})},actor,"session"),false);
+ }finally{f.close();}
+});
+
+test("a verified free renewal from either trader keeps an unchanged release review and expires on any settlement change",async()=>{
+ const f=await tradeCryptoFixture("seller");
+ try{
+  await reportPaymentFixture(f);
+  await renewEscrowFixture(f);
+  const actor=f.sellerMember.actor,review=captureTradeReview(f.trade,actor,"session",{action:"release"});
+  const diagram=tradeSigningDiagram(f.trade,"release",actor);
+  assert.deepEqual(diagram.inputs.map(row=>row.outpoint),f.data.locks.map(lock=>`${lock.txid}:${lock.vout}`));
+  assert.equal(diagram.signers.find(s=>s.platform)?.when,"later");
+  assert.match(diagram.signers.find(s=>s.publicKey===f.buyerMember.actor)!.signs,/signed payment report/);
+  assert.match(diagram.note!,/arbitrator and the Ark provider/);
+  const changed={...f.trade,details:JSON.stringify({...f.data,payout:f.early})};
+  assert.equal(tradeReviewIsCurrent(review,changed,actor,"session"),false);
+  assert.equal(tradeSigningDiagram(changed,"release",actor).signers.some(s=>s.platform),false);
+  const payload={generation:f.data.generation,locks:f.data.locks,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade)};
+  const advance=renewalConsent(f,"seller","renew_escrow",payload);
+  const next=(changes={})=>({...f.trade,revision:String(BigInt(f.trade.revision)+1n),event_seq:"99",event_at:"2026-07-04T14:59:00Z",
+   details:JSON.stringify({...f.data,renewal:advance,followUpAt:123,...changes})});
+  const approved=reviewAfterRenewalApproval(review,next())!;
+  assert.equal(tradeReviewIsCurrent(approved,next(),actor,"session"),true);
+  assert.equal(tradeReviewIsCurrent(approved,next(),actor,"other-session"),false);
+  const buyerApproval=next({renewal:renewalConsent(f,"buyer","renew_escrow",{...payload,refresh:await signDisputeRefresh(f.buyer,f.buyerMember,f.trade)})});
+  assert.equal(tradeReviewIsCurrent(reviewAfterRenewalApproval(review,buyerApproval)!,buyerApproval,actor,"session"),true);
+  for(const changes of [
+   {renewal:renewalConsent(f,"seller","renew_escrow",{...payload,refresh:{...payload.refresh,feeSats:1}})},
+   {renewal:renewalConsent(f,"seller","renew_escrow",{...payload,refresh:{feeSats:0}})},
+   {renewal:renewalConsent(f,"buyer","renew_escrow",payload)},
+   {renewal:{...advance,signature:"00".repeat(64)}},
+   {locks:[...f.data.locks].reverse()},{paymentReport:undefined},{feeAddress:f.buyerMember.address},
+  ])assert.equal(reviewAfterRenewalApproval(review,next(changes)),review);
+  assert.equal(reviewAfterRenewalApproval(review,{...next(),fiat_minor:"12000"}),review);
  }finally{f.close();}
 });

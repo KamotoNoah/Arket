@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,9 +30,14 @@ func ApplyRecordedCommand(t *wire.Trade, d *TradeDetails, signed wire.SignedTrad
 		if t.State != "funded" || Role(*t, c.Actor) != "buyer" {
 			return errors.New("only the funded buyer may mark fiat sent.")
 		}
+		digest, err := RenewedReleaseDigest(*t, *d)
+		if err != nil || p.RenewedRelease != digest {
+			return errors.New("payment report differs from the agreed payout")
+		}
+		d.PaymentReport = &signed
 		t.State = "payment_sent"
 	case "decline", "retract":
-		if t.State != "cancelling" || d.Cancellation == nil || d.Outcome != "" || d.CancellationState != "matched" && d.Payout == nil ||
+		if t.State != "cancelling" || d.Cancellation == nil || d.Outcome != "" || d.CancellationState != "matched" && !CanRestorePayment(*t, *d) ||
 			!slices.Contains([]string{"matched", "funded", "payment_sent"}, d.CancellationState) ||
 			(c.Action == "retract") != (c.Actor == d.Cancellation.Command.Actor) {
 			return errors.New("only a pending request can be declined by its peer or retracted by its author.")
@@ -58,95 +62,43 @@ func ApplyRecordedCommand(t *wire.Trade, d *TradeDetails, signed wire.SignedTrad
 	return nil
 }
 
-// ProposeContribution binds the exact contribution to the signed command and
-// current trade. A publish or lock proposal is not commit-ready until the
-// adapter observes those outputs and, for publication, admits standing.
+// ProposeContribution binds the publication bond to the maker's signed draft.
+// Listing still requires observation of that output and admission of standing.
 func ProposeContribution(t wire.Trade, d TradeDetails, c wire.TradeCommand, p TradePayload, now int64) (wire.Trade, TradeDetails, error) {
 	refuse := func(reason string) (wire.Trade, TradeDetails, error) { return t, d, errors.New(reason) }
 	if DraftInactive(t, d, now) {
 		return refuse("this unfunded draft expired. Create a new offer.")
 	}
-	if PostMatchPairing(d) && t.State == "matched" && !d.MakerBondPaired {
-		return refuse("secure the maker's offer deposit before locking the remaining contribution.")
-	}
-	if d.Outcome != "" {
-		return refuse("finish the exact in-progress settlement before funding.")
-	}
-	publicationFunding := c.Action == "funding" && t.State == "draft" && c.Actor == t.Maker
-	switch c.Action {
-	case "publish":
-		if t.State != "draft" || c.Actor != t.Maker {
-			return refuse("funding is not allowed at this stage.")
-		}
-	case "funding", "lock":
-		if !publicationFunding && t.State != "matched" && !(c.Action == "funding" && t.State == "cancelling" && d.CancellationState == "matched") {
-			return refuse("funding is not allowed at this stage.")
-		}
-	default:
+	if t.State != "draft" || c.Actor != t.Maker || (c.Action != "funding" && c.Action != "publish") ||
+		d.Outcome != "" || d.MakerBondPaired || len(d.Locks) != 0 {
 		return refuse("funding is not allowed at this stage.")
 	}
-	want := []string{"maker_bond"}
-	if c.Action != "publish" && !publicationFunding {
-		if t.Taker != nil && c.Actor == *t.Taker {
-			want = []string{"taker_bond"}
-			if Role(t, c.Actor) == "seller" {
-				want = append(want, "principal")
-			}
-		} else if Role(t, c.Actor) == "seller" {
-			want = []string{"principal"}
-		} else {
-			return refuse("buyer-maker has no principal contribution.")
-		}
+	if len(p.Locks) != 1 || p.Locks[0].Role != "maker_bond" {
+		return refuse("publication requires only the maker deposit.")
 	}
-	if len(p.Locks) != len(want) {
-		return refuse("contribution allocation differs.")
-	}
-	for i, l := range p.Locks {
-		if l.Role != want[i] || slices.ContainsFunc(d.Locks, func(old Lock) bool { return old.Role == l.Role }) || i > 0 && l.Txid != p.Locks[0].Txid {
-			return refuse("contribution must use the exact combined funding transaction.")
-		}
-		pk, err := ContractScript(t, d, l.Role)
-		amount := Bond(t, l.Role)
-		if l.Role == "principal" {
-			amount, _ = Decimal(t.PrincipalSats)
-		}
-		if err != nil || l.Script != hex.EncodeToString(pk) || l.Value != amount || !ValidKey(l.Txid) {
-			return refuse("funding reservation differs from its exact original owner and amount.")
-		}
+	l := p.Locks[0]
+	pk, err := ContractScript(t, d, l.Role)
+	if err != nil || l.Script != hex.EncodeToString(pk) || l.Value <= 0 || l.Value != LockValue(t, d, l.Role) || !ValidKey(l.Txid) {
+		return refuse("funding reservation differs from its exact original owner and amount.")
 	}
 	if c.Action == "funding" {
-		if !ValidKey(p.Operation) || p.Locks[0].Txid != p.Operation {
+		if p.Operation != l.Txid {
 			return refuse("funding reservation needs the exact saved operation.")
 		}
-		if _, exists := d.Funding[c.Actor]; exists {
+		if len(d.Funding) != 0 {
 			return refuse("resume the exact reserved contribution before preparing another.")
 		}
-		d.Funding = maps.Clone(d.Funding)
-		if d.Funding == nil {
-			d.Funding = map[string]Funding{}
-		}
-		d.Funding[c.Actor] = Funding{Operation: p.Operation, Locks: p.Locks}
-		// A reserved contribution can displace an unaccepted proposal only.
-		if t.State == "cancelling" {
-			t.State, d.Cancellation, d.CancellationState = "matched", nil, ""
-		}
+		d.Funding = map[string]Funding{c.Actor: {Operation: p.Operation, Locks: p.Locks}}
 		return t, d, nil
 	}
-	if c.Action == "lock" || len(d.Funding) > 0 {
+	if len(d.Funding) > 0 {
 		pending, ok := d.Funding[c.Actor]
-		if !ok || pending.Operation != p.Locks[0].Txid || !slices.Equal(pending.Locks, p.Locks) {
+		if !ok || len(d.Funding) != 1 || pending.Operation != l.Txid || !slices.Equal(pending.Locks, p.Locks) {
 			return refuse("funding must finish its exact saved reservation.")
 		}
-		if c.Action == "lock" && pending.AdmittedAt != 0 && (d.FundingDeadline == 0 || pending.AdmittedAt >= d.FundingDeadline) {
-			return refuse("this contribution has no timely funding reservation.")
-		}
 	}
-	d.Locks = append(slices.Clone(d.Locks), p.Locks...)
-	d.Funding = maps.Clone(d.Funding)
-	delete(d.Funding, c.Actor)
-	if c.Action == "publish" {
-		t.State = "listed"
-	}
+	d.Locks, d.Funding = p.Locks, nil
+	t.State = "listed"
 	return t, d, nil
 }
 
@@ -218,7 +170,7 @@ func PreparePayout(t wire.Trade, d *TradeDetails, actor string, p TradePayload) 
 }
 
 func CanApprovePayout(t wire.Trade, d TradeDetails, actor string, payout *Submission) bool {
-	return t.State == "matched" && d.Outcome == "" && d.MakerBondPaired && Role(t, actor) == "buyer" && payout != nil
+	return FullySecuredMatch(t, d) && Role(t, actor) == "buyer" && payout != nil
 }
 
 // ApproveObservedPayout binds the buyer's payout and the one readiness clock.
@@ -260,7 +212,7 @@ func validEvidenceParts(parts []string) bool {
 // FullySecuredMatch describes recorded funding, not independent observation,
 // payout authorization or permission to send a chat command.
 func FullySecuredMatch(t wire.Trade, d TradeDetails) bool {
-	return t.State == "matched" && d.MakerBondPaired && len(d.Locks) == 3 && d.Outcome == "" && len(d.Funding) == 0
+	return t.State == "matched" && d.MakerBondPaired && escrowPair(d.Locks) && d.Outcome == "" && len(d.Funding) == 0
 }
 
 // ArkPayoutCompletion derives the terminal projection of the exact authorized
@@ -293,7 +245,7 @@ func CanChatBeforePayment(t wire.Trade, d TradeDetails, actor string) bool {
 		return false
 	}
 	role := Role(t, actor)
-	return role == "buyer" || role == "seller" && slices.ContainsFunc(d.Locks, func(l Lock) bool { return l.Role == "principal" })
+	return role == "buyer" || role == "seller" && escrowPair(d.Locks) && (t.MakerRole == "buyer" || d.MakerBondPaired)
 }
 
 // A dispute can open at the original match funding deadline, including when
@@ -317,20 +269,20 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "trade_state", Message: "Funding is reserved. Keep this draft and resume its exact operation."}
 	} else if (c.Action == "match" || c.Action == "resume") && OfferExpired(currentDetails, lockedAt) {
 		return wire.Failure{Code: "offer_expired", Message: "The public timer ended. This offer can no longer be accepted or resumed."}
-	} else if (c.Action == "funding" && current.State != "draft" || c.Action == "pair_bond" && PostMatchPairing(currentDetails)) && FundingAdmissionClosed(current.Id, currentDetails, lockedAt) {
+	} else if (c.Action == "funding" || c.Action == "publish") && current.State != "draft" {
+		return wire.Failure{Code: "trade_state", Message: "Only a draft offer can reserve its publication deposit."}
+	} else if c.Action == "pair_bond" && FundingAdmissionClosed(current.Id, currentDetails, lockedAt) {
 		return wire.Failure{Code: "funding_expired", Message: "The funding window ended. Continue any existing exact operation."}
 	} else if (c.Action == "pause" || c.Action == "resume") && !validAvailability(current, next, currentDetails, c, lockedAt) {
 		return wire.Failure{Code: "trade_state", Message: "This offer's availability changed. Check its current state before another action."}
 	} else if c.Action == "cancel_early" && !CanCancelEarly(current, currentDetails, c.Actor) {
 		return wire.Failure{Code: "trade_state", Message: "The trade advanced. Early cancellation is no longer available."}
-	} else if RetiredTradeHeld(current) {
-		return wire.Failure{Code: "bitcoin_release_selected", Message: "The original external attempt remains reserved. No replacement is authorized."}
 	} else if currentDetails.Bitcoin != nil && !chat && !validBitcoinHandoff(current, next, currentDetails, c) && !validBitcoinProgress(current, next, currentDetails, c) && !(c.Action == "complete" && next.State == "resolved" && bitcoinCompletion(currentDetails, next)) {
 		return wire.Failure{Code: "bitcoin_authorized", Message: "Continue the exact saved Bitcoin outcome. Existing signatures cannot be revoked."}
 	} else if chat && !CanChatBeforePayment(current, currentDetails, c.Actor) && current.State != "funded" && current.State != "payment_sent" && current.State != "cancelling" {
 		return wire.Failure{Code: "chat_closed", Message: "Trade chat is closed."}
 	} else if chat && current.State != "matched" && (current.State != "cancelling" || currentDetails.CancellationState != "matched" || currentDetails.PaymentReadyAt != 0) &&
-		(lockedAt >= currentDetails.Deadline || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
+		(lockedAt >= currentDetails.ChatDeadline() || VerifyTiming(current.Id, currentDetails, currentDetails.Arbiter) != nil) {
 		return wire.Failure{Code: "chat_closed", Message: "The chat deadline passed. You can still report, confirm or get help with payment."}
 	} else if (c.Action == "paid" || c.Action == "release") && (current.TradeWindow == nil ||
 		currentDetails.Window < MinWindow || int64(*current.TradeWindow) != currentDetails.Window ||
@@ -351,7 +303,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 
 // CanCommitFundingClosure checks the exact closure branch at the locked clock.
 func CanCommitFundingClosure(current wire.Trade, d TradeDetails, actor string, p TradePayload, at int64) bool {
-	return (!p.SellerDefault || CanCloseSellerDefault(current, d, actor, at)) && (!p.MakerTimeout || CanCloseMakerTimeout(current, d, actor, at))
+	return !p.MakerTimeout || CanCloseMakerTimeout(current, d, actor, at)
 }
 
 // CanCommitDirectTake rechecks the direct-take terms and observed output
@@ -365,7 +317,7 @@ func CanCommitDirectTake(currentDetails, nextDetails TradeDetails, observedExpir
 }
 
 func TakeCoversMatch(d TradeDetails, expiry, at int64) bool {
-	return d.DirectFunding != nil && expiry >= at+d.DirectFunding.FundingWindow+PaymentWindowCap(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod))+d.ReserveSeconds()
+	return d.DirectFunding != nil && expiry >= at+d.DirectFunding.FundingWindow+d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds()
 }
 
 // CommitLockedTrade applies the locked-row state and details mutations after
@@ -380,27 +332,12 @@ func CommitLockedTrade(
 	lockedAt int64,
 	sign ...func(*TradeDetails) error,
 ) (wire.Failure, error) {
-	if c.Action == "funding" && current.State != "draft" && currentDetails.DirectFunding != nil {
-		d, err := ReadDetails(*next)
-		if err != nil {
-			return wire.Failure{}, err
-		}
-		reservation, ok := d.Funding[c.Actor]
-		if !ok {
-			return wire.Failure{}, errors.New("funding transition lacks its exact reservation")
-		}
-		if reservation.AdmittedAt == 0 {
-			reservation.AdmittedAt = lockedAt
-		}
-		d.Funding[c.Actor] = reservation
-		PutDetails(next, d)
-	}
 	if c.Action == "payout" {
 		d, err := ReadDetails(*next)
 		if err != nil {
 			return wire.Failure{}, err
 		}
-		if (!next.Fixture && d.Deadline <= lockedAt) || observedExpiry.Unix() < d.Deadline+d.ReserveSeconds() {
+		if (!next.Fixture && d.Deadline <= lockedAt) || observedExpiry.Unix() < max(d.Deadline, d.ChatDeadline())+d.ReserveSeconds() {
 			return wire.Failure{Code: "trade_window", Message: "The locked funds do not cover the full payment window."}, nil
 		}
 	}
@@ -517,10 +454,19 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 		maxSats, _ = SatsForFiat(p.Fiat, *p.Rate, p.PremiumBps)
 	}
 	_, validCurrency := CurrencyDecimals(p.Currency)
-	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency || mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal || !validCurrency || (!ValidPaymentMethods(p.PaymentMethods) || p.PaymentMethod != p.PaymentMethods[0] || p.PublicDuration < 3*3600 || p.PublicDuration > 86400 || p.PublicDuration%60 != 0) || (p.RenewFrom == "" && c.ExpectedRevision != "0" || p.RenewFrom != "" && (!ValidID(p.RenewFrom) || p.Generation == p.RenewFrom || c.ExpectedRevision == "0")) || p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < MinPrincipal || minimum > sats || sats > 5000000 || fiat < 1 || fiat > 1000000000 || !slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
+	if !sameEconomics(p.Economics, AdvertisedEconomics()) {
+		return t, d, wire.Failure{Code: "trade_terms", Message: "The trade limits or fees changed. Reopen the offer and review its terms."}
+	}
+	if p.Rate == nil || VerifyRate(*p.Rate, arbiter, true) != nil || p.Rate.Currency != p.Currency ||
+		mfe != nil || minFiat < 1 || minFiat > fiat || minSats != p.Minimum || maxSats != p.Principal ||
+		!validCurrency || !withinOfferLimits(p, fiat) ||
+		(p.RenewFrom == "" && c.ExpectedRevision != "0" || p.RenewFrom != "" && (!ValidID(p.RenewFrom) || p.Generation == p.RenewFrom || c.ExpectedRevision == "0")) ||
+		p.Policy != PolicyID || e != nil || fe != nil || me != nil || minimum < activeEconomics.MinSats || minimum > sats || sats > activeEconomics.MaxSats ||
+		!slices.Contains([]string{"buyer", "seller"}, p.MakerRole) || !ValidID(p.Generation) || p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, operator) {
 		return t, d, wire.Failure{Code: "trade_terms", Message: "Financial trade terms do not meet the market limits."}
 	}
 	t = wire.Trade{Id: c.TradeId, Revision: "1", State: "draft", MakerRole: wire.TradeMakerRole(p.MakerRole), Maker: c.Actor, PrincipalSats: p.Principal, FiatMinor: p.Fiat, FiatCurrency: p.Currency, PolicyId: PolicyID, Fixture: fixture}
+	t.Economics = AdvertisedEconomics()
 	t.MinimumSats = &p.Minimum
 	t.MaximumSats = &p.Principal
 	t.MaximumFiatMinor = &p.Fiat
@@ -528,12 +474,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 		return t, d, wire.Failure{Code: "trade_window", Message: "Review each payment method and its window."}
 	}
 	for i, opt := range p.PaymentOptions {
-		valid := opt.Method == p.PaymentMethods[i] && opt.Class == MethodSpeedClass(opt.Method)
-		_, allowed := AdvertisedWindow(opt.Method, opt.Seconds)
-		if opt.Method == "swift" {
-			allowed = p.SWIFT != nil && p.Currency == p.SWIFT.Currency && slices.Contains(swiftProfiles, *p.SWIFT) && opt.Seconds == int64(p.SWIFT.Hours)*3600
-		}
-		if !valid || !allowed || ((opt.Method == "sepa" || opt.Method == "sepa-instant") && p.Currency != "EUR") {
+		if opt.Method != p.PaymentMethods[i] || !draftOptionAllowed(opt, p.Currency, p.SWIFT) {
 			return t, d, wire.Failure{Code: "trade_window", Message: "Payment option differs from the advertised policy."}
 		}
 	}
@@ -542,7 +483,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	mf, tf, _ := Fees(sats)
 	t.MakerFeeSats = strconv.FormatInt(mf, 10)
 	t.TakerFeeSats = strconv.FormatInt(tf, 10)
-	t.MakerBondSats = strconv.FormatInt(Deposit(sats), 10)
+	t.MakerBondSats = strconv.FormatInt(Bond(t, "maker_bond"), 10)
 	t.TakerBondSats = t.MakerBondSats
 	d = TradeDetails{ContractDescription: p.ContractDescription, MinimumFiat: p.MinimumFiat, Window: int64(window), Rate: *p.Rate, PaymentMethod: p.PaymentMethod, Generation: p.Generation, Maker: *p.Person, Operator: operator, Arbiter: arbiter, FeeAddress: fee, Delay: deployment.ExitDelay, Locks: []Lock{}}
 	if p.SWIFT != nil && !slices.Contains(p.PaymentMethods, "swift") {
@@ -556,7 +497,7 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	d.SWIFT = p.SWIFT
 	d.PaymentMethods = p.PaymentMethods
 	now := time.Now().Unix()
-	if p.LatestMatchAt <= now || p.LatestMatchAt > now+p.PublicDuration+1920 {
+	if p.LatestMatchAt <= now || p.LatestMatchAt > now+p.PublicDuration+offerLimits.DraftLifetime+120 {
 		return t, d, wire.Failure{Code: "trade_terms", Message: "Review the listing deadline and publish again."}
 	}
 	d.LatestMatchAt = p.LatestMatchAt
@@ -564,11 +505,22 @@ func ProposeDraft(c wire.TradeCommand, p TradePayload, operator, arbiter, fee st
 	if p.DirectFunding == nil || !draftFundingWindowAllowed(p.PaymentMethods, p.DirectFunding.FundingWindow) {
 		return t, d, wire.Failure{Code: "funding_window", Message: "Choose a funding window supported by all selected payment methods."}
 	}
-	if p.DirectFunding.AutoPairBuyer && (t.MakerRole != "buyer") {
-		return t, d, wire.Failure{Code: "pairing_terms", Message: "Automatic pairing applies only to a buyer's post-match offer deposit."}
+	if !validPairingTerms(p) {
+		return t, d, wire.Failure{Code: "pairing_terms", Message: "Review the automatic funding limit for this offer."}
 	}
 	d.DirectFunding = p.DirectFunding
 	d.PremiumBps = p.PremiumBps
 
 	return t, d, wire.Failure{}
+}
+
+// The seller's authority applies to a single fiat amount and cannot grow
+// with a later exchange rate. A larger sale needs a fresh wallet approval.
+func validPairingTerms(p TradePayload) bool {
+	f := p.DirectFunding
+	if f.AutoPairBuyer {
+		return p.MakerRole == "buyer" && f.AutoPairSellerMaxSats == ""
+	}
+	return f.AutoPairSellerMaxSats == "" ||
+		p.MakerRole == "seller" && p.RenewFrom == "" && p.MinimumFiat == p.Fiat && p.Minimum == p.Principal && f.AutoPairSellerMaxSats == p.Principal
 }

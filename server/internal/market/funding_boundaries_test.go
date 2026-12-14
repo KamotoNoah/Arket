@@ -52,7 +52,7 @@ func TestWalletCoordinatorFundingBoundaries(t *testing.T) {
 		if err != nil || outputs != c.Outputs || selected.PrincipalSats != strconv.FormatInt(c.Principal, 10) {
 			t.Fatalf("settlement mismatch %+v: %v, %v", c, outputs, err)
 		}
-		taker, platform, change, err := makerPenaltyAmounts(Bond(selected, "maker_bond"), makerPenalty(selected))
+		taker, platform, change, err := makerPenaltyAmounts(selected)
 		if err != nil || [3]int64{taker, platform, change} != c.Split {
 			t.Fatalf("timeout mismatch %+v: %d/%d/%d, %v", c, taker, platform, change, err)
 		}

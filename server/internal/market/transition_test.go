@@ -13,6 +13,32 @@ import (
 	"arket/server/internal/wire"
 )
 
+func TestSellerFundingLimit(t *testing.T) {
+	draft := TradePayload{
+		MakerRole: "seller", Minimum: "100000", Principal: "100000", MinimumFiat: "10000", Fiat: "10000",
+		DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow, AutoPairSellerMaxSats: "100000"},
+	}
+	if !validPairingTerms(draft) {
+		t.Fatal("seller must be able to reserve the quoted sale")
+	}
+	for name, change := range map[string]func(*TradePayload){
+		"buyer":       func(p *TradePayload) { p.MakerRole = "buyer" },
+		"both":        func(p *TradePayload) { p.DirectFunding.AutoPairBuyer = true },
+		"fiat range":  func(p *TradePayload) { p.MinimumFiat = "9000" },
+		"sat range":   func(p *TradePayload) { p.Minimum = "90000" },
+		"above quote": func(p *TradePayload) { p.DirectFunding.AutoPairSellerMaxSats = "100001" },
+		"below quote": func(p *TradePayload) { p.DirectFunding.AutoPairSellerMaxSats = "99999" },
+		"relisting":   func(p *TradePayload) { p.RenewFrom = "prior" },
+	} {
+		p, f := draft, *draft.DirectFunding
+		p.DirectFunding = &f
+		change(&p)
+		if validPairingTerms(p) {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
 func TestLockedMatchRequiresFundingProofs(t *testing.T) {
 	ctx := context.Background()
 	const matchedAt = 1700000000
@@ -74,12 +100,12 @@ func TestTradeLifecycleVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Name, Actor                                                          string
-		MakerRole                                                            wire.TradeMakerRole
-		State                                                                wire.TradeState
-		Seconds                                                              int64
-		Paired, Principal, Pending, Pairing, ChangedDeadline, MissingConsent bool
-		Secured, Early, SellerDefault, MakerTimeout                          bool
+		Name, Actor                                               string
+		MakerRole                                                 wire.TradeMakerRole
+		State                                                     wire.TradeState
+		Seconds                                                   int64
+		Paired, Pending, Pairing, ChangedDeadline, MissingConsent bool
+		Secured, Early, MakerTimeout                              bool
 	}
 	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
 		t.Fatalf("invalid lifecycle cases: %v", err)
@@ -109,9 +135,6 @@ func TestTradeLifecycleVectors(t *testing.T) {
 				FundingDeadline: start + window, DirectFunding: &wire.DirectFundingTerms{FundingWindow: window},
 				Taker: &Participant{Actor: taker}, TakerConsent: &wire.SignedTradeCommand{}, MakerBondPaired: c.Paired,
 				Locks: []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}}
-			if c.Principal {
-				d.Locks = append(d.Locks, Lock{Role: "principal"})
-			}
 			if c.Pending {
 				d.Funding = map[string]Funding{"maker": {}}
 			}
@@ -125,10 +148,10 @@ func TestTradeLifecycleVectors(t *testing.T) {
 				d.TakerConsent = nil
 			}
 			at := start + c.Seconds
-			got := [...]bool{FullySecuredMatch(trade, d), CanCancelEarly(trade, d, c.Actor), CanCloseSellerDefault(trade, d, c.Actor, at), CanCloseMakerTimeout(trade, d, c.Actor, at)}
-			want := [...]bool{c.Secured, c.Early, c.SellerDefault, c.MakerTimeout}
+			got := [...]bool{FullySecuredMatch(trade, d), CanCancelEarly(trade, d, c.Actor), CanCloseMakerTimeout(trade, d, c.Actor, at)}
+			want := [...]bool{c.Secured, c.Early, c.MakerTimeout}
 			if got != want {
-				t.Fatalf("secured, early, seller default, maker timeout: got %v, want %v", got, want)
+				t.Fatalf("secured, early, maker timeout: got %v, want %v", got, want)
 			}
 		})
 	}
@@ -170,8 +193,8 @@ func TestRecordedCommandsPreserveConsentAndState(t *testing.T) {
 	if err := apply("paid", "maker", TradePayload{}); err == nil || trade.State != "funded" {
 		t.Fatal("seller reported payment")
 	}
-	if err := apply("paid", taker, TradePayload{}); err != nil || trade.State != "payment_sent" || d.Deadline != 200 {
-		t.Fatalf("buyer report after deadline: %v", err)
+	if err := apply("paid", taker, TradePayload{}); err == nil || trade.State != "funded" || d.PaymentReport != nil {
+		t.Fatal("reported payment without authenticated payment terms")
 	}
 	trade.State = "cancelling"
 	d.Cancellation = &wire.SignedTradeCommand{Command: wire.TradeCommand{Actor: "maker"}}
@@ -199,30 +222,30 @@ func TestRecordedCommandsPreserveConsentAndState(t *testing.T) {
 	}
 }
 
-func TestCommitLockedTradeStampsAndGuardsInProcess(t *testing.T) {
+func TestCommitLockedTradeGuardsInProcess(t *testing.T) {
 	taker := "taker"
 	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "matched", Maker: "maker", Taker: &taker, MakerRole: "seller"}
 	currentDetails := TradeDetails{
-		Generation:    "71000000-0000-4000-8000-000000000002",
-		DirectFunding: &wire.DirectFundingTerms{FundingWindow: 3600},
-		Funding:       map[string]Funding{"maker": {Operation: strings.Repeat("a", 64)}},
+		Generation:      "71000000-0000-4000-8000-000000000002",
+		DirectFunding:   &wire.DirectFundingTerms{FundingWindow: 3600},
+		Locks:           []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}},
+		MakerBondPaired: true,
 	}
-	next := current
-	PutDetails(&next, currentDetails)
-	failure, err := CommitLockedTrade(current, currentDetails, wire.TradeCommand{Action: "funding", Actor: "maker"}, &next, time.Time{}, nil, 1700000000)
-	if err != nil || failure.Code != "" {
-		t.Fatalf("funding commit failed: %v %+v", err, failure)
-	}
-	d, _ := ReadDetails(next)
-	if d.Funding["maker"].AdmittedAt != 1700000000 {
-		t.Fatalf("expected admittedAt 1700000000, got %d", d.Funding["maker"].AdmittedAt)
+	for _, action := range []wire.TradeCommandAction{"funding", "publish"} {
+		c := wire.TradeCommand{Action: action, Actor: "maker"}
+		if _, _, err := ProposeContribution(current, currentDetails, c, TradePayload{}, 1700000000); err == nil {
+			t.Fatal("matched trade accepted a separate contribution")
+		}
+		if failure := CheckLockedTrade(current, current, currentDetails, c, false, 1700000000); failure.Code != "trade_state" {
+			t.Fatalf("commit admitted a separate contribution: %+v", failure)
+		}
 	}
 
 	// Publication whose observed expiry cannot cover the minimum public timer pauses the offer.
 	pubTrade := wire.Trade{Id: current.Id, State: "listed", Maker: "maker", MakerRole: "seller"}
 	pubDetails := TradeDetails{PublicDuration: 3600, Window: MinWindow}
 	PutDetails(&pubTrade, pubDetails)
-	failure, err = CommitLockedTrade(pubTrade, pubDetails, wire.TradeCommand{Action: "publish", Actor: "maker"}, &pubTrade, time.Unix(1700000100, 0), nil, 1700000000)
+	failure, err := CommitLockedTrade(pubTrade, pubDetails, wire.TradeCommand{Action: "publish", Actor: "maker"}, &pubTrade, time.Unix(1700000100, 0), nil, 1700000000)
 	if err != nil || failure.Code != "" || pubTrade.State != "paused" {
 		t.Fatalf("insufficient publication coverage must pause offer: %v %+v %s", err, failure, pubTrade.State)
 	}
@@ -266,7 +289,11 @@ func TestMatchedChatRequiresSellerPrincipal(t *testing.T) {
 				t.Fatalf("unfunded %s", role)
 			}
 			secured := d
-			secured.Locks = []Lock{{Role: "principal"}}
+			secured.Locks = []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
+			if CanChatBeforePayment(trade, secured, actor) != (role == "buyer" || role == "seller" && makerRole == "buyer") {
+				t.Fatalf("unpaired %s", role)
+			}
+			secured.MakerBondPaired = true
 			if CanChatBeforePayment(trade, secured, actor) != (role != "") {
 				t.Fatalf("funded %s", role)
 			}

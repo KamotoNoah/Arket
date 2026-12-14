@@ -1,34 +1,48 @@
 import assert from "node:assert/strict";
 import {execFile,spawn} from "node:child_process";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdtemp,readFile,rm,statfs} from "node:fs/promises";
 import {createServer} from "node:net";
 import {dirname,resolve} from "node:path";
+import {tmpdir} from "node:os";
 import {promisify} from "node:util";
 
 const run=promisify(execFile);
+// Capture before callers disable global fetch. Only the fixed loopback RPC uses this reference.
+const rpcFetch=globalThis.fetch;
 export type RPC=(method:string,...args:unknown[])=>Promise<any>;
 export async function bitcoinCoreFixture(){
   if(!process.env.ARKET_BITCOIND)return;
   const executable=resolve(process.env.ARKET_BITCOIND),cli=resolve(dirname(executable),"bitcoin-cli");
-  const directory=await mkdtemp(resolve(".local/anchor-regtest-")),listener=createServer();
+  // Core flushes each mined block. Keep disposable chains in shared memory
+  // on Linux when it has room, with the normal temp directory as a fallback.
+  const shm=process.platform==="linux"?await statfs("/dev/shm").catch(()=>undefined):undefined;
+  const directory=await (shm&&shm.bavail*shm.bsize>=256*1024**2
+    ? mkdtemp("/dev/shm/arket-regtest-").catch(()=>mkdtemp(resolve(tmpdir(),"arket-regtest-")))
+    : mkdtemp(resolve(tmpdir(),"arket-regtest-")));
+  const listener=createServer();
   await new Promise<void>(resolve=>listener.listen(0,"127.0.0.1",resolve));
   const port=(listener.address() as {port:number}).port;await new Promise<void>(resolve=>listener.close(()=>resolve()));
   const node=spawn(executable,["-regtest","-server",`-datadir=${directory}`,`-rpcport=${port}`,"-rpcbind=127.0.0.1","-rpcallowip=127.0.0.1",
     "-listen=0","-networkactive=0","-dnsseed=0","-discover=0","-connect=0","-txindex=1","-acceptnonstdtxn=0","-fallbackfee=0.00001"],{stdio:"ignore"});
-  const exited=new Promise<void>(resolve=>node.once("exit",()=>resolve()));
-  // Fresh node/cookie; never connect to a pre-existing account or provider.
+  const exited=new Promise<void>(resolve=>node.once("close",()=>resolve()));
+  let authorization="";
   const rpc:RPC=async(method,...args)=>{
-    try{const result=await run(cli,["-regtest",`-datadir=${directory}`,`-rpcport=${port}`,"-rpcwait","-rpcwaittimeout=20",method,
-      ...args.map(value=>typeof value==="string"?value:JSON.stringify(value))],{timeout:25000,maxBuffer:2**20});
-      const value=result.stdout.trim();try{return JSON.parse(value);}catch{return value;}
-    }catch(error){
-      const failure=error as {stderr?:string;code?:string|number;signal?:string;killed?:boolean};
-      throw new Error(`regtest ${method}: ${failure.stderr?.trim()||`RPC unavailable (code=${failure.code??"none"}, signal=${failure.signal??"none"}, killed=${!!failure.killed})`}`);
-    }
+    const response=await rpcFetch(`http://127.0.0.1:${port}/`,{method:"POST",redirect:"error",
+      headers:{authorization,"content-type":"application/json"},signal:AbortSignal.timeout(25000),
+      body:JSON.stringify({jsonrpc:"2.0",id:1,method,params:args})});
+    const reply=await response.json();
+    if(!response.ok||reply.error)throw new Error(`regtest ${method}: ${reply.error?.message??response.status}`);
+    return reply.result??""; // bitcoin-cli prints an empty result for null.
   };
-  async function close(){try{await rpc("stop");}finally{node.kill();await exited;await rm(directory,{recursive:true,force:true});}}
+  async function close(){try{if(authorization)await rpc("stop");}finally{node.kill();await exited;await rm(directory,{recursive:true,force:true});}}
   try{
-    const info=await rpc("getnetworkinfo");assert.equal(info.version,290200);assert.equal(info.networkactive,false);assert.equal(info.connections,0);
+    const ready=await Promise.race([
+      run(cli,["-regtest",`-datadir=${directory}`,`-rpcport=${port}`,"-rpcwait","-rpcwaittimeout=20","getnetworkinfo"],{timeout:25000}),
+      new Promise<never>((_,reject)=>node.once("error",reject)),
+    ]);
+    const info=JSON.parse(ready.stdout);assert.equal(info.version,290200);assert.equal(info.networkactive,false);assert.equal(info.connections,0);
+    const cookie=await readFile(resolve(directory,"regtest",".cookie"),"utf8");
+    authorization="Basic "+Buffer.from(cookie.trim()).toString("base64");
     assert.equal((await rpc("getblockchaininfo")).chain,"regtest");
     await rpc("createwallet","fixture-miner");const miner=await rpc("getnewaddress");
     // Keep each durable mining RPC below its unchanged deadline without

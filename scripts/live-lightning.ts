@@ -219,9 +219,14 @@ export function options(args:string[]){
 
 async function main(){
   if(process.argv.includes("--help")){
-    process.stdout.write("Mutinynet normal-UI validation. Required: --mutinynet-owner-authorized\nOptions: --ark-transfer | --bitcoin-roundtrip (default Lightning), --amount=N, --resume, --restart-receiver (Lightning), --self-payment (Lightning), --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR, --ordinary-import (new profiles only; excludes Arket trade recovery).\nHidden stdin lines: receiver phrase, receiver device password, payer phrase, payer device password. Self-payment uses only the first pair. No trace, screenshots or seed files.\n");return;
+    process.stdout.write("Mutinynet normal-UI validation. Required: --mutinynet-owner-authorized\nOptions: --ark-transfer | --bitcoin-roundtrip (default Lightning), --amount=N, --resume, --restart-receiver (Lightning), --self-payment (Lightning), --url=ORIGIN (default http://127.0.0.1:8195), --profiles=DIR, --ordinary-import (new profiles only; excludes Arket trade recovery).\nPipe the receiver phrase, receiver device password, payer phrase and payer device password privately to stdin, one value per line. Self-payment uses only the first pair. No trace, screenshots or seed files.\n");return;
   }
   const opt=options(process.argv.slice(2)),output:Output=value=>process.stdout.write(JSON.stringify({live:true,samples:1,...value})+"\n");
+  if(process.stdin.isTTY){
+    process.stderr.write("Refusing terminal input. Supply wallet credentials through a private pipe.\n");
+    process.exitCode=1;
+    return;
+  }
   for(const method of ["log","info","warn","error","debug"] as const)console[method]=()=>{};
   const input=createInterface({input:process.stdin,terminal:false}),lines=input[Symbol.asyncIterator](),contexts:BrowserContext[]=[],pages:Page[]=[];
   const traffic:Record<string,{requests:number;requestBytes:number;responseBytes:number;httpMs:number}>={},pending=new Set<Promise<void>>(),tracked=new WeakSet<object>();
@@ -231,9 +236,9 @@ async function main(){
     const config=await configChannel.call<import("../web/src/api.gen").components["schemas"]["WalletNetwork"]>("configuration").finally(()=>configChannel.close());
     if(config.fixture!==false||config.arkURL!==walletNetwork.url||config.signer!==walletNetwork.signer||opt.rail==="lightning"&&!config.lightningEnabled||opt.rail==="bitcoin"&&!config.boardingEnabled)fail("A non-fixture pinned Mutinynet app is required.");
     await mkdir(opt.root,{recursive:true,mode:0o700});
-    output({phase:"input",status:"Awaiting phrase/password pairs on hidden stdin. Existing profiles and saved operations are preserved."});
+    output({phase:"input",status:"Awaiting phrase/password pairs on piped stdin. Existing profiles and saved operations are preserved."});
     for(const role of opt.self?["receiver"]:["receiver","payer"]){
-      const phraseLine=await lines.next(),passwordLine=await lines.next();if(phraseLine.done||passwordLine.done)fail("Missing hidden phrase/password pair.");
+      const phraseLine=await lines.next(),passwordLine=await lines.next();if(phraseLine.done||passwordLine.done)fail("Missing phrase/password pair on piped stdin.");
       const phrase=normalizePhrase(phraseLine.value),password=passwordLine.value;
       if(password.length<12)fail("Device password must contain at least 12 characters.");
       phase=role+" unlock/restore";

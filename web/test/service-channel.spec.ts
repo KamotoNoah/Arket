@@ -1,12 +1,10 @@
 import {receiveArkAddress} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
-import {tradeCryptoFixture} from "./trade-fixture";
+import {paymentCommandFixture,tradeCryptoFixture} from "./trade-fixture";
 import {CoordinatorChannel,channelSessionBytes,serviceAttemptEvents} from "../src/service";
 import {SingleKey} from "@arkade-os/sdk";
 import {signTrade} from "../src/wallet/keys";
-import {tradeCommandBytes,type SignedTradeCommand} from "../src/trade/model";
-import {NETWORK,COORDINATOR} from "../src/protocol";
 import type {TradeUpdate,TradeUpdatePage} from "../src/trade/update-view";
 
 test("service channel: commit, lost reply, restart, fresh session, original receipt and cursor catch-up",async()=>{
@@ -16,10 +14,9 @@ test("service channel: commit, lost reply, restart, fresh session, original rece
  const authenticate=async()=>{const proof=await channel.call<{nonce:string}>("challenge");const session=await channel.call<{token:string}>("authenticate",{nonce:proof.nonce,public_key:f.buyerMember.actor,signature:signTrade(channelSessionBytes(proof.nonce,f.buyerMember.actor,channel.publicKey),f.buyer,f.trade.id)});channel.session=session.token;};
  let stopWatch:(()=>void)|undefined;
  try{
-  f.trade.state="funded";await network.installTrade(f.trade,{fundOutputs:false});await authenticate();
+  const {signed}=await paymentCommandFixture(f),{command}=signed;
+  await network.installTrade(f.trade,{fundOutputs:false});await authenticate();
   const initial=await channel.call<{cursor:string}>("snapshot",{listed:false});
-  const command:SignedTradeCommand["command"]={command_id:crypto.randomUUID(),action:"paid" as const,actor:f.buyerMember.actor,trade_id:f.trade.id,expected_revision:f.trade.revision,network:NETWORK,coordinator:COORDINATOR,payload:"{}"};
-  const signed:SignedTradeCommand={command,signature:signTrade(tradeCommandBytes(command),f.buyer,f.trade.id)};
   let stopped=false;
   const release=network.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command.command_id===command.command_id){if(stopped)return false;const outcome=await network.commandResult(command);expect({code:outcome.code,message:outcome.message,state:outcome.trade?.state}).toMatchObject({state:"payment_sent"});await network.pauseService();stopped=true;return false;}});
   const attempt=channel.prepare("command",signed);

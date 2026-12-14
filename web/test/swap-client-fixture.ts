@@ -2,15 +2,14 @@ import {toAtomicDecimal} from "@arkade-os/swap";
 import assert from "node:assert/strict";
 import type {TestContext} from "node:test";
 import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
- MnemonicIdentity,SingleKey,HDDescriptorProvider,resolveDescriptorSigner,DefaultContractHandler,VHTLCV2ContractHandler,Transaction,identityDescriptor,
+ MnemonicIdentity,SingleKey,HDDescriptorProvider,resolveDescriptorSigner,DefaultContractHandler,Transaction,identityDescriptor,
  type ArkadeInfo,type ExtendedContractVtxo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,getSwapLockedOutpoints,type SwapClient,type CorridorSwapRecord,type SwapRecord} from "@arkade-os/swap";
-import {lightningReceiveContract} from "@arkade-os/swap/protocol";
 import {sha256} from "@noble/hashes/sha2.js";
 import {offchainFixture} from "./offchain-fixture";
 import {arkFixtureInfo} from "./ark-fixture";
 import {fixtureSwap} from "./swap-record";
-import {fixtureInvoice,lightningSolver} from "./lightning-fixture";
+import {fixtureInvoice,lightningSolver,fixtureHtlc,fixtureHtlcParams} from "./lightning-fixture";
 import {newPhrase} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
 import {arkOnly,arkBalanceView} from "../src/wallet/ark";
@@ -28,12 +27,12 @@ export async function swapClientFixture(t:TestContext,interruption?:string,hd=fa
  t.mock.method(Date,"now",()=>now*1000);
  const payout=DefaultContractHandler.createScript(DefaultContractHandler.serializeParams({pubKey:await payoutSigner.xOnlyPublicKey(),serverPubKey:sdk.operatorKey,csvTimelock:{type:"seconds",value:2048n}}));
  const solver=await lightningSolver(hex(sdk.operatorKey),2048);
- const script=lightningReceiveContract({solverPubkey:Uint8Array.from(Buffer.from(solver.pubkey,"hex")),operatorPubkey:sdk.operatorKey,
-  paymentHash,payoutPubkey:await receiver.xOnlyPublicKey(),payoutPkScript:payout.pkScript,solverRefundPkScript:sdk.script.pkScript,
-  emulatorPubkey:sdk.operatorKey,claimDelay:512,refundLocktime:now+3600});
+ const script=fixtureHtlc({sender:Uint8Array.from(Buffer.from(solver.pubkey,"hex")),operatorKey:sdk.operatorKey,
+  paymentHash,receiver:await receiver.xOnlyPublicKey(),receiverPkScript:payout.pkScript,senderPkScript:sdk.script.pkScript,
+  amount:1000,exitDelay:2048,refundLocktime:now+3600});
  const funding=new Transaction();funding.addInput({txid:"ab".repeat(32),index:0});funding.addOutput({script:script.pkScript,amount:1000n});
  const swap=fixtureSwap("lightning_receive","bc".repeat(32),"pending",{createdAt:now,updatedAt:now,expiresAt:now+3600,refundLocktime:now+3600,
-  lockupPkScript:hex(script.pkScript),lockupAddress:script.address("tark",sdk.operatorKey).encode(),lockupParams:VHTLCV2ContractHandler.serializeParams(script.options),
+  lockupPkScript:hex(script.pkScript),lockupAddress:script.address("tark",sdk.operatorKey).encode(),lockupParams:fixtureHtlcParams(script),
   give:{asset:"bolt11:mutinynet/slip44:1",amount:toAtomicDecimal(1100n)},take:{asset:"arkade:mutinynet/slip44:1",amount:toAtomicDecimal(1000n)},
   artifact:{kind:"invoice",bolt11:fixtureInvoice(paymentHash,1100,now)},lock:{hash:paymentHash},
   profile:{payoutAddress:payout.address("tark",sdk.operatorKey).encode(),expectedAmount:1000,signer:{signingDescriptor},hashlock:{paymentHash,preimageHex:hex(preimage)}},

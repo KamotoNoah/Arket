@@ -8,7 +8,7 @@ import {details} from "../src/trade/model";
 import type {Trade} from "../src/protocol";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {receiveArkAddress, createWallet,connectWallet,navigate,unlockWallet} from "./helpers";
+import {receiveArkAddress,navigate,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 test("dispute preparation requires dedicated runtime and profiles",()=>{
  const base=["--mutinynet-owner-authorized","--outcome=dispute-buyer","--stop-after-ruling"];
@@ -21,7 +21,7 @@ test("dispute preparation requires dedicated runtime and profiles",()=>{
 for(const makerRole of ["buyer","seller"] as const)for(const outcome of ["release","cancel","dispute-buyer","dispute-seller"] as const)
 for(const stopAfterRuling of outcome===`dispute-${makerRole}`?[false,true]:[false])
 for(const interruption of makerRole==="seller"&&outcome==="release"?["funding","pairing","observed"]:["none"])
-test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prepare then resume":""}${interruption==="pairing"?" with prepared contribution behind pairing":interruption==="observed"?" with observed contribution awaiting notification":""} without global setup`,async({browser})=>{
+test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prepare then resume":""}${interruption==="pairing"?" with a pending seller pairing":interruption==="observed"?" with observed contribution awaiting notification":""} without global setup`,async({browser})=>{
  test.setTimeout(outcome.startsWith("dispute")?150000:90000);
  const a=await relayFixture(),b=await relayFixture();a.rejectWrites=b.rejectWrites=true;a.disconnectOnRead=b.disconnectOnRead=true;
  const f=await boardingFixture({clockOffset:outcome.startsWith("dispute")?45-3*3600:undefined,recoveryRelays:[a.url,b.url]});
@@ -49,12 +49,12 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    }
  };
  try{
-  for(const page of pages){
-   await page.goto(f.url);await createWallet(page);await connectWallet(page);
+  await setupParticipants(pages,async page=>{
+   await page.goto(f.url);await createConnectedWallet(page);
    await page.getByRole("button",{name:"Receive",exact:true}).click();
    const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await f.fundVirtual(ArkAddress.decode(address).pkScript,250000);
    await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");await navigate(page,"Market");
-  }
+  });
   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="writer"&&!JSON.parse(request.payload).command?.scope?.trade_id)administrative.push("writer");});
   const config=await f.configuration();
   const options={url:f.url,arkURL:config.arkURL,makerRole,outcome,adminLogin:(page:typeof pages[number])=>loginFixtureAdmin(page,f.arbiterKey),stopAfterRuling};
@@ -66,9 +66,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(interruption==="pairing"){
-   // Preserve the old approved review while the coordinator accepts pairing.
-   // Retain exact encrypted reply frames, then release them unchanged after
-   // the user's contribution approval has joined the existing worker queue.
+   // Hold the exact pairing reply before interrupting completion.
    const original=f.serviceRelay.beforeMessage!,service=(await(await fetch(f.url+"/service.json")).json()).service,held=new Map<string,import("nostr-tools/pure").Event>();let hold=false,pairing=false,holdCompletion=true;
    const stop=f.serviceHook(async(request,phase)=>{
     if(request.operation!=="command")return;
@@ -93,78 +91,79 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    const before=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=before.trades.find(trade=>trade.state==="matched")!;
    expect(details(trade).outcome).toBe("pairing");expect(details(trade).locks).toHaveLength(2);
    await reopenWithoutDisplayHistory();
-   const principalAdmissions=new Set<string>();
+   const additionalAdmissions:string[]=[];
    const stopAdmission=f.serviceHook(async(request,phase)=>{
     if(phase!=="request"||request.operation!=="command")return;
     const {command}=JSON.parse(request.payload);
-    if(command.trade_id!==trade.id||command.action!=="funding")return;
-    const funding=JSON.parse(command.payload);
-    if(funding.locks.some((lock:{role:string})=>lock.role==="principal"))principalAdmissions.add(funding.operation);
+    if(command.trade_id===trade.id&&["funding","pair_bond"].includes(command.action))additionalAdmissions.push(command.action);
    });
    holdCompletion=false;stop();
    const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
-   await expect.poll(async()=>details(await f.trade(trade.id)).locks.length,{timeout:30000}).toBe(3);
+   await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
    for(const page of pages)await page.evaluate(()=>(window as any).releaseTradeHistory());
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
    stopAdmission();
    const locks=details(await f.trade(trade.id)).locks;
    expect(locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(pairingOperation);
-   expect([...principalAdmissions]).toEqual([locks.find(lock=>lock.role==="principal")?.txid]);
+   expect(locks[0].value).toBe(Number(trade.maker_bond_sats)+Number(trade.principal_sats));
+   expect(additionalAdmissions).toEqual([]);
   }else if(interruption==="observed"){
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.phase==="sale principal"&&value.status==="starting")throw Error("fixture stop before principal");})).rejects.toThrow("fixture stop before principal");
    const stop=f.serviceHook(async(request,phase)=>{
     if(phase!=="request"||request.operation!=="command")return;
     const signed=JSON.parse(request.payload);
-    if(signed.command.action==="lock"&&JSON.parse(signed.command.payload).locks.some((lock:{role:string})=>lock.role==="principal")){
+    if(signed.command.action==="complete"){
      await f.fulfillService(request,503,{code:"fixture_unavailable",message:"Fixture observed contribution notification unavailable."});return false;
     }
    });
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
    await expect(pages[1].getByRole("alert")).toContainText("Fixture observed contribution notification unavailable");
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>trade.state==="matched")!;
-   const operation=details(trade).funding?.[trade.maker]?.operation;expect(operation).toBeTruthy();
-   expect(details(trade).locks).toHaveLength(2);expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(4);
+   const operation=JSON.parse(details(trade).pairingConsent!.command.payload).operation;expect(operation).toBeTruthy();
+   expect(details(trade).locks).toHaveLength(2);expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
    // Keep notification refused until both old workers are gone. The durable
    // observed receipt is deliberately absent from reservation-only startup.
    await reopenWithoutDisplayHistory();
    stop();
    const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
-   await expect.poll(async()=>details(await f.trade(trade.id)).locks.length,{timeout:30000}).toBe(3);
-   expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="principal")?.txid).toBe(operation);
-   expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(4);
+   await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
+   expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(operation);
+   expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(3);
    for(const page of pages)await page.evaluate(()=>(window as any).releaseTradeHistory());
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(interruption==="funding"){
    await expect(runTradeJourney(pages[0],pages[1],options,value=>{if(value.phase==="sale principal"&&value.status==="starting")throw Error("fixture stop before principal");})).rejects.toThrow("fixture stop before principal");
-   // Arket owns recovery for a journaled contribution, including a refusal before dispatch.
+   // A pairing command persists the exact spend before provider dispatch.
+   let operation:string|undefined;
    const stop=f.serviceHook(async(request,phase)=>{
     if(phase==="request"&&request.operation==="command"){
      const signed=JSON.parse(request.payload);
-     if(signed.command.action==="funding"&&JSON.parse(signed.command.payload).locks.some((lock:{role:string})=>lock.role==="principal")){
+     if(signed.command.action==="pair_bond"){
+      operation=JSON.parse(JSON.parse(signed.command.payload).pairingConsent.command.payload).operation;
       await f.fulfillService(request,503,{code:"fixture_unavailable",message:"Fixture contribution reservation unavailable."});return false;
      }
     }
    });
    await confirmTradeAction(pages[1],/^Lock [0-9,]+ sats$/);
    await expect(pages[1].getByRole("alert")).toContainText("Fixture contribution reservation unavailable");
-   const operation=(await walletState(pages[1])).financialRecovery?.pending?.id;expect(operation).toBeTruthy();
-   expect(f.calls.submitArk).toBe(3);stop();
+   expect(operation).toBeTruthy();
+   expect(f.calls.submitArk).toBe(2);stop();
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
    await expect.poll(async()=>!!(await walletState(pages[1])).ordinaryCheckNeeded).toBe(false);
    const saved=await serviceRead<{trades:Trade[]}>(pages[1],"snapshot",{listed:false}),trade=saved.trades.find(trade=>!["completed","resolved","refunded","withdrawn"].includes(trade.state))!;
    expect(trade).toBeTruthy();
    const {openSavedTrade}=await import("../../scripts/live-browser");await openSavedTrade(pages[1],trade.id);
    const retry=pages[1].getByRole("button",{name:"Continue saved action",exact:true});if(await retry.isVisible())await retry.click();
-   await expect.poll(async()=>details(await f.trade(trade.id)).locks.length,{timeout:30000}).toBe(3);
-   expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="principal")?.txid).toBe(operation);
+   await expect.poll(async()=>details(await f.trade(trade.id)).makerBondPaired,{timeout:30000}).toBe(true);
+   expect(details(await f.trade(trade.id)).locks.find(lock=>lock.role==="maker_bond")?.txid).toBe(operation);
    await expect.poll(async()=>(await walletState(pages[1])).availableSats,{timeout:30000}).toBe(String(250000-Number(trade.maker_bond_sats)-Number(trade.principal_sats)));
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
   }else if(stopAfterRuling){
    await runTradeJourney(pages[0],pages[1],{...options,stopAfterRuling:false,stopBeforeReview:true},value=>results.push(value));
    const waiting=results.at(-1)!;
    expect(waiting).toMatchObject({status:"funded dispute awaiting review",renewalNeeded:false});
-   expect(waiting.locks).toHaveLength(3);
+   expect(waiting.locks).toHaveLength(2);
    expect(details(await f.trade(waiting.trade as string)).ruling).toBeUndefined();
    expect(f.calls.register).toBe(0);
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
@@ -175,7 +174,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
    expect(prepared).toMatchObject({status:"funded dispute retained for Bitcoin acceptance",makerRole,approvers:makerRole,executorSelected:false,settlementSubmitted:false,bitcoinExecutionEnabled:false});
    const saved=await serviceRead<Trade>(pages[0],"trade",{id:prepared.trade as string}),before={...f.calls};
    expect(saved.state).toBe("disputed");expect(Object.keys(details(saved).rulingConsents??{})).toHaveLength(0);expect(details(saved).bitcoin).toBeUndefined();
-   expect(f.calls.submitArk).toBe(makerRole==="buyer"?3:4);
+   expect(f.calls.submitArk).toBe(3);
    for(const page of pages){await page.reload();await unlockWallet(page);await navigate(page,"Market");}
    await runTradeJourney(pages[0],pages[1],{...options,resume:true},value=>results.push(value));
    expect(results.at(-1)).toMatchObject({...prepared,resumed:true,samples:[]});
@@ -186,8 +185,7 @@ test(`current live runner: ${makerRole} offer ${outcome}${stopAfterRuling?" prep
   }
   expect(results.at(-1)).toMatchObject({status:"financial outcome observed",makerRole,outcome,tradeState:outcome==="release"?"completed":outcome==="cancel"?"refunded":"resolved"});
   await expect(runTradeJourney(pages[0],pages[1],{...options,resume:true},()=>{})).rejects.toThrow(/No unfinished trade/);
-  // Publication, paired-bond transfer, taker contribution, optional maker
-  // principal, then settlement. The same-value transfer charges no fee.
-   expect(f.calls.submitArk).toBe(makerRole==="buyer"?4:5);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);expect(administrative).toEqual([]);
+  // Publication, taker contribution, maker pairing and settlement.
+   expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);expect(administrative).toEqual([]);
  }finally{await Promise.all(contexts.map(context=>context.close()));await f.close();await a.close();await b.close();}
 });

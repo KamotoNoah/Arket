@@ -39,7 +39,7 @@ const cases=[
  {executor:"seller",fundAtReview:false},
  {executor:"seller",fundAtReview:true},
 ] as const;
-for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilateral exit ${executor}: ${fundAtReview?"one deposit funds the payout and both ancestor fees":"exact fees, ancestors, lost replies and fresh restore"}`,async({browser})=>{
+for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilateral exit ${executor}: ${fundAtReview?"one deposit funds the payout and all ancestor fees":"exact fees, ancestors, lost replies and fresh restore"}`,async({browser})=>{
  test.setTimeout(360000);
  const capturePath=`bitcoin-dispute-product/${fundAtReview?"seller-funding":executor}`;
  const node=await bitcoinCoreFixture();test.skip(!node,"Pinned isolated Core is not configured.");if(!node)return;
@@ -90,7 +90,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
  let f:Awaited<ReturnType<typeof bitcoinDisputeFixture>>|undefined;
  const fund=async(outputs:{script:Uint8Array;amount:bigint}[],confirm=true)=>{
   const [coin]=await node.rpc("listunspent",101),tx=new Transaction({version:3});tx.addInput({txid:coin.txid,index:coin.vout});for(const output of outputs)tx.addOutput(output);
-  const funded=await node.rpc("fundrawtransaction",tx.hex,{fee_rate:1}),signed=await node.rpc("signrawtransactionwithwallet",funded.hex);
+  const funded=await node.rpc("fundrawtransaction",tx.hex,{fee_rate:1,changePosition:outputs.length}),signed=await node.rpc("signrawtransactionwithwallet",funded.hex);
   expect(signed.complete).toBe(true);await node.rpc("sendrawtransaction",signed.hex);
   if(confirm)await node.rpc("generatetoaddress",1,node.miner);
   const result=Transaction.fromRaw(bytes(signed.hex));known.set(result.id,result);return result;
@@ -283,7 +283,7 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   await expect(review).not.toContainText(/Bitcoin|package/i);
   const diagram=review.getByRole("figure",{name:"Signing overview"});
   await expect(diagram.locator(".signing-seals").getByRole("img",{name:"Platform",exact:true})).toBeVisible();
-  await expect(diagram.getByRole("button",{name:/^Copy VTXO outpoint /})).toHaveCount(3);
+  await expect(diagram.getByRole("button",{name:/^Copy VTXO outpoint /})).toHaveCount(2);
   await expect(review.getByText("Escrow unrolling network fees",{exact:true})).toBeVisible();expect(broadcasts).toHaveLength(0);
   const reviewedTotal=await totalNetworkFees(review);
   if(deposit)expect(reviewedTotal).toBe(deposit.total);
@@ -309,7 +309,9 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   await expectNoPayoutFiles(page.getByRole("region",{name:"Dispute",exact:true}));
   const accepted=details(await network.trade(f.trade.id)).bitcoin!;
   expect(accepted.handoff).toBeTruthy();
-  expect(accepted.ancestors?.children).toHaveLength(2);
+  // One checkpoint per pairing input, then the pairing transaction.
+  const ancestors=executor==="seller"?3:2;
+  expect(accepted.ancestors?.children).toHaveLength(ancestors);
   expect(accepted.feeSats+accepted.ancestors!.feeSats).toBe(reviewedTotal);
   expect(accepted.child===feeChild).toBe(true);
   await uiCapture(page,capturePath,"handoff",true);
@@ -319,13 +321,13 @@ for(const {executor,fundAtReview} of cases)test(`isolated browser-to-Go unilater
   let mined=0,time=(await node.rpc("getblockchaininfo")).mediantime;
   await expect.poll(async()=>{
    if(broadcasts.length>mined){await node.rpc("generatetoaddress",1,node.miner);mined=broadcasts.length;}
-   if(mined===2){for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}mined=2.5;}
+   if(mined===ancestors){for(let i=0;i<12;i++){time+=512;await node.rpc("setmocktime",time+7200);await node.rpc("generatetoaddress",1,node.miner);}mined=ancestors+0.5;}
    return (await network.trade(f!.trade.id)).state;
   },{timeout:150000,intervals:[1000]}).toBe("resolved");
   const completed=details(await network.trade(f.trade.id)).bitcoin!;
   expect(completed.handoff).toBe(accepted.handoff);expect(completed.observed).toHaveLength(2);
   for(const tx of completed.observed!)expect((await status(tx.txid))?.confirmed).toBe(true);
-  expect(broadcasts).toHaveLength(3);
+  expect(broadcasts).toHaveLength(ancestors+1);
   if(deposit){
    // Each fee child must spend the previous confirmed change. The last
    // output goes back to the wallet with exactly the quoted fees deducted.

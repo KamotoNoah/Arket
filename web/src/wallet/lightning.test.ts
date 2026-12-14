@@ -4,14 +4,15 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {Wallet,SingleKey,MnemonicIdentity,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
   RestArkProvider,RestIndexerProvider,CSVMultisigTapscript,Transaction,OnchainWallet,serializeExitPackage,ChainTxType,
-  ArkAddress,type OnchainProvider,type VirtualCoin,type ArkadeInfo} from "@arkade-os/sdk";
+  ArkAddress,ArkadeContractHandler,type OnchainProvider,type VirtualCoin,type ArkadeInfo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,restoreSwapRecord,type SwapClient,type CorridorSwapRecord} from "@arkade-os/swap";
 import {lightningInvoice} from "./invoice";
 import {lightningExitTerms} from "./lightning";
 import {hex} from "../protocol";
 import {newPhrase,deriveKeys} from "./keys";
 import {arkOnly,arkBalanceView,walletNetwork} from "./ark";
-import {receiveKeys} from "./lightning";
+import {ReceivingSession,receiveKeys,type ReceivingOptions} from "./lightning";
+import {swapClientFixture} from "../../test/swap-client-fixture";
 import {lightningExitPolicy,prepareCombinedClaim} from "./lightning";
 import {executeSavedExit} from "./bitcoin-recovery";
 import {localRecovery,recoveryRecord,saveRecovery,recoveryDigest,queueRecovery,acknowledgeRecovery} from "./recovery-store";
@@ -127,7 +128,7 @@ async function fixture(){
       async restore(phraseOnly=false){
         const heads=recoveryHeads(key,[...a.records.values()]);
         if(phraseOnly)await new Promise<void>((resolve,reject)=>{
-          const request=indexedDB.deleteDatabase(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`);
+          const request=indexedDB.deleteDatabase(`arket.v3.mutinynet:arket-local-v1.recovery:${account}`);
           request.onsuccess=()=>resolve();request.onerror=()=>reject(request.error);
         });
         for(const [entity,{event,record:decoded}]of heads)await saveRecovery(account,{entity,event,digest:recoveryDigest(decoded.payload),pending:0});
@@ -325,11 +326,15 @@ test("Lightning Bitcoin recovery rejects altered terms, foreign locators, spent 
   missingTerms.records.delete(`rfq:${f.record.id}`);
   await assert.rejects(missingTerms.run(),/Lightning|conditional/);
   assert.equal(missingTerms.broadcasts.length,0);
-  for(const change of ["claimDelay","hash","signingDescriptor"]){
+  for(const change of ["claimDelay","preimageHash","minClaimSat","signingDescriptor"]){
    const chain=await bitcoinSwap(f,material),record=chain.records.get(`rfq:${f.record.id}`)!.record;
    const altered=structuredClone(record);
    if(change==="signingDescriptor")(altered.payload.profile as {signer:{signingDescriptor:string}}).signer.signingDescriptor=MnemonicIdentity.fromMnemonic(newPhrase(),{isMainnet:false}).descriptor;
-   else (altered.payload.lockupParams as Record<string,string>)[change]=change==="claimDelay"?"20":"11".repeat(20);
+   else {
+    const params=ArkadeContractHandler.deserializeParams(altered.payload.lockupParams as Record<string,string>);
+    params.args[change]=change==="preimageHash"?new Uint8Array(20).fill(17):change==="claimDelay"?BigInt(Number(params.args.claimDelay)+1):1n;
+    altered.payload.lockupParams=ArkadeContractHandler.serializeParams(params);
+   }
    chain.records.set(record.entity,{...chain.records.get(record.entity)!,record:altered});
    await assert.rejects(chain.run(),/Lightning|conditional|rfq/,change);assert.equal(chain.broadcasts.length,0);
   }
@@ -338,6 +343,36 @@ test("Lightning Bitcoin recovery rejects altered terms, foreign locators, spent 
   chain.spent.set(material.outpoint,"ff".repeat(32));await assert.rejects(chain.run(),/already spent/);assert.equal(chain.broadcasts.length,0);
   const outage=await bitcoinSwap(f,material);outage.outage();await assert.rejects(outage.run(),/provider unavailable/);assert.equal(outage.broadcasts.length,0);
  }finally{await f.close();}
+});
+
+test("Lightning backup builds a solo refund from the SDK's signed funding checkpoints without an indexer",async t=>{
+ const f=await swapClientFixture(t,undefined,true),keys=deriveKeys(newPhrase());
+ const wallet=f.wallet,address=await wallet.getAddress(),pkScript=ArkAddress.decode(address).pkScript;
+ const root=new Transaction({version:2});root.addInput({txid:"07".repeat(32),index:0});root.addOutput({script:pkScript,amount:50000n});
+ const coin={...f.coins[0],txid:root.id,vout:0,script:hex(pkScript),contractScript:hex(pkScript),value:50000};
+ f.setCoins([coin]);await wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});
+ const destination=(await OnchainWallet.create(wallet.identity,"mutinynet",arkOnly)).address;
+ const input=await prepareSavedOwnedExit(wallet,coin,new Map(),{[root.id]:root.hex},destination);
+ await verifyExitGraph(input);
+ const saved=await queueRecovery(keys.accountID,keys.recovery,`exit:${input.outpoint}`,input);
+ await acknowledgeRecovery(keys.accountID,saved.entity,saved.event.id);
+ await f.start();
+ const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});await f.client.accept(quote);
+ const record=await f.record(quote.id);assert.ok(record.fundingTxid);
+ const ancestry=t.mock.method(f.indexer,"getVtxoChain",async()=>assert.fail("Saved inputs already cover the funding graph."));
+ const connection={wallet,swaps:f.store} as unknown as ReturnType<ReceivingOptions["connection"]>;
+ const session=new ReceivingSession({keys,connection:()=>connection,connect:async()=>{},view:()=>({status:"unlocked",connected:true}),
+   publish:()=>{},busy:()=>false,refresh:()=>undefined,wakeOutbox:()=>{}});
+ t.after(()=>session.close());
+ await session.backup(record.id);await session.flushBackups();
+ const entity=`exit:${record.fundingTxid}:0`,refund=await recoveryRecord(keys.accountID,entity);
+ assert.ok(refund);
+ const material=decodeRecovery(keys.recovery,refund.event,refund.parts).payload as ExitMaterial;
+ assert.equal(material.script,record.lockupPkScript);
+ const pkg=await verifyExitGraph(material);assert.equal(pkg.vtxos[0].path,"unified-htlc-v1:unilateral");
+ assert.equal(pkg.steps.filter(s=>s.kind==="bump").length,2);
+ await session.backup(record.id);assert.equal((await recoveryRecord(keys.accountID,entity))?.event.id,refund.event.id);
+ assert.equal(ancestry.mock.callCount(),0);
 });
 
 test("saved outgoing Lightning refund uses its original unilateral CSV after phrase restore without an Ark refund",async()=>{

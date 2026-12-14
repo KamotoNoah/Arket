@@ -3,7 +3,7 @@ import {hex,unhex} from "../protocol";
 import {queueRecovery,recoveryRecord,recoveryDigest,acknowledgeRecovery,sameRecoveryValue} from "./recovery-store";
 import {decodeRecovery} from "./recovery";
 import type {RecoveryReplicas} from "./recovery";
-import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
+import {bitcoinDisputeTemplate,bitcoinDisputeFeeBytes,bitcoinExitTotal,verifyBitcoinDispute,verifyBitcoinAuthorization,type BitcoinDisputePackage} from "./bitcoin-dispute";
 import {details,binding,participant,payoutExecutor,checkpointTrade,rulingDigest,payouts} from "../trade/model";
 import {tradeIdentity,escrowKey,signTrade,type WalletKeys} from "./keys";
 import {SingleKey} from "@arkade-os/sdk";
@@ -23,7 +23,7 @@ async function disputeInputReservations(o:{keys:WalletKeys;trade:Trade;intents:P
  const operations=await localFinancialReservations(o.keys.accountID,o.keys.recovery);o.current();
  const d=details(o.trade);
  // The ordinary release's recipient-only shares cannot submit or finalize.
- // Recognize only that same trade/generation and the exact three escrow inputs;
+ // Recognize only that same trade/generation and the two exact escrow inputs;
  // retain its signatures/exclusion everywhere else, including ordinary sends.
  const exception=(values:FinancialOperation[])=>{
  const approvals=values.filter(operation=>{
@@ -45,7 +45,7 @@ async function disputeInputReservations(o:{keys:WalletKeys;trade:Trade;intents:P
 export type BitcoinDisputeReview={id:string;feeSats:number;ancestorFeeSats:number;totalFeeSats:number;feeRate:number;feeAddress:string;awards:{owner:string;sats:number}[]};
 const preparationReview=(p:BitcoinDisputePreparation):BitcoinDisputeReview=>{
  const awards=payouts(p.trade);
- return {id:recoveryDigest({id:p.id,ancestors:p.ancestors}),feeSats:p.feeSats,ancestorFeeSats:p.ancestors!.feeSats,totalFeeSats:p.feeSats+p.ancestors!.feeSats,feeRate:p.feeRate,feeAddress:p.feeAddress,
+ return {id:recoveryDigest({id:p.id,ancestors:p.ancestors}),feeSats:p.feeSats,ancestorFeeSats:p.ancestors!.feeSats,totalFeeSats:bitcoinExitTotal(p.feeSats,p.ancestors!.feeSats),feeRate:p.feeRate,feeAddress:p.feeAddress,
   awards:(["buyer","seller","arbiter"] as const).map(owner=>({owner,sats:Number(awards.find(out=>(out.owner??"arbiter")===owner)?.amount??0n)}))};
 };
 async function retainedPreparation(keys:WalletKeys,trade:Trade){
@@ -92,7 +92,7 @@ export async function prepareBitcoinDispute(o:ExitFundingSession&{trade:Trade;ma
   throw new Error("Only the designated trader can prepare this unilateral exit.");
  const parent=bitcoinDisputeTemplate(trade);
  const source=structuredClone(retained?.p.materials??o.materials);
- if(source.length!==3)throw new Error("Restore the three exact escrow exit packages first.");
+ if(source.length!==2)throw new Error("Restore both exact escrow exit packages first.");
  // Discovery order can vary. The signed lock order and any retained
  // preparation stay fixed, including which output owns a shared ancestor.
  const materials=d.locks.map((lock,i)=>{

@@ -1,37 +1,54 @@
-# Cancel a trade or open a dispute
+# Can I cancel or open a dispute?
 
-Has the buyer already paid? If so, check the payment with the other trader before agreeing to a cancellation. Returning Bitcoin to the traders does nothing to reverse a bank transfer or other payment sent outside Arket.
+Only agree to cancel if neither of you owes the other money. Cancelling can’t reverse a bank transfer. If a payment is on its way, check it before deciding what to do.
 
-## My offer hasn’t matched
+## Can I get my deposit back?
 
-In **Your trades → Your public offers**, choose **Close offer** to return your full deposit without a fee. **Pause offer** hides the listing and keeps the deposit locked.
+| Where you are | What happens |
+| --- | --- |
+| Nobody took your offer | **Close offer** returns your full deposit. |
+| You matched and payment isn’t ready | Once pending funding clears, **Cancel trade** shows the penalty. **Cancel and pay** confirms it. |
+| You both agree to cancel | You each get your locked funds back in full. |
 
-## We matched, but payment isn’t ready
+If the other trader [missed the funding deadline](trade-payment.md#how-do-i-recover-locked-funds), check for a refund before paying to cancel.
 
-Open **Cancel trade** and read the amounts before confirming. **Cancel and pay** shows exactly how much of your deposit you’ll give up. The other trader and the platform split that penalty. Any Bitcoin you put up for sale returns to you. If the funding deadline has already passed, [check the timer](timers.md) for the return available in your room.
+Cancelling alone can cost your entire deposit. With an equal split, a 5,000-sat penalty pays 2,500 sats to the other trader and 2,500 to Arket. The seller keeps the Bitcoin for sale.
 
-## We both agree to cancel
+If the other trader cancels early, collect your own funds separately. Choose **Return my … sats** when offered, then **Return my funds**.
 
-Choose **Ask to cancel** under **More trade options**, or **Resolve this trade** after the payment window. The other trader can accept or decline. You can withdraw your request while it’s pending. If both agree, each gets their locked funds back without a fee or penalty.
+## How do we cancel together?
 
-## We disagree about the payment
+Once payment is ready, open **More trade options** or, after the payment window ends, **Resolve this trade**.
 
-**Open dispute** asks the platform to decide how the locked Bitcoin should be divided. It becomes available once the funds are secured and the original funding deadline has passed. Opening a dispute closes chat.
+1. Choose **Ask to cancel** and confirm. You can still chat until the chat deadline. You can choose **Withdraw my request**.
+2. The other trader can choose **Agree to cancel and return funds** and confirm, or **Decline and continue trade**.
 
-1. In **Statement for the platform**, describe what you agreed to, what was paid, and what each of you is still waiting for. You can send one statement. Read it through before you submit.
-2. Choose whether to share the complete saved chat or no chat. The platform receives your statement and trade records either way.
-3. Return to the room for the ruling. Check how much the buyer and seller receive, the platform’s dispute fee and whose approval is needed. The fee can take up to the full trade amount and both deposits. No separate trading fee applies.
+If you get a cancellation request after paying, [check your transfer](trade-payment.md#i-paid-wheres-my-bitcoin) before you respond.
 
-The ruling and the payout are separate steps. If the room asks for your approval, review the amounts before signing. The receipt shows when the payout completes.
+## When can I open a dispute?
+
+Once both traders have secured their funds, **Dispute available at** shows when you can ask Arket to decide. This follows the original funding deadline, even if the payment window is still open.
+
+Choosing **Open dispute** closes chat and [authorizes one free escrow renewal](../how/behind-a-trade.md#what-does-a-dispute-request-authorize). The Bitcoin stays locked.
+
+## What should I include?
+
+You can send **one statement**. Give the agreed amount and currency, when you sent or received the money and what’s missing. Leave out passwords and recovery words.
+
+Under **Share chat with the platform**, choose **Share the complete chat** or **Share no chat**. Either trader can share the entire saved conversation. Check your selection before choosing **Send my statement**.
+
+## Who approves the ruling?
+
+Check the buyer’s share, seller’s share and platform dispute fee. No separate trading fee applies. Arket’s arbitrator and one eligible trader [sign the payout](../how/behind-a-trade.md#what-does-a-dispute-request-authorize). The other trader’s agreement isn’t required.
+
+If eligible, choose **Approve dispute payment** and review the amounts before **Confirm dispute payment**. If an exit is also available, the Ark option reads **Approve payment via Ark**.
 
 ## How do I review a unilateral exit?
 
-When the coordinator opens a unilateral exit for the ruling, choose **Review unilateral exit** in the trade. If the ruling lets you approve the payout, **Choose unilateral exit and review fees** locks in this method. You pay network fees separately from the amounts in the ruling.
+Choose **Review unilateral exit** when available. If you’re eligible, **Choose unilateral exit and review fees** commits you to this method. You pay network fees separately.
 
-If **Fund unilateral exit** appears, check **Total network fees** for the cost of unlocking escrow and sending the payout. The amount under **Send at least** already accounts for your available balance and any earlier payment set aside for the payout fee.
+If **Fund unilateral exit** appears, check **Total network fees** for the cost of unlocking escrow and paying the ruling. **Send at least** accounts for your balance and any fees already set aside.
 
-Send the minimum amount in **one payment** to the onchain address shown in Arket. If you see **Waiting for confirmation**, your payment is on the way. Once it confirms, choose **Check funding**.
-
-As each transaction confirms, its change can cover the next fee. At least 546 sats stay in your wallet as change after the exit.
+Send the minimum in **one payment** to the Bitcoin address shown. Wait for confirmation before choosing **Check funding**. Further confirmations and waiting periods can delay the payout.
 
 If the review stops, reopen the trade and choose **Resume fee review**. Check the amounts and fees before choosing **Approve and send to coordinator**. Keep Arket open until the coordinator confirms receipt.

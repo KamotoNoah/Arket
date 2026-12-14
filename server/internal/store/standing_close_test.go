@@ -34,7 +34,7 @@ func TestStandingWindowCloseReceipt(t *testing.T) {
 	tx, err := s.Pool.Begin(ctx)
 	must(err)
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES ($1,'completed','buyer',$2,$3,'EUR',1000,'fixture',true,'{}')`, trade, actor, market.MinPrincipal)
+	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES ($1,'completed','buyer',$2,$3,'EUR',1000,$4,true,'{}')`, trade, actor, market.MinPrincipal, market.PolicyID)
 	must(err)
 	first := wire.TradeCommand{TradeId: trade, Actor: actor, ExpectedRevision: "1", CommandId: "open", Action: "funding", Payload: `{"operation":"` + strings.Repeat("d", 64) + `","standing":{"new":true}}`}
 	proofOpen := market.StandingWindowProof{Key: key, Purpose: "open", Initial: &market.StandingPresentation{New: true}}

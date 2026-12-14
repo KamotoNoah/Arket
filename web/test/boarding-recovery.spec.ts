@@ -3,7 +3,7 @@ import {openDisclosure} from "./helpers";
 import {test,expect as standardExpect} from "@playwright/test";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
-import {createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,navigate} from "./helpers";
+import {disconnectCoordinator,createWallet,configureRecovery,restoreWallet,unlockWallet,connectWallet,navigate} from "./helpers";
 import {deriveKeys} from "../src/wallet/keys";
 import {recoveryBundle,type RecoveryRecord} from "../src/wallet/recovery";
 import {HDDescriptorProvider,InMemoryWalletRepository,deriveDescriptorLeafPubKey,DefaultVtxo,OnchainWallet,DescriptorIdentity,SingleKey,Transaction,Intent} from "@arkade-os/sdk";
@@ -75,8 +75,8 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await expect(recovery().getByRole("button",{name:"Prepare deposit recovery",exact:true})).toHaveCount(0);return;
   }
   if(mode==="known offline"){
-   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await first.route(f.url+"/ark/**",route=>route.abort());
-   await page.reload();await unlockWallet(page);await configureRecovery(page,[a.url,b.url]);
+   await disconnectCoordinator(f,page,{reopen:async()=>{await page.reload();await unlockWallet(page);}});
+   await configureRecovery(page,[a.url,b.url]);
   }
   await openBitcoinRecovery(page);
   const knownBefore=f.calls.boardingProbes;await reviewFiles();
@@ -105,7 +105,7 @@ for(const mode of ["unjournaled","history required","provider interruption","kno
    await openDisclosure(page,"Payment recovery details");
    await expect(page.getByRole("button",{name:/^Check wallet discovery/})).toBeEnabled();
    restoreDiscoveryProbes=f.calls.boardingProbes-prepareProbes;
-   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await other.route(f.url+"/ark/**",route=>route.abort());
+   await disconnectCoordinator(f,page);
    await openSettingsSection(page,"advanced");
    await openBitcoinRecovery(page);
    const beforeKnownReview=f.calls.boardingProbes;

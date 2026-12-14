@@ -45,7 +45,7 @@ func TestStandingWindowWriterCancellation(t *testing.T) {
 			tx, err := s.Pool.Begin(ctx)
 			must(err)
 			defer tx.Rollback(ctx)
-			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES($1,'draft','buyer',$2,15000,'EUR',1000,'fixture',true)`, trade, actor)
+			_, err = tx.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES($1,'draft','buyer',$2,15000,'EUR',1000,$3,true)`, trade, actor, market.PolicyID)
 			must(err)
 			must(openStandingWindow(ctx, tx, key, 4))
 			_, err = admitStandingWindowTrade(ctx, tx, key, trade, actor, operation, writerKey)

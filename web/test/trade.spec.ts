@@ -7,7 +7,7 @@ import { test, expect } from "@playwright/test";
 import { ArkAddress, Transaction } from "@arkade-os/sdk";
 import { boardingFixture,bitcoinRequestCounts } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import { createWallet, connectWallet, navigate, unlockWallet, restoreWallet, openSavedTrade,configureRecovery,openDisclosure,observeMarketMessages,workerFaultScript } from "./helpers";
+import {createWallet,connectWallet,navigate,unlockWallet,restoreWallet,openSavedTrade,configureRecovery,openDisclosure,observeMarketMessages,workerFaultScript,createConnectedWallet,setupParticipants} from "./helpers";
 import {writeFile,rm} from "node:fs/promises";
 import {RecoveryReplicas,recoveryHeads} from "../src/wallet/recovery";
 import {deriveKeys} from "../src/wallet/keys";
@@ -19,6 +19,8 @@ const maintenance=process.env.ARKET_TRADE_MAINTENANCE==="1";
 const tradeCases=[
   ["buyer","release",false],["buyer","refund",false],["buyer","dispute",false],
   ["seller","release",false],["seller","refund",false],["seller","dispute",false],
+  ["seller","release",false,false,"offline"],["buyer","release",false,false,"offline"],
+  ["seller","release",false,false,"before payment"],
   ["seller","dispute",true,false],
   ["seller","dispute",true,true],
 ] as const;
@@ -26,20 +28,25 @@ const tradeCases=[
 // Same packaged application, SDK, SQL coordinator and two browser participants.
 // Backup availability varies by case. No fixture bypasses the
 // application's preparation, consent, storage receipt or observed completion.
-for (const [makerRole,outcome,paidRenewal,backups] of tradeCases)
-test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with readable Nostr backups":"with both backup relays unavailable"}${paidRenewal?" (paid renewal)":""}`, async ({browser}) => {
-  test.setTimeout(180000);
-  test.skip(!!profile&&outcome!=="release","Performance profiles exercise both maker roles on the release path.");
+for (const [makerRole,outcome,paidRenewal,backups,renewal] of tradeCases)
+test(`current market: ${makerRole} offer ${outcome} completes ${backups?"with readable Nostr backups":"with both backup relays unavailable"}${paidRenewal?" (paid renewal)":renewal?" ("+renewal+" renewal)":""}`, async ({browser}) => {
+  const quietRenewal=renewal==="offline";
+  test.setTimeout(renewal?240000:180000);
+  test.skip(!!profile&&(outcome!=="release"||!!renewal),"Performance profiles exercise both maker roles on the release path.");
   const a=await relayFixture(),b=await relayFixture();
   a.rejectWrites=a.disconnectOnRead=b.rejectWrites=b.disconnectOnRead=!backups;
   const transport=await relayFixture();transport.loseAcks=true;
   const receiptProbe=outcome==="dispute"&&makerRole==="buyer";
   const inviteExit=!!paidRenewal&&!!backups;
+  // Opening balance less the buyer deposit, plus the full award, minus
+  // the reviewed fee for the two escrow outputs and sponsor change.
+  const restoredAwardBalance=250000-5000+110000-3;
   const f=await boardingFixture({bitcoinDisputes:inviteExit,clockOffset:outcome==="dispute"?45-3*3600:undefined,fundingLifetime:outcome==="release"&&makerRole==="buyer"?30*86400:undefined,recoveryRelays:[a.url,b.url],extraServiceRelays:receiptProbe?[]:[transport.url]});
   const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:{width:1440,height:900};
   const options={viewport,isMobile:!!process.env.ARKET_UI_PHONE,hasTouch:!!process.env.ARKET_UI_PHONE};
   const makerContext=await browser.newContext(options),takerContext=await browser.newContext(options);
-  const receiptFile=f.webFile("worker-chat-receipts.js");
+  const receiptScript=`worker-chat-receipts-${crypto.randomUUID()}.js`;
+  const receiptFile=f.webFile(receiptScript);
   const terminalWrites:{id:string;transport:boolean;status:string}[]=[];
   if(receiptProbe){
     await writeFile(receiptFile,workerFaultScript(`const put=IDBObjectStore.prototype.put;let failFirstChat=true;
@@ -54,17 +61,17 @@ IDBObjectStore.prototype.put=function(value,...args){
 };`));
     for(const context of [makerContext,takerContext]){
       await context.exposeBinding("recordChatReceipt",(_source,row:{id:string;transport:boolean;status:string})=>{terminalWrites.push(row);});
-      await context.addInitScript(()=>{
+      await context.addInitScript(path=>{
         const NativeWorker=Worker;
         window.Worker=class extends NativeWorker{constructor(...args:ConstructorParameters<typeof Worker>){
-          const script=new URL("/worker-chat-receipts.js",location.origin);
+          const script=new URL(path,location.origin);
           script.searchParams.set("entry",new URL(String(args[0]),location.href).href);
           super(script,args[1]);
           this.addEventListener("message",({data})=>{
             if(data.chatReceipt)void (window as unknown as {recordChatReceipt:(row:unknown)=>Promise<void>}).recordChatReceipt(data.chatReceipt);
           });
         }};
-      });
+      },"/"+receiptScript);
     }
   }
   const trace=outcome==="dispute"?await observeMarketMessages(makerRole==="buyer"?makerContext:takerContext):undefined;
@@ -86,6 +93,13 @@ IDBObjectStore.prototype.put=function(value,...args){
   const errors:string[]=[];for(const p of [maker,taker])p.on("pageerror",error=>errors.push(error.name));
   let releaseGraphs!:()=>void,graphReads=0;
   const graphs=new Promise<void>(resolve=>{releaseGraphs=resolve;});
+  let allowPayout:(()=>void)|undefined;
+  if(makerRole==="seller"&&outcome==="dispute"&&!paidRenewal){
+    const typing=new Promise<void>(resolve=>{allowPayout=resolve;});
+    f.serviceHook(async(request,phase)=>{
+      if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="payout")await typing;
+    });
+  }
   for(const context of [makerContext,takerContext]){
     await context.route("**/bitcoin/api/tx/*/hex",async route=>{graphReads++;await graphs;await route.continue();});
     await context.route("https://mempool.mutinynet.arkade.sh/api/**",async route=>{
@@ -115,11 +129,10 @@ IDBObjectStore.prototype.put=function(value,...args){
     recoveryRequests.push({payload:request.payload,operation:value.recovery.operation_id,phase:value.recovery.phase});
   });
   try{
-    for(const page of [maker,taker]){
+    await setupParticipants([maker,taker],async page=>{
       await page.goto(f.url);
-      const phrase=await createWallet(page);
+      const phrase=await createConnectedWallet(page);
       if(paidRenewal&&page===buyer)buyerPhrase=phrase;
-      await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       if(page===seller)sellerAddress=address;
@@ -130,10 +143,13 @@ IDBObjectStore.prototype.put=function(value,...args){
         await expect(page.locator("[data-receive-code]")).toHaveText(/^bitcoin:tb1p/);
       }
       await navigate(page,"Market");
-    }
+    });
     let heldBitcoinReads=0;
     if(!maintenance)for(const context of [makerContext,takerContext])await context.route("**/bitcoin/api/**",async route=>{
       expect(route.request().method()).toBe("GET");heldBitcoinReads++;
+      // Playwright runs the newest matching route first. Let the graph
+      // handler count these requests and hold them on the same barrier.
+      if(/\/bitcoin\/api\/tx\/[^/]+\/hex$/.test(new URL(route.request().url()).pathname))return route.fallback();
       await graphs;await route.continue().catch(()=>{});
     });
     const initial={bitcoinOffset:f.bitcoinRequests.length,reads:a.reads.length+b.reads.length,coordinatorRequests};
@@ -189,6 +205,8 @@ IDBObjectStore.prototype.put=function(value,...args){
 
       await snapshots("buyer-deposit-observed");
     }
+    // Keep the second service relay from delivering the gated payout first.
+    if(allowPayout)transport.beforeMessage=async()=>false;
     if(makerRole==="seller")await confirmTradeAction(seller,"Lock 100,000 sats");
     await expect(buyer.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
     await expect(seller.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
@@ -198,6 +216,43 @@ IDBObjectStore.prototype.put=function(value,...args){
     }
     await expect(taker.locator(".trade-estimate-note")).toHaveCount(0);
     await snapshots("funded-chat");
+    async function renewEscrow(){
+      const before=JSON.parse((await f.trade(id)).details!);
+      const [lock]=before.locks;
+      const coin=f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)!;
+      const expiresAt=Math.floor(Date.now()/1000)+3600;
+      coin.expiresAt=String(expiresAt);
+      await f.monitorEscrow(id,expiresAt);
+      await expect.poll(async()=>{
+        const current=JSON.parse((await f.trade(id)).details!);
+        return !!current.readinessProof&&current.locks[0].txid!==lock.txid;
+      },{timeout:90000}).toBe(true);
+      return before;
+    }
+    async function waitForRenewalApproval(){
+      await expect.poll(async()=>{
+        const d=JSON.parse((await f.trade(id)).details!);
+        return !!d.renewal&&JSON.parse(d.renewal.command.payload).locks[0].txid===d.locks[0].txid;
+      },{timeout:30000}).toBe(true);
+    }
+    if(renewal==="before payment"){
+      await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+      // The seller has covered the next renewal before the buyer reconnects.
+      // No trade room or user gesture should be needed to refresh the payout.
+      await buyer.goto("about:blank");
+      const before=await renewEscrow();
+      await waitForRenewalApproval();
+      expect(JSON.parse((await f.trade(id)).details!).payout).toBeUndefined();
+      await buyer.goto(f.url);await unlockWallet(buyer);await navigate(buyer,"Home");
+      await expect.poll(async()=>!!JSON.parse((await f.trade(id)).details!).payout,{timeout:30000}).toBe(true);
+      const current=await f.trade(id),renewed=JSON.parse(current.details!);
+      expect(current.state).toBe("funded");
+      expect(renewed.deadline).toBe(before.deadline);
+      expect(renewed.payout.signedArkTx).not.toBe(before.payout.signedArkTx);
+      expect(renewed.paymentReport).toBeUndefined();
+      expect(f.serviceCalls.filter(c=>c.operation==="command"&&c.action==="replace_payout")).toHaveLength(1);
+      await openSavedTrade(buyer,id);
+    }
     if(process.env.ARKET_UI_PHONE){
       const pay=buyer.getByRole("button",{name:/^I've sent /});
       await expect(pay).toBeInViewport({ratio:1});
@@ -227,7 +282,21 @@ IDBObjectStore.prototype.put=function(value,...args){
       expect(f.serviceCalls.filter(row=>row.operation==="command"&&row.action==="chat")).toHaveLength(before);
       await expect(buyer.getByText("Unsent instructions",{exact:true})).toHaveCount(0);
     }
-    await seller.getByLabel("Message",{exact:true}).fill(instructions);
+    const compose=seller.getByLabel("Message",{exact:true});
+    if(allowPayout){
+      // The buyer's payout can arrive while the seller is typing instructions.
+      const prefix="Payment instructions";
+      await compose.fill(prefix);
+      await expect.poll(()=>f.serviceCalls.some(c=>c.operation==="command"&&c.action==="payout")).toBe(true);
+      await expect(room).toHaveAttribute("data-trade-state","matched");
+      allowPayout();
+      transport.beforeMessage=undefined;
+      await expect(room).toHaveAttribute("data-trade-state","funded",{timeout:30000});
+      await expect(compose).toBeFocused();
+      await seller.keyboard.insertText(instructions.slice(prefix.length));
+      await expect(compose).toHaveValue(instructions);
+      expect(f.serviceCalls.filter(row=>row.action==="chat"&&row.operation==="command")).toHaveLength(0);
+    }else await compose.fill(instructions);
     await seller.getByRole("button",{name:"Send",exact:true}).click();
     await expect(buyer.locator(".chat-message > p").filter({hasText:"Payment instructions"})).toHaveText(instructions);
     if(receiptProbe){
@@ -276,16 +345,21 @@ IDBObjectStore.prototype.put=function(value,...args){
       refuse();
     }
     const draft=seller.getByLabel("Message",{exact:true});await draft.fill("Keep this draft");
+    await expect(seller.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
     await seller.getByRole("button",{name:"About trade chat",exact:true}).click();
     await expect(seller.getByRole("tooltip")).toContainText("full saved chat");
     await snapshots("chat-help");await seller.keyboard.press("Escape");
+    await expect(draft).toHaveValue("Keep this draft");
     const node=await draft.elementHandle();
     await navigate(seller,"Home");await navigate(seller,"Trades");
     await expect(draft).toBeVisible();await expect(draft).toHaveValue("Keep this draft");expect(await node!.evaluate(el=>el.isConnected)).toBe(true);
     const checkNotice=makerRole==="buyer"&&outcome==="release"&&!profile&&!process.env.ARKET_UI_PHONE;
     if(checkNotice)await navigate(seller,"Home");
     await buyer.getByRole("button",{name:/^I've sent /}).click();
-    await buyer.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+    const payment=buyer.getByRole("dialog",{name:"Confirm you sent the payment?"});
+    await expect(payment).toContainText("release the same payout after escrow renewal");
+    await expect(payment).not.toContainText(/no payment is owed|refund/i);
+    await payment.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
     await expect(room).toHaveAttribute("data-trade-state","payment_sent");
     if(checkNotice){
       const notice=seller.getByRole("complementary",{name:"New trade update"});
@@ -319,7 +393,11 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(buyer.getByRole("button",{name:"Open dispute",exact:true})).toBeEnabled({timeout:65000});
       await buyer.getByRole("button",{name:"Open dispute",exact:true}).click();
       await expect(room).toHaveAttribute("data-trade-state","payment_sent");
-      await expect(buyer.getByRole("dialog")).toContainText("Chat closes. The conversation so far is saved for the dispute.");
+      const opening=buyer.getByRole("dialog",{name:"Open a dispute?"});
+      await expect(opening).toContainText("full saved chat or no chat");
+      await expect(opening).toContainText("one free escrow renewal");
+      await expect(opening).toContainText("dispute fee from escrow");
+      await expect(opening).not.toContainText("100%");
       await snapshots("dispute-confirmation");
       await buyer.getByRole("dialog").getByRole("button",{name:"Open dispute",exact:true}).click();
       await expect(room).toHaveAttribute("data-trade-state","disputed");await snapshots("dispute-open");
@@ -380,7 +458,7 @@ IDBObjectStore.prototype.put=function(value,...args){
           f.info.fees.intentFee.offchainOutput="1.0";
           if(!backups){
             await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();
-            await expect(arbiter.getByText(/The estimated Ark renewal fee is 3 sats/)).toBeVisible();
+            await expect(arbiter.getByText(/The estimated Ark renewal fee is 2 sats/)).toBeVisible();
             expect(f.calls.register).toBe(0);
             expect(f.serviceCalls.filter(call=>call.action==="ruling")).toHaveLength(0);
             const blocked=await f.trade(id);
@@ -394,7 +472,7 @@ IDBObjectStore.prototype.put=function(value,...args){
             await expect(buyer.getByRole("button",{name:"Check renewal fee",exact:true})).toHaveCount(0);
             await buyer.getByRole("button",{name:backups?"Approve dispute payment":"Review required escrow renewal",exact:true}).click();
             const review=buyer.getByRole("dialog",{name:"Pay the escrow renewal fee?"});
-            await expect(review.getByRole("button",{name:"Pay 4 sats",exact:true})).toBeEnabled();
+            await expect(review.getByRole("button",{name:"Pay 3 sats",exact:true})).toBeEnabled();
             expect(f.calls.register).toBe(0);
             await snapshots("paid-renewal-fee-review");
             let changedFee=false;
@@ -404,27 +482,26 @@ IDBObjectStore.prototype.put=function(value,...args){
                 f.info.fees.intentFee.offchainOutput="2.0";
               }
             });
-            await review.getByRole("button",{name:"Pay 4 sats",exact:true}).click();
+            await review.getByRole("button",{name:"Pay 3 sats",exact:true}).click();
             await expect(buyer.getByText(/The Ark fee changed before registration/)).toBeVisible({timeout:30000});
             stopChangingFee();
             expect(changedFee).toBe(true);
             expect(f.calls.register).toBe(0);
             f.info.fees.intentFee.offchainOutput="1.0";
-            if(!backups)await buyer.getByRole("button",{name:"Retry renewal"}).click();
-            await buyer.getByRole("button",{name:backups?"Approve dispute payment":"Review required escrow renewal",exact:true}).click();
-            await expect(review.getByRole("button",{name:"Pay 4 sats",exact:true})).toBeEnabled();
-            await review.getByRole("button",{name:"Pay 4 sats",exact:true}).click();
+            await buyer.getByRole("button",{name:backups?"Approve dispute payment":"Check escrow renewal",exact:true}).click();
+            await expect(review.getByRole("button",{name:"Pay 3 sats",exact:true})).toBeEnabled();
+            await review.getByRole("button",{name:"Pay 3 sats",exact:true}).click();
             await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).refreshProof,{timeout:30000}).toBeTruthy();
             const refreshed=JSON.parse((await f.trade(id)).details!);
             expect(refreshed.locks.map(({script,value}:{script:string;value:number})=>({script,value})))
               .toEqual(original.locks.map(({script,value}:{script:string;value:number})=>({script,value})));
-            const change=f.coins.find(coin=>coin.outpoint.txid===refreshed.locks[0].txid&&coin.outpoint.vout===3);
+            const change=f.coins.find(coin=>coin.outpoint.txid===refreshed.locks[0].txid&&coin.outpoint.vout===2);
             const registration=f.requests.find(request=>request.kind==="boarding-register")!;
             const proof=Transaction.fromPSBT(Buffer.from(registration.intent!.proof,"base64"));
-            expect(proof.inputsLength).toBe(5);
-            expect(proof.outputsLength).toBe(4);
-            const sponsor=proof.getInput(4).witnessUtxo!;
-            expect(BigInt(change!.amount)).toBe(sponsor.amount-4n);
+            expect(proof.inputsLength).toBe(4);
+            expect(proof.outputsLength).toBe(3);
+            const sponsor=proof.getInput(3).witnessUtxo!;
+            expect(BigInt(change!.amount)).toBe(sponsor.amount-3n);
             expect(change!.script).toBe(Buffer.from(sponsor.script).toString("hex"));
             expect(change?.commitmentTxids).toContain(refreshed.refreshProof.commitmentTxid);
             expect(f.calls.register).toBe(1);
@@ -531,15 +608,52 @@ IDBObjectStore.prototype.put=function(value,...args){
           expect(f.calls.finalizeArk).toBe(beforePayout.finalize+1);
           await expect(restored.locator(".trade-actions .receipt")).toContainText("Dispute settled.");
           await navigate(restored,"Home");
-          await expect(restored.locator("[data-wallet-balance]")).toContainText("354,996",{timeout:30000});
+          await expect(restored.locator("[data-wallet-balance]")).toContainText(restoredAwardBalance.toLocaleString("en-US"),{timeout:30000});
         }
       }finally{await context.close();}
     }else {
       await buyer.context().setOffline(true);
       try{
-        await confirmTradeAction(seller,"Release Bitcoin");
+        if(quietRenewal){
+          const before=await renewEscrow();
+          expect(before.paymentReport.command.action).toBe("paid");
+          await navigate(seller,"Home");
+          if(makerRole==="seller"){
+            // The buyer stays offline. The unlocked seller can authorize the
+            // next batch in the background, without reopening this room.
+            await waitForRenewalApproval();
+            await renewEscrow();
+          }
+          await openSavedTrade(seller,id);
+          const renewed=JSON.parse((await f.trade(id)).details!);
+          expect(renewed.deadline).toBe(before.deadline);
+          expect(renewed.paymentReport).toEqual(before.paymentReport);
+          expect(renewed.renewalHistory?.length??0).toBe(makerRole==="seller"?1:0);
+          expect(renewed.payout).toBeUndefined();
+          await seller.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
+          const review=seller.getByRole("dialog",{name:"Release Bitcoin?"});
+          const who=review.getByRole("button",{name:"About who signs"});
+          await who.click();
+          await expect(review.getByRole("list",{name:"Who signs"})).toContainText("Agreed payout after renewal");
+          await who.press("Escape");
+          await review.getByRole("button",{name:"Confirm payment and release"}).click();
+        }else await confirmTradeAction(seller,"Release Bitcoin");
         await expect(seller.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","completed",{timeout:30000});
+        const result=JSON.parse((await f.trade(id)).details!);
+        expect(result.payout).toBeUndefined();
+        expect(!!result.renewedRelease).toBe(!!quietRenewal);
+        if(quietRenewal){
+          expect(f.calls.register).toBe(makerRole==="seller"?2:1);
+        }else{
+          const consent=result.releaseConsent.command.payload;
+          expect(JSON.parse(consent).payoutDigest).toMatch(/^[0-9a-f]{64}$/);
+          expect(consent.length).toBeLessThan(200);
+        }
       }finally{await buyer.context().setOffline(false);}
+      if(quietRenewal){
+        await expect(buyer.locator(".trade-actions .receipt")).toContainText("Your Bitcoin is ready to spend.",{timeout:30000});
+        expect(f.serviceCalls.filter(c=>c.action==="replace_payout")).toHaveLength(0);
+      }
     }
     await expect(room).toHaveAttribute("data-trade-state",outcome==="release"?"completed":outcome==="refund"?"refunded":"resolved",{timeout:30000});
     const handoff=profile?await taker.locator("[data-trade-state]").evaluate(el=>({acceptToMatchMs:el.getAttribute("data-accept-to-match-ms"),matchToChatMs:el.getAttribute("data-match-to-chat-ms")})):undefined;
@@ -582,7 +696,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     // background capture/maintenance and is not a routine-path attribution.
     expect(f.calls.bitcoinBroadcast).toBe(0);
     if(!backups)expect(a.records.size+b.records.size).toBe(0);
-    expect(f.calls.submitArk).toBe(makerRole==="seller"?5:4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
+    expect(f.calls.submitArk).toBe(4);expect(f.calls.finalizeArk).toBe(f.calls.submitArk);
     expect(errors).toEqual([]);
     expect(graphReads).toBeGreaterThan(0);
     console.info(JSON.stringify({fixture:"current marketplace dispute and settlement",readableBackups:!!backups,makerRole,outcome,profile:profile??"baseline",samples:1,
@@ -592,8 +706,8 @@ IDBObjectStore.prototype.put=function(value,...args){
       coordinatorRecoveryRequestBytes:recoveryRequests.reduce((sum,r)=>sum+Buffer.byteLength(r.payload),0),
       coordinatorRecoveryRequests:recoveryRequests.length,journeyCoordinatorRequests:coordinatorRequests-initial.coordinatorRequests,liveNetwork:false}));
     console.info(JSON.stringify({fixture:"marketplace service reads",makerRole,outcome,...readCounts,live:false}));
-    if(restoredContext)await spendRestoredBalance(restoredContext.pages()[0],f,sellerAddress,354996);
-  }finally{releaseGraphs();await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();await a.close();await b.close();await transport.close();if(receiptProbe)await rm(receiptFile,{force:true});}
+    if(restoredContext)await spendRestoredBalance(restoredContext.pages()[0],f,sellerAddress,restoredAwardBalance);
+  }finally{allowPayout?.();releaseGraphs();await restoredContext?.close();await makerContext.close();await takerContext.close();await f.close();await a.close();await b.close();await transport.close();if(receiptProbe)await rm(receiptFile,{force:true});}
 });
 
 for(const [interruption,backups] of [["unsent",false],["lost reply",false],["unsent",true]] as const)

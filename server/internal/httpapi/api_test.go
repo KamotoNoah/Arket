@@ -346,19 +346,19 @@ func TestLazyHistoryPaginationAndPublicListingBoundary(t *testing.T) {
  (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
  SELECT '31000000-0000-4000-8000-'||lpad(i::text,12,'0'),
  (ARRAY['completed','withdrawn','refunded','resolved'])[i%4+1],
- (ARRAY['buyer','seller'])[i%2+1],$1,100000,'USD',10000,'arket-market-v4',true,$2 FROM generate_series(1,125) i`, a.actor, detail)
+ (ARRAY['buyer','seller'])[i%2+1],$1,100000,'USD',10000,$3,true,$2 FROM generate_series(1,125) i`, a.actor, detail, market.PolicyID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
  (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture)
- SELECT '32000000-0000-4000-8000-'||lpad(i::text,12,'0'),'matched','seller',$1,100000,'USD',10000,'arket-market-v4',true FROM generate_series(1,60) i`, a.actor)
+ SELECT '32000000-0000-4000-8000-'||lpad(i::text,12,'0'),'matched','seller',$1,100000,'USD',10000,$2,true FROM generate_series(1,60) i`, a.actor, market.PolicyID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades
  (id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details)
- SELECT '33000000-0000-4000-8000-'||lpad(i::text,12,'0'),'listed','buyer',$1,100000,'USD',10000,'arket-market-v4',true,$2 FROM generate_series(1,55) i`, stranger.actor, detail)
+ SELECT '33000000-0000-4000-8000-'||lpad(i::text,12,'0'),'listed','buyer',$1,100000,'USD',10000,$3,true,$2 FROM generate_series(1,55) i`, stranger.actor, detail, market.PolicyID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,11 +485,30 @@ func TestInitializedSchemaStartupDoesNotLockOrRewriteFinancialTables(t *testing.
 	}
 }
 
+func TestStorePinsSignedEscrowPolicy(t *testing.T) {
+	db, _ := setup(t)
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET policy_id='unknown'`); err == nil {
+		t.Fatal("accepted a different escrow policy")
+	}
+	if _, err := db.Pool.Exec(ctx, `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_policy_id_check;
+ ALTER TABLE arket_v1.trades ADD CONSTRAINT trades_policy_id_check CHECK (policy_id <> '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckSchema(ctx); err == nil || !strings.Contains(err.Error(), market.PolicyID) {
+		t.Fatal("preflight must verify the constraint and report the required policy", err)
+	}
+}
+
 func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
 	for _, defect := range []struct {
 		name, remove, present string
 	}{
+		{"treasury", `DROP TABLE arket_v1.treasury`, `SELECT to_regclass('arket_v1.treasury') IS NOT NULL`},
+		{"policy", `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_policy_id_check`, `SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_policy_id_check')`},
 		{"trade_window", `ALTER TABLE arket_v1.trades DROP COLUMN trade_window`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='trades' AND column_name='trade_window')`},
+		{"economics", `ALTER TABLE arket_v1.trades DROP COLUMN economics`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='trades' AND column_name='economics')`},
+		{"listing", `ALTER TABLE arket_v1.events DROP COLUMN listing`, `SELECT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='arket_v1' AND table_name='events' AND column_name='listing')`},
 		{"standing_spent", `DROP TABLE arket_v1.standing_spent`, `SELECT to_regclass('arket_v1.standing_spent') IS NOT NULL`},
 		{"standing_issued", `DROP TABLE arket_v1.standing_issued`, `SELECT to_regclass('arket_v1.standing_issued') IS NOT NULL`},
 		{"paused_state", `ALTER TABLE arket_v1.trades DROP CONSTRAINT trades_state_check; ALTER TABLE arket_v1.trades ADD CONSTRAINT trades_state_check CHECK (state IN ('draft','listed','matched','funded','payment_sent','releasing','completed','withdrawing','withdrawn','cancelling','refunding','refunded','disputed','adjudicating','resolved'))`, `SELECT pg_get_constraintdef(oid) LIKE '%''paused''%' FROM pg_constraint WHERE conrelid='arket_v1.trades'::regclass AND conname='trades_state_check'`},
@@ -497,7 +516,7 @@ func TestIncompleteSchemaIsRejectedWithoutRewritingSavedRecords(t *testing.T) {
 		t.Run(defect.name, func(t *testing.T) {
 			db, _ := setup(t)
 			ctx := context.Background()
-			const records = `SELECT jsonb_agg(to_jsonb(t)-'trade_window' ORDER BY id)::text FROM arket_v1.trades t`
+			const records = `SELECT jsonb_agg(to_jsonb(t)-'trade_window'-'economics' ORDER BY id)::text FROM arket_v1.trades t`
 			var before, after string
 			if err := db.Pool.QueryRow(ctx, records).Scan(&before); err != nil {
 				t.Fatal(err)
@@ -536,7 +555,7 @@ func TestTradeUpdatesKeepCommittedOrderAndOriginalAudience(t *testing.T) {
  SELECT 'trade_changed',id,3,ARRAY[maker],clock_timestamp(),maker,'publish','listed' FROM arket_v1.trades WHERE id=$1
  UNION ALL
  SELECT CASE WHEN n%2=0 THEN 'trade_changed' ELSE 'chat_changed' END,t.id,n,ARRAY[t.maker,t.taker],
-        clock_timestamp(),t.maker,CASE WHEN n%2=0 THEN 'lock' ELSE 'chat' END,'matched'
+        clock_timestamp(),t.maker,CASE WHEN n%2=0 THEN 'pair_bond' ELSE 'chat' END,'matched'
  FROM arket_v1.trades t, generate_series(4,40) n WHERE t.id=$1`, id)
 	if err != nil {
 		t.Fatal(err)

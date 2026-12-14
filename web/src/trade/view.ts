@@ -1,6 +1,6 @@
 import type {Trade} from "../protocol";
 import type {LockedOutput,TradeDetails} from "./model";
-import {fullySecuredMatch,participantRole} from "./lifecycle";
+import {fullySecuredMatch,participantRole,sellerFunded} from "./lifecycle";
 
 // Display only: missing observed contributions identify the waiting party;
 // this grants neither funding admission nor authority to pay/release.
@@ -9,13 +9,12 @@ export function fundingWaiting(trade:Pick<Trade,"maker_role">,locks:ReadonlyArra
  const buyerBond=trade.maker_role==="buyer"?"maker_bond":"taker_bond";
  const sellerBond=trade.maker_role==="seller"?"maker_bond":"taker_bond";
  const needsBuyer=!locked.has(buyerBond);
- const needsPrincipal=!locked.has("principal");
  const needsSellerBond=!locked.has(sellerBond);
+ const needsPrincipal=needsSellerBond||trade.maker_role==="seller"&&!paired;
  if(needsBuyer&&(needsPrincipal||needsSellerBond))return "Waiting for both traders to lock the remaining funds.";
  if(needsBuyer)return "Waiting for the buyer to lock their refundable deposit.";
  if(needsPrincipal&&needsSellerBond)return "Waiting for the seller to lock the Bitcoin and their refundable deposit.";
  if(needsPrincipal)return "Waiting for the seller to lock the Bitcoin.";
- if(needsSellerBond)return "Waiting for the seller to lock their refundable deposit.";
  return paired?"Waiting for the buyer’s payout approval.":"Waiting for the maker to secure the offer deposit.";
 }
 
@@ -47,6 +46,11 @@ export const statusTone=(trade:Pick<Trade,"state">)=>trade.state==="matched"?"ca
 export const estimatedTrade=(trade:Pick<Trade,"state">)=>trade.state==="draft"||trade.state==="listed"||trade.state==="paused";
 export const chatWritable=(trade:Pick<Trade,"state">)=>["funded","payment_sent","cancelling"].includes(trade.state);
 export const chatReadable=(trade:Pick<Trade,"state">)=>chatWritable(trade)||["disputed","adjudicating"].includes(trade.state);
+export function emptyTradeChat(state:Trade["state"],role:"buyer"|"seller",canWrite:boolean){
+ if(!canWrite||state==="cancelling")return "No messages were exchanged.";
+ if(state==="payment_sent")return role==="buyer"?"You reported the payment. Don’t pay again.":"Check your account for the full payment before releasing Bitcoin.";
+ return role==="buyer"?"Agree with seller on where to send the payment":"Agree with buyer on where to send the payment";
+}
 export function tradeTitle(trade?:Trade,actor?:string){
  if(!trade)return "Bitcoin trade";
  if(closedTrade(trade,actor))return "Trade receipt";
@@ -95,13 +99,12 @@ export function tradeRoomStatus(trade:Trade,d:TradeDetails,actor:string,visible:
  const sellerSecured=role==="seller"&&fullySecuredMatch(trade,d);
  const matched=trade.state==="matched"&&!!d.taker&&!!role;
  const active=chatReadable(trade)||matched;
- return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||matched&&(role==="buyer"||d.locks.some(lock=>lock.role==="principal")),
+ return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||matched&&(role==="buyer"||sellerFunded(trade,d)),
   chatView:visible&&active&&role&&!evidenceSubmitted&&!d.ruling?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined,
   stage:sellerSecured&&chatReady?3:tradeStage(trade,chatReady),
   securing:!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady)};
 }
 
-export function contributionProgress(roles:readonly LockedOutput["role"][]){
- const principal=roles.includes("principal"),deposit=roles.some(role=>role!=="principal");
- return principal?deposit?"Locking your Bitcoin and deposit":"Locking your Bitcoin":"Locking your deposit";
+export function contributionProgress(roles:readonly LockedOutput["role"][],maker:Trade["maker_role"]){
+ return maker==="buyer"&&roles.includes("taker_bond")?"Locking your Bitcoin and deposit":"Locking your deposit";
 }

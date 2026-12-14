@@ -12,21 +12,21 @@ import {readExitPackage} from "./exit";
 import {arkOnly} from "./ark";
 
 type Verify=(pkg:string,roots:string,preserve:boolean)=>boolean;
-const runtime=globalThis as typeof globalThis & {arketVerifyExit?:Verify;Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
+const runtime=globalThis as typeof globalThis & {arketVerifyExitForNetwork?:(...args:[...Parameters<Verify>,string])=>boolean;Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
 async function load(directory:URL){
   await import(new URL("wasm_exec.js",directory).href);
-  Reflect.deleteProperty(runtime,"arketVerifyExit");
+  Reflect.deleteProperty(runtime,"arketVerifyExitForNetwork");
   const go=new runtime.Go();
   void go.run((await WebAssembly.instantiate(await readFile(new URL("exit-verify.wasm",directory)),go.importObject)).instance);
-  assert.ok(runtime.arketVerifyExit,"verifier did not register");
-  return runtime.arketVerifyExit;
+  assert.ok(runtime.arketVerifyExitForNetwork,"verifier did not register");
+  return runtime.arketVerifyExitForNetwork;
 }
 const candidate=await load(new URL("../../public/",import.meta.url));
 const referenceDir=process.env.ARKET_TEST_REFERENCE_VERIFIER;
 const reference=referenceDir?await load(pathToFileURL(resolve(referenceDir)+"/")):undefined;
 const verify:Verify=(...args)=>{
-  const verdict=candidate(...args);
-  if(reference)assert.equal(verdict,reference(...args),"verifier differs from standard Go");
+  const verdict=candidate(...args,"mutinynet");
+  if(reference)assert.equal(verdict,reference(...args,"mutinynet"),"verifier differs from standard Go");
   return verdict;
 };
 test("same Go/WASM graph boundary preserves valid/invalid ordinary and escrow vectors under public v2",async()=>{
@@ -34,6 +34,7 @@ test("same Go/WASM graph boundary preserves valid/invalid ordinary and escrow ve
   const preserved=await prepareEscrowExit(escrow.wallet,escrow.request,escrow.reader,readExitPackage(ordinary).sweepAddress);
   for(const value of [ordinary,preserved]){
     const preserve=value.kind==="escrow";assert.equal(verify(value.package,JSON.stringify(value.roots),preserve),true);
+    assert.equal(candidate(value.package,JSON.stringify(value.roots),preserve,"mainnet"),false,"wrong deployment");
     for(const mutation of ["target","missing-root","missing-step","signature","unsigned","duplicate","destination"]){
       const pkg=readExitPackage(value),roots={...value.roots};
       if(mutation==="target")pkg.vtxos[0].value!++;

@@ -1,0 +1,241 @@
+import {expect,test,type Page} from "@playwright/test";
+import {createServer,type ViteDevServer} from "vite";
+
+let server:ViteDevServer,origin:string;
+test.beforeAll(async()=>{
+  server=await createServer({configFile:"web/vite.config.ts",mode:"native",
+    // Keep the native fixture's dependency cache separate from the running
+    // browser preview, which uses a different deployment and entry points.
+    cacheDir:"../node_modules/.vite-trade-notifications",
+    server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false},
+    optimizeDeps:{entries:["test/trade-notifications-browser.tsx","src/wallet/worker.ts","src/wallet/lnurl-payer.worker.ts"]}});
+  await server.listen();
+  const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No notification fixture port.");
+  origin=`http://127.0.0.1:${address.port}`;
+});
+test.afterAll(async()=>{await server?.close();});
+
+type BrowserPermission=NotificationPermission|"unsupported";
+
+async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserPermission},offer=false,tor=false){
+  // Serve the local fixture through Playwright so a host network change
+  // cannot interrupt Chromium midway through importing the module graph.
+  await page.route(origin+"/**",async route=>route.fulfill({response:await route.fetch()}));
+  // On Tor the client starts its inspect worker at import, before our wallet
+  // stubs run. Keep that bootstrap local too, without Vite worker sockets.
+  if(tor)await page.route(origin+"/src/wallet/worker.ts*",route=>route.fulfill({
+    contentType:"text/javascript",body:"self.onmessage=({data})=>postMessage({id:data.id,result:{}})",
+  }));
+  await page.goto(origin+"/wasm_exec.js");
+  const probe=await page.evaluateHandle(async({shell,offer,tor})=>{
+    const calls:{kind:string;portrait?:string}[]=[];
+    let unavailable=false;
+    const notices:BrowserNotice[]=[];
+    let prompts=0;
+    class BrowserNotice extends EventTarget {
+      static permission:NotificationPermission;
+      static async requestPermission(){prompts++;return this.permission="granted";}
+      closed=false;
+      onclick?: (event:Event)=>void;
+      constructor(readonly title:string,readonly options:NotificationOptions={}){
+        super();notices.push(this);
+      }
+      close(){this.closed=true;}
+      click(){
+        const event=new Event("click");
+        this.dispatchEvent(event);
+        this.onclick?.(event);
+      }
+    }
+    if(typeof shell==="object"){
+      if(shell.browser==="unsupported")Reflect.deleteProperty(window,"Notification");
+      else{
+        BrowserNotice.permission=shell.browser;
+        Object.assign(window,{Notification:BrowserNotice});
+      }
+    }else Object.assign(window,{
+      __ARKET_NATIVE_IDENTITY__:{network:"mainnet",coordinator:"notifications-test",service:"a".repeat(64)},
+      arketTorRoute:tor,
+      ...(shell==="android"?{arketAndroidShell:true}:shell==="ios"?{arketMobileShell:true}:{}),
+      __TAURI__:{core:{invoke:async(command:string,args:{kind:string;portrait?:string})=>{
+        if(command==="trade_notification")calls.push(args);
+        if(unavailable&&args.kind==="reported")throw Error("Local notifications unavailable");
+      }}},
+    });
+    let focused=true,hidden=false;
+    Object.defineProperties(document,{
+      visibilityState:{get:()=>hidden?"hidden":"visible"},hidden:{get:()=>hidden},hasFocus:{value:()=>focused},
+    });
+    const fixture:typeof import("./trade-notifications-browser")=await import(/* @vite-ignore */ "/test/"+"trade-notifications-browser.tsx");
+    return {...fixture.mountNotifications(offer),calls,notices,prompts:()=>prompts,
+      disableDelivery(){unavailable=true;},
+      alerts:()=>calls.filter(call=>!["prepare","clear","stop"].includes(call.kind)),
+      view(mode:"hidden"|"blurred"|"focused"){
+        focused=mode==="focused";hidden=mode==="hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event(focused?"focus":"blur"));
+      },
+    };
+  },{shell,offer,tor});
+  await expect.poll(()=>probe.evaluate(p=>p.ready())).toBe(true);
+  if(typeof shell==="string")expect(await probe.evaluate(p=>[p.network,p.nativeTor])).toEqual(["mainnet",tor]);
+  return probe;
+}
+
+for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts respect focus, replay and the wallet lock`,async({page})=>{
+  const probe=await mount(page,shell);
+  const alerts=()=>probe.evaluate(p=>p.alerts().map(call=>call.kind));
+  await expect.poll(()=>probe.evaluate(p=>p.calls.some(c=>c.kind==="prepare"))).toBe(true);
+  await probe.evaluate(p=>p.emit(11,"chat"));
+  await expect(page.getByRole("complementary",{name:"New trade update"})).toContainText("New message");
+  await probe.evaluate(async p=>{
+    p.view("hidden");
+    await p.history();
+    p.emit(11,"chat"); // A foreground message must stay quiet on replay.
+    p.emit(12,"chat","you");
+    p.emit(13,"chat");
+    p.emit(13,"chat");
+  });
+  await expect.poll(alerts).toEqual(["message"]);
+  await probe.evaluate(p=>{p.view("blurred");p.emit(14,"paid");});
+  await expect.poll(alerts).toEqual(["message","reported"]);
+  if(shell==="android"){
+    const call=await probe.evaluate(p=>p.alerts()[1]);
+    expect(Object.keys(call).sort()).toEqual(["kind","portrait"]);
+    expect(call.portrait).toMatch(/^iVBORw0KGgo/);
+    expect(call.portrait!.length).toBeLessThanOrEqual(65536);
+    const png=Buffer.from(call.portrait!,"base64");
+    expect([png.readUInt32BE(16),png.readUInt32BE(20)]).toEqual([96,96]);
+  }
+  const before=await probe.evaluate(p=>p.calls.length);
+  await probe.evaluate(p=>{p.view("focused");window.dispatchEvent(new Event("arket-open-updates"));});
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("The buyer reported payment");
+  await expect.poll(()=>probe.evaluate((p,before)=>p.calls.slice(before).map(c=>c.kind),before)).toContain("clear");
+  await probe.evaluate(p=>p.lock());
+  await expect(page.getByRole("button",{name:/Trade updates/})).toHaveCount(0);
+  if(shell==="android")await expect.poll(()=>probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("stop");
+  await probe.evaluate(p=>{p.view("hidden");p.emit(15,"chat");window.dispatchEvent(new Event("arket-open-updates"));});
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toHaveCount(0);
+  expect(await alerts()).toEqual(["message","reported"]);
+});
+
+test("a hidden offer acceptance alerts Android before the new peer is available",async({page})=>{
+  const probe=await mount(page,"android",true);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts())).toEqual([{kind:"accepted"}]);
+});
+
+test("Tor mode uses the same local bridge without another connection",async({page})=>{
+  const external:string[]=[];
+  page.on("request",request=>{
+    if(new URL(request.url()).origin!==origin)external.push(request.url());
+  });
+  page.on("websocket",socket=>external.push(socket.url()));
+  const probe=await mount(page,"android",false,true);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(c=>c.kind))).toEqual(["reported"]);
+  expect(external).toEqual([]);
+});
+
+test("a failed notification leaves the inbox usable and a closed trade stops Android sync",async({page})=>{
+  const probe=await mount(page,"android");
+  await probe.evaluate(p=>{p.disableDelivery();p.view("hidden");p.emit(11,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(c=>c.kind))).toEqual(["reported"]);
+  await expect(page.locator(".trade-updates-list")).toContainText("The buyer reported payment");
+  await probe.evaluate(p=>p.emit(12,"complete"));
+  await expect.poll(()=>probe.evaluate(p=>p.calls.some(c=>c.kind==="stop"))).toBe(true);
+  await expect(page.locator(".trade-updates-list")).toContainText("Bitcoin released");
+});
+
+test("a payment missed during reconnect alerts once when the live stream repeats the recovered head",async({page})=>{
+  await page.clock.install();
+  const probe=await mount(page,"desktop");
+  const alerts=()=>probe.evaluate(p=>p.alerts().map(c=>c.kind));
+  await probe.evaluate(p=>{p.view("hidden");p.reconnect(15);});
+  await expect.poll(alerts).toEqual(["reported"]);
+  // Replay beyond the rate limit. Only sequence deduplication can suppress it.
+  await probe.evaluate(p=>p.view("focused"));
+  await page.clock.fastForward(61_000);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(15,"paid");p.emit(16,"chat");});
+  await expect.poll(alerts).toEqual(["reported","message"]);
+});
+
+test("locking during a portrait read cancels the pending alert",async({page})=>{
+  const now=Date.now();
+  await page.clock.install({time:now});
+  const probe=await mount(page,"android");
+  await page.clock.pauseAt(now+60_000);
+  const portrait=page.waitForRequest("**/*.arkid");
+  await page.route("**/*.arkid",async route=>{
+    await probe.evaluate(p=>p.lock());
+    await expect.poll(()=>probe.evaluate(p=>p.calls.some(c=>c.kind==="stop"))).toBe(true);
+    await route.abort();
+  });
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"chat");});
+  await (await portrait).response();
+  await page.clock.fastForward(1000);
+  expect(await probe.evaluate(p=>p.alerts())).toEqual([]);
+});
+
+test("iOS skips unsupported trade notifications",async({page})=>{
+  const probe=await mount(page,"ios",true);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
+  await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");
+  expect(await probe.evaluate(p=>p.calls)).toEqual([]);
+});
+
+test("browser alerts ask permission from the inbox, then clear on lock",async({page})=>{
+  const probe=await mount(page,{browser:"default"});
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"chat");});
+  await expect(page.locator(".trade-updates-list")).toContainText("New message in your trade");
+  await probe.evaluate(p=>p.view("focused"));
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  const allow=page.getByRole("button",{name:"Allow browser notifications"});
+  await expect(allow).toBeVisible();
+  expect(await probe.evaluate(p=>[p.prompts(),p.notices.length])).toEqual([0,0]);
+  await allow.click();
+  await expect.poll(()=>probe.evaluate(p=>p.prompts())).toBe(1);
+  await expect(allow).not.toBeVisible();
+  await page.keyboard.press("Escape");
+  await probe.evaluate(p=>{p.view("hidden");p.emit(12,"paid");p.emit(12,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.notices.map(n=>n.title))).toEqual(["Payment reported"]);
+  await probe.evaluate(p=>p.lock());
+  await expect.poll(()=>probe.evaluate(p=>p.notices[0].closed)).toBe(true);
+  expect(await probe.evaluate(p=>p.prompts())).toBe(1);
+});
+
+test("browser notifications stay quiet in focus and open the inbox from a private chat alert",async({page})=>{
+  const probe=await mount(page,{browser:"granted"});
+  await probe.evaluate(p=>p.emit(11,"chat"));
+  await expect(page.getByRole("complementary",{name:"New trade update"})).toContainText("New message");
+  expect(await probe.evaluate(p=>p.notices.length)).toBe(0);
+  await probe.evaluate(async p=>{
+    p.view("hidden");
+    await p.history();
+    p.emit(11,"chat");p.emit(12,"chat","you");p.emit(13,"chat");p.emit(13,"chat");
+  });
+  await expect.poll(()=>probe.evaluate(p=>p.notices.map(n=>n.title))).toEqual(["New trade message"]);
+  const options=await probe.evaluate(p=>p.notices[0].options);
+  expect(options).toEqual({
+    body:"Your trading partner sent you a message.",
+    tag:expect.stringMatching(/^arket-trades-[a-f0-9-]{36}$/),
+    icon:expect.stringMatching(/^data:image\/png;base64,iVBORw0KGgo/),
+  });
+  await probe.evaluate(p=>{p.notices[0].click();p.view("focused");});
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("New message in your trade");
+  await expect.poll(()=>probe.evaluate(p=>p.notices[0].closed)).toBe(true);
+  expect(await probe.evaluate(p=>p.prompts())).toBe(0);
+});
+
+for(const browser of ["denied","unsupported"] as const)test(`the inbox still receives updates when browser notifications are ${browser}`,async({page})=>{
+  const probe=await mount(page,{browser},true);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
+  await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");
+  await probe.evaluate(p=>p.view("focused"));
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  const inbox=page.getByRole("dialog",{name:"Trade updates"});
+  await expect(inbox).toContainText("Your offer was accepted");
+  await expect(inbox.getByRole("button",{name:"Allow browser notifications"})).toHaveCount(0);
+  expect(await probe.evaluate(p=>[p.prompts(),p.notices.length])).toEqual([0,0]);
+});

@@ -37,6 +37,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24.22.1'
@@ -69,7 +71,7 @@ jobs:
           source scripts/native-web.sh
           prepare_native_web "$RUNNER_TEMP/service.json" "$artifacts/source"
           node scripts/native-icons.mjs ios native/icons
-          tar czf "$RUNNER_TEMP/assets.tgz" .local/native-web native/icons
+          tar --owner=0 --group=0 --numeric-owner -czf "$RUNNER_TEMP/assets.tgz" .local/native-web native/icons
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-assets-${{ matrix.network }}
@@ -85,6 +87,8 @@ jobs:
     runs-on: ${{ matrix.platform == 'windows' && 'windows-2022' || (matrix.platform == 'android' || matrix.platform == 'linux') && 'ubuntu-24.04' || 'macos-15' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: native-assets-${{ matrix.network }}
@@ -92,16 +96,19 @@ jobs:
         run: tar xzf assets.tgz
       - name: Configure native edition
         shell: bash
-        run: node scripts/native-edition.mjs "${{ matrix.network }}" "${{ matrix.platform }}"
+        env:
+          TARGET_NETWORK: ${{ matrix.network }}
+          TARGET_PLATFORM: ${{ matrix.platform }}
+        run: node scripts/native-edition.mjs "$TARGET_NETWORK" "$TARGET_PLATFORM"
       - if: matrix.platform == 'windows' || matrix.platform == 'macos'
         working-directory: native
         shell: bash
         run: |
           export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
           cargo install arti --version '=2.7.0' --locked --no-default-features --features tokio,rustls-ring,static-sqlite,compression,onion-service-client,hsc --root tools
-          npm install --prefix tools --no-audit --no-fund @tauri-apps/cli@2.12.6
-          tools/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
-          tools/node_modules/.bin/tauri build
+          npm ci --prefix cli --ignore-scripts --no-audit --no-fund
+          cli/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
+          cli/node_modules/.bin/tauri build
       - name: Prepare Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -109,8 +116,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev librsvg2-bin patchelf
       - if: matrix.platform == 'linux'
         run: |
-          cargo build --locked --release --manifest-path native/Cargo.toml
-          tar czf arket-linux.tar.gz -C native/target/release arket-desktop
+          source scripts/native-web.sh
+          build_linux_desktop
+          tar --owner=0 --group=0 --numeric-owner -czf arket-linux.tar.gz -C native/target/release arket-desktop
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         if: matrix.platform == 'android'
         with:
@@ -119,11 +127,8 @@ jobs:
         if: matrix.platform == 'android'
         with:
           go-version-file: server/go.mod
-      - name: Build signed Android APK
+      - name: Build and check Android APK
         if: matrix.platform == 'android'
-        env:
-          KEYSTORE: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64" ARKET_ARTIFACTS="$RUNNER_TEMP/android-build" NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           mkdir -p "$ARKET_ARTIFACTS/tmp"
@@ -133,18 +138,24 @@ jobs:
           ln -s "$PWD/node_modules" "$ARKET_ARTIFACTS/node_modules"
           bash scripts/build-android-arti.sh
           export ARKET_ANDROID_ARTI="$ARKET_ARTIFACTS/native-android/arti"
-          key="$RUNNER_TEMP/signing.p12"
-          umask 077
-          trap 'rm -f "$key"' EXIT
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            : "${KEYSTORE:?Missing Android keystore}" "${PASSWORD:?Missing Android password}"
-            printf %s "$KEYSTORE" | base64 -d > "$key"
+            bash scripts/native-android.sh --unsigned .local/native-web/service.json
           else
+            # Exercise signing with a disposable key on pull requests and pushes.
+            key="$RUNNER_TEMP/test-signing.p12"
+            umask 077
+            trap 'rm -f "$key"' EXIT
             PASSWORD=$(openssl rand -hex 24)
-            keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias arket -storepass "$PASSWORD" -keypass "$PASSWORD" -keyalg RSA -dname CN=CI
+            PASSWORD="$PASSWORD" keytool -genkeypair -keystore "$key" -storetype PKCS12 -alias arket -storepass:env PASSWORD -keypass:env PASSWORD -keyalg RSA -dname CN=CI
+            bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
           fi
-          bash scripts/native-android.sh .local/native-web/service.json "$key" <<< "$PASSWORD"
-          cp "$ARKET_ARTIFACTS/native-android/arket-arm64.apk" .
+      - if: github.event_name == 'workflow_dispatch' && matrix.platform == 'android'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-android-${{ matrix.network }}
+          retention-days: 1
+          if-no-files-found: error
+          path: ${{ runner.temp }}/android-build/native-android/arket-arm64-unsigned.apk
       - name: Verify installed Windows package
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -178,13 +189,15 @@ jobs:
       - if: matrix.platform == 'ios'
         run: bash scripts/native-ios.sh
       - name: Record the qualified source and installed package digest
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && matrix.platform != 'android'
         shell: bash
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
           python - <<'PYTHON'
           import hashlib, os
           from pathlib import Path
-          glob = {"windows":"native/target/release/bundle/nsis/*.exe","macos":"native/target/release/bundle/dmg/*.dmg","ios":"native/ios/build/*.ipa","linux":"arket-linux.tar.gz","android":"arket-arm64.apk"}["${{ matrix.platform }}"]
+          glob = {"windows":"native/target/release/bundle/nsis/*.exe","macos":"native/target/release/bundle/dmg/*.dmg","ios":"native/ios/build/*.ipa","linux":"arket-linux.tar.gz"}[os.environ["TARGET_PLATFORM"]]
           packages = list(Path(".").glob(glob))
           if len(packages) != 1:
               raise SystemExit("Expected one installed package")
@@ -197,9 +210,50 @@ jobs:
           (package.parent / "COMMIT").write_text(os.environ["GITHUB_SHA"] + "\n")
           (package.parent / "SHA256SUMS").write_text(f"{digest}  {package.name}\n")
           PYTHON
-      - if: github.event_name == 'workflow_dispatch'
+      - if: github.event_name == 'workflow_dispatch' && matrix.platform != 'android'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: arket-${{ matrix.network }}-${{ matrix.platform }}
+          if-no-files-found: error
+          path: packages/
+  sign-android:
+    needs: packages
+    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'android')
+    permissions: {}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        network: [mainnet, mutinynet]
+    steps:
+      # A fresh runner signs the APK without checking out or running project code.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-android-${{ matrix.network }}
+      - run: sdkmanager 'build-tools;36.0.0'
+      - name: Sign release APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export -n KEYSTORE PASSWORD
+          : "${KEYSTORE:?Missing Android keystore}" "${PASSWORD:?Missing Android password}"
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf %s "$KEYSTORE" | base64 -d > "$key"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-key-alias arket --ks-pass stdin \
+            --out arket-arm64.apk arket-arm64-unsigned.apk <<< "$PASSWORD"
+      - name: Verify signed package and record its digest
+        run: |
+          mkdir packages
+          mv arket-arm64.apk packages/
+          cd packages
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify arket-arm64.apk
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 arket-arm64.apk
+          printf '%s\n' "$GITHUB_SHA" > COMMIT
+          sha256sum arket-arm64.apk > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arket-${{ matrix.network }}-android
           if-no-files-found: error
           path: packages/

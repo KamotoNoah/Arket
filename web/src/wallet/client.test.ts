@@ -155,7 +155,7 @@ test("connection restart guards work, clears saved sign-in and preserves setup o
   const values=new Map<string,string>();
   let ticketReads=0;
   Object.defineProperty(globalThis,"indexedDB",{configurable:true,value:new IDBFactory()});
-  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:(key:string)=>{if(key==="arket.wallet.reload:mutinynet:arket-local-v1")ticketReads++;return values.get(key)??null;},setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>values.delete(key)}});
+  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{getItem:(key:string)=>{if(key==="arket.v3.mutinynet:arket-local-v1.reload")ticketReads++;return values.get(key)??null;},setItem:(key:string,value:string)=>values.set(key,value),removeItem:(key:string)=>values.delete(key)}});
   try{
     const opening=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;
     worker.reply({state:{status:"unlocked",connected:true,sessionActor:"restart"}});await opening;

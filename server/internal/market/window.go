@@ -1,24 +1,15 @@
 package market
 
 import (
-	"arket/server/internal/wire"
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"os"
+	"maps"
+	"slices"
+
+	"arket/server/internal/wire"
 )
 
-// Per-speed-class payment-and-confirmation windows. The duration covers the
-// buyer sending fiat and the seller receiving, checking and confirming it, so
-// every class has a four-hour floor. The clock starts once, when the verified
-// payout transition first commits the fully funded trade, and it is signed
-// into the trade there: reload, reconnect, payment reporting and configuration
-// changes never derive a new deadline. Expiry records that the agreed time
-// passed; it neither proves nonpayment nor authorizes settlement.
-
-// SpeedClass names a fiat rail's settlement band. The class derives from the
-// offer's payment method automatically; the maker can tighten within the
-// ceiling but never exceed it.
+// The payment method determines the category for new drafts. Accepted terms
+// retain their own category, payment window and optional chat window.
 type SpeedClass string
 
 const (
@@ -27,112 +18,134 @@ const (
 	SpeedSlow     SpeedClass = "slow"
 )
 
-// DefaultWindow is the coordinator's default trading window for the class.
-// Ceil is the tightest upper bound any offer in this class may set.
 type HourRange struct {
 	Min     int64 `json:"min"`
 	Default int64 `json:"default"`
 	Max     int64 `json:"max"`
 }
 
-// MinWindow is the product floor for new offers. Operator settings and maker
-// choices cannot go below it; it covers payment plus confirmation.
-const MinWindow int64 = 4 * 3600
-
+// These are the outer bounds understood by wallets, independent of today's
+// advertised choices. Old signed funding windows remain valid after a restart.
 const (
+	MinWindow            int64 = 4 * 3600
 	MinFundingWindow     int64 = 7200
 	DefaultFundingWindow int64 = 10800
-	MaxFundingWindow     int64 = 28800
-	FundingWindowStep    int64 = 3600
+	MaxFundingWindow     int64 = 24 * 3600
+	FundingWindowStep    int64 = 1800
 	BitcoinFundingCutoff int64 = 1800
 )
 
-// MakerFundingWindows is the policy advertised to wallets and applied to new drafts.
-var MakerFundingWindows = wire.FundingWindows{
-	Instant: wire.FundingWindowPolicy{Choices: []int{7200, 9000, 10800}, Default: 9000},
-	Other:   wire.FundingWindowPolicy{Choices: []int{7200, 10800, 14400, 18000, 21600, 25200, 28800}, Default: int(DefaultFundingWindow)},
+// WindowConfig accepts overrides for any subset of the three speed classes.
+// Methods not listed here keep their assignment from the shared catalog.
+type WindowConfig struct {
+	Classes        map[SpeedClass]HourRange                `json:"classes"`
+	Methods        map[string]SpeedClass                   `json:"methods"`
+	ChatHours      map[SpeedClass]int64                    `json:"chat_hours"`
+	FundingWindows map[SpeedClass]wire.FundingWindowPolicy `json:"funding_windows"`
 }
 
+func DefaultWindowConfig() WindowConfig {
+	regular := wire.FundingWindowPolicy{Choices: []int{7200, 10800, 14400, 18000, 21600, 25200, 28800}, Default: int(DefaultFundingWindow)}
+	return WindowConfig{
+		// Whole hours from verified readiness to pay and confirm receipt.
+		Classes: map[SpeedClass]HourRange{
+			SpeedInstant: {4, 6, 24}, SpeedStandard: {24, 24, 48}, SpeedSlow: {48, 72, 168},
+		},
+		Methods: map[string]SpeedClass{},
+		// Zero lets chat follow the maker's selected payment window.
+		ChatHours: map[SpeedClass]int64{SpeedInstant: 0, SpeedStandard: 0, SpeedSlow: 0},
+		// Funding starts at match. Durations are seconds, including half hours.
+		FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{
+			SpeedInstant:  {Choices: []int{7200, 9000, 10800}, Default: 9000},
+			SpeedStandard: regular,
+			SpeedSlow:     {Choices: slices.Clone(regular.Choices), Default: regular.Default},
+		},
+	}
+}
+
+var windows = DefaultWindowConfig()
+
+// Keep the original instant/other fields for clients predating the slow override.
+var MakerFundingWindows = windows.advertisedFunding()
+
+func (cfg WindowConfig) advertisedFunding() wire.FundingWindows {
+	slow := cfg.FundingWindows[SpeedSlow]
+	return wire.FundingWindows{Instant: cfg.FundingWindows[SpeedInstant], Other: cfg.FundingWindows[SpeedStandard], Slow: &slow}
+}
+
+// Mixed offers have one funding window. The fastest category sets the menu,
+// regardless of method order or which payment method the taker later chooses.
 func draftFundingWindowAllowed(methods []string, seconds int64) bool {
-	policy := MakerFundingWindows.Other
+	if len(methods) == 0 || !ValidFundingWindow(seconds) {
+		return false
+	}
+	class := SpeedSlow
 	for _, method := range methods {
-		if MethodSpeedClass(method) == SpeedInstant {
-			policy = MakerFundingWindows.Instant
-			break
+		switch MethodSpeedClass(method) {
+		case SpeedInstant:
+			return slices.Contains(windows.FundingWindows[SpeedInstant].Choices, int(seconds))
+		case SpeedStandard:
+			class = SpeedStandard
 		}
 	}
-	for _, choice := range policy.Choices {
-		if seconds == int64(choice) {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(windows.FundingWindows[class].Choices, int(seconds))
 }
 
 func ValidFundingWindow(seconds int64) bool {
-	return seconds == 9000 || seconds >= MinFundingWindow && seconds <= MaxFundingWindow && seconds%FundingWindowStep == 0
+	return seconds >= MinFundingWindow && seconds <= MaxFundingWindow && seconds%FundingWindowStep == 0
 }
 
 func FundingAdmissionClosed(tradeID string, d TradeDetails, now int64) bool {
-	if d.DirectFunding == nil {
-		return false
-	}
-	return !ValidFundingWindow(d.DirectFunding.FundingWindow) ||
+	return d.DirectFunding == nil || !ValidFundingWindow(d.DirectFunding.FundingWindow) ||
 		VerifyMatch(tradeID, d, d.Arbiter) != nil ||
 		d.FundingDeadline != d.MatchedAt+d.DirectFunding.FundingWindow ||
 		now >= d.FundingDeadline
 }
 
-func defaultRanges() map[SpeedClass]HourRange {
-	return map[SpeedClass]HourRange{SpeedInstant: {4, 6, 24}, SpeedStandard: {24, 24, 48}, SpeedSlow: {48, 72, 168}}
-}
-
-var ranges = defaultRanges()
-var assignments map[string]SpeedClass
-
-func ConfigurePaymentPolicy(path string) error {
-	next := defaultRanges()
-	var config struct {
-		Classes map[SpeedClass]HourRange `json:"classes"`
-		Methods map[string]SpeedClass    `json:"methods"`
+// ConfigureOfferWindows runs once at startup. Validate all overrides before
+// publishing a snapshot, and detach all caller-owned maps and slices.
+func ConfigureOfferWindows(config WindowConfig, limits wire.OfferLimits) error {
+	next := DefaultWindowConfig()
+	for class, r := range config.Classes {
+		if _, ok := next.Classes[class]; !ok || r.Min < MinWindow/3600 || r.Min > r.Default || r.Default > r.Max || r.Max > 168 {
+			return fmt.Errorf("invalid payment range for %q (require 4 <= min <= default <= max <= 168 hours)", class)
+		}
+		next.Classes[class] = r
 	}
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !json.Valid(data) || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-			return fmt.Errorf("invalid JSON in %s", path)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		if err = decoder.Decode(&config); err != nil {
-			return err
-		}
-		for class, r := range config.Classes {
-			if _, ok := next[class]; !ok || r.Min < 4 || r.Min > r.Default || r.Default > r.Max || r.Max > 168 {
-				return fmt.Errorf("invalid payment range for %q", class)
-			}
-			next[class] = r
-		}
-		for method, class := range config.Methods {
-			if _, ok := next[class]; !ok || !ValidPaymentMethod(method) {
-				return fmt.Errorf("invalid payment assignment %q: %q", method, class)
-			}
+	for method, class := range config.Methods {
+		if _, ok := next.Classes[class]; !ok || !ValidPaymentMethod(method) {
+			return fmt.Errorf("invalid payment assignment %q: %q", method, class)
 		}
 	}
-	sepa := config.Methods["sepa"]
-	if sepa == "" {
-		sepa = SpeedStandard
-	}
-	if next[sepa].Max < 48 {
+	next.Methods = maps.Clone(config.Methods)
+	if methodEnabled(limits, "sepa") && next.Classes[next.speedClass("sepa")].Max < 48 {
 		return fmt.Errorf("sepa requires at least 48 hours")
 	}
-	ranges, assignments = next, config.Methods
+	for class, hours := range config.ChatHours {
+		if _, ok := next.Classes[class]; !ok || hours < 0 || hours > 168 {
+			return fmt.Errorf("invalid chat_hours for %q (require 0–168 hours)", class)
+		}
+		next.ChatHours[class] = hours
+	}
+	for class, p := range config.FundingWindows {
+		if _, ok := next.Classes[class]; !ok || !slices.Contains(p.Choices, p.Default) {
+			return fmt.Errorf("invalid funding_windows for %q (default must be one of the choices)", class)
+		}
+		p.Choices = slices.Clone(p.Choices)
+		slices.Sort(p.Choices)
+		for i, seconds := range p.Choices {
+			if !ValidFundingWindow(int64(seconds)) || i > 0 && seconds == p.Choices[i-1] {
+				return fmt.Errorf("invalid funding_windows choice %d for %q (require unique 7200–86400 seconds in 1800-second steps)", seconds, class)
+			}
+		}
+		next.FundingWindows[class] = p
+	}
+	windows, MakerFundingWindows = next, next.advertisedFunding()
 	return nil
 }
-func MethodSpeedClass(method string) SpeedClass {
-	if class := assignments[method]; class != "" {
+
+func (cfg WindowConfig) speedClass(method string) SpeedClass {
+	if class := cfg.Methods[method]; class != "" {
 		return class
 	}
 	switch MethodClass(method) {
@@ -144,23 +157,51 @@ func MethodSpeedClass(method string) SpeedClass {
 		return SpeedStandard
 	}
 }
+
+func MethodSpeedClass(method string) SpeedClass { return windows.speedClass(method) }
+
 func MethodWindowPolicy(method string) wire.PaymentMethodPolicy {
 	class := MethodSpeedClass(method)
-	r := ranges[class]
+	r := windows.Classes[class]
 	if method == "sepa" {
 		r.Min = max(48, r.Min)
 		r.Default = max(r.Default, r.Min)
 	}
-	return wire.PaymentMethodPolicy{Method: method, Class: wire.PaymentMethodPolicyClass(class), Min: int(r.Min * 3600), Default: int(r.Default * 3600), Ceil: int(r.Max * 3600)}
+	policy := wire.PaymentMethodPolicy{Method: method, Class: wire.PaymentMethodPolicyClass(class), Min: int(r.Min * 3600), Default: int(r.Default * 3600), Ceil: int(r.Max * 3600)}
+	if seconds := int(windows.ChatHours[class] * 3600); seconds > 0 {
+		policy.ChatSeconds = &seconds
+	}
+	return policy
 }
+
 func WindowPolicies() []wire.PaymentMethodPolicy {
 	out := make([]wire.PaymentMethodPolicy, 0, len(catalog.Methods))
 	for _, method := range catalog.Methods {
+		if !methodEnabled(offerLimits, method.ID) {
+			continue
+		}
 		out = append(out, MethodWindowPolicy(method.ID))
 	}
 	return out
 }
+
 func AdvertisedWindow(method string, requested int64) (int64, bool) {
 	p := MethodWindowPolicy(method)
 	return requested, requested >= int64(p.Min) && requested <= int64(p.Ceil) && requested%3600 == 0
+}
+
+// Only draft admission checks current categories and timing menus. A taker
+// accepts the exact signed options, even if the menu has changed since.
+func draftOptionAllowed(opt PaymentOption, currency string, swift *SWIFTProfile) bool {
+	if opt.Class != MethodSpeedClass(opt.Method) || opt.ChatSeconds != windows.ChatHours[opt.Class]*3600 {
+		return false
+	}
+	if !methodSupportsCurrency(opt.Method, currency) {
+		return false
+	}
+	if opt.Method == "swift" {
+		return swift != nil && currency == swift.Currency && slices.Contains(swiftProfiles, *swift) && opt.Seconds == int64(swift.Hours)*3600
+	}
+	_, ok := AdvertisedWindow(opt.Method, opt.Seconds)
+	return ok
 }

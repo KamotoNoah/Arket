@@ -8,7 +8,7 @@ import (
 )
 
 func TestInspectTradeProjectsExactSDKRecordsWithoutPrivatePayloads(t *testing.T) {
-	cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('seller');try{f.data.maker.appearance='ab'.repeat(32);f.trade.details=JSON.stringify(f.data);process.stdout.write(JSON.stringify(f.trade));}finally{f.close();}`)
+	cmd := marketSDKFixture(`import {paidTradeFixture} from './web/test/trade-fixture.ts';const f=await paidTradeFixture('seller');try{f.data.maker.appearance='ab'.repeat(32);f.trade.details=JSON.stringify(f.data);process.stdout.write(JSON.stringify(f.trade));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("SDK fixture failed")
@@ -37,10 +37,10 @@ func TestInspectTradeProjectsExactSDKRecordsWithoutPrivatePayloads(t *testing.T)
 			t.Fatal("private or executable payload leaked into inspector")
 		}
 	}
-	if !projection.CurrentPolicy || !projection.DetailsAvailable || len(projection.Participants) != 4 || projection.Participants[0].Role != "seller" || projection.Participants[0].Appearance == nil {
+	if !projection.DetailsAvailable || len(projection.Participants) != 4 || projection.Participants[0].Role != "seller" || projection.Participants[0].Appearance == nil {
 		t.Fatal("participant role/appearance missing")
 	}
-	if len(projection.Escrows) != 4 || projection.Escrows[3].Recorded || projection.Escrows[2].ValueSats != "100000" {
+	if len(projection.Escrows) != 3 || projection.Escrows[2].Recorded || projection.Escrows[0].ValueSats != "105000" {
 		t.Fatal("proposed/recorded funds conflated")
 	}
 	if projection.MakerBondSats == nil || *projection.MakerBondSats != "5000" {
@@ -49,18 +49,15 @@ func TestInspectTradeProjectsExactSDKRecordsWithoutPrivatePayloads(t *testing.T)
 	if len(projection.Transactions) != 2 || projection.Transactions[1].Txid != original.UnsignedTx.TxHash().String() || !projection.Transactions[1].Decoded || projection.Transactions[1].SignatureFields == 0 {
 		t.Fatal("SDK transaction/signature references missing")
 	}
-	if len(projection.Signatures) != 2 || !projection.Signatures[0].Verified || projection.Signatures[1].Verified {
+	if len(projection.Signatures) != 3 || projection.Signatures[0].Action != "paid" || !projection.Signatures[0].Verified ||
+		!projection.Signatures[1].Verified || projection.Signatures[2].Verified {
 		t.Fatal("changed signed command must remain visible and unverified")
 	}
-	// Inspection of unsupported records does not apply current fees or authorize
-	// their execution. Their actual recorded amounts stay intact.
-	trade.PolicyId = "retained-unsupported-policy"
-	d.Locks[0].Value = 10000
-	PutDetails(&trade, d)
-	retained := InspectTrade(trade)
-	if retained.CurrentPolicy || retained.MakerBondSats != nil || retained.MakerFeeSats != nil || retained.Escrows[0].ValueSats != "10000" {
-		t.Fatal("retained signed funds were repriced")
+	trade.PolicyId = "unknown"
+	if other := InspectTrade(trade); other.DetailsAvailable || len(other.Escrows) != 0 || other.MakerFeeSats != nil {
+		t.Fatal("decoded a trade outside the signed policy")
 	}
+	trade.PolicyId = PolicyID
 	malformed := "not-json"
 	trade.Details = &malformed
 	if InspectTrade(trade).DetailsAvailable {

@@ -101,9 +101,9 @@ test("a restored escrow registration protects only its exact boarding outpoint f
    witnessUtxo:{script:f.script.pkScript,amount:42000n},tapLeafScript:[f.script.forfeit()]};
   const message={type:"register" as const,onchain_output_indexes:[],cosigners_public_keys:[],valid_at:0,expire_at:0};
   const proof=await f.signer.sign(Intent.create(message,[coin],[{script:f.script.pkScript,amount:41900n}]),[1]);
-  const record:RecoveryRecord={domain:"arket.recovery.v2",network:"mutinynet",entity:`eb:${crypto.randomUUID()}:${proof.id}:submit`,revision:1,parent:null,
-   payload:{kind:"escrow-boarding-phase",generation:crypto.randomUUID(),
-    request:{kind:"escrow-boarding-register",intent:{proof:Buffer.from(proof.toPSBT()).toString("base64"),message}}}};
+  const record:RecoveryRecord={domain:"arket.recovery.v2",network:"mutinynet",entity:`trade-bitcoin-payout:${proof.id}`,revision:1,parent:null,
+   payload:{kind:"trade-bitcoin-payout",id:proof.id,intent:{intentTxId:proof.id,intentVtxos:[{txid:f.input.txid,vout:0}],
+    registerProof:Buffer.from(proof.toPSBT()).toString("base64")}}};
   const records=new Map([[record.entity,{record}]]),other={...f.input,txid:"cc".repeat(32)};
   const prepared=boardingRecoveryInputs(records,f.feeWallet.address,[f.input,other],true);
   assert.match(prepared.get(`${f.input.txid}:0`)!.blocked!,/retained boarding operation/);

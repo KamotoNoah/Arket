@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {tradeCryptoFixture,refundCryptoFixture,disputeCryptoFixture,ruleFixture,preparedPayoutFixture} from '../../test/trade-fixture';
+import {paidTradeFixture,signDirectFixture,refundCryptoFixture,disputeCryptoFixture,ruleFixture,preparedPayoutFixture} from '../../test/trade-fixture';
 import {contributionRoles} from '../trade/terms';
 import {
   checkpointTrade,
@@ -17,16 +17,16 @@ import {preparePeerPayout, recoverRecipientPayouts, recipientRecoveryRequired} f
 import {recoveryRecord,recoveryDigest,saveRecovery} from './recovery-store';
 import {coordinatorRecovery,coordinatorRecoveryBytes,restoreCoordinatorHistory} from './coordinator-recovery';
 import {sha256} from '@noble/hashes/sha2.js';
-import {COORDINATOR,NETWORK,POLICY,hex} from '../protocol';
+import {hex} from '../protocol';
 import {signTrade} from './keys';
 
-type Fixture=Awaited<ReturnType<typeof tradeCryptoFixture>>;
+type Fixture=Awaited<ReturnType<typeof paidTradeFixture>>;
 async function approval(f:Fixture,journal:FinancialJournal){
  return journal.preparePayment(withholdCheckpoints({signedArkTx:f.early.signedArkTx,checkpointTxs:f.early.checkpointTxs}),
   {destination:'owned Bitcoin recovery destination',owned:ownedPayouts(f.trade,'buyer'),trade:{member:f.buyerMember,snapshot:checkpointTrade(f.trade),pendingProof:f.early.pendingProof,checkpointTxs:f.early.checkpointTxs,purpose:'recipient-approval'}});
 }
 test('marketplace checkpoint preserves the pending replica record without waiting for a relay',async()=>{
- const f=await tradeCryptoFixture();
+ const f=await paidTradeFixture();
  let wakes=0;
  const journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined,[],undefined,()=>{wakes++;});
  try{
@@ -39,7 +39,7 @@ test('marketplace checkpoint preserves the pending replica record without waitin
  }finally{f.close();}
 });
 for(const maker of ['buyer','seller'] as const)test(`completed release recovers the original recipient phase through coordinator restore: ${maker} maker`,async()=>{
- const f=await tradeCryptoFixture(maker),original=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
+ const f=await paidTradeFixture(maker),original=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
  try{
   const saved=await approval(f,original),id=financialPSBT(f.early.signedArkTx).id;
   const envelope=coordinatorRecovery(f.buyer,f.data.arbiter,{trade_id:f.trade.id,generation:f.data.generation,operation_id:id,phase:'submit',request_digest:recoveryDigest({signedArkTx:f.early.signedArkTx,checkpointTxs:withholdCheckpoints(f.early).checkpointTxs})},saved);
@@ -90,7 +90,7 @@ for(const outcome of ['refund','dispute'] as const)test(`an absent recipient imp
  }finally{f.close();}
 });
 test('recipient recovery rejects missing, conflicting, wrong-recipient and changed-generation material',async()=>{
- const f=await tradeCryptoFixture(),journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
+ const f=await paidTradeFixture(),journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
  try{
   await approval(f,journal);const {id,preparation}=await preparedPayoutFixture(f),copy=()=>structuredClone(f.trade);
   const bad=copy();bad.details=JSON.stringify({...details(bad),preparation:{...preparation,response:{...preparation.response,arkTxid:'ff'.repeat(32)}}});
@@ -109,7 +109,7 @@ test('recipient recovery rejects missing, conflicting, wrong-recipient and chang
  }finally{f.close();}
 });
 test('recipient save failure is retryable and a stale session cannot admit a recovery write after database open',async t=>{
- const f=await tradeCryptoFixture(),journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
+ const f=await paidTradeFixture(),journal=new FinancialJournal(f.buyer.accountID,f.buyer.recovery,undefined);
  try{
   await approval(f,journal);const {id}=await preparedPayoutFixture(f);let refuse=true;
   const original=journal.prepare.bind(journal),mock=t.mock.method(journal,'prepare',async(...args:Parameters<typeof journal.prepare>)=>{if(refuse&&args[1].stage==='finalize'){refuse=false;throw Error('aborted local commit');}return original(...args);});
@@ -128,15 +128,9 @@ test('recipient save failure is retryable and a stale session cannot admit a rec
 
 test("only active signed pre-readiness cancellation survives checkpoint restore", async () => {
   for (const role of ["buyer", "seller"] as const) {
-    const f = await refundCryptoFixture(role, undefined, ["maker_bond"]);
+    const f = await refundCryptoFixture(role, undefined, ["maker_bond","taker_bond"]);
     try {
-      for (const [person, action, keys] of [[f.data.maker, "draft", role === "buyer" ? f.buyer : f.seller], [f.data.taker!, "match", role === "buyer" ? f.seller : f.buyer]] as const) {
-        const command = { command_id: crypto.randomUUID(), actor: person.actor, trade_id: f.trade.id, expected_revision: "0", network: NETWORK as "mutinynet", coordinator: COORDINATOR, action,
-          payload: JSON.stringify({ person, policy: POLICY, currency: "USD", paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach", window: 86400, principal: "100000", fiat: "10000", rate: f.data.rate,
-            ...(action === "draft" ? { minimum: "100000", minimumFiat: "10000", generation: f.data.generation, makerRole: role } : {}) }) };
-        const signed = { command, signature: signTrade(tradeCommandBytes(command), keys, f.trade.id) };
-        if (action === "draft") f.data.makerConsent = signed; else f.data.takerConsent = signed;
-      }
+      await signDirectFixture(f);
       delete f.data.paymentReadyAt; delete f.data.deadline; delete f.data.timingProof;
       const cancel = f.data.cancellation!, refund = f.data.refundConsent!;
       refund.command.expected_revision = (BigInt(cancel.command.expected_revision) + 1n).toString();

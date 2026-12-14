@@ -1,5 +1,5 @@
 import {DisputeDeliveryStorageError} from "./relay-delivery";
-import {CSVMultisigTapscript,P2A,SingleKey,Transaction,TxWeightEstimator,getNetwork,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
+import {P2A,SingleKey,Transaction,TxWeightEstimator,getNetwork,timelockToSequence,type OnchainProvider} from "@arkade-os/sdk";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
@@ -8,6 +8,7 @@ import {gzipSync,gunzipSync} from "fflate";
 import {COORDINATOR,NETWORK,hex,unhex,toBase64,fromBase64,type Trade} from "../protocol";
 import {CHAIN} from "../deployment";
 import {binding,details,participant,payoutExecutor,rulingBundle,payouts,rulingUsesBitcoin,rulingDigest,verifyTradeConsent,tradeCommandBytes} from "../trade/model";
+import {escrowPath} from "./contracts.gen";
 import {escrowContract} from "./contracts";
 import type {EscrowExitMaterial} from "./escrow-exit";
 import {mergeExitRoots,verifyBitcoinRoot,verifyExitGraph} from "./exit";
@@ -38,6 +39,12 @@ const raw=(value:string)=>Transaction.fromRaw(bytes(value));
 const allSignature=(value:Uint8Array)=>value.length===64||value.length===65&&value[64]===1;
 const encode=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
 const packageLimit=MAX_RECOVERY_BYTES/2;
+export const bitcoinExitFeeLimit=100_000;
+export function bitcoinExitTotal(payout:number,ancestors:number){
+ if(!Number.isSafeInteger(payout)||payout<1||!Number.isSafeInteger(ancestors)||ancestors<0||payout>bitcoinExitFeeLimit-ancestors)
+  throw new Error("Bitcoin network fees are outside the unilateral exit limit.");
+ return payout+ancestors;
+}
 function bounded(value:unknown,limit=packageLimit){
  const encoded=encode(value);if(encoded.length>limit)throw new Error("Bitcoin dispute package exceeds its delivery limit.");return encoded;
 }
@@ -73,10 +80,11 @@ export function verifyBitcoinAuthorization(trade:Trade){
   value.generation!==d.generation||value.ruling!==rulingDigest(d.ruling!)||value.digest!==hex(sha256(tradeCommandBytes(c)))||
   !ed25519.verify(bytes(value.consent.signature),tradeCommandBytes(c),bytes(c.actor)))throw new Error("Bitcoin settlement needs its exact signed fee approval.");
  const approved=JSON.parse(c.payload).bitcoin;
- if(!approved||approved.generation!==value.generation||approved.ruling!==value.ruling||approved.child!==value.child||approved.feeSats!==value.feeSats||approved.feeRate!==value.feeRate||approved.feeAddress!==value.feeAddress||
+ if(!approved||!value.ancestors||approved.generation!==value.generation||approved.ruling!==value.ruling||approved.child!==value.child||approved.feeSats!==value.feeSats||approved.feeRate!==value.feeRate||approved.feeAddress!==value.feeAddress||
   !sameRecoveryValue(approved.ancestors,value.ancestors)||!sameRecoveryValue(approved.feeRoots,value.feeRoots)||
   hex(financialPSBT(approved.parent).unsignedTx)!==hex(financialPSBT(value.parent).unsignedTx)||financialPSBT(value.parent).id!==value.operation)
   throw new Error("Bitcoin settlement changed its exact signed fee approval.");
+ bitcoinExitTotal(value.feeSats,value.ancestors.feeSats);
  return value;
 }
 export function bitcoinDisputeTemplate(trade:Trade){
@@ -85,11 +93,11 @@ export function bitcoinDisputeTemplate(trade:Trade){
 function buildBitcoinDisputeTemplate(trade:Trade,{d,executor,outputs}:ReturnType<typeof scope>){
  const tx=new Transaction({version:3,lockTime:0});
  const delay={type:"seconds" as const,value:BigInt(d.delay)};
+ const contract=escrowContract(binding(trade,"maker_bond",d));
+ const leaf=contract.scripts[executor==="seller"?escrowPath.sellerExit:escrowPath.buyerExit];
  for(const lock of d.locks){
-  const contract=escrowContract(binding(trade,lock.role,d)),leaf=CSVMultisigTapscript.encode({
-   pubkeys:[bytes(participant(trade,executor,d).key),bytes(d.arbiter)],timelock:delay});
   tx.addInput({txid:lock.txid,index:lock.vout,sequence:timelockToSequence(delay),
-   witnessUtxo:{script:contract.pkScript,amount:BigInt(lock.value)},tapLeafScript:[contract.findLeaf(hex(leaf.script))]});
+   witnessUtxo:{script:contract.pkScript,amount:BigInt(lock.value)},tapLeafScript:[contract.findLeaf(hex(leaf))]});
  }
  for(const output of outputs)tx.addOutput({script:output.script,amount:output.amount});
  tx.addOutput({script:P2A.script,amount:0n});
@@ -104,9 +112,10 @@ async function verifyDisputePackage(trade:Trade,value:BitcoinDisputePackage){
  if(Object.keys(value).some(key=>!["format","trade","generation","ruling","parent","child","feeSats","feeRate","feeAddress","materials","feeRoots","feeConsent"].includes(key)))
   throw new Error("Bitcoin dispute package contains unrelated data.");
  if(value.format!=="arket.bitcoin-dispute.v1"||value.trade!==trade.id||value.generation!==d.generation||value.ruling!==rulingDigest(d.ruling!)||
-  !Array.isArray(value.materials)||value.materials.length!==3||!value.feeRoots||typeof value.feeRoots!=="object"||Array.isArray(value.feeRoots)||
-  !Number.isSafeInteger(value.feeSats)||value.feeSats<1||!Number.isFinite(value.feeRate)||value.feeRate<1||!value.feeAddress)
+  !Array.isArray(value.materials)||value.materials.length!==d.locks.length||!value.feeRoots||typeof value.feeRoots!=="object"||Array.isArray(value.feeRoots)||
+  !Number.isFinite(value.feeRate)||value.feeRate<1||!value.feeAddress)
   throw new Error("Bitcoin dispute package differs from the current signed ruling.");
+ bitcoinExitTotal(value.feeSats,d.bitcoin?.ancestors?.feeSats??0);
  if(value.feeConsent?.actor!==participant(trade,executor).actor||!ed25519.verify(bytes(value.feeConsent.signature),bitcoinDisputeFeeBytes(value),bytes(value.feeConsent.actor)))
   throw new Error("Bitcoin dispute network fee needs the designated trader's exact approval.");
  const parent=raw(value.parent),child=raw(value.child),sources:Record<string,string>={},ancestors=new Map<string,Transaction>();

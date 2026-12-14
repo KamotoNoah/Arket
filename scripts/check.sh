@@ -5,8 +5,10 @@ export ARKET_ARTIFACTS
 ARKET_ARTIFACTS=$(node scripts/artifact-root.mjs)
 artifacts=$ARKET_ARTIFACTS
 mkdir -p "$artifacts"/{tmp,go-build-cache,go-mod-cache,npm-cache}
-ln -sfn "$artifacts/tmp" /tmp/arket-channel-tmp
-export TMPDIR="${TMPDIR:-/tmp/arket-channel-tmp}" GOTMPDIR="${GOTMPDIR:-/tmp/arket-channel-tmp}"
+if [[ -z ${TMPDIR:-} ]]; then
+  exec bash scripts/with-test-tmp.sh "$artifacts/tmp" "scripts/check.sh" "$@"
+fi
+export GOTMPDIR="${GOTMPDIR:-$TMPDIR}"
 export GOCACHE="${GOCACHE:-$artifacts/go-build-cache}" GOMODCACHE="${GOMODCACHE:-$artifacts/go-mod-cache}"
 export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
 node scripts/prepare-nostr.mjs
@@ -41,7 +43,7 @@ until [[ -s "$relay_ready" ]]; do if (( SECONDS>=limit )); then cat "$relay_log"
 export ARKET_SERVICE_RELAYS=$(cat "$relay_ready")
 node --test scripts/qualify.test.mjs
 npm run generate
-(cd server && go build -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
+(cd server && go build -trimpath -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
 npm test
 npm run package
 # Go's cache does not track the TypeScript fixtures launched by Go tests.

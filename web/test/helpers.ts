@@ -17,6 +17,49 @@ export async function startExitVerifier(){
   void go.run((await WebAssembly.instantiate(wasm,go.importObject)).instance);
 }
 
+export async function disconnectCoordinator(f:Awaited<ReturnType<typeof boardingFixture>>,page:Page,
+ {realDeadline,reopen}:{realDeadline?:boolean;reopen?:()=>Promise<void>}={}){
+ let expire:(()=>Promise<void>)|undefined;
+ f.serviceHook(async(request,phase)=>{
+  if(phase!=="request"||request.operation==="configuration")return;
+  // Expire only after the fixture actually receives the signed status request.
+  // Retries still travel through the real worker, relay and channel.
+  if(expire&&request.operation==="writer"&&JSON.parse(request.payload).command?.action==="status")
+   await expire();
+  return false;
+ });
+ await page.context().route(f.url+"/ark/**",route=>route.abort());
+ if(reopen)await reopen();
+ if(realDeadline)return;
+ const worker=page.workers().find(worker=>worker.url().includes("/assets/worker-"));
+ if(!worker)throw new Error("The recovery wallet worker is missing.");
+ await worker.evaluate(()=>{
+  // A writer status attempt combines the writer's 20s deadline with the
+  // channel's 20s deadline. Leave single deadlines and other timers alone.
+  const timeout=AbortSignal.timeout.bind(AbortSignal),any=AbortSignal.any.bind(AbortSignal);
+  const deadlines=new WeakSet<AbortSignal>();
+  AbortSignal.timeout=ms=>{
+   const signal=timeout(ms);
+   if(ms===20_000)deadlines.add(signal);
+   return signal;
+  };
+  const pending=new Set<AbortController>();
+  AbortSignal.any=signals=>{
+   if(signals.length!==2||!signals.every(signal=>deadlines.has(signal)))return any(signals);
+   const deadline=new AbortController();
+   pending.add(deadline);
+   const result=any([...signals,deadline.signal]);
+   result.addEventListener("abort",()=>pending.delete(deadline),{once:true});
+   return result;
+  };
+  Object.assign(self,{expireWriterStatus:()=>{
+   // Ambiguous concurrent attempts keep their native deadlines.
+   if(pending.size===1)for(const deadline of pending)deadline.abort(new DOMException("Status reply timed out","TimeoutError"));
+  }});
+ });
+ expire=()=>worker.evaluate(()=>(self as typeof self&{expireWriterStatus:()=>void}).expireWriterStatus());
+}
+
 // A module import may yield before the wallet installs its message handler.
 // Keep startup RPCs queued while a fault bootstrap loads the actual worker.
 export const workerFaultScript=(fault:string)=>`${fault}
@@ -91,10 +134,26 @@ export async function createWallet(page: Page, settings=true) {
   if(settings)await openSettings(page);
   return phrase;
 }
+
+export async function createConnectedWallet(page: Page) {
+  const phrase=await createWallet(page,false);
+  await expect(page.locator(".sidebar-footnote .connection-dot")).toHaveClass(/is-connected/,{timeout:30000});
+  return phrase;
+}
+
+export async function setupParticipants(pages: Page[], setup:(page:Page)=>Promise<void>) {
+  // Capture runs write the same onboarding screenshots for each participant.
+  if(process.env.ARKET_UI_REVIEW){
+    for(const page of pages)await setup(page);
+    return;
+  }
+  const results=await Promise.allSettled(pages.map(setup));
+  for(const result of results)if(result.status==="rejected")throw result.reason;
+}
 export async function unlockWallet(page: Page, settings=true) {
   const unlocked=page.locator("[data-application].is-unlocked");
   const field=page.getByLabel("Wallet password",{exact:true});
-  await field.or(unlocked).first().waitFor();
+  await field.or(unlocked).filter({visible:true}).first().waitFor({timeout:30000});
   if(!await unlocked.isVisible()){
     await uiCapture(page,"onboarding","locked");
     await field.fill(password);
@@ -114,7 +173,7 @@ export async function openSettingsSection(page:Page,section:keyof typeof setting
 }
 export async function openBitcoinRecovery(page: Page) {
   await openSettingsSection(page, "advanced");
-  const open = page.getByRole("button", {name: "Open Unilateral exit", exact: true});
+  const open = page.getByRole("button", {name: "Open unilateral exit", exact: true});
   if (await open.isVisible()) await open.click();
   const recovery = page.getByRole("region", {name: "Unilateral exit"});
   await expect(recovery).toBeVisible();

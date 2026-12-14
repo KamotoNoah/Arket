@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import assert from "node:assert/strict";
 import {test,type TestContext} from "node:test";
-import {DefaultContractHandler,identityDescriptor} from "@arkade-os/sdk";
+import {DefaultContractHandler,DefaultVtxo,identityDescriptor,SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {serviceUnit} from "../../test/service-unit";
@@ -11,8 +11,8 @@ import {bondPairingTrade,details,disputeRefreshProofBytes,payoutTemplate,timingP
 import {writeMember} from "../trade/storage";
 import {returnContributions} from "../trade/terms";
 import {walletNetwork} from "./ark";
-import {psbtString} from "./psbt";
-import {signDisputeRefresh} from "./trade";
+import {financialPSBT,psbtString} from "./psbt";
+import {signDisputeRefresh,signPayout} from "./trade";
 import {tradeSession} from "./trade-runtime";
 
 async function renewalFixture(t:TestContext){
@@ -25,9 +25,9 @@ async function renewalFixture(t:TestContext){
  await writeMember({...buyerMember,descriptor:await identityDescriptor(buyer.bitcoin),
   params:DefaultContractHandler.serializeParams({pubKey:await buyer.bitcoin.xOnlyPublicKey(),serverPubKey:operatorPubkey,csvTimelock:{type:"seconds",value:BigInt(d.delay)}})});
 
- // Authenticate the paired deposit and the three replacement locks from the first renewal.
+ // Authenticate the paired deposit and both replacement locks from the first renewal.
  const pairing=bondPairingTrade(trade),pair=payoutTemplate(f.wallet,pairing);
- const payout={signedArkTx:psbtString(pair.arkTx),checkpointTxs:pair.checkpoints.map(psbtString),pendingProof:psbtString(pair.proof)};
+ const payout=await signPayout(f.wallet,buyer,buyerMember,pairing);
  d.pairingConsent=f.signed("buyer","pair_bond",{generation:d.generation,locks:details(pairing).locks,payout});
  d.makerBondPaired=true;
  const output=pair.arkTx.getOutput(0);
@@ -48,17 +48,36 @@ async function renewalFixture(t:TestContext){
  const selected:Trade={...trade,state:"adjudicating",revision:"10",details:JSON.stringify({...d,released:approved})};
 
  const calls:string[]=[];
- let current=observed;
+ let current=observed,stopped=false;
+ async function peerSponsor(){
+  const signer=SingleKey.fromRandomBytes(),contract=new DefaultVtxo.Script({
+   pubKey:await signer.xOnlyPublicKey(),serverPubKey:operatorPubkey,csvTimelock:{type:"seconds",value:BigInt(d.delay)}});
+  const script=hex(contract.pkScript);
+  const refresh=await signDisputeRefresh(f.seller,f.sellerMember,observed,{signer,script,feeSats:3,
+   coin:{script,txid:"db".repeat(32),vout:1,value:5000,tapTree:contract.encode(),proofTapLeafScript:contract.forfeit(),
+    forfeitTapLeafScript:contract.forfeit(),status:{confirmed:true},isUnrolled:false,createdAt:new Date()}});
+  const renewal=f.signed("seller","renew_escrow",{generation:d.generation,locks:d.locks,dispute:d.dispute!.command.command_id,refresh},observed.revision);
+  current={...observed,revision:"9",details:JSON.stringify({...details(observed),renewal})};
+  return current;
+ }
  const channel=serviceUnit(async(operation,options)=>{
   calls.push(operation);
-  if(operation==="trade")return Response.json(current);
+  if(operation==="trade"){
+   if(stopped&&JSON.parse(options.body as string).renewal_progress)
+    return Response.json({code:"renewal_fee_changed"},{status:409});
+   return Response.json(current);
+  }
   assert.equal(operation,"command");
   const signed=JSON.parse(options.body as string) as SignedTradeCommand;
   assert.equal(signed.command.action,"renew_escrow");
+  stopped=false;
   assert.equal(signed.command.expected_revision,current.revision);
   const payload=JSON.parse(signed.command.payload);
   assert.deepEqual(payload.locks,d.locks);
   validateDisputeRefresh(current,details(current),d.locks,buyerMember.actor,payload.refresh);
+  const changed=financialPSBT(payload.refresh.proof);
+  changed.updateInput(1,{sighashType:0x83},true);
+  assert.throws(()=>validateDisputeRefresh(current,details(current),d.locks,buyerMember.actor,{...payload.refresh,proof:psbtString(changed)}),/signing metadata/);
   current={...current,revision:String(Number(current.revision)+1),details:JSON.stringify({...details(current),renewal:signed})};
   return Response.json({command_id:signed.command.command_id,trade:current});
  });
@@ -73,8 +92,21 @@ async function renewalFixture(t:TestContext){
  const session=tradeSession({keys:buyer,standing:{},access:async()=>channel,capture:()=>{},reservationsKnown:()=>true,
   connection:{wallet,async renewalFeePolicy(){return {offchainInput:"0.0",offchainOutput:"0.0",onchainInput:"0.0",onchainOutput:"0.0"};}}} as unknown as Parameters<typeof tradeSession>[0]);
  t.after(()=>session.close());
- return {session,calls,observed,selectPayout:()=>current=selected};
+ return {session,calls,observed,selectPayout:()=>current=selected,peerSponsor,stop:()=>{stopped=true;}};
 }
+
+test("a peer replaces a paid renewal for free only after a confirmed pre-registration refusal",async t=>{
+ const {session,calls,peerSponsor,stop}=await renewalFixture(t);
+ const paid=await peerSponsor();
+ assert.deepEqual((await session.sponsoredRenewal(paid)).trade,paid);
+ assert.deepEqual(calls,["trade","trade"]);
+ calls.length=0;
+ stop();
+ const updated=(await session.sponsoredRenewal(paid)).trade!;
+ assert.deepEqual(calls,["trade","trade","locks","command","trade"]);
+ assert.notEqual(details(updated).renewal!.command.actor,details(paid).renewal!.command.actor);
+ assert.equal(JSON.parse(details(updated).renewal!.command.payload).refresh.feeSats??0,0);
+});
 
 test("automatic follow-up stops for a selected Ark payout until its zero-fee renewal is reviewed",async t=>{
  const {session,calls,observed,selectPayout}=await renewalFixture(t);

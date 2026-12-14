@@ -12,7 +12,7 @@ import {recoveryDigest,recoveryImportProgress,commitRecoveryImport,nextRecoveryI
 import {financialOperations,type FinancialOperation,type FinancialRecord} from "./financial";
 import type {TradeMember} from "../trade/model";
 import {RecoveryFailure} from "./types";
-import {activeEscrowInputs,retainedEscrowInputs} from "./boarding";
+import {activeEscrowInputs,retainedEscrowInputs,reservesWalletInputs} from "./boarding";
 import type {StandingWindowState} from "./standing-window";
 
 export type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
@@ -116,7 +116,8 @@ export function openCoordinatorRecovery(keys: WalletKeys, authority: string, sto
     const signed=decoded.payload.signed as SignedTradeCommand;
     const command=signed?.command;
     if(!command||command.command_id!==record.operation_id||command.trade_id!==record.trade_id||command.actor!==record.actor||
-      command.action!==record.phase||hex(sha256(tradeCommandBytes(command)))!==record.request_digest||
+      command.action!==record.phase||command.action==="draft"&&JSON.parse(command.payload).generation!==record.generation||
+      hex(sha256(tradeCommandBytes(command)))!==record.request_digest||
       !ed25519.verify(bytes(signed.signature),tradeCommandBytes(command),bytes(record.actor)))
       throw new Error("The encrypted consent differs from its storage binding.");
     if(command.action==="match"){
@@ -126,6 +127,46 @@ export function openCoordinatorRecovery(keys: WalletKeys, authority: string, sto
     }
   }
   return { ...bundle, record: decoded, binding: record };
+}
+
+function validateArchivePage(page:components["schemas"]["CoordinatorArchive"],keys:WalletKeys,authority:string,after:string){
+  if(page.account!==keys.coordinationPublicKey||page.network!==NETWORK||page.coordinator!==COORDINATOR||page.authority!==authority||
+    !Array.isArray(page.records)||page.records.length>32||typeof page.complete!=="boolean"||
+    page.head!==""&&!/^[0-9a-f]{64}$/.test(page.head)||page.cursor!==""&&!/^[0-9a-f]{64}$/.test(page.cursor)||page.cursor>page.head||
+    (page.records.length?page.cursor<=after:page.cursor!==after)||page.next!==undefined&&(!page.records.length||page.next!==page.cursor)||
+    page.complete&&(page.next!==undefined||page.cursor!==page.head))throw new RecoveryFailure("invalid");
+}
+
+// A refused funding request also has an archive record. Walk newest first
+// and accept a checkpoint only when the coordinator confirms its membership.
+export async function findStandingCheckpoint(
+  keys:WalletKeys,authority:string,archive:(cursor:string)=>Promise<components["schemas"]["CoordinatorArchive"]>,
+  confirm:(binding:CoordinatorRecovery,state:StandingWindowState)=>Promise<boolean|undefined>,guard:()=>void,
+){
+  let cursor="";
+  const earlier:string[]=[];
+  async function read(after:string){
+    const page=await archive(after);guard();
+    validateArchivePage(page,keys,authority,after);
+    return page;
+  }
+  let page=await read(cursor);
+  while(page.next!==undefined){
+    earlier.push(cursor);cursor=page.next;page=await read(cursor);
+  }
+  for(;;){
+    for(const stored of [...page.records].reverse()){
+      if(!["funding","publish","match","standing"].includes(stored.recovery.phase))continue;
+      const head=openCoordinatorRecovery(keys,authority,stored);
+      const state=head.record.payload.standingState as StandingWindowState|undefined;
+      if(!state?.window)continue;
+      const recovered=await confirm(head.binding,state);
+      if(recovered!==undefined)return recovered;
+    }
+    const previous=earlier.pop();
+    if(previous===undefined)return false;
+    page=await read(previous);
+  }
 }
 
 // Restore owns only bounded import work. SDK installation and the existing
@@ -155,34 +196,16 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
     guard();progress=next;
   }
   async function ingest(page:components["schemas"]["CoordinatorArchive"]){
-  if(!Array.isArray(page.records)||page.records.length>32||
-    page.cursor!==""&&!/^[0-9a-f]{64}$/.test(page.cursor)||
-    page.records.length&&page.cursor<=progress.cursor||
-    !page.records.length&&page.cursor!==progress.cursor||page.next!==undefined&&page.next!==page.cursor)
-    throw new RecoveryFailure("invalid");
   const records=new Map<string,SavedRecord>(),members=new Map<string,TradeMember>();
   const restoredTakes:SignedTradeCommand[]=[],acceptedTakes:{id:string;signed:SignedTradeCommand;receipt:Receipt}[]=[];
   const standingRecords:{state:StandingWindowState;claim?:SignedTradeCommand}[]=[];
   for(const stored of page.records){
     guard();
     const head=openCoordinatorRecovery(keys,authority,stored);
-    if(head.record.payload.kind==="escrow-boarding-phase"||head.record.payload.kind==="escrow-offboarding-phase"){
-      const binding=head.binding,request=head.record.payload.request as Record<string,unknown>;
-      if(head.record.entity!==`eb:${binding.trade_id}:${binding.operation_id}:${binding.phase}`||
-        head.record.payload.generation!==binding.generation||head.record.revision!==1||head.record.parent!==null||
-        !request||recoveryDigest(request)!==binding.request_digest)throw new RecoveryFailure("invalid");
-      const points=retainedEscrowInputs(head.record.entity,head.record.payload);
-      const existing=await recoveryRecord(keys.accountID,head.record.entity);guard();
-      if(existing&&existing.event.id!==head.event.id)throw new RecoveryFailure("invalid");
-      if(!existing)await saveRecovery(keys.accountID,{entity:head.record.entity,event:head.event,parts:head.parts,
-        digest:recoveryDigest(head.record.payload),pending:0},guard,null);
-      guard();retainInputs?.(points);
-      continue;
-    }
     const member=head.record.payload.member as TradeMember|undefined;
     if(member)members.set(member.id,member);
     const signed=head.record.payload.kind==="trade-command"?head.record.payload.signed as SignedTradeCommand:undefined;
-    if(head.record.entity.startsWith("renewal-sponsor:")){
+    if(reservesWalletInputs(head.record.entity)){
       if(!member||!signed||head.record.revision!==1||head.record.parent!==null)throw new RecoveryFailure("invalid");
       const points=await activeEscrowInputs(head.record.entity,head.record.payload);
       const existing=await recoveryRecord(keys.accountID,head.record.entity);guard();
@@ -254,9 +277,7 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
   async function read(){
     const page=await archive(progress.cursor).catch(()=>{throw new RecoveryFailure("unavailable");});
     guard();
-    if(page.account!==keys.coordinationPublicKey||page.network!==NETWORK||page.coordinator!==COORDINATOR||page.authority!==authority||
-      typeof page.complete!=="boolean"||page.head!==""&&!/^[0-9a-f]{64}$/.test(page.head)||page.cursor>page.head||
-      page.complete&&(page.next!==undefined||page.cursor!==page.head))throw new RecoveryFailure("invalid");
+    validateArchivePage(page,keys,authority,progress.cursor);
     return page;
   }
   while(true){

@@ -8,7 +8,8 @@ import type { BrowserContext } from "@playwright/test";
 // Existing signed ancestors only; principal participant identities never sign
 // during collection or the SDK executor test. Everything is synthetic and in RAM.
 export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overrides:Partial<EscrowBinding>={},signedRoot=false,anchorRoot=false,rootVersion=3,outputs=1,exactValue?:number) {
-  const binding:EscrowBinding={tradeID:crypto.randomUUID(),generation:crypto.randomUUID(),role:"principal",maker:"seller",owner:"seller",
+  const binding:EscrowBinding={tradeID:crypto.randomUUID(),generation:crypto.randomUUID(),role:"taker_bond",maker:overrides.role==="maker_bond"?"seller":"buyer",owner:"seller",
+    ...(overrides.role==="maker_bond"&&!overrides.paired?{penaltyAt:1_800_000_000}:{}),
     keys:{buyer:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey()),seller:hex(await owner.xOnlyPublicKey()),
       arbiter:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey()),operator:walletNetwork.signer.slice(2)},delaySeconds:2048,...overrides};
   const contract=escrowContract(binding),funding=SingleKey.fromRandomBytes();
@@ -29,7 +30,7 @@ export async function escrowExitFixture(owner=SingleKey.fromRandomBytes(), overr
   sparseTree.addInput({txid:root.id,index:0,tapKeySig:signedAncestor.getInput(0).tapKeySig});
   const target=new Transaction({version:3});
   target.addInput({txid:signedAncestor.id,index:0,witnessUtxo:{script:onchain.onchainP2TR.script!,amount:151000n},tapInternalKey:await funding.xOnlyPublicKey()});
-  const value=exactValue??(binding.role==="principal"?150000:10000);
+  const value=exactValue??(binding.owner==="seller"&&(binding.role==="taker_bond"||binding.paired)?150000:10000);
   for(let i=0;i<outputs;i++)target.addOutput({script:contract.pkScript,amount:BigInt(value)});target.addOutput(P2A);
   const signedTarget=await funding.sign(target,[0]);
   const request:EscrowExitRequest={binding,txid:signedTarget.id,vout:0,value};

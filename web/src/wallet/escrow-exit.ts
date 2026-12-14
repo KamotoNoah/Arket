@@ -58,8 +58,8 @@ export type EscrowFunding = { destination: string; targets: { vout: number; valu
   // wallet's own vtxo key. It is bound money, recoverable by the SDK, not an
   // exitable output: it never counts as owned and needs no exit package.
   subdust?:{vout:number;script:string;value:number}[];
-  trade?:{member:import("../trade/model").TradeMember;snapshot:import("../protocol").Trade;action:"publish"|"lock"|"take";
-    standing?:import("./standing-store").StandingDeclaration;retryTag?:string;takeReview?:string} };
+  trade?:{member:import("../trade/model").TradeMember;snapshot:import("../protocol").Trade;action:"publish"|"take";
+    standing?:import("./standing-window").WindowDeclaration;retryTag?:string} };
 export function validateEscrowExit(value: EscrowExitMaterial, pkg: ExitPackage) {
   if (hex(escrowContract(value.escrow).pkScript) !== value.script || pkg.steps.some(step=>step.kind!=="bump"))
     throw new Error("Recovery exit must preserve the escrow output without a sweep or refund.");

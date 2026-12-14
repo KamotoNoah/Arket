@@ -9,10 +9,10 @@ import { offchainFixture, encodePSBT, decodePSBT } from "../../test/offchain-fix
 import { ownedExit } from "../../test/owned-exit-fixture";
 import { escrowExitFixture } from "../../test/escrow-exit-fixture";
 import { relayFixture } from "../../test/relay-fixture";
-import { FinancialJournal, FundingAdmissionRefused, financialOperations, journaledOffchainProvider, localFinancialReservations, resumeFinancial } from "./financial";
+import { FinancialJournal, FundingAdmissionRefused, financialOperations, journaledOffchainProvider, localFinancialReservations, resumeFinancial, validateFunding } from "./financial";
 import {reservedInputs} from "./input-exclusions";
 import {tradeCryptoFixture} from "../../test/trade-fixture";
-import {binding as tradeBinding} from "../trade/model";
+import {binding as tradeBinding,details} from "../trade/model";
 import {escrowContract} from "./contracts";
 import { readExitPackage, savedExitMaterials, verifyExitGraph, saveEscrowExit,type ExitMaterial } from "./exit";
 import { RecoveryOutbox } from "./recovery-outbox";
@@ -53,29 +53,54 @@ async function fixture() {
     async close(){replicas.close();await a.close();await b.close();key.fill(0);}};
 }
 
+async function takeFixture(market:Awaited<ReturnType<typeof tradeCryptoFixture>>){
+  let binding=tradeBinding(market.trade,"taker_bond");
+  const sdk=await offchainFixture(operator=>{
+    binding={...binding,keys:{...binding.keys,operator}};
+    return escrowContract(binding).pkScript;
+  },false,false,undefined,true);
+  // This fixture spends a single 150,000-sat input. Choose a trade whose
+  // buyer deposit matches that output exactly, without change.
+  const funding={
+    destination:market.buyerMember.address,targets:[{vout:0,value:150000,binding}],
+    trade:{member:market.buyerMember,snapshot:{...market.trade,state:"listed" as const,principal_sats:"3000000",fiat_minor:"300000",
+      maximum_sats:"3000000",maximum_fiat_minor:"300000",maker_bond_sats:"150000",taker_bond_sats:"150000",maker_fee_sats:"15000",taker_fee_sats:"30000",
+      details:JSON.stringify({...details(market.trade),locks:[],operator:binding.keys.operator,makerBondPaired:undefined})},action:"take" as const},
+  };
+  return {...sdk,funding};
+}
+
+test("only the exact publication or take can execute, while unknown saved funding still reserves inputs",async()=>{
+  const market=await tradeCryptoFixture("seller"),key=generateSecretKey();
+  try{
+    const {funding,request,built,root}=await takeFixture(market);
+    validateFunding(request,funding);
+    const unsupported={...funding,trade:{...funding.trade,action:"lock"}};
+    assert.throws(()=>validateFunding(request,unsupported as typeof funding),/signed publication or take/);
+    assert.throws(()=>validateFunding(request,{...funding,targets:[...funding.targets,...funding.targets]}),/one bound output/);
+    const member={...funding.trade.member,generation:crypto.randomUUID()};
+    assert.throws(()=>validateFunding(request,{...funding,trade:{...funding.trade,member}}),/signed publication or take/);
+    const previous=crypto.randomUUID();
+    await queueRecovery(previous,key,`financial:${built.arkTx.id}:submit`,{stage:"submit",protocol:"arket.market.v1",request,funding:unsupported});
+    const reservations=await localFinancialReservations(previous,key);
+    assert.deepEqual(reservedInputs(reservations),[{txid:root.id,vout:0}]);
+  }finally{market.close();key.fill(0);}
+});
+
 test("definitive admission refusal releases only its current inputs after a durable commit",async t=>{
   const market=await tradeCryptoFixture("seller");
   const account=crypto.randomUUID(),key=generateSecretKey();
   try{
-    let binding=tradeBinding(market.trade,"taker_bond");
-    const create=()=>offchainFixture(operator=>{
-      binding={...binding,keys:{...binding.keys,operator}};
-      return escrowContract(binding).pkScript;
-    },false,false,undefined,true);
-    const rejected=await create(),rejectedBinding=binding,lost=await create(),lostBinding=binding;
+    const rejected=await takeFixture(market),lost=await takeFixture(market);
     const journal=new FinancialJournal(account,key,undefined);
-    const fund=async (j:FinancialJournal,f:typeof rejected,binding:typeof rejectedBinding)=>j.prepareFunding(f.request,{
-      destination:market.buyerMember.address,targets:[{vout:0,value:150000,binding}],
-      trade:{member:market.buyerMember,snapshot:market.trade,action:"take"},
-    });
-    await fund(journal,lost,lostBinding);
+    await journal.prepareFunding(lost.request,lost.funding);
     const lostTransport=journaledOffchainProvider({...lost.transport,async submitTx(tx,cps){
       await lost.transport.submitTx(tx,cps);
       throw new Error("lost submission reply");
     }},journal,async()=>{},async()=>undefined,async()=>false);
     await assert.rejects(lostTransport.submitTx(lost.request.signedArkTx,lost.request.checkpointTxs),/lost submission reply/);
 
-    const row=await fund(journal,rejected,rejectedBinding);
+    const row=await journal.prepareFunding(rejected.request,rejected.funding);
     const refuses=async()=>{throw new FundingAdmissionRefused(new Error("refused admission"),()=>{});};
     const provider=(j:FinancialJournal)=>journaledOffchainProvider(rejected.transport,j,refuses,async()=>undefined,async()=>false);
     const submit=(j:FinancialJournal)=>provider(j).submitTx(rejected.request.signedArkTx,rejected.request.checkpointTxs);

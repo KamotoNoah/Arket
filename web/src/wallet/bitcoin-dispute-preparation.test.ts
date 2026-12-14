@@ -7,7 +7,7 @@ import {OnchainWallet,SingleKey,Transaction,CSVMultisigTapscript,DefaultContract
 import {bitcoinDisputeFixture} from "../../test/bitcoin-dispute-fixture";
 import {relayFixture} from "../../test/relay-fixture";
 import {prepareBitcoinDispute,approveBitcoinDispute,checkpointBitcoinOutcome,handoffBitcoinDispute} from "./bitcoin-dispute-execution";
-import {bitcoinDisputeTemplate} from "./bitcoin-dispute";
+import {bitcoinDisputeTemplate,bitcoinExitTotal} from "./bitcoin-dispute";
 import {feeRecords,packageIDFor,preparationID,type BitcoinDisputePreparation} from "./bitcoin-recovery";
 import {bitcoinJournalEntity} from "./bitcoin-journal";
 import {RecoveryReplicas,decodeRecovery} from "./recovery";
@@ -153,7 +153,7 @@ test("a shared fee parent is quoted once per review and survives reversed escrow
   status.mock.resetCalls();
   assert.deepEqual(await expectFunding(reversed),funding);
   assert.deepEqual(reads(),[f.f.root.id,parent].sort());
-  await assert.rejects(prepareBitcoinDispute({...f.o,materials:[materials[0],materials[0],materials[2]]}),/original escrow/);
+  await assert.rejects(prepareBitcoinDispute({...f.o,materials:[materials[0],materials[0]]}),/original escrow/);
   const coin=deposit(funding.topUp);
   const sign=t.mock.method(keys.bitcoin,"sign");
   const checkpoint=replicas.checkpoint.bind(replicas);
@@ -298,6 +298,29 @@ test("a partial balance and one top-up cover the exact two-input fee",async()=>{
   assert.equal(review.feeSats,partial.topUp+450-546);
   assert.equal(review.totalFeeSats,partial.totalFeeSats);
   assert.ok(review.totalFeeSats>empty.totalFeeSats,"the second input raises the fee");
+  assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
+ }finally{await f.close();}
+});
+test("Bitcoin exit fees cap the payout and all ancestor fees together",()=>{
+ assert.equal(bitcoinExitTotal(10_000,90_000),100_000);
+ assert.equal(bitcoinExitTotal(100_000,0),100_000);
+ for(const [payout,ancestors] of [[10_001,90_000],[0,1],[1,-1],[1,0.5],[1,Number.MAX_SAFE_INTEGER]])
+  assert.throws(()=>bitcoinExitTotal(payout,ancestors),/exit limit/);
+});
+for(const reviewed of [false,true])test(`restored Bitcoin fees obey the exit limit ${reviewed?"with":"without"} a saved review`,async()=>{
+ const f=await fixture();
+ try{
+  const {child,feeSats,feeAddress,feeRate,feeRoots,materials}=f.f.value;
+  const plan:BitcoinDisputePreparation={id:"",trade:checkpointTrade(f.o.trade),
+   parent:psbtString(bitcoinDisputeTemplate(f.o.trade)),child,feeSats:reviewed?feeSats:100_001,feeRate,feeAddress,feeRoots,materials};
+  plan.id=preparationID(plan);
+  const entity=`bitcoin-preparation:${f.o.trade.id}`,{accountID,recovery}=f.o.keys;
+  const fees={ancestors:{feeSats:100_001-feeSats,children:[],budget:{id:plan.id,limit:feeSats-1}},standaloneRoots:[]};
+  await queueRecovery(accountID,recovery,entity,{kind:"bitcoin-dispute-preparation",preparation:plan,
+   ...(reviewed?{feePlan:recoveryDigest(fees)}:{})});
+  if(reviewed)await queueRecovery(accountID,recovery,entity+":review",{kind:"bitcoin-dispute-review",preparation:plan.id,...fees});
+  await assert.rejects(prepareBitcoinDispute(f.o),/exit limit/);
+  if(reviewed)await assert.rejects(approveBitcoinDispute({...f.o,id:"",commands:f.transport}),/exit limit/);
   assert.equal(f.commands,0);assert.equal(f.broadcasts.length,0);
  }finally{await f.close();}
 });

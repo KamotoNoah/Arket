@@ -20,9 +20,9 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
  const keys=deriveKeys(phrase);
  try{
   await expect.poll(()=>page.evaluate(async({account,operation})=>{
-   const name=`arket.v2.recovery.mutinynet:arket-local-v1:${account}`;
+   const name=`arket.v3.mutinynet:arket-local-v1.recovery:${account}`;
    if(!(await indexedDB.databases()).some(db=>db.name===name))return [];
-   const req=indexedDB.open(name,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+   const req=indexedDB.open(name),db=await new Promise<IDBDatabase>((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
    try{
     if(!db.objectStoreNames.contains("records"))return [];
     const store=db.transaction("records").objectStore("records");
@@ -30,7 +30,7 @@ async function recipientRecovered(page:Page,phrase:string,operation:string){
    }finally{db.close();}
   },{account:keys.accountID,operation}),{timeout:30000}).toEqual([`financial:${operation}:submit`,`financial:${operation}:finalize`,`financial:${operation}:observed`]);
   const saved=await page.evaluate(async({account,operation})=>{
-   const open=indexedDB.open(`arket.v2.recovery.mutinynet:arket-local-v1:${account}`,5),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+   const open=indexedDB.open(`arket.v3.mutinynet:arket-local-v1.recovery:${account}`),db=await new Promise<IDBDatabase>((resolve,reject)=>{open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
    try{return await new Promise<SavedRecord>((resolve,reject)=>{const read=db.transaction("records").objectStore("records").get(`financial:${operation}:finalize`);read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
   },{account:keys.accountID,operation});
   return {event:saved.event.id,payload:decodeRecovery(keys.recovery,saved.event,saved.parts).payload};
@@ -96,7 +96,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   const beforePairing={submit:f.calls.submitArk,finalize:f.calls.finalizeArk};
   await close(makerContext);
   await confirmFundedTake(taker);
-  await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(makerRole==="seller"?2:3);
+  await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(2);
   expect(details(await f.trade(id)).makerBondPaired).toBeFalsy();
   if(contractDescription)await expect(taker.locator(".contract-description-text")).toHaveText(contractDescription);
   await uiCapture(taker,`async-trades/${makerRole}-${outcome}`,"maker-offline",true);
@@ -111,18 +111,32 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk}).toEqual({submit:beforePairing.submit+2,finalize:beforePairing.finalize+2});
   }
   if(makerRole==="seller"){
-   await expect.poll(async()=>details(await f.trade(id)).locks.length).toBe(3);
+   expect(details(await f.trade(id)).locks.map(lock=>lock.value)).toEqual([105000,5000]);
    await close(makerContext);
    taker=await reopen(takerContext,id);
   }
   let buyer=pages.get(buyerContext)!;
   await expect(buyer.getByRole("region",{name:"Chat",exact:true})).toBeVisible({timeout:30000});
   // Chat and payment reporting also catch up without a simultaneous peer.
+  const interruptChat=makerRole==="buyer"&&outcome==="refund";
+  if(interruptChat)stop=f.serviceHook(async(request,phase)=>{
+   if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command.action==="chat")return false;
+  });
   await buyer.getByLabel("Message",{exact:true}).fill("Already agreed.\nThe peer can read this after reopening.");
   await buyer.getByRole("button",{name:"Send",exact:true}).click();
   await buyer.getByRole("button",{name:/^I've sent /}).click();
-    await buyer.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+  await buyer.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
   await expect.poll(async()=>(await f.trade(id)).state).toBe("payment_sent");
+  // Payment can reach the service while a message is still local. Exercise
+  // sender recovery explicitly and confirm delivery before switching peers.
+  const status=()=>buyer.locator(".chat-message.is-own").filter({hasText:"Already agreed."}).locator("small");
+  if(interruptChat){
+   await expect(status()).toHaveText("You · sending");
+   await close(buyerContext);
+   stop();
+   buyer=await reopen(buyerContext,id);
+  }
+  await expect(status()).toHaveText("You");
   await close(buyerContext);
   let seller:Page;
   if(parkedChange){

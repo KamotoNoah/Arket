@@ -12,7 +12,7 @@ exec 9>"$artifacts/native-build.lock"
 flock -n 9 || { echo 'Another native build is running.' >&2; exit 1; }
 source "$repo/scripts/native-web.sh"
 prepare_native_web "$bootstrap" "$source_dir"
-cargo build --locked --release --manifest-path native/Cargo.toml
+build_linux_desktop
 verify_coordinated_descriptor "$bootstrap" "$source_dir"
 out="$CARGO_TARGET_DIR/release/arket-desktop"
 if [[ -n "${ARKET_NATIVE_OUTPUT_DIR:-}" ]]; then

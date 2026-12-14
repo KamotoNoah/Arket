@@ -58,7 +58,7 @@ export interface components {
             service: string;
             id: string;
             /** @enum {string} */
-            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "changes" | "admin" | "arbiter";
+            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "changes" | "telegram" | "admin" | "arbiter";
             digest: string;
             reply: string;
             /** Format: int64 */
@@ -144,7 +144,6 @@ export interface components {
             fiat_currency: string;
             generation?: string;
             outcome?: string;
-            current_policy: boolean;
             details_available: boolean;
             needs_escrow_follow_up?: boolean;
             maker_bond_paired?: boolean;
@@ -208,15 +207,55 @@ export interface components {
             standingKeys?: {
                 [key: string]: unknown;
             }[];
+            economics?: components["schemas"]["TradeEconomics"];
+            offerLimits?: components["schemas"]["OfferLimits"];
             escrowReserve?: number;
             swiftProfiles?: components["schemas"]["SWIFTProfile"][];
             fundingWindows?: components["schemas"]["FundingWindows"];
             /** @description Effective whole-hour payment policy per catalog method, with durations expressed in seconds. */
             paymentWindows?: components["schemas"]["PaymentMethodPolicy"][];
         };
+        /** @description Maker and taker sign these integer terms. Omission selects the fixed protocol defaults. */
+        TradeEconomics: {
+            /** Format: int64 */
+            minSats: number;
+            /** Format: int64 */
+            maxSats: number;
+            /** Format: int64 */
+            depositBps: number;
+            /** Format: int64 */
+            makerFeeBps: number;
+            /** Format: int64 */
+            takerFeeBps: number;
+            /** Format: int64 */
+            slashBps: number;
+            /** Format: int64 */
+            slashPlatformBps: number;
+        };
+        /** @description Coordinator admission rules for new listings. Durations are in seconds. */
+        OfferLimits: {
+            /** Format: int64 */
+            minPremiumBps: number;
+            /** Format: int64 */
+            maxPremiumBps: number;
+            /** Format: int64 */
+            minListing: number;
+            /** Format: int64 */
+            defaultListing: number;
+            /** Format: int64 */
+            maxListing: number;
+            /** Format: int64 */
+            draftLifetime: number;
+            /** Format: int64 */
+            maxFiatMinor: number;
+            maxMethods: number;
+            currencies: string[];
+            methods: string[];
+        };
         FundingWindows: {
             instant: components["schemas"]["FundingWindowPolicy"];
             other: components["schemas"]["FundingWindowPolicy"];
+            slow?: components["schemas"]["FundingWindowPolicy"];
         };
         FundingWindowPolicy: {
             choices: number[];
@@ -229,6 +268,7 @@ export interface components {
             min: number;
             default: number;
             ceil: number;
+            chatSeconds?: number;
         };
         SWIFTProfile: {
             currency: string;
@@ -354,6 +394,7 @@ export interface components {
             minimum_sats?: components["schemas"]["Decimal"];
             maximum_sats?: components["schemas"]["Decimal"];
             maximum_fiat_minor?: components["schemas"]["Decimal"];
+            economics?: components["schemas"]["TradeEconomics"];
             /** @description Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. */
             trade_window?: number;
             fiat_currency: string;
@@ -385,7 +426,7 @@ export interface components {
             trade_id: string;
             expected_revision: components["schemas"]["Decimal"];
             /** @enum {string} */
-            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "lock" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
+            action: "draft" | "discard" | "publish" | "pause" | "resume" | "match" | "pair_bond" | "funding" | "payout" | "replace_payout" | "paid" | "release" | "withdraw" | "cancel_early" | "return_cancelled" | "cancel" | "decline" | "retract" | "refund" | "prepared" | "complete" | "chat" | "dispute" | "renew_escrow" | "evidence" | "accept_ruling" | "bitcoin" | "handoff_bitcoin" | "review" | "ruling" | "standing" | "admin";
             payload: string;
             network: components["schemas"]["DeploymentNetwork"];
             coordinator: string;
@@ -400,10 +441,12 @@ export interface components {
         DirectFundingTerms: {
             /**
              * Format: int64
-             * @description Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only.
+             * @description Seconds from match. The fastest selected category sets the choices.
              */
             fundingWindow: number;
             autoPairBuyer?: boolean;
+            /** @description Seller's signed limit for automatic funding from the sale amount set aside at publication. */
+            autoPairSellerMaxSats?: string;
         };
         TakeTerms: {
             accountBinding: string;

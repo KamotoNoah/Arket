@@ -24,7 +24,7 @@ func (a *API) writerCall(ctx context.Context, signed wire.SignedWriterCommand) (
 		failure = &applicationError{403, "invalid_writer_signature", "The coordination key and claimed device must sign these exact writer bytes."}
 		return
 	}
-	if failure = a.writerScopeCall(ctx, signed); failure != nil {
+	if failure = a.writerScopeCall(ctx, signed, nil); failure != nil {
 		return
 	}
 	if c.Action == "archive" {
@@ -59,8 +59,8 @@ func (a *API) writerCall(ctx context.Context, signed wire.SignedWriterCommand) (
 		var complete bool
 		var err error
 		_ = json.Unmarshal(initial, &batch)
-		if strings.HasPrefix(batch.Kind, "escrow-") {
-			return applicationResult{}, &applicationError{409, "trade_rail_retired", "The original native escrow phase remains reserved."}
+		if batch.Kind != "" && batch.Kind != "boarding-register" {
+			return applicationResult{}, &applicationError{409, "writer_unobserved", "Unknown batch type. The operation remains fenced."}
 		}
 		if batch.Kind == "boarding-register" {
 			var final ark.BatchRequest

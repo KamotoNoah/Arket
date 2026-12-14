@@ -31,7 +31,8 @@ export function HelpMenu() {
       }}>
       <a href="#help"><BookOpen aria-hidden="true" />Help Center</a>
       <a href="#help/start/first-trade">Your first trade</a>
-      <a href="#help/problems/pending">Payment pending?</a>
+      <a href="#help/wallet/balance#did-my-wallet-payment-go-through">Wallet payment pending?</a>
+      <a href="#help/problems/trade-payment#i-paid-wheres-my-bitcoin">I paid the seller</a>
     </nav>
   </>;
 }

@@ -1,3 +1,4 @@
+import {POLICY} from "../src/protocol";
 import {test,expect} from "@playwright/test";
 import {createWallet,openMarket,observeMarketMessages} from "./helpers";
 import {uiCapture} from "./ui-review";
@@ -36,7 +37,7 @@ test("public listings reopen offline",async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}});
  const id="00000000-0000-4000-8000-000000000001",first=`article[data-offer-id="${id}"]`;
  const trade:import("../src/protocol").Trade={id,revision:"1",state:"listed",maker_role:"seller",maker:"a".repeat(64),
-  principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:"arket-market-v4",maker_bond_sats:"5000",
+  principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",
   taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"500",fixture:true};
  const seed=f.serviceHook(async(request,phase)=>{
   if(phase==="request"&&request.operation==="snapshot"&&JSON.parse(request.payload).listed){
@@ -46,13 +47,19 @@ test("public listings reopen offline",async({browser})=>{
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openMarket(page);
   await expect(page.locator(first)).toBeVisible();seed();
-  await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem("arket.market.public-listings:mutinynet:arket-local-v1")??"[]").some((row:{id:string})=>row.id===id),id)).toBe(true);
+  await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem("arket.v3.mutinynet:arket-local-v1.public-listings")??"[]").some((row:{id:string})=>row.id===id),id)).toBe(true);
+  await page.evaluate(()=>{
+   const key="arket.v3.mutinynet:arket-local-v1.public-listings";
+   const rows=JSON.parse(localStorage.getItem(key)!);
+   localStorage.setItem(key,JSON.stringify([...rows,{...rows[0],id:crypto.randomUUID(),policy_id:"unknown"}]));
+  });
   await page.close();
   let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
   const stop=f.serviceHook(async(request,phase)=>{if(phase==="request"&&["authenticate","snapshot"].includes(request.operation))await held;});
   try{
    const reopened=await context.newPage();await reopened.goto(f.url);await openMarket(reopened,false);
    await expect(reopened.locator(first)).toBeVisible();
+   await expect(reopened.locator("article[data-offer-id]")).toHaveCount(1);
    expect(await reopened.locator("[data-application]").getAttribute("data-coordinator-connected")).not.toBe("true");
    expect(await reopened.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   }finally{release();stop();}

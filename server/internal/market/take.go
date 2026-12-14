@@ -41,36 +41,25 @@ func takeContribution(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Tr
 // These targets depend on the signed candidate, not on an Ark transaction
 // ID. A Bitcoin batch can use the same targets when its outputs are observed.
 func takeContributionTargets(candidate wire.Trade, d TradeDetails) ([]Lock, error) {
-	roles := []string{"taker_bond"}
-	if candidate.MakerRole == "buyer" {
-		roles = append(roles, "principal")
+	value := LockValue(candidate, d, "taker_bond")
+	pk, err := ContractScript(candidate, d, "taker_bond")
+	if err != nil || value <= 0 {
+		return nil, errors.New("take contribution target is unavailable")
 	}
-	targets := make([]Lock, 0, len(roles))
-	for _, role := range roles {
-		value := Bond(candidate, role)
-		if role == "principal" {
-			value, _ = Decimal(candidate.PrincipalSats)
-		}
-		pk, err := ContractScript(candidate, d, role)
-		if err != nil || value <= 0 {
-			return nil, errors.New("take contribution target is unavailable")
-		}
-		targets = append(targets, Lock{Role: role, Value: value, Script: hex.EncodeToString(pk)})
-	}
-	return targets, nil
+	return []Lock{{Role: "taker_bond", Value: value, Script: hex.EncodeToString(pk)}}, nil
 }
 
 func TakeCandidate(offer wire.Trade, signed wire.SignedTradeCommand) (wire.Trade, TradeDetails, TradePayload, error) {
 	d, err := ReadDetails(offer)
-	var p TradePayload
 	c := signed.Command
-	if err != nil || !ValidateTradeCommand(c) || !Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) ||
+	p, payloadErr := DecodeTradePayload(c.Payload)
+	if err != nil || payloadErr != nil || !ValidateTradeCommand(c) || !Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) ||
 		c.Action != "match" || c.TradeId != offer.Id || c.Actor == offer.Maker ||
-		json.Unmarshal([]byte(c.Payload), &p) != nil || p.Generation != d.Generation ||
+		p.Generation != d.Generation ||
 		p.Person == nil || p.Person.Actor != c.Actor || !ValidPerson(*p.Person, d.Operator) ||
 		p.Person.Key == d.Maker.Key || p.Person.Key == d.Arbiter || p.Person.Key == d.Operator ||
 		p.Rate == nil || p.Rate.Currency != offer.FiatCurrency || VerifyRate(*p.Rate, d.Arbiter, false) != nil ||
-		p.Policy != offer.PolicyId || p.Currency != offer.FiatCurrency ||
+		p.Policy != offer.PolicyId || !sameEconomics(p.Economics, offer.Economics) || p.Currency != offer.FiatCurrency ||
 		d.DirectFunding == nil || p.DirectFunding == nil || *d.DirectFunding != *p.DirectFunding ||
 		!ValidFundingWindow(d.DirectFunding.FundingWindow) ||
 		p.Window != d.Window || p.PremiumBps != d.PremiumBps || p.PublicDuration != d.PublicDuration ||
@@ -129,28 +118,30 @@ func (a *Authority) ValidateTakeReturn(offer wire.Trade, signed wire.SignedTrade
 	if err != nil || d.Arbiter != a.PublicKey {
 		return t, d, p, errors.New("take return has no authenticated contribution")
 	}
-	outputs, err := takeReturnOutputs(d)
+	outputs, err := takeReturnOutputs(t, d)
 	if err != nil {
 		return t, d, p, err
 	}
 	executor := Role(t, signed.Command.Actor)
-	err = validatePayout(t, d, *p.Payout, a.CheckpointScript, outputs, len(d.Locks), executor, d.Taker.Key)
+	// The public trade may already hold the winner's paired escrow. Verify
+	// this payer's separate return without changing the terms used to match.
+	spend := d
+	spend.Outcome = "take_return"
+	err = validatePayout(t, spend, *p.Payout, a.CheckpointScript, outputs, executor, spend.Taker.Key)
 	return t, d, p, err
 }
 
-func takeReturnOutputs(d TradeDetails) ([]*btcwire.TxOut, error) {
-	if d.Taker == nil || len(d.Locks) < 1 || len(d.Locks) > 2 {
-		return nil, errors.New("missing take return contribution")
+func takeReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
+	targets, err := takeContributionTargets(t, d)
+	if err != nil || d.Taker == nil || len(d.Locks) != 1 || !ValidKey(d.Locks[0].Txid) || d.Locks[0].Vout != 0 ||
+		d.Locks[0].Role != targets[0].Role || d.Locks[0].Script != targets[0].Script || d.Locks[0].Value != targets[0].Value {
+		return nil, errors.New("take return requires the exact contribution")
 	}
 	pk, err := AddressScript(d.Taker.Address, d.Operator)
 	if err != nil {
 		return nil, err
 	}
-	var amount int64
-	for _, l := range d.Locks {
-		amount += l.Value
-	}
-	return []*btcwire.TxOut{btcwire.NewTxOut(amount, pk)}, nil
+	return []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, pk)}, nil
 }
 
 // losingTake checks whether the signed attempt can still win this generation.

@@ -54,6 +54,16 @@ type BitcoinAncestorFees struct {
 		Limit int64  `json:"limit"`
 	} `json:"budget"`
 }
+
+// The ancestor subtotal includes fixed root fees. Budget.Limit is the
+// remaining allowance after those roots.
+func (p *BitcoinSettlement) withinFeeLimit() bool {
+	const maxFee = 100_000
+	return p != nil && p.Ancestors != nil && p.Ancestors.FeeSats >= 0 &&
+		p.FeeSats > 0 && p.FeeSats <= maxFee-p.Ancestors.FeeSats &&
+		p.Ancestors.Budget.Limit > 0 && p.Ancestors.Budget.Limit <= maxFee
+}
+
 type BitcoinConfirmation struct {
 	Txid      string `json:"txid"`
 	BlockHash string `json:"blockHash"`
@@ -91,7 +101,7 @@ func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error)
 	if err != nil {
 		return nil, err
 	}
-	amounts, err := AllocateContributions(d.Locks, *d.Allocation)
+	amounts, err := AllocateContributions(t, *d.Allocation)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +135,7 @@ func bitcoinAwardOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error)
 // its share. This recomputes the same original CSV leaf and every output.
 func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement) error {
 	invalid := errors.New("Bitcoin settlement differs from the exact ruling, inputs or approved fee")
-	if p.Progress != nil || p.Handoff != "" || p.Ancestors == nil || p.Ancestors.FeeSats < 0 || p.Ancestors.FeeSats > 100000 || p.Ancestors.Budget.Limit < 1 || p.Ancestors.Budget.Limit > 100000 || !ValidKey(p.Ancestors.Budget.ID) || len(p.Ancestors.Children) > 128 {
+	if p.Progress != nil || p.Handoff != "" || !p.withinFeeLimit() || !ValidKey(p.Ancestors.Budget.ID) || len(p.Ancestors.Children) > 128 {
 		return invalid
 	}
 	seenChildren := make(map[string]bool)
@@ -135,8 +145,8 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 		}
 		seenChildren[id] = true
 	}
-	if d.Ruling == nil || !RulingUsesBitcoin(t, d) || !d.MakerBondPaired || len(d.Locks) != 3 ||
-		p.Generation != d.Generation || p.Ruling != RulingDigest(*d.Ruling) || p.FeeSats < 1 || math.IsNaN(p.FeeRate) || math.IsInf(p.FeeRate, 0) || p.FeeRate < 1 || p.FeeRate > 1000 || len(p.FeeRoots) < 1 || len(p.FeeRoots) > 99 {
+	if d.Ruling == nil || !RulingUsesBitcoin(t, d) || !d.MakerBondPaired || !validEscrows(t, d, d.Locks) ||
+		p.Generation != d.Generation || p.Ruling != RulingDigest(*d.Ruling) || math.IsNaN(p.FeeRate) || math.IsInf(p.FeeRate, 0) || p.FeeRate < 1 || p.FeeRate > 1000 || len(p.FeeRoots) < 1 || len(p.FeeRoots) > 99 {
 		return invalid
 	}
 	var ruling TradePayload
@@ -149,7 +159,7 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 	}
 	tx := packet.UnsignedTx
 	expected, err := bitcoinAwardOutputs(t, d)
-	if err != nil || tx.Version != 3 || tx.LockTime != 0 || len(tx.TxIn) != 3 || len(tx.TxOut) != len(expected)+1 {
+	if err != nil || tx.Version != 3 || tx.LockTime != 0 || len(tx.TxIn) != EscrowLockCount || len(tx.TxOut) != len(expected)+1 {
 		return invalid
 	}
 	for i, out := range expected {
@@ -182,7 +192,8 @@ func ValidateBitcoinSettlement(t wire.Trade, d TradeDetails, p BitcoinSettlement
 		}
 		if input.PreviousOutPoint.Hash.String() != lock.Txid || input.PreviousOutPoint.Index != lock.Vout || input.Sequence != uint32(d.Delay/512)|btcwire.SequenceLockTimeIsSeconds ||
 			len(input.SignatureScript) != 0 || len(input.Witness) != 0 || meta.WitnessUtxo == nil || meta.WitnessUtxo.Value != lock.Value || hex.EncodeToString(meta.WitnessUtxo.PkScript) != lock.Script ||
-			len(meta.TaprootLeafScript) != 1 || !bytes.Equal(meta.TaprootLeafScript[0].Script, leafScript) {
+			len(meta.TaprootLeafScript) != 1 || meta.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion ||
+			!bytes.Equal(meta.TaprootLeafScript[0].Script, leafScript) {
 			return invalid
 		}
 		treeKey, _, e := contract.TapTree()

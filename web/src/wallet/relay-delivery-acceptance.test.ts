@@ -34,7 +34,7 @@ const settle = async () => new Promise(resolve => setTimeout(resolve, 120));
 // previous test's delivery records inside one process.
 const clearOperatorStore = async () => {
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase("arket.v2.recovery.mutinynet:arket-local-v1:operator-deliveries");
+    const request = indexedDB.deleteDatabase("arket.v3.mutinynet:arket-local-v1.recovery:operator-deliveries");
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error ?? new Error("Could not reset the operator delivery store."));
     request.onblocked = () => reject(new Error("The operator delivery store is blocked."));
@@ -226,20 +226,24 @@ test("large signed packages eventually reach canonical storage within the assemb
  const {bitcoinDisputeFixture}=await import("../../test/bitcoin-dispute-fixture");
  const {DisputeDeliveryStorageError,sealBitcoinDispute,retainBitcoinDispute}=await import("./bitcoin-dispute");
  const {tradeKeys}=await import("./keys");
- const {DeliveryAssembly,MAX_PENDING_BYTES,wrapDisputeDelivery,unwrapDeliveryWrap,assembleDelivery}=await import("./relay-delivery");
- const fixtures=[];
+ const {DeliveryAssembly,DELIVERY_CHUNK_CHARS,MAX_PENDING_BYTES,wrapDisputeDelivery,unwrapDeliveryWrap,assembleDelivery}=await import("./relay-delivery");
+ const fixtures:Awaited<ReturnType<typeof bitcoinDisputeFixture>>[]=[];
  const originalPut=IDBObjectStore.prototype.put;
  let failStorage=true,context=false,refused=0,peak=0;
  const assembly=new DeliveryAssembly(),committed=new Set<string>();
  try{
-  for(let i=0;i<5;i++)fixtures.push(await bitcoinDisputeFixture("buyer","buyer",undefined,2200));
   const groups:{f:typeof fixtures[number];chunks:import("./relay-delivery").DeliveryChunk[]}[]=[];
-  for(const f of fixtures){
+  // Compressed graph size varies with the funded outputs and the encrypted chunks.
+  for(let capacity=0;capacity<=MAX_PENDING_BYTES;){
+   const f=await bitcoinDisputeFixture("buyer","buyer",undefined,2200);
+   fixtures.push(f);
    const delivery=await sealBitcoinDispute(f.trade,f.value,f.arbiterSecret,"seller"),own=tradeKeys(f.seller,f.trade.id);
    try{groups.push({f,chunks:wrapDisputeDelivery(delivery,f.arbiterSecret,own.chatPublicKey).map(event=>unwrapDeliveryWrap(event,own.chat,f.data.arbiter)!) });}
    finally{own.chat.fill(0);own.persona.fill(0);}
+   const count=groups.at(-1)!.chunks.length;
+   assert.ok(count>0);
+   capacity+=count*DELIVERY_CHUNK_CHARS;
   }
-  assert.ok(groups.reduce((n,g)=>n+g.chunks.length*16000,0)>MAX_PENDING_BYTES,"real graph packages exceed simultaneous capacity");
   IDBObjectStore.prototype.put=function(value,...args){
    if(failStorage&&(value as {entity?:string})?.entity?.startsWith("bitcoin-outcome:")){failStorage=false;this.transaction.abort();return undefined as unknown as IDBRequest;}
    return Reflect.apply(originalPut,this,[value,...args]);

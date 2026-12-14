@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# Build and privately sign the arm64 Android qualification APK.
+# Build the arm64 Android qualification APK. CI signs releases on a separate runner.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export ARKET_ARTIFACTS
 ARKET_ARTIFACTS=$(node "$repo/scripts/artifact-root.mjs")
 artifacts=$ARKET_ARTIFACTS
-case $# in
-  1) bootstrap=$(node "$repo/scripts/artifact-root.mjs" --descriptor); signing=$(realpath -e "$1");;
-  2) bootstrap=$(realpath -e "$1"); signing=$(realpath -e "$2");;
-  *) echo 'Usage: bash scripts/native-android.sh [descriptor.json] /path/to/private-signing.p12' >&2; exit 2;;
-esac
+if [[ ${1:-} == --unsigned && $# == 2 ]]; then
+  bootstrap=$(realpath -e "$2")
+  signing=''
+else
+  case $# in
+    1) bootstrap=$(node "$repo/scripts/artifact-root.mjs" --descriptor); signing=$(realpath -e "$1");;
+    2) bootstrap=$(realpath -e "$1"); signing=$(realpath -e "$2");;
+    *) echo 'Usage: bash scripts/native-android.sh [descriptor.json] /path/to/private-signing.p12 | --unsigned descriptor.json' >&2; exit 2;;
+  esac
+fi
 relay_ca=${ARKET_RELAY_CA:-}
 if [[ -n "$relay_ca" ]]; then relay_ca=$(realpath -e "$relay_ca"); fi
 arti=${ARKET_ANDROID_ARTI:-}
@@ -24,10 +29,15 @@ if [[ -z "$arti" ]] && node -e 'process.exit(require("./.local/native-service.js
   echo 'Installed Tor routes require the bundled Arti executable.' >&2; exit 1
 fi
 export GRADLE_USER_HOME="$artifacts/native-gradle"
-cli="$artifacts/native-android-tools/node_modules/.bin/tauri"
-if [[ ! -x "$cli" || $("$cli" --version) != 'tauri-cli 2.12.6' ]]; then
-  npm install --prefix "$artifacts/native-android-tools" --no-audit --no-fund --save-exact @tauri-apps/cli@2.12.6
+tool_dir="$artifacts/native-android-tools"
+cli="$tool_dir/node_modules/.bin/tauri"
+if [[ ! -x "$cli" ]] || ! cmp -s "$repo/native/cli/package-lock.json" "$tool_dir/package-lock.json"; then
+  mkdir -p "$tool_dir"
+  cp -- "$repo"/native/cli/package{,-lock}.json "$tool_dir/"
+  npm ci --prefix "$tool_dir" --ignore-scripts --no-audit --no-fund
 fi
+expected_cli=$(node -p 'require(process.argv[1]).dependencies["@tauri-apps/cli"]' "$repo/native/cli/package.json")
+[[ $("$cli" --version) == "tauri-cli $expected_cli" ]] || { echo 'Unexpected native CLI version.' >&2; exit 1; }
 cd native
 # The pinned CLI owns the generated scaffold. Reuse Gradle caches, not old manifest edits.
 if [[ ! -d gen/android ]]; then "$cli" android init --ci; fi
@@ -46,7 +56,7 @@ if [[ -n "$relay_ca" ]]; then
 else
   rm -f -- "$ca_resource"
 fi
-install -m 644 android/{MainActivity,ConnectionPlugin,DeviceVault}.kt "$app/src/main/java/org/arket/wallet/"
+install -m 644 android/{MainActivity,ConnectionPlugin,DeviceVault,TradeNotifications}.kt "$app/src/main/java/org/arket/wallet/"
 if ! grep -q 'androidx.webkit:webkit:1.14.0' "$app/build.gradle.kts"; then
   printf '\ndependencies { implementation("androidx.webkit:webkit:1.14.0") }\n' >> "$app/build.gradle.kts"
 fi
@@ -75,22 +85,27 @@ verify_coordinated_descriptor "$bootstrap" "$source_dir"
 [[ $(sha256sum Cargo.lock) == "$lock_before" ]] || { echo 'Android build changed the pinned Cargo.lock.' >&2; exit 1; }
 unsigned=gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
 out="${ARKET_NATIVE_OUTPUT_DIR:-$artifacts/native-android}/arket-arm64.apk"
+if [[ -z "$signing" ]]; then out="${out%.apk}-unsigned.apk"; fi
 mkdir -p "$(dirname "$out")"
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
 stage=$(mktemp -d "$(dirname "$out")/.signing.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-"$build_tools/zipalign" -P 16 -f 4 "$unsigned" "$stage/aligned.apk"
-# apksigner prompts for the existing private keystore password on stdin.
-"$build_tools/apksigner" sign --ks "$signing" --ks-key-alias arket --out "$stage/signed.apk" "$stage/aligned.apk"
-"$build_tools/apksigner" verify "$stage/signed.apk"
-"$build_tools/zipalign" -c -P 16 4 "$stage/signed.apk"
+apk="$stage/aligned.apk"
+"$build_tools/zipalign" -P 16 -f 4 "$unsigned" "$apk"
+if [[ -n "$signing" ]]; then
+  # apksigner prompts for the existing private keystore password on stdin.
+  "$build_tools/apksigner" sign --ks "$signing" --ks-key-alias arket --out "$stage/signed.apk" "$apk"
+  apk="$stage/signed.apk"
+  "$build_tools/apksigner" verify "$apk"
+fi
+"$build_tools/zipalign" -c -P 16 4 "$apk"
 expected=lib/arm64-v8a/libarket_installed.so
 if [[ -n "$arti" ]]; then expected+=$'\n'lib/arm64-v8a/libarti_cli.so; fi
-libraries=$(unzip -Z1 "$stage/signed.apk" | grep '^lib/.*\.so$' | LC_ALL=C sort)
+libraries=$(unzip -Z1 "$apk" | grep '^lib/.*\.so$' | LC_ALL=C sort)
 [[ "$libraries" == "$expected" ]] || { echo 'Unexpected native APK contents.' >&2; exit 1; }
 while IFS= read -r entry; do
-  unzip -p "$stage/signed.apk" "$entry" > "$stage/library.so"
+  unzip -p "$apk" "$entry" > "$stage/library.so"
   android_elf "$stage/library.so" || { echo "Wrong architecture or ELF alignment: $entry" >&2; exit 1; }
 done <<< "$libraries"
-mv -f -- "$stage/signed.apk" "$out"
+mv -f -- "$apk" "$out"
 printf 'Android build: %s\n' "$out"

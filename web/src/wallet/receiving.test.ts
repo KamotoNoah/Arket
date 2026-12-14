@@ -1,7 +1,9 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {createSwapClient} from "@arkade-os/swap";
 import {ReceivingSession} from "./lightning";
+import mainnetSolver from "./mainnet-solver.json" with {type:"json"};
 import {FinancialPending,type WalletState} from "./types";
 import {fixtureSwap} from "../../test/swap-record";
 
@@ -150,6 +152,25 @@ for(const attempts of [false,true])test(`an accepted ${attempts?"uncertain":"pre
  finally{f.session.close();}
 });
 
+for(const source of ["offline","signed","tampered"] as const)
+test(`mainnet Lightning routes through the bundled solver within its limits (${source})`,async()=>{
+ const {name,discovery_pubkey,transports}=mainnetSolver,network="bitcoin",now=Math.floor(Date.now()/1000);
+ // A local pin is trusted configuration. A registry pointer requires the signed card to supply the market.
+ const card=source==="tampered"?{...mainnetSolver,sig:"00".repeat(64)}:mainnetSolver;
+ const client=createSwapClient({wallet:{getOperatorInfo:async()=>({network,signerPubkey:"02"+"12".repeat(32)})} as never,
+  discovery:{network,localCards:source==="offline"?[{network,card}]:[],
+   fetchImpl:async()=>source==="offline"?new Response(null,{status:503}):Response.json({
+    version:0,network,generated_at:now,commit:"01".repeat(20),markets:[],solvers:[{name,discovery_pubkey,transports}]}),
+   transportCards:source==="offline"?null:{fetch:async()=>[{pubkey:discovery_pubkey,createdAt:now,card}]}}});
+ try{
+  for(const amount of [499n,500n,100000n,100001n]){
+   const choices=await client.candidates({take:"bolt11:bitcoin/slip44:0",amount,amountOn:"take"});
+   const eligible=source!=="tampered"&&amount>=500n&&amount<=100000n;
+   assert.deepEqual(choices.map(c=>[c.backend,c.card.discovery_pubkey]),eligible?[["rfq",discovery_pubkey]]:[],`${amount} sats`);
+  }
+ }finally{await client[Symbol.asyncDispose]();}
+});
+
 test("quote diagnostics preserve closed refusal facts without raw invoice/provider text",async()=>{
  const {lightningQuoteError}=await import("./lightning"),{SwapRefusal,QuoteVerificationFailed,DiscoverySnapshotUnavailable}=await import("@arkade-os/swap");
  const refused=lightningQuoteError(new SwapRefusal("unsupported_payload","sensitive",{errorCode:"invoice_cltv_too_large",actual:144,limit:100,unit:"blocks"}));
@@ -197,7 +218,7 @@ test("failed local Lightning enqueue remains dirty and close prevents late backu
  const {deriveKeys,newPhrase}=await import("./keys"),{localRecovery}=await import("./recovery-store");
  const keys=deriveKeys(newPhrase()),f=fixture();f.options.keys=keys;f.options.wakeOutbox=()=>{};
  const open=indexedDB.open;let fail=true;
- indexedDB.open=function(...args:Parameters<IDBFactory["open"]>){if(fail&&String(args[0]).startsWith("arket.v2.recovery.mutinynet:arket-local-v1:"))throw new Error("storage unavailable");return open.apply(this,args);};
+ indexedDB.open=function(...args:Parameters<IDBFactory["open"]>){if(fail&&String(args[0]).startsWith("arket.v3.mutinynet:arket-local-v1.recovery:"))throw new Error("storage unavailable");return open.apply(this,args);};
  try{
   await f.session.backup("selected");fail=false;await f.session.flushBackups();assert.equal((await localRecovery(keys.accountID)).length,1);
   let release!:()=>void,entered!:()=>void;const waiting=new Promise<void>(resolve=>{entered=resolve;}),held=new Promise<void>(resolve=>{release=resolve;});

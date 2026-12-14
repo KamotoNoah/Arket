@@ -2,10 +2,8 @@ package market
 
 import (
 	"arket/server/internal/wire"
-	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 )
 
 const (
@@ -15,19 +13,6 @@ const (
 )
 
 var configuredEscrowReserve int64 = EscrowReserve
-
-func ConfigureEscrowReserve(value string) error {
-	if value == "" {
-		configuredEscrowReserve = EscrowReserve
-		return nil
-	}
-	hours, err := strconv.ParseInt(value, 10, 64)
-	if err != nil || hours < 102 || hours > 30*24 {
-		return errors.New("escrow reserve requires whole hours from 102 to 720")
-	}
-	configuredEscrowReserve = hours * 3600
-	return nil
-}
 
 func ConfiguredEscrowReserve() int64 { return configuredEscrowReserve }
 
@@ -42,14 +27,9 @@ type SWIFTProfile = wire.SWIFTProfile
 
 var swiftProfiles []SWIFTProfile
 
-func ConfigureSWIFT(value string) error {
-	if value == "" {
-		swiftProfiles = nil
-		return nil
-	}
-	var profiles []SWIFTProfile
-	if err := json.Unmarshal([]byte(value), &profiles); err != nil {
-		return err
+func ConfigurePaymentTiming(reserveHours int64, profiles []SWIFTProfile) error {
+	if reserveHours < EscrowReserve/3600 || reserveHours > 30*24 {
+		return errors.New("escrow reserve requires whole hours from 102 to 720")
 	}
 	seen := make(map[string]bool)
 	for _, p := range profiles {
@@ -58,7 +38,8 @@ func ConfigureSWIFT(value string) error {
 		}
 		seen[p.Currency] = true
 	}
-	swiftProfiles = profiles
+	configuredEscrowReserve = reserveHours * 3600
+	swiftProfiles = slices.Clone(profiles)
 	return nil
 }
 
@@ -90,10 +71,34 @@ func PaymentWindowCap(method string, window int64) int64 {
 	return window
 }
 
+// An omitted chat duration follows the payment deadline. Both traders sign
+// the chosen method and duration. The clock starts at payment readiness.
+func (d TradeDetails) ChatDeadline() int64 {
+	if d.PaymentReadyAt > 0 {
+		for _, opt := range d.PaymentOptions {
+			if opt.Method == d.PaymentMethod && opt.ChatSeconds > 0 {
+				return d.PaymentReadyAt + opt.ChatSeconds
+			}
+		}
+	}
+	return d.Deadline
+}
+
+// No method may consume the escrow reserve while either window is open.
+func (d TradeDetails) CoverageWindow(method string) int64 {
+	window := PaymentWindowCap(method, d.PaymentWindow(method))
+	for _, opt := range d.PaymentOptions {
+		if opt.Method == method {
+			return max(window, opt.ChatSeconds)
+		}
+	}
+	return window
+}
+
 func OfferCoverageWindow(d TradeDetails) int64 {
-	window := PaymentWindowCap(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod))
+	window := d.CoverageWindow(d.PaymentMethod)
 	for _, method := range d.PaymentMethods {
-		window = max(window, PaymentWindowCap(method, d.PaymentWindow(method)))
+		window = max(window, d.CoverageWindow(method))
 	}
 	return window + d.ReserveSeconds()
 }

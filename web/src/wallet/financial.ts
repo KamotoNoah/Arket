@@ -1,4 +1,5 @@
 import {ownedContractHandler,ownedContractKey} from "./owned-contract";
+import {checkSaleOutput,saleReserveUntil,reserveSpentBy} from "./sale-reserve";
 import {RecoveryFailure} from "./types";
 import {
   financialPSBT,
@@ -20,7 +21,7 @@ import {
   type ArkProvider,
   type IndexerProvider,
 } from "@arkade-os/sdk";
-import { NETWORK, hex, unhex } from "../protocol";
+import { NETWORK, hex } from "../protocol";
 import { decodeRecovery, recoveryBundle, terminalRecoveryRecord, type RecoveryHead, type RecoveryRecord } from "./recovery";
 import {
   queueRecovery,
@@ -28,18 +29,19 @@ import {
   saveDispatch,
   acknowledgeRecovery,
   recoveryDigest as digest,
+  sameRecoveryValue,
   measured,
   localRecovery,recoveryRecordKeys,type SavedRecord,
 } from "./recovery-store";
 import type { RecoveryReplicas } from "./recovery";
-import { requireExitCoverage, mergeExitRoots, readExitPackage, verifyExitGraph, type ExitMaterial, type OwnedExitBuilder } from "./exit";
-import { validatePayment, type Payment } from "./payment";
+import { requireExitCoverage, fundingAncestors, readExitPackage, verifyExitGraph, type ExitMaterial, type OwnedExitBuilder } from "./exit";
+import { checkPaymentFields, validatePayment, type Payment } from "./payment";
 import {assembleEscrowExit, validateEscrowExit, finalizeExitTransaction, type EscrowFunding} from "./escrow-exit";
 import {escrowOutput} from "./contracts";
 import {validateBoarding,type BoardingRecord,type BoardingObserver} from "./boarding";
 import {timings} from "./timings";
 import {ProviderConfirmationRequired} from "./types";
-import {details,originalDisputeLocks,roleOf} from "../trade/model";
+import {details,escrowLockHistory,fundingTargets,participant,payouts,rulingUsesBitcoin,sameEscrowLocks,type SignedTradeCommand} from "../trade/model";
 import {sha256} from "@noble/hashes/sha2.js";
 
 type Finalize = { arkTxid: string; finalCheckpointTxs: string[] };
@@ -53,10 +55,12 @@ export type FinancialRecord =
   | { stage: "finalize"; protocol?:"arket.market.v1"; request: Finalize; response: PendingTx; exits?: ExitMaterial[] }
   // Noncritical receipt: phrase recovery skips completed work even without an
   // operator read for each historical operation. This never blocks an effect.
-  | { stage: "observed"; arkTxid: string }
-  | { stage: "admission-refused"; arkTxid:string; submitDigest:string }
+  | { stage: "observed"; arkTxid: string; tradeID?:string; saleUntil?:number; spentSale?:string }
+  | { stage: "sale-retired"; arkTxid:string }
+  | { stage: "admission-refused"; arkTxid:string; submitDigest:string; pairingConsent?:string }
   | { stage: "superseded"; replacement:string };
 export class FundingAdmissionRefused extends Error {
+  retired=false;
   constructor(cause:Error,readonly current:()=>void){super(cause.message,{cause});}
 }
 export type FinancialObserver = (request: Submit, response: PendingTx) => Promise<boolean>;
@@ -64,8 +68,8 @@ const entityFor = (id: string, stage: string) => `financial:${id}:${stage}`;
 const psbt = financialPSBT;
 // SDK extension data distinguishes a freshly approved review when the same
 // spend inputs and payouts would otherwise reproduce a retired transaction ID.
-export function takeRetryPacket(tag:string){
-  return {type:255,payload:sha256(new TextEncoder().encode("arket.take-retry.v1:"+tag))};
+export function fundingRetryPacket(tag:string,action:"publish"|"take"){
+  return {type:255,payload:sha256(new TextEncoder().encode("arket."+action+"-retry.v1:"+tag))};
 }
 
 // A fresh, bounded Ark read of the exact outputs. Absence is inconclusive: an
@@ -116,15 +120,19 @@ const validateResponse = validateSubmissionResponse;
 
 export function validateFunding(request: Submit, funding: EscrowFunding) {
   const tx=psbt(request.signedArkTx), targets=funding?.targets;
-  if(!funding.destination || !Array.isArray(targets) || !targets.length || targets.length>3 ||
-    new Set(targets.map(target=>target.vout)).size!==targets.length)
-    throw new Error("Escrow funding needs exact distinct output bindings.");
-  const first=targets[0].binding;
-  for(const target of targets) {
-    const script=escrowOutput({...target,txid:tx.id}),output=tx.getOutput(target.vout);
-    if(!output?.script || hex(output.script)!==script || output.amount!==BigInt(target.value) ||
-      target.binding.tradeID!==first.tradeID || target.binding.generation!==first.generation)
-      throw new Error("Escrow funding output, trade or generation differs from the exact terms.");
+  if(!funding.destination||!Array.isArray(targets)||targets.length!==1||targets[0]?.vout!==0)
+    throw new Error("Escrow funding requires one bound output at index zero.");
+  const target=targets[0],script=escrowOutput({...target,txid:tx.id}),output=tx.getOutput(0);
+  if(!output?.script||hex(output.script)!==script||output.amount!==BigInt(target.value))
+    throw new Error("Escrow funding output, trade or generation differs from the exact terms.");
+  if(funding.trade){
+    const {action,snapshot,member}=funding.trade;
+    checkSaleOutput(funding,tx);
+    const expected=fundingTargets(snapshot,member.actor)[0];
+    if(!expected||action!==(snapshot.state==="draft"?"publish":"take")||
+      member.id!==snapshot.id||member.generation!==expected.binding.generation||
+      target.value!==expected.value||!sameRecoveryValue(target.binding,expected.binding))
+      throw new Error("Escrow funding differs from the signed publication or take.");
   }
   if(funding.inputs){
     const inputs=selectedInputs(request);
@@ -147,9 +155,8 @@ export function validateFunding(request: Submit, funding: EscrowFunding) {
         hex(ownedContractHandler(c.type??"default",c.params)?.createScript(c.params).pkScript??new Uint8Array())!==hex(tx.getOutput(c.vout).script!)))
       throw new Error("Financial funding HD locators differ from exact owned outputs.");
   }
-  // Old funded records may carry the retired review ID as their exact tag.
-  const tag=funding.trade?.action==="take"?(funding.trade.retryTag??funding.trade.takeReview):undefined;
-  const retry=tag?takeRetryPacket(tag):undefined;
+  const tag=funding.trade?.retryTag;
+  const retry=tag?fundingRetryPacket(tag,funding.trade?.action==="publish"?"publish":"take"):undefined;
   const retryScript=retry?hex(Extension.create([{type:()=>retry.type,serialize:()=>retry.payload}]).txOut().script):undefined;
   let extensionSeen=false;
   for(let i=0;i<tx.outputsLength;i++){
@@ -232,10 +239,14 @@ function validateFinalAncestors(expected:{id:string;hex:string}[],pkg:ReturnType
 export async function resumeFinancial(journal: FinancialJournal,
   provider: Pick<ArkProvider,"submitTx"|"finalizeTx">,id:string,operator:string,
   signCheckpoint:(tx:Transaction,script:string)=>Promise<Transaction>) {
-  if(journal.operations.get(id)?.status==="superseded")throw new Error("Financial approval was superseded by its observed cooperative refund.");
+  if(journal.operations.get(id)?.status==="superseded")throw new Error("Financial approval was superseded by an observed settlement.");
+  if(journal.operations.get(id)?.status==="refused"||!journal.operations.has(id)&&await journal.saved(id,"admission-refused"))
+    throw new Error("Financial operation was refused.");
   const submit=await journal.saved(id,"submit");
   if(submit?.stage!=="submit" || submitID(submit.request)!==id)
     throw new Error("Recover the exact submission before resuming.");
+  if(submit.payment?.trade?.purpose==="recipient-approval")
+    throw new Error("A recipient approval can only observe its settlement.");
   const final=await journal.saved(id,"finalize");
   if(final?.stage==="finalize") {
     await provider.finalizeTx(id,final.request.finalCheckpointTxs);
@@ -263,7 +274,7 @@ export function financialOperations(heads: Map<string, RecoveryHead & {pending?:
   const operations = new Map<string, Map<string, FinancialRecord>>();
   for (const [entity, { record }] of heads) {
     if (!entity.startsWith("financial:")) continue;
-    const match = /^financial:([0-9a-f]{64}):(submit|finalize|observed|superseded|admission-refused|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(entity);
+    const match = /^financial:([0-9a-f]{64}):(submit|finalize|observed|superseded|admission-refused|sale-retired|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(entity);
     const value = record.payload as FinancialRecord;
     if (!match || record.entity!==entity || record.revision !== 1 || record.parent !== null || value.stage !== match[2])
       throw new Error("Invalid financial recovery record.");
@@ -276,8 +287,8 @@ export function financialOperations(heads: Map<string, RecoveryHead & {pending?:
     const terminal=terminalStage(operation.stages);
     if(terminal)operation.backupPending=heads.get(entityFor(operation.id,terminal))?.pending===1;
     const end=operation.stages.get("superseded");
-    if(end?.stage==="superseded"&&!refundReplaces(operation,result.find(op=>op.id===end.replacement)))
-      throw new Error("Financial supersession needs the exact observed cooperative refund.");
+    if(end?.stage==="superseded"&&!supersedesApproval(operation,result.find(op=>op.id===end.replacement)))
+      throw new Error("Financial supersession needs the exact observed cooperative refund, renewed payout or ruling.");
   }return result;
 }
 
@@ -287,44 +298,91 @@ export function financialOperations(heads: Map<string, RecoveryHead & {pending?:
 export async function localFinancialReservations(account:string,key:Uint8Array){
   const entities=await recoveryRecordKeys(account,"financial:");
   const known=new Set(entities);
-  const terminals=await localRecovery(account,entities.filter(entity=>/:(observed|boarding-aborted)$/.test(entity)));
-  const completed=new Set<string>();
+  const terminals=await localRecovery(account,entities.filter(entity=>/:(observed|boarding-aborted|sale-retired)$/.test(entity)));
+  const completed=new Set<string>(),observedTrades=new Map<string,string>();
+  const held=new Set<string>(),spent=new Set<string>();
   for(const saved of terminals){
     const record=decodeRecovery(key,saved.event,saved.parts);
     if(record.entity!==saved.entity||!terminalRecoveryRecord(record))throw new Error("Financial terminal receipt is invalid.");
     const id=saved.entity.split(":")[1];
+    if(record.payload.stage==="sale-retired"){spent.add(id);continue;}
+    if(known.has(`financial:${id}:superseded`)||known.has(`financial:${id}:admission-refused`))throw new Error("Financial approval has conflicting terminal receipts.");
+    if(record.payload.stage==="observed"&&typeof record.payload.tradeID==="string")observedTrades.set(id,record.payload.tradeID);
+    if(typeof record.payload.saleUntil==="number"&&record.payload.saleUntil*1000>Date.now())held.add(id);
+    if(typeof record.payload.spentSale==="string")spent.add(record.payload.spentSale);
     if(!known.has(`financial:${id}:submit`)&&!known.has(`financial:${id}:boarding`))
       throw new Error("Financial terminal receipt is missing its original operation.");
     completed.add(id);
   }
+  for(const id of held)if(!spent.has(id))completed.delete(id);
   const records=await localRecovery(account,entities.filter(entity=>!completed.has(entity.split(":")[1])));
   const heads=new Map(records.map(saved=>[saved.entity,{...saved,record:decodeRecovery(key,saved.event,saved.parts)}]));
-  // Superseded approvals require their exact observed cooperative replacement.
-  const dependencies=new Set<string>();
-  for(const {record} of heads.values())if(record.payload.stage==="superseded")dependencies.add(String(record.payload.replacement));
+  // An observation may commit immediately before a crash, leaving no
+  // supersession yet. Its encrypted trade ID only locates candidate receipts.
+  // Reconciliation still verifies the full settlement and approval below.
+  const dependencies=new Set<string>(),pendingTrades=new Set<string>();
+  for(const {record} of heads.values()){
+    const value=record.payload as FinancialRecord;
+    if(value.stage==="superseded")dependencies.add(value.replacement);
+    if(value.stage==="submit"&&value.payment?.trade?.purpose==="recipient-approval"){
+      const id=record.entity.split(":")[1];
+      if(!known.has(`financial:${id}:superseded`)&&!known.has(`financial:${id}:finalize`))pendingTrades.add(value.payment.trade.member.id);
+    }
+  }
+  for(const [id,trade] of observedTrades)if(pendingTrades.has(trade))dependencies.add(id);
   if(dependencies.size)for(const saved of await localRecovery(account,entities.filter(entity=>dependencies.has(entity.split(":")[1]))))
     heads.set(saved.entity,{...saved,record:decodeRecovery(key,saved.event,saved.parts)});
   return financialOperations(heads);
 }
 
-// An early buyer approval is not an executed payout. Preserve it forever and
-// retire it only against an observed authorized replacement spending its inputs.
-function refundReplaces(approval:FinancialOperation,replacement:FinancialOperation|undefined){
+// Preserve the original approval. Only an observed settlement of the exact
+// contributions (including a signed chain of renewals) can retire it.
+function supersedesApproval(approval:FinancialOperation,replacement:FinancialOperation|undefined){
   const old=approval.stages.get("submit"),next=replacement?.stages.get("submit");
   if(old?.stage!=="submit"||next?.stage!=="submit"||!old.payment?.trade||!next.payment?.trade||
     approval.stages.has("finalize")||approval.stages.has("observed")||!replacement?.stages.has("observed"))return false;
-  const a=old.payment.trade,b=next.payment.trade,d=details(a.snapshot),refund=details(b.snapshot);
-  if(refund.outcome==="early_refund"){
-    if(d.outcome!==undefined||a.purpose!=="recipient-approval"||roleOf(a.snapshot,a.member.actor)!=="buyer"||
-      a.member.actor!==b.member.actor||a.member.id!==b.member.id||d.generation!==refund.generation)return false;
+  const a=old.payment.trade,b=next.payment.trade,d=details(a.snapshot),settled=details(b.snapshot);
+  const renewed=settled.readinessProof||d.readinessProof||settled.renewalHistory?.length;
+  const dispute=settled.outcome==="dispute",early=settled.outcome==="early_refund";
+  if(early||dispute||settled.outcome==="refund"||settled.renewedRelease||renewed&&settled.outcome===undefined){
+    const final=replacement.stages.get("finalize");
+    const executor=dispute||early?settled.executor:"seller";
+    if(old.protocol!=="arket.market.v1"||next.protocol!==old.protocol||final?.stage!=="finalize"||final.protocol!==old.protocol||
+      !executor||!next.payment.owned?.length&&!(early&&executor==="buyer")||a.purpose!=="recipient-approval"||a.takeFunding||b.takeFunding||
+      b.purpose!==(executor==="buyer"?undefined:"recipient-approval")||
+      d.outcome!==undefined||d.renewedRelease||!d.makerBondPaired||!settled.makerBondPaired||
+      !settled.readinessProof&&(settled.outcome===undefined||renewed)||
+      settled.renewedRelease&&settled.outcome!==undefined||
+      a.member.id!==b.member.id||a.member.actor!==b.member.actor||d.generation!==settled.generation||
+      a.snapshot.id!==a.member.id||b.snapshot.id!==b.member.id||a.member.generation!==d.generation||b.member.generation!==d.generation||
+      d.operator!==settled.operator||d.arbiter!==settled.arbiter||!a.checkpointTxs||!b.checkpointTxs)return false;
     try{
+      if(dispute&&(settled.bitcoin||rulingUsesBitcoin(b.snapshot,settled)))return false;
+      const buyer=participant(b.snapshot,"buyer",settled);
+      if(a.member.actor!==buyer.actor||participant(a.snapshot,"buyer",d).actor!==buyer.actor||
+        [a.member,b.member].some(m=>m.address!==buyer.address||m.coordinator.authority!==settled.arbiter||m.coordinator.network!==NETWORK))return false;
+      // A buyer may have approved an intermediate set too. A refund or a
+      // concurrent release can consume the most recently approved set itself.
+      if(early){
+        // An independent return spends a subset of the secured contributions.
+        // Its signed cancellation must cover the full pre-readiness set.
+        if(renewed||!settled.locks.length||!settled.locks.every(lock=>d.locks.some(old=>digest(old)===digest(lock)))||
+          digest({locks:JSON.parse(settled.earlyCancellation!.consent.command.payload).locks})!==digest({locks:d.locks}))return false;
+      }else if(!escrowLockHistory(b.snapshot,settled).some(locks=>sameEscrowLocks(d.locks,locks)))return false;
+      validatePayment(old.request,old.payment);
+      // Also verifies the signed ruling and its selection, both refund
+      // consents, or the payment report and seller release as applicable.
       validatePayment(next.request,next.payment);
-      return refund.locks.length>0&&refund.locks.every(lock=>d.locks.some(old=>digest(old)===digest(lock)))&&
-        digest({locks:JSON.parse(refund.earlyCancellation!.consent.command.payload).locks})===digest({locks:d.locks});
+      if(!settled.outcome&&!sameRecoveryValue(payouts(a.snapshot,d),payouts(b.snapshot,settled)))return false;
+      const original=psbt(old.request.signedArkTx),paid=psbt(final.response.finalArkTx);
+      const signers=[participant(b.snapshot,executor,settled).key,early||dispute||settled.renewedRelease?settled.arbiter:buyer.key,settled.operator];
+      for(let i=0;i<original.inputsLength;i++)verifyTapscriptSignatures(original,i,[buyer.key]);
+      for(let i=0;i<paid.inputsLength;i++)verifyTapscriptSignatures(paid,i,signers);
+      for(const cp of final.request.finalCheckpointTxs)verifyTapscriptSignatures(psbt(cp),0,signers);
+      return true;
     }catch{return false;}
   }
-  return d.outcome===undefined&&roleOf(a.snapshot,a.member.actor)==="buyer"&&(refund.outcome==="refund"||refund.outcome==="dispute")&&
-    a.member.id===b.member.id&&d.generation===refund.generation&&digest({locks:d.locks})===digest({locks:originalDisputeLocks(b.snapshot,refund)});
+  return false;
 }
 
 function financialOperation(id: string, stages: Map<string, FinancialRecord>,verified?:{submitDigest?:string;finalizeDigest?:string;exitTargets:{txid:string;vout:number}[]}) {
@@ -345,14 +403,15 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
   // phrase restore has no receipt and performs full validation.
   if(!sameSubmit){
     if(submitID(submit.request)!==id)throw new Error("Financial recovery is missing its exact submission.");
-    if(submit.funding) validateFunding(submit.request,submit.funding);
-    if(submit.payment) {
-      if(submit.funding) throw new Error("Payment and escrow funding consent cannot overlap.");
-      // Authenticated storage establishes input reservations, not permission to
-      // execute its consent. Current market policy is checked at preparation
-      // and every dispatch, independently of this read-only reconstruction.
-      if(submit.protocol==="arket.market.v1")selectedInputs(submit.request);
-      else validatePayment(submit.request,submit.payment);
+    if(submit.payment&&submit.funding)throw new Error("Payment and escrow funding consent cannot overlap.");
+    // Authenticated market history reserves the exact inputs. Validate current
+    // payment or funding policy independently at preparation and dispatch.
+    if(submit.protocol==="arket.market.v1"&&(submit.funding||submit.payment)){
+      if(submit.payment)checkPaymentFields(submit.payment);
+      selectedInputs(submit.request);
+    }else {
+      if(submit.funding)validateFunding(submit.request,submit.funding);
+      if(submit.payment)validatePayment(submit.request,submit.payment);
     }
   }
   const finalize = stages.get("finalize");
@@ -367,12 +426,25 @@ function financialOperation(id: string, stages: Map<string, FinancialRecord>,ver
   }
   const observed = stages.get("observed");
   const refusal=stages.get("admission-refused");
-  if(refusal?.stage==="admission-refused"&&(!submit.funding?.trade||refusal.arkTxid!==id||refusal.submitDigest!==submitDigest||finalize||observed))
-    throw new Error("Funding refusal has no exact unsubmitted trade contribution.");
+  if(refusal?.stage==="admission-refused"){
+    if(refusal.arkTxid!==id||refusal.submitDigest!==submitDigest||stages.size!==2)
+      throw new Error("Financial refusal differs from the exact unresolved submission.");
+    if(refusal.pairingConsent!==undefined){
+      const trade=submit.payment?.trade,snapshot=trade?.snapshot,d=snapshot&&details(snapshot);
+      if(submit.protocol!=="arket.market.v1"||!submit.payment||trade?.takeFunding||snapshot?.maker_role!=="seller"||
+        d?.outcome!=="pairing"||d.makerBondPaired||!d.pairingConsent||digest(d.pairingConsent)!==refusal.pairingConsent)
+        throw new Error("Seller pairing refusal differs from the signed approval.");
+      validatePayment(submit.request,submit.payment);
+    }else if(!submit.funding?.trade)throw new Error("Funding refusal has no exact unsubmitted trade contribution.");
+  }
   if (observed?.stage === "observed" && (!finalize || observed.arkTxid !== id))
     throw new Error("Financial observation has no exact finalization.");
+  const retired=stages.get("sale-retired"),saleUntil=saleReserveUntil(submit.funding);
+  if(retired&&(retired.stage!=="sale-retired"||retired.arkTxid!==id||!saleUntil))
+    throw new Error("Sale reserve retirement needs its exact publication.");
   return {
     id, stages, backupPending: false,submitDigest,finalizeDigest,
+    saleUntil:retired?undefined:saleUntil,
     exitTargets: refusal?[]:sameSubmit?verified!.exitTargets:Array.from({ length: psbt(submit.request.signedArkTx).outputsLength }, (_, vout) => ({ txid: id, vout })),
     status: refusal?("refused" as const):stages.has("superseded")?("superseded" as const):observed ? ("observed" as const) : ("uncertain" as const),
   };
@@ -389,8 +461,7 @@ export function financialDisplay(operation: FinancialOperation) {
     operation.status==="observed"?operation.backupPending?"observed":"completed":"prepared";
   return {
     observed,aborted,status,
-    payment:submit?.stage==="submit"&&submit.payment&&!submit.funding&&!submit.payment.trade&&
-      !submit.payment.lightning&&!submit.payment.lightningSend?submit.request:undefined,
+    payment:submit?.stage==="submit"&&submit.payment&&!submit.funding&&!submit.payment.trade?submit.request:undefined,
     batch:batch?.stage==="boarding"?batch.request:undefined,
     batchFinal:final?.stage==="boarding-finalize"?final:undefined,
     kind:batch?.stage==="boarding"?batch.request.withdrawal?"withdrawal":batch.request.renewal?"renewal":"boarding":
@@ -495,18 +566,7 @@ export class FinancialJournal {
     const destination=submit.funding?.destination ?? submit.payment?.destination;
     if(destination) {
       const materials=await requireExitCoverage(this.accountID,this.key,submit.request,destination);
-      const transactions=new Map<string,Transaction>(),roots:Record<string,string>={};
-      const add=(tx:Transaction)=>{
-        const previous=transactions.get(tx.id);
-        if(previous && previous.hex!==tx.hex) throw new Error("Conflicting saved recovery ancestors.");
-        transactions.set(tx.id,tx);
-      };
-      for(const material of materials) {
-        mergeExitRoots(roots,material.roots);
-        for(const step of readExitPackage(material).steps) if(step.kind==="bump")
-          add(Transaction.fromRaw(unhex(step.parentHex)));
-      }
-      for(const encoded of [...request.finalCheckpointTxs,response.finalArkTx]) add(psbt(encoded));
+      const {transactions,roots}=fundingAncestors(materials,request.finalCheckpointTxs,response.finalArkTx);
       final.exits=[];
       for(const target of submit.funding?.targets ?? []) {
         const exit=assembleEscrowExit({...target,txid:request.arkTxid},destination,transactions,roots);
@@ -527,10 +587,16 @@ export class FinancialJournal {
     return final;
   }
   async prepare(id: string, value: FinancialRecord,current:()=>void=()=>{},retained?:LoadedPhase) {
-    if(value.stage==="superseded"&&(!this.operations.get(id)||!refundReplaces(this.operations.get(id)!,this.operations.get(value.replacement))))
-      throw new Error("Financial supersession needs the exact observed cooperative refund.");
+    if(value.stage==="superseded"&&(!this.operations.get(id)||!supersedesApproval(this.operations.get(id)!,this.operations.get(value.replacement))))
+      throw new Error("Financial supersession needs the exact observed cooperative refund, renewed payout or ruling.");
     const phase=retained??await this.phase(id,value.stage);this.checkPhase(phase,id,value.stage);
     const previous=phase.value;
+    if(value.stage==="finalize"||value.stage==="observed"||value.stage==="submit"&&previous&&value.payment?.trade?.purpose==="recipient-approval"){
+      const operation=this.operations.get(id);
+      if(operation?.status==="refused")throw new Error("Financial operation was refused.");
+      if(operation?.status==="superseded"||!operation&&await this.saved(id,"superseded"))
+        throw new Error("Financial approval was superseded by an observed settlement.");
+    }
     current();
     if (previous && digest(previous) !== digest(value))
       throw new Error("An exact financial recovery record cannot be replaced.");
@@ -546,7 +612,7 @@ export class FinancialJournal {
     // Event + known-unsent state commit together. Only locally created phase
     // records get this evidence. A remote record without it is always uncertain.
     const record = await queueRecovery(this.accountID, this.key, entityFor(id, value.stage), value,
-      value.stage !== "observed" && value.stage!=="boarding-aborted"&&value.stage!=="superseded",current,phase);
+      value.stage !== "observed" && value.stage!=="boarding-aborted"&&value.stage!=="superseded"&&value.stage!=="sale-retired",current,phase);
     const stages = new Map(this.operations.get(id)?.stages);
     // A reopened journal can be called without a prior full audit in fixtures.
     // Fetch just this operation's dependencies, never the account archive.
@@ -580,7 +646,7 @@ export class FinancialJournal {
       (terminal===value.stage ? record : done)?.pending===1;
     this.operations.set(id, operation);
     this.changed(); // Registration precedes checkpoint/dispatch, including fresh operations.
-    if ((value.stage === "observed" || value.stage==="boarding-aborted"||value.stage==="superseded") && record.pending) this.replicate();
+    if ((value.stage === "observed" || value.stage==="boarding-aborted"||value.stage==="superseded"||value.stage==="sale-retired") && record.pending) this.replicate();
     return record;
   }
   async checkpoint(record: Awaited<ReturnType<FinancialJournal["prepare"]>>) {
@@ -646,8 +712,32 @@ export class FinancialJournal {
     current();
     if(!submit.funding?.trade||record.entity!==entityFor(id,"submit")||record.dispatch?.state!=="prepared"||record.dispatch.response)
       throw new Error("Funding refusal needs the current locally prepared submission.");
-    const value={stage:"admission-refused" as const,arkTxid:id,submitDigest:digest(submit)};
+    await this.saveRefusal(id,submit,current,record);
+  }
+  // Only the receipt owner calls this after a definitive conflict. A restored
+  // submit can lack local dispatch metadata. Never synthesize an observation.
+  async retireSellerPairing(signed:SignedTradeCommand,current:()=>void){
+    const c=signed.command,p=JSON.parse(c.payload);
+    if(c.action!=="pair_bond"||!p.pairingConsent||!p.payout)throw new Error("Missing signed seller pairing.");
+    const id=submitID(p.payout);
+    await this.run(async()=>{
+      const {value:submit,record}=await this.phase(id,"submit");
+      if(!submit)return; // Approval can precede the wallet's first submit.
+      const trade=submit.stage==="submit"&&submit.payment?.trade;
+      if(!trade||submit.stage!=="submit"||c.actor!==trade.member.actor||c.trade_id!==trade.member.id||
+        p.generation!==trade.member.generation||c.expected_revision!==p.pairingConsent.command.expected_revision||
+        !sameRecoveryValue(p.pairingConsent,details(trade.snapshot).pairingConsent))
+        throw new Error("The refused pairing belongs to another operation.");
+      if(record?.dispatch?.response||record?.dispatch?.state==="acknowledged"||
+        await this.saved(id,"finalize")||await this.saved(id,"observed"))
+        throw new Error("The saved seller pairing already has a provider response.");
+      await this.saveRefusal(id,submit,current,undefined,digest(p.pairingConsent));
+    });
+  }
+  private async saveRefusal(id:string,submit:SubmitRecord,current:()=>void,record?:SavedRecord,pairingConsent?:string){
+    const value={stage:"admission-refused" as const,arkTxid:id,submitDigest:digest(submit),...(pairingConsent?{pairingConsent}:{})};
     const stages=new Map(this.operations.get(id)?.stages);
+    stages.set("submit",submit);
     stages.set(value.stage,value);
     const operation=financialOperation(id,stages,this.operations.get(id));
     const retained=await queueRecovery(this.accountID,this.key,entityFor(id,value.stage),value,false,current,undefined,record);
@@ -696,7 +786,10 @@ export class FinancialJournal {
     }
     if (submit?.stage !== "submit" || final?.stage !== "finalize") return false;
     if (!(await observer(submit.request, final.response))) return false;
-    await this.prepare(id, {stage:"observed",arkTxid:id},current,done);
+    const trade=submit.payment?.trade;
+    const saleUntil=saleReserveUntil(submit.funding),spentSale=reserveSpentBy(submit);
+    await this.prepare(id, {stage:"observed",arkTxid:id,...trade&&!trade.takeFunding?{tradeID:trade.member.id}:{},
+      ...(saleUntil?{saleUntil}:{}),...(spentSale?{spentSale}:{})},current,done);
     return true;
   }
   async replicationChanged(acknowledged?: readonly SavedRecord[]) {
@@ -734,16 +827,17 @@ export class FinancialJournal {
       try {
         do {
           this.reconciliationRequested = false;
-          for(const old of this.operations.values())if(old.status==="uncertain"){
-            const replacement=[...this.operations.values()].find(next=>refundReplaces(old,next));
-            if(replacement)await this.prepare(old.id,{stage:"superseded",replacement:replacement.id});
-          }
           const unresolved = [...this.operations.values()].filter(o => o.status === "uncertain");
           for (let offset = 0; offset < unresolved.length; offset += 4) {
             await Promise.all(unresolved.slice(offset, offset + 4).map(async operation => {
               try { await this.observe(operation.id, observer,batchObserver); }
               catch { /* Keep exact uncertain work for the next hint/retry. */ }
             }));
+          }
+          // Include any settlement just observed in this pass.
+          for(const old of this.operations.values())if(old.status==="uncertain"){
+            const replacement=[...this.operations.values()].find(next=>supersedesApproval(old,next));
+            if(replacement)await this.prepare(old.id,{stage:"superseded",replacement:replacement.id});
           }
           // A hint can follow an observation's snapshot but precede its empty
           // result. Coalesce such hints into a fresh pass, even without new phases.
@@ -786,6 +880,8 @@ export function journaledOffchainProvider(
         if(saved.stage!=="submit")throw new Error("Invalid financial submission.");
         if(phase.record?.dispatch?.state==="refused"||saved.funding?.trade&&await journal.saved(id,"admission-refused"))
           throw new Error("This exact funding attempt was refused before submission.");
+        if(saved.payment?.trade&&details(saved.payment.trade.snapshot).outcome==="pairing"&&await journal.saved(id,"admission-refused"))
+          throw new Error("The seller pairing is no longer available.");
         if(saved.payment?.trade?.purpose==="recipient-approval")
           throw new Error("This saved recipient approval cannot dispatch a financial effect.");
         if(phase.value && digest(saved.request)!==digest(request))
@@ -801,8 +897,10 @@ export function journaledOffchainProvider(
           await journal.checkpoint(record);
           try{await journal.measure(id,"submit authorization",()=>authorize(id,"submit",saved));}
           catch(error){
-            if(error instanceof FundingAdmissionRefused&&saved.funding?.trade)
+            if(error instanceof FundingAdmissionRefused&&saved.funding?.trade){
               await journal.refuseAdmission(id,saved,record,error.current);
+              error.retired=true;
+            }
             throw error;
           }
           await journal.attempt(record);

@@ -22,7 +22,7 @@ type bitcoinBroadcaster interface {
 
 // A bounded lease covers a single dispatch. A restarted coordinator first
 // checks Bitcoin, including after an ambiguous provider response.
-func (a *API) MonitorBitcoinHandoffs(ctx context.Context) {
+func (a *API) MonitorBitcoinHandoffs(ctx context.Context, pollInterval, recheckInterval time.Duration) {
 	b, ok := a.Bitcoin.(bitcoinBroadcaster)
 	if !ok || !a.BitcoinDisputesAcceptance {
 		return
@@ -41,7 +41,7 @@ func (a *API) MonitorBitcoinHandoffs(ctx context.Context) {
 			if err != nil {
 				slog.Warn("Bitcoin handoff waiting", "trade", id, "error", err)
 			} else {
-				_, err = a.Store.Pool.Exec(ctx, "UPDATE arket_v1.bitcoin_handoffs SET due_at=now()+interval '15 seconds' WHERE trade_id=$1", id)
+				_, err = a.Store.Pool.Exec(ctx, "UPDATE arket_v1.bitcoin_handoffs SET due_at=now()+$2::bigint*interval '1 millisecond' WHERE trade_id=$1", id, recheckInterval.Milliseconds())
 			}
 			continue
 		}
@@ -51,7 +51,7 @@ func (a *API) MonitorBitcoinHandoffs(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(5 * time.Second):
+		case <-time.After(pollInterval):
 		}
 	}
 }

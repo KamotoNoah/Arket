@@ -32,7 +32,7 @@ export async function templateFixture(){
  const nativeOpen=indexedDB.open.bind(indexedDB);
  indexedDB.open=(...args:Parameters<typeof indexedDB.open>)=>{
   const req=nativeOpen(...args),held=opening;
-  if(held&&args[0]==="arket.v2.vault:mutinynet:arket-local-v1"&&--held.left===0){
+  if(held&&args[0]==="arket.v3.mutinynet:arket-local-v1.vault"&&--held.left===0){
    opening=undefined;
    Object.defineProperty(req,"onsuccess",{set(callback){req.addEventListener("success",event=>{held.gate.entered=true;void held.gate.promise.then(()=>callback.call(req,event));});}});
   }

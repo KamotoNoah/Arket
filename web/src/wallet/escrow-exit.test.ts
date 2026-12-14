@@ -2,10 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { UnilateralExit, Transaction, deserializeExitPackage, createExitChainResolver, type IndexerProvider } from "@arkade-os/sdk";
 import { captureExitAncestors, prepareEscrowExit, validateEscrowExit, exitIndexer } from "./escrow-exit";
+import { escrowContract } from "./contracts";
 import { readExitPackage } from "./exit";
 import { escrowExitFixture } from "../../test/escrow-exit-fixture";
 import { arkOnly } from "./ark";
 import { hex } from "../protocol";
+
+test("a publication exit binds the exact maker timeout",async()=>{
+ const {request,coin}=await escrowExitFixture(undefined,{role:"maker_bond"});
+ const {binding}=request;
+ for(const penaltyAt of [undefined,0,499999999,0x100000000]){
+  assert.throws(()=>escrowContract({...binding,penaltyAt}),/timelock/);
+ }
+ assert.notEqual(hex(escrowContract({...binding,penaltyAt:binding.penaltyAt!+1}).pkScript),coin.script);
+});
 
 for(const value of [5000,6173,10000])test(`background escrow capture preserves the exact ${value}-sat percentage bond`,async()=>{
  const fixture=await escrowExitFixture(undefined,{role:"maker_bond",maker:"seller",owner:"seller"},false,false,3,1,value);

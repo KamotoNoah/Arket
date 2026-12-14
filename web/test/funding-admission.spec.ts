@@ -2,13 +2,17 @@ import {writeFile,rm} from "node:fs/promises";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {walletState,observeWallet} from "../../scripts/live-lightning";
+import {details} from "../src/trade/model";
+import {deriveKeys} from "../src/wallet/keys";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,prepareOfferReview,unlockWallet,workerFaultScript} from "./helpers";
+import {receiveArkAddress,reviewFundedTake,confirmFundedTake,confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,workerFaultScript} from "./helpers";
 
-test("paused listing refuses a prepared take and failed cleanup survives reload",async({browser})=>{
+for(const retry of ["resume","renew"] as const)
+test(`paused listing refuses a prepared take and failed cleanup survives reload and ${retry}`,async({browser})=>{
   test.setTimeout(180000);
   const f=await boardingFixture({verifyArkScripts:true});
-  const makerContext=await browser.newContext(),takerContext=await browser.newContext();
+  const makerContext=await browser.newContext();
+  let takerContext=await browser.newContext();
   const fault=f.webFile("worker-funding-refusal.js");
   let release=()=>{};
   try{
@@ -39,9 +43,12 @@ IDBObjectStore.prototype.put=function(row,...key){
       };
     });
     const maker=await makerContext.newPage(),taker=await takerContext.newPage();
-    let takerInput="";
+    let takerInput="",takerPhrase="";
     for(const page of [maker,taker]){
-      await page.goto(f.url);await createWallet(page);await connectWallet(page);
+      await page.goto(f.url);
+      const phrase=await createWallet(page);
+      if(page===taker)takerPhrase=phrase;
+      await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
@@ -90,9 +97,21 @@ IDBObjectStore.prototype.put=function(row,...key){
     expect(admitted.size).toBe(1);
     expect((await f.trade(id)).taker).toBeUndefined();
     expect(f.calls.submitArk).toBe(before);
-    await row.getByRole("button",{name:"Resume offer",exact:true}).click();
-    await expect.poll(async()=>(await f.trade(id)).state).toBe("listed");
-    await row.getByRole("button",{name:"Open offer",exact:true}).click();
+    if(retry==="renew"){
+      const original=details(await f.trade(id)).generation;
+      await f.expireOffer(id);
+      await maker.reload();await unlockWallet(maker,false);await openSavedTrade(maker,id);
+      await maker.getByRole("button",{name:"Renew offer",exact:true}).click();
+      await expect.poll(async()=>{
+        const trade=await f.trade(id);
+        return trade.state==="listed"&&details(trade).generation!==original;
+      }).toBe(true);
+      await taker.reload();await unlockWallet(taker);await navigate(taker,"Market");
+    }else{
+      await row.getByRole("button",{name:"Resume offer",exact:true}).click();
+      await expect.poll(async()=>(await f.trade(id)).state).toBe("listed");
+      await row.getByRole("button",{name:"Open offer",exact:true}).click();
+    }
     await review();await reviewFundedTake(taker);
     await confirmFundedTake(taker);
     try{await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("matched");}
@@ -103,6 +122,28 @@ IDBObjectStore.prototype.put=function(row,...key){
     }
     expect(admitted.size).toBe(2);
     expect(f.coins.find(coin=>coin.outpoint.txid===takerInput&&coin.outpoint.vout===0)?.isSpent).toBe(true);
+    if(retry==="renew"){
+      // Restore with the original receiving contract and a new funding key.
+      await expect(taker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","matched");
+      await takerContext.close();
+      await confirmTradeAction(maker,"Lock 100,000 sats");
+      await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
+      const owner=deriveKeys(takerPhrase);
+      try{
+        await f.expireWriter(owner.coordinationPublicKey,{trade_id:id,generation:details(await f.trade(id)).generation});
+      }finally{owner.coordination.fill(0);owner.recovery.fill(0);owner.lifecycles.fill(0);}
+      takerContext=await browser.newContext();
+      const restored=await takerContext.newPage();
+      await restored.goto(f.url);await restoreWallet(restored,takerPhrase);await openSavedTrade(restored,id);
+      await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
+      await restored.getByRole("button",{name:/^I've sent /}).click();
+      await restored.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+      await expect(room).toHaveAttribute("data-trade-state","payment_sent");
+      await restored.close();
+      await confirmTradeAction(maker,"Release Bitcoin");
+      await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("completed");
+      expect(admitted.size).toBe(2);
+    }
   }finally{
     release();await makerContext.close();await takerContext.close();await f.close();await rm(fault,{force:true});
   }

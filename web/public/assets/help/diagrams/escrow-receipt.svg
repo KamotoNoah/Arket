@@ -2,13 +2,14 @@
   <title id="title">A 100,000-sat sale from funding to release</title>
   <desc id="desc">The seller contributes the sale and a 5,000-sat deposit. The buyer adds 5,000 sats. At release, the buyer receives 104,000 sats, the seller receives 4,500 sats and the platform receives 1,500 sats.</desc>
   <style>
-    text { font: 16px system-ui, sans-serif; fill: #ebebed; }
+    text { font: 17px system-ui, sans-serif; fill: #ebebed; }
     .heading { font-size: 22px; font-weight: 650; }
-    .total { font-size: 15px; fill: #bfbdc3; }
+    .total { font-size: 16px; fill: #bfbdc3; }
     .amount { text-anchor: end; font-variant-numeric: tabular-nums; }
-    .seller { fill: #b7bdc4; }
-    .buyer { fill: #eea96b; }
-    .fees { fill: #eeeddf; }
+    .seller { fill: #f2ca86; }
+    .sale { fill: #e4dfba; }
+    .buyer { fill: #a8c3e8; }
+    .fees { fill: #b7bdc4; }
     .connector { stroke: #a8a6ad; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
     .narrow { display: none; }
     @media (max-width: 479px) { .wide { display: none; } .narrow { display: inline; } }
@@ -17,10 +18,10 @@
     <g id="locked">
       <text class="heading" y="22">Into escrow</text>
       <text class="total" y="45">110,000 sats locked</text>
-      <rect class="seller" y="58" width="239" height="13"/>
+      <rect class="sale" y="58" width="239" height="13"/>
       <rect class="seller" x="241" y="58" width="11" height="13"/>
       <rect class="buyer" x="254" y="58" width="11" height="13"/>
-      <circle class="seller" cx="5" cy="93" r="4"/>
+      <circle class="sale" cx="5" cy="93" r="4"/>
       <text x="17" y="99">Bitcoin for sale</text><text class="amount" x="265" y="99">100,000</text>
       <circle class="seller" cx="5" cy="119" r="4"/>
       <text x="17" y="125">Seller’s deposit</text><text class="amount" x="265" y="125">5,000</text>

@@ -304,8 +304,17 @@ test(`ordinary SDK cooperative withdrawal: ${failure}`,async t=>{
     await assert.rejects(owner.withdraw(plan));assert.equal(f.calls.register,1);
    }
   }else{
+   let commitmentAtDispatch:string|undefined;
+   const sendForfeits=raw.submitSignedForfeitTxs.bind(raw);
+   t.mock.method(raw,"submitSignedForfeitTxs",async(...args:Parameters<typeof sendForfeits>)=>{
+    const [intent]=await collectIntents(stored);
+    commitmentAtDispatch=intent?.commitmentTransactionId;
+    assert.match(commitmentAtDispatch??"",/^[0-9a-f]{64}$/);
+    return sendForfeits(...args);
+   });
    const id=await owner.withdraw(plan).catch(error=>{console.info(JSON.stringify({fixture:"native withdrawal",calls:f.calls,cause:error.cause?.message}));throw error;});
    const saved=await sdkWithdrawal(wallet,repository,wallet.onchainProvider,id);
+   assert.equal(saved?.txid,commitmentAtDispatch);
    assert.equal(saved?.amount,"20000");assert.equal(saved?.phase,"confirmed");
    assert.equal(f.calls.register,1);assert.equal(f.calls.finalize,1);assert.equal(f.calls.abort,0);
   }
@@ -515,7 +524,9 @@ test(`automatic conversion reconciles current selection: ${scenario}`,{timeout:9
    late=h.owner.conversion("review");await entered.promise;
    h.f.info.fees.intentFee.onchainInput="0.0";h.owner.start();await h.done.promise;
    const completed=h.session.states.at(-1)!;assert.equal(completed.phase,"completed");
-   gate.resolve();await late;assert.equal(h.session.states.at(-1),completed);return;
+   gate.resolve();await late;assert.equal(h.session.states.at(-1),completed);
+   await assert.rejects(h.owner.conversion("review"),/no confirmed, unreserved Bitcoin deposits/);
+   assert.equal(h.f.calls.register,1);assert.equal(h.f.calls.finalize,1);return;
   }else{
    await h.owner.conversion("review");const review=h.session.states.at(-1)!.review!;
    h.f.loseRegisterReply(true);await h.owner.conversion("send",review.id);await h.done.promise;

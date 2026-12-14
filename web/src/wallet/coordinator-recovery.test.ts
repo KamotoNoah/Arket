@@ -3,15 +3,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { hex } from "../protocol";
+import { hex,type Trade } from "../protocol";
 import { Transaction } from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
-import { tradeCommands,type SavedCommand } from "./trade-runtime";
+import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runtime";
 import { read } from "../trade/storage";
 import { tradeCommandSlot } from "../trade/model";
 import { loadRetainedEscrowInputs } from "./boarding";
 import { FinancialJournal } from "./financial";
-import { sharedIntentRepository } from "./input-exclusions";
+import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import { deriveKeys, newPhrase, escrowKey, tradeIdentity, signTrade } from "./keys";
 import { decodeRecovery, recoveryBundle } from "./recovery";
 import { coordinatorRecovery, coordinatorRecoveryBytes, openCoordinatorRecovery, verifyCoordinatorReceipt, restoreCoordinatorHistory, type StoredCoordinatorRecovery } from "./coordinator-recovery";
@@ -63,6 +63,9 @@ test("fresh standing restore retains the exact closure and its private blind",as
   let checkpoints=0;
   await load(record,async value=>{checkpoints++;assert.deepEqual(value,standingState);});
   assert.equal(checkpoints,1);
+  const claim=await read<SavedCommand>("commands",tradeCommandSlot(command));
+  assert.ok(claim);
+  assert.equal(needsPendingDetail(claim),false);
   assert.ok(!record.recovery.payload.includes(payload.blinded+payload.standing.window.box));
 });
 
@@ -73,34 +76,6 @@ test("coordinator recovery is bounded to essential phase material", () => {
     assert.throws(() => coordinatorRecovery(keys, "12".repeat(32), { trade_id: crypto.randomUUID(), generation: crypto.randomUUID(),
       operation_id: crypto.randomUUID(), phase: "submit", request_digest: "13".repeat(32) }, { event }), /essential-record limit/);
   } finally { keys.recovery.fill(0); keys.lifecycles.fill(0); keys.coordination.fill(0); }
-});
-
-test("retired native release restores exact inputs without admitting a signing operation",async()=>{
-  const keys=deriveKeys(newPhrase()),secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
-  const proof=new Transaction({version:2}),txid="21".repeat(32);
-  const inputs=[0,1,2].map(vout=>({txid,vout}));
-  proof.addInput({txid:"00".repeat(32),index:0xffffffff});
-  for(const input of inputs)proof.addInput({txid:input.txid,index:input.vout});
-  proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
-  const trade_id=crypto.randomUUID(),generation=crypto.randomUUID(),operation_id=proof.id;
-  const request={kind:"escrow-offboarding-register",intent:{proof:encodePSBT(proof),message:{type:"register"}}};
-  const entity=`eb:${trade_id}:${operation_id}:submit`,payload={protocol:"arket.market.v1",kind:"escrow-offboarding-phase",generation,request};
-  const bundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload});
-  const recovery=coordinatorRecovery(keys,authority,{trade_id,generation,operation_id,phase:"submit",request_digest:recoveryDigest(request)},bundle);
-  const records=[{recovery,signature:hex(schnorr.sign(sha256(coordinatorRecoveryBytes(recovery)),secret))}];
-  const journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
-  try{
-    await restoreCoordinatorHistory(keys,authority,async after=>historyPage(records,after),()=>{},async()=>assert.fail("unexpected member"),
-      async()=>assert.fail("admitted retired operation"),points=>journal.retainInputs(points));
-    assert.deepEqual([...journal.retainedInputs.values()],inputs);
-    const reloaded=await loadRetainedEscrowInputs(keys.accountID,keys.recovery);
-    const repository=sharedIntentRepository(new InMemoryIntentRepository(),()=>journal.operations.values(),async()=>reloaded);
-    const locked=await repository.getLockedVtxoOutpoints(undefined,operation_id);
-    assert.deepEqual(locked,inputs,"even the old operation cannot except its retired reservation");
-    const unrelated={txid:"22".repeat(32),vout:0};
-    assert.equal([...inputs,unrelated].filter(coin=>!locked.some(lock=>lock.txid===coin.txid&&lock.vout===coin.vout)).length,1);
-    assert.equal((await localRecovery(keys.accountID,[entity]))[0].event.id,bundle.event.id);
-  }finally{keys.recovery.fill(0);keys.lifecycles.fill(0);keys.coordination.fill(0);secret.fill(0);}
 });
 
 // The same decoder/importer used by the worker, with real SDK-owned public
@@ -339,23 +314,33 @@ test("last-page member installation failure does not advance the cursor or admit
  }finally{await wallet.dispose();await restored.dispose();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);secret.fill(0);}
 });
 
-test("phrase restore keeps an exact sponsored renewal fenced across reload",async()=>{
+for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of [false,true])test(`phrase restore keeps ${action} wallet inputs reserved until a confirmed ${advanced?"late":"initial"} refusal`,async()=>{
   const phrase=newPhrase(),keys=deriveKeys(phrase),restored=deriveKeys(phrase);
   const secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
   const trade_id=crypto.randomUUID(),generation=crypto.randomUUID(),operation_id=crypto.randomUUID();
-  const actor=tradeIdentity(keys,trade_id).actor,entity=`renewal-sponsor:${trade_id}:${operation_id}`;
-  const sponsor={txid:"73".repeat(32),vout:7};
-  const proof=new Transaction({version:2});
-  for(let index=0;index<4;index++)proof.addInput({txid:"46".repeat(32),index});
-  proof.addInput({txid:sponsor.txid,index:sponsor.vout});
-  for(let index=0;index<4;index++)proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
-  const command:TradeCommand={network:"mutinynet",coordinator:"arket-local-v1",action:"renew_escrow",
-    command_id:operation_id,trade_id,actor,expected_revision:"5",payload:JSON.stringify({refresh:{feeSats:12,proof:encodePSBT(proof)}})};
+  const actor=tradeIdentity(keys,trade_id).actor,scope=action==="renew_escrow"?"renewal-sponsor":"seller-funding";
+  const entity=`${scope}:${trade_id}:${operation_id}`;
+  let args,points;
+  if(action==="renew_escrow"){
+    const sponsor={txid:"73".repeat(32),vout:7};
+    const proof=new Transaction({version:2});
+    for(let index=0;index<3;index++)proof.addInput({txid:"46".repeat(32),index});
+    proof.addInput({txid:sponsor.txid,index:sponsor.vout});
+    for(let index=0;index<3;index++)proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
+    args={refresh:{feeSats:12,proof:encodePSBT(proof)}};
+    points=[sponsor];
+  }else{
+    const {plan,coins,payout,pairingConsent}=await sellerPairingFixture();
+    args={locks:plan.locks,securePrincipal:plan.trade.principal_sats,payout,pairingConsent};
+    points=coins.map(({txid,vout})=>({txid,vout}));
+  }
+  const command:TradeCommand={network:"mutinynet",coordinator:"arket-local-v1",action,
+    command_id:operation_id,trade_id,actor,expected_revision:"5",payload:JSON.stringify(args)};
   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,trade_id)};
   const member={protocol:"arket.market.v1",coordinator:{network:"mutinynet",authority},id:trade_id,generation,actor};
   const payload={protocol:"arket.market.v1",kind:"trade-command",member,signed};
   const bundle=recoveryBundle(keys.recovery,{domain:"arket.recovery.v2",network:"mutinynet",entity,revision:1,parent:null,payload});
-  const recovery=coordinatorRecovery(keys,authority,{trade_id,generation,operation_id,phase:"renew_escrow",
+  const recovery=coordinatorRecovery(keys,authority,{trade_id,generation,operation_id,phase:action,
     request_digest:hex(sha256(tradeCommandBytes(command)))},bundle);
   const record={recovery,signature:hex(schnorr.sign(sha256(coordinatorRecoveryBytes(recovery)),secret))};
   const journal=new FinancialJournal(restored.accountID,restored.recovery,undefined);
@@ -367,21 +352,42 @@ test("phrase restore keeps an exact sponsored renewal fenced across reload",asyn
         if(interrupt)throw new Error("interrupted before archive cursor commit");
       },async()=>assert.fail("unexpected financial dispatch"),points=>journal.retainInputs(points));
     await assert.rejects(replay(),/interrupted before archive cursor commit/);
-    assert.deepEqual([...journal.retainedInputs.values()],[sponsor]);
-    assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),[sponsor]);
+    assert.deepEqual([...journal.retainedInputs.values()],points);
+    assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),points);
     const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
     assert.ok(saved);
+    assert.equal(needsPendingDetail(saved),false);
+    assert.equal(needsPendingDetail({...saved,transport:{} as NonNullable<SavedCommand["transport"]>}),true);
+    const calls:string[]=[];
+    let refused=false;
     const channel=serviceUnit(async operation=>{
+      calls.push(operation);
+      if(operation==="receipt"&&refused)return Response.json({code:action==="pair_bond"?"pairing_inputs":"renewal_fee_changed"},{status:409});
       if(operation==="receipt")return Response.json({code:"receipt_pending"},{status:404});
       assert.equal(operation,"command");
       return Response.json({code:"revision_changed",message:"Trade changed."},{status:409});
     });
+    channel.grant=async()=>{};
     const owner=tradeCommands(restored,"01".repeat(32),undefined,async()=>channel,undefined,undefined,
       async(_refresh,refused)=>{
         assert.equal(refused,true);
         journal.retainedInputs.clear();
       });
-    await assert.rejects(owner.sendReceipt(saved),/Trade changed/);
+    if(advanced){
+      const closed={id:trade_id,maker_role:"seller",maker:actor,revision:"8",state:"refunded",details:JSON.stringify({generation})} as Trade;
+      const approved={...saved,status:"done" as const};
+      await owner.reconcileReservation(approved,{...closed,revision:command.expected_revision},journal);
+      await owner.reconcileReservation(approved,{...closed,details:JSON.stringify({generation,renewal:signed,pairingConsent:signed})},journal);
+      assert.deepEqual(calls,[]);
+      await owner.reconcileReservation(approved,closed,journal);
+      assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),points);
+      refused=true;
+      await owner.reconcileReservation(approved,closed,journal);
+      assert.deepEqual(calls,["receipt","receipt"]);
+    }else{
+      await assert.rejects(owner.sendReceipt(saved),/Trade changed/);
+      assert.deepEqual(calls,["receipt","command"]);
+    }
     assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),[]);
     interrupt=false;
     await replay();

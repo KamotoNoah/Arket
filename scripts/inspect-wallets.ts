@@ -2,9 +2,13 @@ import { createInterface } from "node:readline";
 import * as sdk from "@arkade-os/sdk";
 import { restoreExecutorFunds, walletNetwork } from "../web/src/wallet/ark";
 
-// Read-only diagnostic: phrases enter over echo-disabled stdin, SDK storage is
+// Read-only diagnostic: phrases enter through a private pipe, SDK storage is
 // RAM-only, automatic settlement is off and provider mutations reject. Never
 // print SDK causes, descriptors, browser traces or private recovery material.
+if (process.stdin.isTTY) {
+  process.stderr.write("Refusing terminal input. Supply wallet credentials through a private pipe.\n");
+  process.exit(1);
+}
 for (const method of ["log", "info", "warn", "error", "debug"] as const)
   console[method] = () => {};
 const output = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -17,7 +21,7 @@ const input = createInterface({ input: process.stdin, terminal: false });
 const lines = input[Symbol.asyncIterator]();
 let phase="input",walletNumber=0;
 try {
-  output({ status: "Awaiting two phrases on hidden stdin; read-only discovery, gap limit 20." });
+  output({ status: "Awaiting two phrases on piped stdin for read-only discovery, gap limit 20." });
   for (let index = 0; index < 2; index++) {
     walletNumber=index+1;phase="input";
     const line = await lines.next();

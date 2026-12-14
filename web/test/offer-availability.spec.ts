@@ -233,7 +233,7 @@ for(const [days,batchDays] of [[7,7],[30,30],[10,30]] as const)test(`seven-day c
   await confirmOffer(page);
   await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   if(batchDays===7){
-    await expect(page.getByRole("button",{name:"Review shorter chat"})).toBeVisible();
+    await expect(page.getByRole("button",{name:"Review shorter payment window"})).toBeVisible();
     expect(f.calls.submitArk).toBe(0);
   }else{
     await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed",{timeout:15000});

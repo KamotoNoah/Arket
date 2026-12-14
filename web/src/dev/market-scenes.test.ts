@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {marketDataset,labMove,labTrades} from "./market-scenes";
 import {readSelection,selectionQuery,LAB_TIME,labFixture} from "./trade-scenes";
-import {details,validateTradePolicy} from "../trade/model";
+import {details,lockValue,validateTradePolicy} from "../trade/model";
 
 test("expanded lab links carry bounded presets, seed, surface and scenario",()=>{
  const selection=readSelection("?surface=offers&scenario=paused&seed=test-seed&count=250&viewport=desktop&state=paused");
@@ -19,7 +19,7 @@ test("one seeded lab dataset has stable identities, exact money and bounded view
   for(const row of a.payments)if(row.kind!=="Ark transfer")assert.equal(row.direction,["Lightning receive","Bitcoin boarding"].includes(row.kind)?"in":"out");
   for(const trade of a.trades){validateTradePolicy(trade);const d=details(trade);
     assert.equal(d.rate.as_of,new Date(LAB_TIME).toISOString());
-    for(const lock of d.locks)assert.equal(lock.value,Number(lock.role==="principal"?trade.principal_sats:lock.role==="maker_bond"?trade.maker_bond_sats:trade.taker_bond_sats));
+    for(const lock of d.locks)assert.equal(lock.value,lockValue(trade,d,lock.role));
   }
   assert.ok(labTrades(a.trades,"offers",a.actors).slice(0,25).length<=25);
  }

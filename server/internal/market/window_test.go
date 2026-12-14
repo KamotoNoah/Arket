@@ -2,8 +2,6 @@ package market
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -157,6 +155,11 @@ func TestDirectFundingDeadlineUsesAuthenticatedMatch(t *testing.T) {
 	if FundingAdmissionClosed(id, d, d.FundingDeadline-1) || !FundingAdmissionClosed(id, d, d.FundingDeadline) {
 		t.Fatal("funding admission did not close on the exact deadline")
 	}
+	missing := d
+	missing.DirectFunding = nil
+	if !FundingAdmissionClosed(id, missing, start) {
+		t.Fatal("missing funding terms authorized pairing")
+	}
 	d.FundingDeadline++
 	if !FundingAdmissionClosed(id, d, start) {
 		t.Fatal("an altered deadline authorized funding")
@@ -177,6 +180,11 @@ func TestDirectFundingPublicationCoverageIncludesBothWindows(t *testing.T) {
 	}
 	if got := PublicationDeadline(d, start, expires-1); got != 0 {
 		t.Fatalf("short coverage published an offer: %d", got)
+	}
+	d.LatestMatchAt = start + d.PublicDuration + MinWindow + 3600
+	expires = d.LatestMatchAt + DefaultFundingWindow + d.ReserveSeconds()
+	if PublicationDeadline(d, start, expires-1) != 0 || PublicationDeadline(d, start, expires) != start+d.PublicDuration {
+		t.Fatal("publication must preserve the reserve past the original maker timeout")
 	}
 }
 
@@ -239,32 +247,129 @@ func TestUnpairedMakerTimeoutRequiresTheWinningTakerAndAuthenticatedCutoff(t *te
 	}
 }
 
-func TestPaymentPolicyFileAndFrozenOffer(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "timers.json")
-	configure := func(raw string) error {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-		return ConfigurePaymentPolicy(path)
+func TestPaymentPolicyAndFrozenOffer(t *testing.T) {
+	t.Cleanup(func() { _ = ConfigureOfferWindows(WindowConfig{}, DefaultOfferLimits()) })
+	config := WindowConfig{
+		Methods: map[string]SpeedClass{"wise": SpeedSlow},
+		Classes: map[SpeedClass]HourRange{SpeedSlow: {48, 60, 120}},
 	}
-	t.Cleanup(func() { _ = ConfigurePaymentPolicy("") })
-	if err := configure(`{"methods":{"wise":"slow"},"classes":{"slow":{"min":48,"default":60,"max":120}}}`); err != nil {
+	if err := ConfigureOfferWindows(config, DefaultOfferLimits()); err != nil {
 		t.Fatal(err)
 	}
 	if policy := MethodWindowPolicy("wise"); policy.Class != "slow" || policy.Default != 60*3600 {
 		t.Fatal("method override was not advertised", policy)
 	}
 	terms := TradeDetails{PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedSlow, Seconds: 60 * 3600}}}
-	for _, bad := range []string{"null", `{"methods":{"unknown":"regular"}}`, `{"classes":{"instant":{"min":6,"default":4,"max":24}}}`, `{"unused":true}`} {
-		if configure(bad) == nil {
-			t.Fatalf("accepted invalid policy %s", bad)
-		}
-	}
-	if err := ConfigurePaymentPolicy(""); err != nil {
+	if err := ConfigureOfferWindows(WindowConfig{}, DefaultOfferLimits()); err != nil {
 		t.Fatal(err)
 	}
 	if terms.PaymentWindow("wise") != 60*3600 || MethodWindowPolicy("wise").Default != 6*3600 {
 		t.Fatal("stored offer repriced after policy change")
+	}
+}
+
+func TestCategoryWindowsAppliedAtomically(t *testing.T) {
+	t.Cleanup(func() { _ = ConfigureOfferWindows(WindowConfig{}, DefaultOfferLimits()) })
+	config := WindowConfig{
+		Methods:   map[string]SpeedClass{"wise": SpeedSlow},
+		Classes:   map[SpeedClass]HourRange{SpeedSlow: {6, 12, 48}},
+		ChatHours: map[SpeedClass]int64{SpeedSlow: 2},
+		FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{
+			SpeedSlow: {Choices: []int{86400, 12600}, Default: 12600},
+		},
+	}
+	if err := ConfigureOfferWindows(config, DefaultOfferLimits()); err != nil {
+		t.Fatal(err)
+	}
+	config.Methods["wise"] = SpeedInstant
+	config.FundingWindows[SpeedSlow].Choices[1] = 3600
+	p := MethodWindowPolicy("wise")
+	if p.Class != "slow" || p.Default != 12*3600 || p.ChatSeconds == nil || *p.ChatSeconds != 2*3600 {
+		t.Fatalf("wrong timing advertised for overridden method: %+v", p)
+	}
+	opt := PaymentOption{Method: "wise", Class: SpeedSlow, Seconds: 12 * 3600, ChatSeconds: 2 * 3600}
+	if !draftOptionAllowed(opt, "USD", nil) {
+		t.Fatal("advertised payment and chat terms refused")
+	}
+	opt.ChatSeconds = 0
+	if draftOptionAllowed(opt, "USD", nil) {
+		t.Fatal("accepted a draft missing the configured chat window")
+	}
+	if MakerFundingWindows.Slow == nil || !slices.Equal(MakerFundingWindows.Slow.Choices, []int{12600, 86400}) ||
+		!draftFundingWindowAllowed([]string{"wise", "cash"}, 12600) || draftFundingWindowAllowed([]string{"wise"}, 10800) {
+		t.Fatalf("stale funding choices: %+v", MakerFundingWindows.Slow)
+	}
+	for _, methods := range [][]string{{"wise", "ach"}, {"ach", "wise"}} {
+		if !draftFundingWindowAllowed(methods, 10800) || draftFundingWindowAllowed(methods, 12600) {
+			t.Fatalf("mixed methods %v did not use the fastest category", methods)
+		}
+	}
+	for _, bad := range []WindowConfig{
+		{ChatHours: map[SpeedClass]int64{SpeedInstant: -1}},
+		{ChatHours: map[SpeedClass]int64{SpeedStandard: 169}},
+		{ChatHours: map[SpeedClass]int64{"unknown": 1}},
+		{FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{SpeedSlow: {Choices: []int{7200}, Default: 9000}}},
+		{FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{SpeedSlow: {Choices: []int{7200, 7200}, Default: 7200}}},
+		{FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{SpeedSlow: {Choices: []int{7200, 88000}, Default: 7200}}},
+		{FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{SpeedSlow: {Choices: []int{7201}, Default: 7201}}},
+		{FundingWindows: map[SpeedClass]wire.FundingWindowPolicy{"unknown": {Choices: []int{7200}, Default: 7200}}},
+	} {
+		if ConfigureOfferWindows(bad, DefaultOfferLimits()) == nil || MethodWindowPolicy("wise").Class != "slow" {
+			t.Fatalf("invalid policy accepted or active policy changed: %+v", bad)
+		}
+	}
+}
+
+func TestChatUsesSignedOptionAndVerifiedReadiness(t *testing.T) {
+	const readyAt = 1772816400
+	authority, err := NewAuthority("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := int(MinWindow)
+	trade := wire.Trade{Id: "trade", State: "funded", TradeWindow: &window}
+	d := TradeDetails{Arbiter: authority.PublicKey, Generation: "generation", PaymentMethod: "wise", Window: MinWindow, MatchedAt: readyAt - 60,
+		PaymentOptions: []PaymentOption{{Method: "wise", Class: SpeedInstant, Seconds: MinWindow, ChatSeconds: 3600}},
+		PaymentReadyAt: readyAt, Deadline: readyAt + MinWindow, DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
+	match, err := authority.SignMatch(t.Context(), trade.Id, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timing, err := authority.SignTiming(t.Context(), trade.Id, d.Generation, d.Window, readyAt, d.PaymentMethod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MatchProof, d.TimingProof = &match, &timing
+	checkChat := func(at int64) bool {
+		return CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "chat"}, true, at).Code == ""
+	}
+	if !checkChat(readyAt+3599) || checkChat(readyAt+3600) {
+		t.Fatal("chat must close at the independent deadline")
+	}
+	if f := CheckLockedTrade(trade, trade, d, wire.TradeCommand{Action: "paid"}, false, readyAt+3600); f.Code != "" {
+		t.Fatalf("chat closure blocked payment reporting: %+v", f)
+	}
+	d.PaymentOptions[0].ChatSeconds = 0
+	if !checkChat(d.Deadline-1) || checkChat(d.Deadline) {
+		t.Fatal("omitted chat window lost its payment deadline")
+	}
+	d.PaymentOptions[0].ChatSeconds = 6 * 3600
+	if !checkChat(d.Deadline) || checkChat(readyAt+6*3600) {
+		t.Fatal("longer chat did not remain available")
+	}
+	required := readyAt + DefaultFundingWindow + 6*3600 + EscrowReserve
+	if OfferCoverageWindow(d) != 6*3600+EscrowReserve || !TakeCoversMatch(d, required, readyAt) || TakeCoversMatch(d, required-1, readyAt) {
+		t.Fatal("longer chat consumed the escrow reserve")
+	}
+	// A longer chat must not postpone the original payment follow-up or
+	// disqualify the already authorized escrow renewal.
+	d.ReadinessRenewal = &wire.SignedTradeCommand{}
+	SetEscrowFollowUp(&d, required)
+	if d.FollowUpAt != d.Deadline || !QuietEscrow(trade, d) {
+		t.Fatal("longer chat delayed escrow renewal")
+	}
+	d.PaymentReadyAt++
+	if checkChat(readyAt) {
+		t.Fatal("unauthenticated readiness allowed chat")
 	}
 }

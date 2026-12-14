@@ -228,7 +228,7 @@ test("Home shows the saved balance during a held SDK read and refreshes in place
     const activity=page.getByRole("region",{name:"Wallet activity"});
     await expect(activity.locator("[data-wallet-activity-id]")).toContainText("42,000");
     await expect.poll(()=>page.evaluate(async()=>{
-      const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v3.mutinynet:arket-local-v1.vault");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
       try{return await new Promise<boolean>((resolve,reject)=>{
         const range=IDBKeyRange.bound("secret:settings:cached-activity:","secret:settings:cached-activity:\uffff");
         const read=db.transaction("vault").objectStore("vault").openKeyCursor(range);

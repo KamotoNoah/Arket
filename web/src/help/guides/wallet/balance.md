@@ -1,24 +1,41 @@
-# Why can’t I spend my whole balance?
+# Locked funds and pending payments
 
-Available balance on Home is what you can spend now. Bitcoin you’ve committed to a trade, or that’s still on its way into your wallet, can show up elsewhere before it becomes available.
+If your available balance looks wrong, check Activity → Wallet payments for a trade lock or unfinished payment. Reserved sats can’t fund another payment.
 
-## My balance looks wrong. Where are the rest of my sats?
+## A trade has locked my sats
 
-- **Reserved.** A payment or trade still needs these funds. Look in **Activity → Wallet payments** for the payment or locked deposit. Open the trade under **Your trades** to see whose turn it is.
-- **Incoming.** Bitcoin sent to an on-chain deposit address needs to confirm and convert into Ark. Keep the wallet open. If it asks you to **Review conversion**, check the amount after fees.
-- **Below the spending minimum.** A small piece of your balance is below the provider’s minimum for an Ark payment. Your wallet can combine it with other eligible funds in a later batch.
-- **Funds found so far.** The wallet is still looking for funds after a restore. If the check pauses, follow [Moving to a new device](../problems/restore.md).
+Selling 100,000 sats? You might see 105,000 sats locked once you secure the trade. The extra 5,000 sats are [your deposit](../market/deposits-fees.md).
 
-![A wallet activity entry showing 105,000 sats locked for a trade, with an Open trade action.](../../../../public/assets/help/screens/activity-locked-funds.webp "Open the trade from Activity to see what needs to happen before these sats can move.")
+Choose **Open trade** to see what needs to happen next. **View movement receipt**, when available, shows how that trade affected your balance.
 
-## How does Ark work?
+![A 105,000-sat entry marked Locked, with Open trade beneath the amount.](../../../../public/assets/help/screens/activity-locked-funds.webp "The trade ID helps you match the entry to the right sale.")
 
-Ark lets wallets transfer bitcoin without recording every payment on the Bitcoin blockchain. Your wallet signs with your keys, and the Ark provider helps complete the transfer. If the provider goes offline, [saved recovery files can let you move eligible funds to Bitcoin on-chain](bitcoin-exit.md).
+If you’re buying and you’ve paid the seller, [check the payment in your trade room](../problems/trade-payment.md#i-paid-wheres-my-bitcoin).
 
-## Why do some sats need renewal?
+## Did my wallet payment go through?
 
-Bitcoin held in Ark comes in pieces called virtual transaction outputs, or VTXOs. Each has an expiry. Renewal moves the funds into a fresh output for the same wallet. While the wallet is open and connected, it renews eligible funds without a fee. If a saved payment is holding up renewal, [check the payment](../problems/pending.md) first.
+A payment can reach the recipient even if you never saw the receipt. Open the saved transfer on Home before sending again.
 
-Under **Settings → Wallet settings**, **Allow offline renewal** lets Arkade renew eligible funds back to your wallet while it’s closed. The service doesn’t need your keys. It can charge up to 1,000 sats per offline renewal. Turning it off stops new registrations. Funds already registered keep their existing terms.
+For an **Ark payment**, choose **View payment → Check payment**. Arket checks the original transfer without resending it. Look for **Bitcoin sent**.
 
-If a trade room asks you to sign, [read about renewing trade escrow](../how/escrow-renewal.md).
+For an **on-chain withdrawal**, open **View withdrawal**. Once you have a transaction ID, choose **Check Bitcoin confirmation**. Submission can succeed before Bitcoin confirms. Your sats stay reserved while the outcome is unknown.
+
+For a **Lightning payment**, open **View Lightning payment**. If paused, choose **Continue saved Lightning payment** when available. The refund time tells you when a failed payment becomes eligible for a refund. Check Activity for the actual return.
+
+Keep the original device and its browser data. If the cloud icon shows a [pending backup](backups.md#save-your-backup-details), the payment itself may already be complete.
+
+## I’m waiting for an incoming payment
+
+On-chain deposits show as **Incoming** until they confirm and convert to Ark. Keep the wallet open and choose **Review conversion** if prompted. If you paused conversion, open **Settings → Wallet settings → Resume automatic conversion**.
+
+For Lightning, check **Activity** for the incoming Ark funds even if the invoice says paid. Choose **Continue saved invoice** if offered and keep Arket open to collect before the refund deadline shown.
+
+## What do the other balance labels mean?
+
+**Wallet balance** can include funds still being checked. Use **Available balance** to see what you can spend. Sats [set aside for a sale](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) stay reserved for that offer.
+
+If some **sats need renewal** or are **awaiting recovery**, keep Arket connected. Choose [Retry renewal](renewal.md) if offered.
+
+Sats **below the spending minimum** can join other funds in a later batch. Tap the question mark to see the minimum.
+
+**Funds found so far** means the wallet is still scanning. If it stalls, [check your recovery settings](backups.md#my-balance-or-trades-are-missing).

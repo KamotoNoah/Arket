@@ -18,6 +18,11 @@ import (
 	"time"
 )
 
+type writerSubmission struct {
+	SignedArkTx   string   `json:"signedArkTx"`
+	CheckpointTxs []string `json:"checkpointTxs"`
+}
+
 func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecution) (result applicationResult, failure *applicationError) {
 	c := request.Authorization.Command
 	if market.ValidateWriter(c) != nil || c.Action != "dispatch" && c.Action != "receipt" {
@@ -29,13 +34,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{403, "invalid_writer_signature", "Both wallet coordination and current device signatures are required."}
 		return
 	}
-	if failure = a.writerScopeCall(ctx, request.Authorization); failure != nil {
-		return
-	}
 	hash := sha256.Sum256([]byte(request.Payload))
-	if strings.HasPrefix(request.Payload, `{"kind":"escrow-boarding-`) || strings.HasPrefix(request.Payload, `{"kind":"escrow-offboarding-`) {
-		return applicationResult{}, &applicationError{409, "trade_rail_retired", "Native escrow execution is unavailable."}
-	}
 	var points []string
 	// Retained results are read-only, independent of any retired transport.
 	if c.Action == "receipt" && c.Scope == nil {
@@ -66,10 +65,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{400, "invalid_financial_payload", "Unknown financial phase."}
 		return
 	}
-	var submit struct {
-		SignedArkTx   string   `json:"signedArkTx"`
-		CheckpointTxs []string `json:"checkpointTxs"`
-	}
+	var submit writerSubmission
 	var final struct {
 		ArkTxid            string   `json:"arkTxid"`
 		FinalCheckpointTxs []string `json:"finalCheckpointTxs"`
@@ -111,6 +107,9 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		failure = &applicationError{400, "invalid_financial_payload", "The payload must match the exact signed phase, transaction and digest."}
 		return
 	}
+	if failure = a.writerScopeCall(ctx, request.Authorization, &submit); failure != nil {
+		return
+	}
 	if c.Scope == nil || a.TradeAuthority == nil || request.Recovery == nil || request.Recovery.Account != c.Key ||
 		market.ValidateRecovery(*request.Recovery, a.TradeAuthority.PublicKey) != nil ||
 		request.Recovery.Actor != c.Scope.Actor || request.Recovery.TradeId != c.Scope.TradeId || request.Recovery.Generation != c.Scope.Generation ||
@@ -140,13 +139,6 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 		if err != nil {
 			return err
 		}
-		if grant != nil {
-			original, err := a.Store.PublicTrade(ctx, c.Scope.TradeId)
-			if err != nil || market.RetiredTradeHeld(original) {
-				return errors.New("this saved trade is read-only")
-			}
-		}
-
 		matchedTakeReturn := false
 		if grant != nil {
 			if c.OperationId == grant.Return {
@@ -173,9 +165,6 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			if err != nil || d.Generation != c.Scope.Generation {
 				return errors.New("payout generation changed")
 			}
-			if market.RetiredTradeHeld(trade) {
-				return errors.New("the selected Bitcoin release cannot authorize an Ark spend")
-			}
 			if matchedTakeReturn {
 				if d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
 					trade.Taker == nil || c.Scope.Actor != *trade.Taker {
@@ -197,6 +186,16 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 			}
 
 			if c.Phase == "submit" {
+				// Recheck the latest trade while holding the dispatch locks.
+				if !matchesTradeSpend(trade, d, c, &submit) {
+					return errors.New("the submission differs from the authorized trade transaction")
+				}
+				return a.Offchain.Ready(ctx)
+			}
+			if d.Outcome == "pairing" {
+				if !matchesTradeSpend(trade, d, c, nil) || market.VerifyFinalCheckpoints(final.FinalCheckpointTxs, d.Released.CheckpointTxs) != nil {
+					return errors.New("pairing finalization requires the approved checkpoints")
+				}
 				return a.Offchain.Ready(ctx)
 			}
 			if d.Outcome == "early_refund" {
@@ -205,7 +204,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 					return err
 				}
 			}
-			if d.Released != nil && d.Outcome != "withdrawal" && d.Outcome != "pairing" {
+			if d.Released != nil && d.Outcome != "withdrawal" {
 				tx, err := market.ParsePSBT(d.Released.SignedArkTx)
 				if err != nil || tx.UnsignedTx.TxHash().String() != c.OperationId || market.Role(trade, c.Scope.Actor) != market.Executor(d) || d.Preparation == nil || !slices.Equal(final.FinalCheckpointTxs, d.Preparation.Checkpoints) {
 					return errors.New("exact payout preparation must be committed before finalization")
@@ -279,6 +278,27 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	result.Status, result.Body = out.Status, out.Body
 	return
+}
+
+func matchesTradeSpend(trade wire.Trade, d market.TradeDetails, c wire.WriterCommand, submit *writerSubmission) bool {
+	if trade.State != "releasing" && d.Outcome != "pairing" {
+		return true
+	}
+	if c.Scope == nil || d.Released == nil {
+		return false
+	}
+	if d.Outcome == "pairing" {
+		if trade.State != "matched" || c.Scope.Actor != trade.Maker || submit != nil && submit.SignedArkTx != d.Released.SignedArkTx {
+			return false
+		}
+	} else if market.Role(trade, c.Scope.Actor) != "seller" {
+		return false
+	}
+	tx, err := market.ParsePSBT(d.Released.SignedArkTx)
+	// Only the execution endpoint carries checkpoints. A writer command
+	// without a payload can bind the signer and operation but starts no effect.
+	return err == nil && tx.UnsignedTx.TxID() == c.OperationId &&
+		(submit == nil || sameCheckpointTransactions(submit.CheckpointTxs, d.Released.CheckpointTxs))
 }
 
 // Submit omits the retained participant checkpoint signatures. Compare the

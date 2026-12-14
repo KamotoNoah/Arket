@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"arket/server/internal/wire"
 	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
@@ -28,11 +29,53 @@ type MakerPenalty struct {
 	Observed        bool   `json:"observed,omitempty"`
 }
 
+// A match stamp authenticates timing. The traders' signatures authorize the
+// deposit, selected amount, recipients and penalty split. Recheck the original
+// commands before signing without consulting today's listing policy.
+func signedBondTerms(t wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, action wire.TradeCommandAction, person Participant, principal, fiat string) bool {
+	c := signed.Command
+	var p TradePayload
+	return c.Action == action && c.TradeId == t.Id && c.Actor == person.Actor && ValidateTradeCommand(c) &&
+		Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) && json.Unmarshal([]byte(c.Payload), &p) == nil &&
+		p.Generation == d.Generation && p.Policy == t.PolicyId && sameEconomics(p.Economics, t.Economics) &&
+		p.Person != nil && *p.Person == person && p.Principal == principal && p.Currency == t.FiatCurrency && p.Fiat == fiat &&
+		p.LatestMatchAt == d.LatestMatchAt && p.DirectFunding != nil && d.DirectFunding != nil && *p.DirectFunding == *d.DirectFunding &&
+		(action != "draft" || p.MakerRole == string(t.MakerRole) && p.MinimumFiat == d.MinimumFiat)
+}
+
+func authorizedMakerBond(t wire.Trade, d TradeDetails) bool {
+	return t.PolicyId == PolicyID && d.Maker.Actor == t.Maker && t.MaximumSats != nil && t.MaximumFiatMinor != nil &&
+		d.DirectFunding != nil && ValidFundingWindow(d.DirectFunding.FundingWindow) && ValidID(d.Generation) &&
+		signedBondTerms(t, d, d.MakerConsent, "draft", d.Maker, *t.MaximumSats, *t.MaximumFiatMinor)
+}
+
+func authorizedPenalty(t wire.Trade, d TradeDetails) bool {
+	if t.Taker == nil || *t.Taker == t.Maker || d.Taker == nil || d.Taker.Actor != *t.Taker || d.TakerConsent == nil ||
+		!authorizedMakerBond(t, d) || !signedBondTerms(t, d, *d.TakerConsent, "match", *d.Taker, t.PrincipalSats, t.FiatMinor) {
+		return false
+	}
+	minimum, minErr := Decimal(d.MinimumFiat)
+	selected, err := Decimal(t.FiatMinor)
+	return minErr == nil && err == nil && minimum > 0 && selected >= minimum &&
+		d.MatchedAt <= d.LatestMatchAt && d.FundingDeadline == d.MatchedAt+d.DirectFunding.FundingWindow &&
+		VerifyMatch(t.Id, d, d.Arbiter) == nil
+}
+
 func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d TradeDetails) (*MakerPenalty, error) {
-	if d.Arbiter != a.PublicKey || t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil || !d.EarlyCancellation.MakerTimeout || t.Taker == nil || d.Taker == nil || d.Taker.Actor != *t.Taker || d.EarlyCancellation.Consent.Command.Actor != *t.Taker || d.DirectFunding == nil || d.MakerBondPaired || d.MatchedAt > d.LatestMatchAt || d.LatestMatchAt == 0 || VerifyMatch(t.Id, d, a.PublicKey) != nil {
+	if d.Arbiter != a.PublicKey || t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
+		!d.EarlyCancellation.MakerTimeout || d.MakerBondPaired || !authorizedPenalty(t, d) {
 		return nil, errors.New("no authorized maker timeout")
 	}
-	compensation, platform, change, err := makerPenaltyAmounts(Bond(t, "maker_bond"), makerPenalty(t))
+	signed := d.EarlyCancellation.Consent
+	c := signed.Command
+	var claim TradePayload
+	if c.Action != "cancel_early" || c.TradeId != t.Id || c.Actor != *t.Taker || !ValidateTradeCommand(c) ||
+		!Verify(c.Actor, signed.Signature, TradeCommandBytes(c)) || json.Unmarshal([]byte(c.Payload), &claim) != nil ||
+		claim.Generation != d.Generation || !claim.MakerTimeout || claim.PreviousState != "matched" ||
+		!slices.Equal(claim.Locks, d.Locks) {
+		return nil, errors.New("maker timeout differs from the taker's signed claim")
+	}
+	compensation, platform, change, err := makerPenaltyAmounts(t)
 	if err != nil {
 		return nil, err
 	}
@@ -54,10 +97,8 @@ func (a *Authority) PrepareMakerPenalty(ctx context.Context, t wire.Trade, d Tra
 }
 
 func (a *Authority) PrepareExpiredReturn(ctx context.Context, t wire.Trade, d TradeDetails, now int64) (*MakerPenalty, error) {
-	c := d.MakerConsent.Command
-	var terms TradePayload
-	if RetiredTradeHeld(t) || d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || d.DirectFunding == nil || d.LatestMatchAt <= 0 || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
-		c.TradeId != t.Id || c.Actor != t.Maker || c.Action != "draft" || c.Network != Network || c.Coordinator != Coordinator || !Verify(t.Maker, d.MakerConsent.Signature, TradeCommandBytes(c)) || json.Unmarshal([]byte(c.Payload), &terms) != nil || terms.Generation != d.Generation || terms.Person == nil || *terms.Person != d.Maker || terms.LatestMatchAt != d.LatestMatchAt || terms.DirectFunding == nil || terms.DirectFunding.FundingWindow != d.DirectFunding.FundingWindow {
+	if d.Arbiter != a.PublicKey || t.State != "listed" && t.State != "paused" || !OfferExpired(d, now) || d.DirectFunding == nil || d.LatestMatchAt <= 0 || now < d.LatestMatchAt+d.DirectFunding.FundingWindow || t.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Outcome != "" || len(d.Locks) != 1 || len(d.Funding) != 0 ||
+		!authorizedMakerBond(t, d) {
 		return nil, errors.New("expired offer return differs from authorized deposit")
 	}
 	pk, err := AddressScript(d.Maker.Address, d.Operator)
@@ -93,7 +134,10 @@ func (a *Authority) prepareTimedBond(ctx context.Context, t wire.Trade, d TradeD
 	if err != nil {
 		return nil, err
 	}
-	leaf, err := contract.Closures[len(contract.Closures)-1].Script()
+	if len(contract.Closures) <= offerTimeoutPath {
+		return nil, errors.New("missing publication timeout")
+	}
+	leaf, err := contract.Closures[offerTimeoutPath].Script()
 	if err != nil {
 		return nil, err
 	}
@@ -210,14 +254,14 @@ func (a *Authority) FinishMakerPenalty(ctx context.Context, p MakerPenalty, fina
 
 // PrepareRollover authorizes the old bond exclusively to the next maker contract.
 func (a *Authority) PrepareRollover(ctx context.Context, old wire.Trade, d TradeDetails, next wire.Trade, fresh TradeDetails, p Submission) (*MakerPenalty, error) {
-	if old.Maker != next.Maker || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Arbiter != a.PublicKey || fresh.Arbiter != d.Arbiter || fresh.Operator != d.Operator || len(d.Locks) != 1 || d.Locks[0].Role != "maker_bond" || d.Locks[0].Value != Bond(old, "maker_bond") || Bond(old, "maker_bond") != Bond(next, "maker_bond") {
+	if old.Maker != next.Maker || !sameEconomics(old.Economics, next.Economics) || old.Taker != nil || d.Taker != nil || d.MakerBondPaired || d.Arbiter != a.PublicKey || fresh.Arbiter != d.Arbiter || fresh.Operator != d.Operator || len(d.Locks) != 1 || d.Locks[0].Role != "maker_bond" || d.Locks[0].Value != Bond(old, "maker_bond") || Bond(old, "maker_bond") != Bond(next, "maker_bond") {
 		return nil, errors.New("renewal changes the locked deposit")
 	}
 	script, err := ContractScript(next, fresh, "maker_bond")
 	if err != nil {
 		return nil, err
 	}
-	if err = validatePayout(old, d, p, a.CheckpointScript, []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, script)}, 1, "", d.Maker.Key); err != nil {
+	if err = validatePayout(old, d, p, a.CheckpointScript, []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, script)}, "", d.Maker.Key); err != nil {
 		return nil, err
 	}
 	tx, err := ParsePSBT(p.SignedArkTx)

@@ -2,6 +2,8 @@
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 #[path = "connection.rs"]
 mod connection;
+#[path = "desktop_notice.rs"]
+mod desktop_notice;
 #[path = "tor.rs"]
 mod tor;
 
@@ -62,6 +64,14 @@ fn saved_choice(directory: &Path) -> io::Result<Option<Choice>> {
     }
 }
 
+fn local_origin(url: &tauri::Url) -> bool {
+    if cfg!(windows) {
+        url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+    } else {
+        url.scheme() == "tauri" && url.host_str() == Some("localhost")
+    }
+}
+
 fn local_window<'a>(
     app: &'a AppHandle,
     label: &'a str,
@@ -69,14 +79,69 @@ fn local_window<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .on_navigation(move |url| {
-            (if cfg!(windows) {
-                url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
-            } else {
-                url.scheme() == "tauri" && url.host_str() == Some("localhost")
-            })
-                && (page != "connection.html" || url.path() == "/connection.html")
+            local_origin(url) && (page != "connection.html" || url.path() == "/connection.html")
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
+}
+
+// The wallet never navigates to Telegram. Give the system a single checked
+// link only when the local, foreground wallet requests it.
+#[tauri::command]
+async fn open_telegram(
+    link: String,
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+) -> Result<(), &'static str> {
+    if window.label() != "main"
+        || !window.is_focused().unwrap_or(false)
+        || !window.url().is_ok_and(|url| {
+            local_origin(&url) && url.port().is_none() && matches!(url.path(), "/" | "/index.html")
+        })
+        || state.runtime.lock().unwrap().choice.is_none()
+        || !crate::telegram_link::valid(&link)
+    {
+        return Err("Invalid Telegram link.");
+    }
+    tauri::async_runtime::spawn_blocking(move || launch_telegram(&link))
+        .await
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or("Could not open Telegram.")
+}
+
+#[cfg(target_os = "linux")]
+fn launch_telegram(link: &str) -> bool {
+    gio::AppInfo::launch_default_for_uri(link, None::<&gio::AppLaunchContext>).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn launch_telegram(link: &str) -> bool {
+    std::process::Command::new("/usr/bin/open")
+        .arg(link)
+        .output()
+        .is_ok_and(|result| result.status.success())
+}
+
+#[cfg(windows)]
+fn launch_telegram(link: &str) -> bool {
+    use windows::{
+        core::{w, HSTRING, PCWSTR},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let uri = HSTRING::from(link);
+    // SAFETY: the UTF-16 URI lives for the call, both optional arguments
+    // are null, and the return value is used solely as a status code.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &uri,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result.0 as isize > 32
 }
 
 fn open_connection(app: &AppHandle) -> tauri::Result<()> {
@@ -247,7 +312,7 @@ fn set_connection(
 
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![connection_choice, set_connection, tor_progress, leave_wallet])
+        .invoke_handler(tauri::generate_handler![connection_choice, set_connection, tor_progress, leave_wallet, open_telegram, desktop_notice::trade_notification])
         .on_menu_event(|app, event| {
             let script = if event.id() == "connection-settings" {
                 "window.dispatchEvent(new Event('arket-connection-settings'))"

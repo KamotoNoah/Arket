@@ -25,7 +25,7 @@ type BitcoinHandoff struct {
 
 func (h BitcoinHandoff) Validate(ctx context.Context, settlement *BitcoinSettlement, read func(context.Context, string) (bitcoin.TransactionObservation, error)) error {
 	invalid := errors.New("Bitcoin handoff differs from the authorized payout or ancestry")
-	if settlement == nil || settlement.Ancestors == nil || h.Operation != settlement.Operation || len(h.Groups) == 0 || len(h.Groups) > 257 {
+	if !settlement.withinFeeLimit() || h.Operation != settlement.Operation || len(h.Groups) == 0 || len(h.Groups) > 257 {
 		return invalid
 	}
 	packet, err := ParsePSBT(settlement.Parent)

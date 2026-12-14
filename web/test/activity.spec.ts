@@ -1,19 +1,19 @@
 import {test,expect,type Page} from "@playwright/test";
 import {createWallet,unlockWallet,openMarket,navigate} from "./helpers";
 import {boardingFixture} from "./boarding-fixture";
-import type {Snapshot,Trade} from "../src/protocol";
+import {POLICY,type Snapshot,type Trade} from "../src/protocol";
 import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
 const row=(n:number,state:Trade["state"]="completed"):Trade=>({
  id:`41000000-0000-4000-8000-${String(n).padStart(12,"0")}`,revision:"3",state,maker_role:"seller",maker:"a".repeat(64),
- principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:"arket-market-v4",maker_bond_sats:"10000",
+ principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"10000",
  taker_bond_sats:"10000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,
 });
 
 async function seedViews(page:Page,trades:Trade[],unknown:string[]=[]){
  await page.evaluate(async({trades,unknown})=>{
-  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+  const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v3.mutinynet:arket-local-v1.market-operations");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
   try{await new Promise<void>((resolve,reject)=>{
    const tx=db.transaction(["members","views"],"readwrite");
    for(const {id,revision,state,maker:actor} of trades){
@@ -75,7 +75,7 @@ for(const mode of ["large blocked history","failed history","unknown discovery",
    await expect(page.getByText(/^Some saved trades couldn.t be loaded\./)).toBeVisible();
    expect(summaries).toHaveLength(7);expect(fullReads).toEqual([]);
    await expect.poll(()=>page.evaluate(async()=>{
-    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v2.market-operations:mutinynet:arket-local-v1");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const open=indexedDB.open("arket.v3.mutinynet:arket-local-v1.market-operations");open.onsuccess=()=>resolve(open.result);open.onerror=()=>reject(open.error);});
     try{return await new Promise<number>((resolve,reject)=>{const read=db.transaction("views").objectStore("views").count();read.onsuccess=()=>resolve(read.result);read.onerror=()=>reject(read.error);});}finally{db.close();}
    })).toBe(8);
    failHistory=false;grants.length=0;summaries.length=0;

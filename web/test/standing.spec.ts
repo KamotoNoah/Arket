@@ -5,14 +5,15 @@ import { ArkAddress } from "@arkade-os/sdk";
 import { hex } from "../src/protocol";
 import {financialPSBT} from "../src/wallet/psbt";
 import { boardingFixture } from "./boarding-fixture";
-import {observeWallet} from "../../scripts/live-lightning";
+import {expectStanding} from "./standing-helpers";
+import {observeWallet,walletState} from "../../scripts/live-lightning";
 import {receiveArkAddress, confirmOffer,prepareOfferReview, confirmTradeAction } from "./helpers";
 import { createWallet, connectWallet, navigate, openSavedTrade, restoreWallet, unlockWallet } from "./helpers";
 
 // One mandatory reputation path through the real browser → TS worker → Go
 // coordinator stack: a first-timer and a repeat participant follow identical
 // admission rules, both roles' terminal trades account once through the
-// existing commands, and the visible standing view only ever reflects the
+// existing commands, and the worker’s standing projection reflects the
 // issuer-verified pass held in encrypted local state.
 for(const interrupted of [false,true])test(`standing: first and repeat trades account identically for both roles; lost claim reply ${interrupted}`, async ({ browser }) => {
   test.setTimeout(480000);
@@ -42,7 +43,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
     const [maker, first, second] = identities;
     // Fresh participants share one explicit state; there is no invisible
     // "no reputation" mode to hide in.
-    for (const { page } of identities) await expect(page.locator("[data-standing]")).toHaveText("Reputation New");
+    for (const { page } of identities) await expectStanding(page,0);
     const standingCommands = new Map<string,Set<string>>();
     const standingReceipts: string[] = [];
     const admittedTakes=new Map<string,unknown>();
@@ -92,10 +93,11 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await reviewTake(takerPage,id);
         await fundTake(takerPage);
       }
-      await expect(takerPage.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", /^(matched|funded)$/);
+      await expect(takerPage.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", /^(matched|funded)$/, {timeout:30000});
       if(!race)await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);
-      await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).makerBondPaired).toBe(true);
+      await expect.poll(async()=>JSON.parse((await f.trade(id)).details!).makerBondPaired,{timeout:30000}).toBe(true);
       await expect(maker.page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });
+      await expect(takerPage.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
       await takerPage.getByRole("button", { name: /^I've sent / }).click();
       await takerPage.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
       await expect(maker.page.locator("[data-trade-id]")).toHaveAttribute("data-trade-state", "payment_sent");
@@ -108,20 +110,21 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       const winner=tradeIdentity(first.keys,id).actor,loser=tradeIdentity(second.keys,id).actor;
       type Take={operation:string;locks:{vout:number;value:number;script:string}[];payout:{signedArkTx:string;checkpointTxs:string[]}};
       const attempts=new Map<string,Take>(),winningReplies=new Set<string>();
-      let holdLoser=true,dropWinner=true;
+      let holdLoser=true,dropWinner=true,restoredChecks=0;
       const original=JSON.parse((await f.trade(id)).details!).locks[0];
       const makerCoin=f.coins.find(c=>c.outpoint.txid===original.txid&&c.outpoint.vout===original.vout)!;
-      let admitBoth!:()=>void;
-      const reviewed=new Promise<void>(resolve=>{admitBoth=resolve;});
       const remove=f.serviceHook(async(request,phase)=>{
         const value=JSON.parse(request.payload),command=value.signed?.command;
         if(request.operation!=="take"||command?.trade_id!==id)return;
         if(value.phase==="prepare"&&phase==="request"){
           attempts.set(command.actor,JSON.parse(command.payload));
-          if(attempts.size===2){makerCoin.isSpent=true;admitBoth();}
-          await reviewed;
+          if(command.actor===loser)makerCoin.isSpent=true;
         }
         if(command.actor===loser&&holdLoser&&(value.phase==="status"||value.phase==="return"))return false;
+        if(!holdLoser&&command.actor===loser&&phase==="request"&&value.phase==="status"&&++restoredChecks===1){
+          await f.fulfillService(request,503,{code:"unavailable",message:"Fixture interrupted the first restored status check."});
+          return false;
+        }
         if(value.phase==="status"&&command.actor===winner&&phase==="reply"&&dropWinner){
           winningReplies.add(command.command_id);
           return false;
@@ -130,15 +133,22 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
       const before=f.calls.finalizeArk;
       try{
         await maker.page.goto("about:blank");
-        await Promise.all([first,second].map(({page})=>reviewTake(page,id)));
-        expect((await f.trade(id)).taker).toBeUndefined();
-        expect(f.calls.finalizeArk).toBe(before);
-        await Promise.all([first,second].map(({page})=>fundTake(page)));
-        await expect.poll(()=>attempts.size,{timeout:30000}).toBe(2);
-        await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(before+2);
+        await reviewTake(second.page,id);
+        await fundTake(second.page);
+        await expect.poll(()=>f.coins.some(c=>c.outpoint.txid===attempts.get(loser)?.operation),{timeout:30000}).toBe(true);
+        expect(f.calls.finalizeArk).toBe(before+1);
+        // Simulate delayed visibility of the first funding output. A fresh
+        // order book must still show the offer to the other wallet.
         const losingCoin=f.coins.find(c=>c.outpoint.txid===attempts.get(loser)!.operation)!;
         losingCoin.isSpent=true;
         makerCoin.isSpent=false;
+        await first.page.reload();await unlockWallet(first.page);await navigate(first.page,"Market");
+        await expect(first.page.locator(`[data-offer-id="${id}"]`)).toBeVisible();
+        await reviewTake(first.page,id);
+        expect((await f.trade(id)).taker).toBeUndefined();
+        await fundTake(first.page);
+        await expect.poll(()=>attempts.size,{timeout:30000}).toBe(2);
+        await expect.poll(()=>f.calls.finalizeArk,{timeout:30000}).toBe(before+2);
         await expect.poll(async()=>(await f.trade(id)).taker,{timeout:30000}).toBe(winner);
         losingCoin.isSpent=false;
         await expect.poll(()=>[attempts.size,winningReplies.size],{timeout:90000}).toEqual([2,1]);
@@ -153,10 +163,11 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);
         await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
         const paired=JSON.parse((await f.trade(id)).details!);
-        const approved=financialPSBT(JSON.parse(paired.pairingConsent.command.payload).payout.signedArkTx).id;
-        expect(paired.locks.find((lock:{role:string})=>lock.role==="maker_bond")).toMatchObject({txid:approved,vout:0,value:original.value});
+        const {operation:approved,securePrincipal}=JSON.parse(paired.pairingConsent.command.payload);
+        expect(securePrincipal).toBe(accepted.principal_sats);
+        expect(paired.locks.find((lock:{role:string})=>lock.role==="maker_bond")).toMatchObject({txid:approved,vout:0,value:original.value+Number(securePrincipal)});
         expect(f.coins.find(c=>c.outpoint.txid===original.txid&&c.outpoint.vout===original.vout)).toMatchObject({isSpent:true,arkTxid:approved});
-        expect(f.calls.finalizeArk).toBe(before+4);
+        expect(f.calls.finalizeArk).toBe(before+3);
         const contribution=attempts.get(loser)!;
         const payout=financialPSBT(contribution.payout.signedArkTx);
         for(const lock of contribution.locks)expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({script:lock.script,amount:String(lock.value),isSpent:false});
@@ -167,11 +178,20 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         holdLoser=false;
         const restored=await browser.newContext({viewport});
         try{
+          await observeWallet(restored);
           const page=await restored.newPage();
           await page.goto(f.url);
+          const callStart=f.serviceCalls.length;
           await restoreWallet(page,second.phrase);
-          await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===payout.id&&c.outpoint.vout===0),{timeout:45000}).toMatchObject({script:hex(payout.getOutput(0).script!),amount:String(contribution.locks.reduce((sum,lock)=>sum+lock.value,0)),isSpent:false});
-          expect(f.calls.finalizeArk).toBe(before+5);
+          try{
+            await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===payout.id&&c.outpoint.vout===0),{timeout:45000}).toMatchObject({script:hex(payout.getOutput(0).script!),amount:String(contribution.locks.reduce((sum,lock)=>sum+lock.value,0)),isSpent:false});
+          }catch(error){
+            const state=await walletState(page);
+            const activity=f.serviceCalls.slice(callStart).map(c=>c.takePhase??c.action??c.operation).join(",");
+            throw new Error(`Refund pending after ${restoredChecks} checks. Restoring ${!!state.marketRecoveryRequired}, stage ${state.tradeProgress?.stage}, calls ${activity}`,{cause:error});
+          }
+          expect(restoredChecks).toBeGreaterThanOrEqual(2);
+          expect(f.calls.finalizeArk).toBe(before+4);
           for(const lock of contribution.locks){
             const checkpoint=contribution.payout.checkpointTxs.map(financialPSBT).find(tx=>tx.getInput(0).index===lock.vout)!;
             expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({isSpent:true,spentBy:checkpoint.id,arkTxid:payout.id});
@@ -180,26 +200,25 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           expect((await f.trade(id)).taker).toBe(winner);
         }finally{await restored.close();}
         for(const {page} of [maker,first]){await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);}
-      }finally{admitBoth();remove();}
+      }finally{remove();}
     }
 
     let dropped=false;
     if(interrupted)f.serviceHook(async(request,phase)=>{if(request.operation!=="command"||phase!=="reply")return;const command=JSON.parse(request.payload).command;if(command?.action!=="standing")return;const trade=await f.trade(command.trade_id);if(command.actor!==trade.maker)return;if(dropped)return;dropped=true;return false;});
     const firstTrade = await runTrade(first.page);
     await navigate(maker.page,"Market");
-    // The lost claim replays in the background: the badge settles without
+    // The lost claim replays in the background: the update settles without
     // any user action, and the replay stays on the same durable command.
-    await expect(maker.page.locator("[data-standing]")).toHaveText("Reputation New · 1", { timeout: 30000 });
-    const takerBadge = first.page.locator("[data-standing]");
+    await expectStanding(maker.page,1);
     try {
-      await expect(takerBadge).toHaveText("Reputation New · 1", { timeout: 30000 });
+      await expectStanding(first.page,1);
     } catch (error) {
       const standingRows = await first.page.evaluate(() => new Promise<string[]>((resolve) => {
-        const req = indexedDB.open("arket.v2.vault:mutinynet:arket-local-v1", 1);
+        const req = indexedDB.open("arket.v3.mutinynet:arket-local-v1.vault", 1);
         req.onsuccess = () => { const db = req.result; const all = db.transaction("vault").objectStore("vault").getAllKeys(); all.onsuccess = () => resolve((all.result as string[]).map(String).filter(k => k.includes("standing"))); db.close(); };
         req.onerror = () => resolve(["idb-error"]);
       }));
-      throw new Error(`taker badge stuck: rows=${standingRows.join(",")}; receipts=${standingReceipts.join(" | ")}; errors=${identities.map(i => i.errors.join(";")).join("/")}`, { cause: error });
+      throw new Error(`taker standing pending: rows=${standingRows.join(",")}; receipts=${standingReceipts.join(" | ")}; errors=${identities.map(i => i.errors.join(";")).join("/")}`, { cause: error });
     }
     expect(standingCommands.get(`0:${firstTrade}`)?.size).toBe(1);
     expect(standingCommands.get(`1:${firstTrade}`)?.size).toBe(1);
@@ -208,9 +227,9 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
     const secondTrade = await runTrade(first.page,!interrupted);
     expect(admittedTakes.get(firstTrade+":"+tradeIdentity(first.keys,firstTrade).actor)).toEqual({new:true});
     expect(admittedTakes.get(secondTrade+":"+tradeIdentity(first.keys,secondTrade).actor)).toMatchObject({count:1,serial:expect.any(String),signature:expect.any(String)});
-    await expect(maker.page.locator("[data-standing]")).toHaveText("Reputation New · 2", { timeout: 30000 });
-    await expect(first.page.locator("[data-standing]")).toHaveText("Reputation New · 2", { timeout: 30000 });
-    if(interrupted)await expect(second.page.locator("[data-standing]")).toHaveText("Reputation New");
+    await expectStanding(maker.page,2);
+    await expectStanding(first.page,2);
+    if(interrupted)await expectStanding(second.page,0);
     expect(standingCommands.get(`0:${secondTrade}`)?.size).toBe(1);
     expect(standingCommands.get(`1:${secondTrade}`)?.size).toBe(1);
     expect(standingCommands.has(`2:${secondTrade}`)).toBe(false);

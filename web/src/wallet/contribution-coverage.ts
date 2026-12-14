@@ -1,7 +1,8 @@
 import type {components} from "../api.gen";
 import type {TradeDetails} from "../trade/model";
 import {coverageWindow, ESCROW_RESERVE} from "../trade/payment-timing";
-import {escrowCoverage, MIN_PUBLIC_DURATION} from "../trade/terms";
+import {DEFAULT_OFFER_LIMITS} from "../trade/offer-limits";
+import {escrowCoverage} from "../trade/terms";
 import {MAX_ARK_INPUTS} from "./psbt";
 import {PublishRefusal, TradeFundsUnavailable} from "./types";
 
@@ -9,13 +10,13 @@ type FundingInput = {txid:string; vout:number; value:number; expiresAt?:Date};
 
 // Prefer an exact input that covers the terms. Otherwise keep the longest-lived
 // selection when its change is spendable.
-function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[], amount:number, minimumChange:number){
+function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[], amount:number, minimumChange:number, limit:number){
   const spendable=(total:number)=>total===amount||total>=amount+minimumChange;
-  if(preferred.length<=50&&spendable(preferred.reduce((sum,coin)=>sum+coin.value,0)))return preferred;
+  if(preferred.length<=Math.min(50,limit)&&spendable(preferred.reduce((sum,coin)=>sum+coin.value,0)))return preferred;
   const coins=candidates();
   const exact=coins.find(coin=>coin.value===amount);
   if(exact)return [exact];
-  const largest=coins.sort((a,b)=>b.value-a.value).slice(0,MAX_ARK_INPUTS);
+  const largest=coins.sort((a,b)=>b.value-a.value).slice(0,limit);
   let total=0;
   const last=largest.findIndex(coin=>spendable(total+=coin.value));
   return last<0?undefined:largest.slice(0,last+1);
@@ -23,9 +24,11 @@ function fundingInputs<T extends FundingInput>(preferred:T[], candidates:()=>T[]
 
 export function contributionCoverage(
   terms:TradeDetails, fixed:number, action:"publish"|"take"|"lock", amount:number,
-  paymentWindows:readonly components["schemas"]["PaymentMethodPolicy"][],
+  paymentWindows:readonly components["schemas"]["PaymentMethodPolicy"][], limits=DEFAULT_OFFER_LIMITS,
 ) {
   if(fixed<=0)throw new Error("The trade payment window could not be verified.");
+  // Seller pairing spends the publication output at input zero.
+  const limit=action==="lock"?MAX_ARK_INPUTS-1:MAX_ARK_INPUTS;
   const methods=action==="publish"?terms.paymentMethods:[terms.paymentMethod];
   const options=terms.paymentOptions?.filter(o=>methods.includes(o.method));
   if(!options||options.length!==methods.length)throw new Error("The signed payment options are missing.");
@@ -33,33 +36,38 @@ export function contributionCoverage(
   const publicSeconds=action==="publish"?terms.publicDuration:0;
   return function assess<T extends FundingInput>(fresh:readonly T[], now:number, allowRenewal:boolean, minimumChange=0):
     {coins:T[]} | {points:Set<string>; threshold:number} {
-    let shortfall=amount;
+    const currentSecond=Math.floor(now/1000);
+    const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
+    if(cutoff && currentSecond>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
+    const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??currentSecond)-currentSecond):terms.directFunding?.fundingWindow??0;
+    // The deposit timeout is fixed at draft signing, even if publication is immediate.
+    const draftTail=action==="publish"&&terms.latestMatchAt?terms.latestMatchAt-currentSecond-publicSeconds:0;
+    const window=Math.max(chatCoverage,draftTail+(terms.reserve??ESCROW_RESERVE))+funding;
+    const threshold=window+publicSeconds, requiredUntil=now+threshold*1000;
+    // A single eligible coin needs one checkpoint. Avoid sorting the balance
+    // or grouping unrelated wallet inputs when one coin already suffices.
+    let single:T|undefined,shortfall=amount;
     for(const coin of fresh){
       shortfall-=coin.value;
-      if(shortfall<=0)break;
+      if(!coin.expiresAt||!(coin.expiresAt.getTime()>=requiredUntil))continue;
+      if(coin.value===amount)return {coins:[coin]};
+      if(coin.value>=amount+minimumChange&&(!single||coin.expiresAt>single.expiresAt!))single=coin;
     }
+    if(single)return {coins:[single]};
     if(shortfall>0){
       if(action==="publish")throw new PublishRefusal({kind:"balance",shortfall},
         `You need ${shortfall.toLocaleString()} more sats for this deposit.`);
       throw new TradeFundsUnavailable("There isn’t enough available Bitcoin to lock this trade amount. Check the balance in Wallet.");
     }
-    const currentSecond=Math.floor(now/1000);
-    const cutoff=action==="lock"?terms.fundingDeadline:action==="take"?terms.publicUntil:terms.draftExpiresAt;
-    if(cutoff && currentSecond>=cutoff)throw new TradeFundsUnavailable("The offer or its funding window has ended.");
-    const funding=action==="lock"?Math.max(0,(terms.fundingDeadline??currentSecond)-currentSecond):terms.directFunding?.fundingWindow??0;
-    const window=chatCoverage+funding;
-    const coverage=escrowCoverage(fresh,amount,window,now,publicSeconds);
+    const coverage=escrowCoverage(fresh,amount,window,now,publicSeconds,limits);
     const {coins:preferred,longestListing:maximum,coversWindow}=coverage;
-    const threshold=window+publicSeconds, requiredUntil=now+threshold*1000;
     if(coversWindow){
       const eligible=()=>fresh.filter(coin=>(coin.expiresAt?.getTime()??0)>=requiredUntil);
-      const exact=fresh.find(coin=>coin.value===amount&&(coin.expiresAt?.getTime()??0)>=requiredUntil);
-      if(exact)return {coins:[exact]};
-      const coins=fundingInputs(preferred,eligible,amount,minimumChange);
+      const coins=fundingInputs(preferred,eligible,amount,minimumChange,limit);
       if(coins)return {coins};
     }
     if(allowRenewal&&preferred.length){
-      const coins=fundingInputs(preferred,()=>fresh.filter(coin=>Number.isFinite(coin.expiresAt?.getTime())),amount,minimumChange);
+      const coins=fundingInputs(preferred,()=>fresh.filter(coin=>Number.isFinite(coin.expiresAt?.getTime())),amount,minimumChange,limit);
       const points=new Set(coins?.filter(coin=>coin.expiresAt!.getTime()<requiredUntil).map(coin=>`${coin.txid}:${coin.vout}`));
       if(points.size)return {points,threshold};
     }
@@ -69,14 +77,19 @@ export function contributionCoverage(
         throw new TradeFundsUnavailable("Your wallet couldn’t verify when enough of your available Bitcoin expires. Refresh your wallet before trying again.");
       }
       if(action==="publish"){
-        if(maximum>=MIN_PUBLIC_DURATION){
-          const publicDuration=Math.floor(maximum/3600)*3600;
+        if(maximum>=limits.minListing){
+          // Leave time to review the suggestion. Short listings can have
+          // minute-level bounds, even where no whole hour fits.
+          const wholeHours=Math.floor(maximum/3600)*3600;
+          const publicDuration=wholeHours>=limits.minListing?wholeHours:Math.max(limits.minListing,maximum-60);
           throw new PublishRefusal({kind:"timing",suggestion:{publicDuration}},"Your deposit can cover a shorter listing.");
         }
-        for(const publicDuration of new Set([publicSeconds,MIN_PUBLIC_DURATION])){
-          const seconds=Math.floor(((coverage.expiresAt-now)/1000-(window-chatCoverage)-publicDuration-(terms.reserve??ESCROW_RESERVE))/3600)*3600;
+        for(const publicDuration of new Set([publicSeconds,limits.minListing])){
+          const seconds=Math.floor(((coverage.expiresAt-now)/1000-funding-publicDuration-(terms.reserve??ESCROW_RESERVE))/3600)*3600;
+          if(seconds<draftTail)continue;
           const adjusted=options.map(o=>({...o,seconds:Math.min(o.seconds,seconds)}));
           if(adjusted.some((o,i)=>{
+            if((o.chatSeconds??0)>seconds)return true;
             if(o.seconds===options[i].seconds)return false;
             const policy=paymentWindows.find(p=>p.method===o.method);
             return !policy||o.method==="swift"||o.seconds<policy.min||o.seconds>policy.ceil||policy.class!==o.class;
@@ -84,12 +97,12 @@ export function contributionCoverage(
           if(adjusted.some((o,i)=>o.seconds<options[i].seconds))
             throw new PublishRefusal({kind:"timing",suggestion:{publicDuration,paymentOptions:adjusted}},"Your deposit can cover shorter payment windows.");
         }
-        throw new PublishRefusal({kind:"timing"},"Your deposit can’t cover these timers, even with a 3-hour listing. Adjust the timing or use different wallet funds.");
+        throw new PublishRefusal({kind:"timing"},"Your deposit can’t cover these timers, even with the shortest listing. Adjust the timing or use different wallet funds.");
       }
       const dates=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"});
       throw new TradeFundsUnavailable(`Your deposit covers this trade until ${dates.format(coverage.expiresAt)}. These terms need coverage through ${dates.format(now+(window+publicSeconds)*1000)}, including dispute time. Use funds that expire later.`);
     }
-    if(preferred.length>MAX_ARK_INPUTS)
+    if(preferred.length>limit)
       throw new TradeFundsUnavailable("This contribution needs too many wallet inputs. Renew your Ark funds in Wallet and try again.");
     throw new TradeFundsUnavailable("These wallet inputs would leave too little change. Add funds or choose a different trade amount.");
   };

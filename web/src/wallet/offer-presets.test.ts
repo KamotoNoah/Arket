@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {deriveKeys,newPhrase} from "./keys";
-import {offerPresets,getSecret,putSecrets} from "./storage";
+import {offerPresets,getSecret,putSecret} from "./storage";
 import {validatePreset,type OfferPreset} from "../trade/presets";
 
 const sample:OfferPreset={id:"sample",name:"Weekend EUR",role:"seller",currency:"EUR",methods:["ach"],publicDuration:86400,range:true,minimum:"75.00",maximum:"80.00",premiumBps:-250,window:14400};
@@ -55,7 +55,7 @@ test("offer templates retain only editable terms in authenticated account settin
  assert.deepEqual(await offerPresets(a),[sample]);assert.deepEqual(await offerPresets(b),[]);
  const raw=(await getSecret(a.accountID,"settings:offer-presets"))!;
  assert.ok(!new TextDecoder().decode(raw).includes("Weekend EUR"));
- await putSecrets(b.accountID,[["settings:offer-presets",raw]],[]);
+ await putSecret(b.accountID,"settings:offer-presets",raw);
  await assert.rejects(offerPresets(b),/encrypted records are retained/);
  await offerPresets(a,[{...sample,name:"Renamed"}]);assert.equal((await offerPresets(a))[0].name,"Renamed");
  await offerPresets(a,[]);assert.deepEqual(await offerPresets(a),[]);

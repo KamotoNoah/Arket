@@ -25,10 +25,17 @@ if (!tag || !tag.includes('android:usesCleartextTraffic="${usesCleartextTraffic}
 }
 const secured = tag.replace(/\s+android:(?:allowBackup|fullBackupContent|dataExtractionRules|networkSecurityConfig|roundIcon)="[^"]*"/g, "")
   .replace("<application", '<application android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/arket_no_backup"'+networkSecurity);
-const manifest = source.replace(tag, () => (source.includes('android.permission.CAMERA') ? '' :
+let manifest = source.replace(tag, () => (source.includes('android.permission.CAMERA') ? '' :
   '<uses-permission android:name="android.permission.CAMERA"/><uses-feature android:name="android.hardware.camera" android:required="false"/>\n    ') + secured);
-writeFileSync(path, manifest.includes('android.permission.USE_BIOMETRIC') ? manifest : manifest.replace(secured, () =>
-  `<uses-permission android:name="android.permission.USE_BIOMETRIC"/>\n    ${secured}`));
+for (const permission of ["USE_BIOMETRIC", "POST_NOTIFICATIONS", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC"]) {
+  if (!manifest.includes(`"android.permission.${permission}"`))
+    manifest = manifest.replace(secured, () => `<uses-permission android:name="android.permission.${permission}"/>\n    ${secured}`);
+}
+if (!manifest.includes("org.arket.wallet.TradeSyncService"))
+  manifest = manifest.replace(secured, () => `${secured}
+        <service android:name="org.arket.wallet.TradeSyncService" android:exported="false"
+            android:stopWithTask="true" android:foregroundServiceType="dataSync"/>`);
+writeFileSync(path, manifest);
 const excluded = ["root", "file", "database", "sharedpref", "external", "device_root",
   "device_file", "device_database", "device_sharedpref"].map(domain => `<exclude domain="${domain}" path="."/>`).join("");
 writeFileSync(resolve(dirname(path), "res/xml/arket_no_backup.xml"),

@@ -5,6 +5,7 @@ import (
 	"arket/server/internal/bitcoin"
 	"arket/server/internal/deployment"
 	"arket/server/internal/market"
+	"arket/server/internal/marketprice"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"context"
@@ -25,6 +26,8 @@ import (
 )
 
 type API struct {
+	MarketPrices              *marketprice.Cache
+	TelegramUsername          func() string
 	AdminWebDir               string
 	AdminKey                  string
 	Service                   *ServiceChannel

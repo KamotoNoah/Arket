@@ -1,5 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { createWallet, navigate } from "./helpers";
+
+async function expectIllustration(image: Locator) {
+  await image.scrollIntoViewIfNeeded();
+  await expect.poll(() => image.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+}
 
 test("Help preserves a setup draft through search, article links and browser history", async ({ page }) => {
   await page.goto("/");
@@ -20,12 +25,12 @@ test("Help preserves a setup draft through search, article links and browser his
   await reader.getByRole("button", { name: "Browse all guides" }).click();
   await expect(search).toBeFocused();
   await search.fill("archive check");
-  await reader.getByRole("link", { name: /Back up your wallet and trades/ }).click();
-  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
-  await reader.getByRole("link", { name: "moving to a new device", exact: true }).click();
-  await expect(page).toHaveURL(/#help\/problems\/restore$/);
+  await reader.getByRole("link", { name: /Back up and restore your wallet and trades/ }).click();
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up and restore your wallet and trades");
+  await reader.getByRole("link", { name: "encrypted copies" }).click();
+  await expect(page).toHaveURL(/#help\/how\/nostr/);
   await page.goBack();
-  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up and restore your wallet and trades");
   await page.goBack();
   await expect(search).toHaveValue("archive check");
   await page.goForward();
@@ -33,6 +38,24 @@ test("Help preserves a setup draft through search, article links and browser his
   await expect(reader).toHaveCount(0);
   await expect(phrase).toHaveValue("unfinished test input");
   await expect(help).toBeFocused();
+});
+
+test("Return to Arket works after earlier history entries have been dropped", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Help", exact: true }).click();
+  await page.getByRole("link", { name: "Your first trade", exact: true }).click();
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const links = reader.getByRole("navigation", { name: "On this page" }).getByRole("link");
+  await expect(links.first()).toBeVisible();
+  // Fill Chromium's 50-entry history, then leave some entries ahead of us.
+  await links.evaluateAll(items => {
+    for (let i = 0; i < 55; i++) (items[i % 2] as HTMLAnchorElement).click();
+    history.go(-9);
+  });
+  await expect(page).toHaveURL(/#find-or-post-an-offer$/);
+  await reader.getByRole("button", { name: "Return to Arket" }).click();
+  await expect(reader).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Help", exact: true })).toBeFocused();
 });
 
 test("shared guides and illustrations work on a phone before opening a wallet", async ({ page }) => {
@@ -44,11 +67,10 @@ test("shared guides and illustrations work on a phone before opening a wallet", 
   await page.goto("/#help/how/behind-a-trade");
   const reader = page.getByRole("dialog", { name: "Arket Help Center" });
   await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Who can move the Bitcoin in escrow?");
-  const illustration = reader.getByRole("img", { name: /110,000 sats/ });
-  await illustration.scrollIntoViewIfNeeded();
-  await expect.poll(() => illustration.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  await reader.getByRole("combobox", { name: "Jump to a section" }).selectOption("guide-section-3");
-  await expect(reader.locator("#guide-section-3")).toBeFocused();
+  await expectIllustration(reader.getByRole("img", { name: /110,000 sats/ }));
+  const renewal = "What happens when escrow renews?";
+  await reader.getByRole("combobox", { name: "Jump to a section" }).selectOption({ label: renewal });
+  await expect(reader.getByRole("heading", { name: renewal })).toBeFocused();
   await reader.getByRole("link", { name: "All guides", exact: true }).click();
   await reader.getByRole("navigation", { name: "Jump to a topic" }).getByRole("button", { name: "Your wallet" }).click();
   await expect(reader.getByRole("heading", { name: "Your wallet" })).toBeFocused();
@@ -60,7 +82,7 @@ test("shared guides and illustrations work on a phone before opening a wallet", 
   await expect(reader.getByRole("region", { name: "Search results" }).getByRole("link").first())
     .toHaveAttribute("href", "#help/wallet/balance");
   await search.fill("SEED phrase");
-  await expect(reader.getByRole("link", { name: /Moving to a new device/ })).toBeVisible();
+  await expect(reader.getByRole("link", { name: /Back up and restore your wallet and trades/ })).toBeVisible();
   await search.fill("deposits fees");
   await search.press("Enter");
   const result = reader.getByRole("link", { name: /How much are trade deposits and fees/ });
@@ -74,12 +96,14 @@ test("shared guides and illustrations work on a phone before opening a wallet", 
   expect(page.workers()).toHaveLength(0);
 
   await page.goto("/#help/market/buy");
-  const capture = reader.locator("figure img");
-  await capture.scrollIntoViewIfNeeded();
-  await expect.poll(() => capture.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  await expect(reader.locator("figcaption")).toBeVisible();
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Before your first trade");
+  for (const file of ["buyer-lock-review", "seller-payment-check"]) {
+    const figure = reader.locator("figure").filter({ has: page.locator(`img[src$="/${file}.webp"]`) });
+    await expectIllustration(figure.getByRole("img"));
+    await expect(figure.locator("figcaption")).toBeVisible();
+  }
   await page.goto("/#help/start/create-wallet");
-  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up your wallet and trades");
+  await expect(reader.getByRole("heading", { level: 1 })).toHaveText("Back up and restore your wallet and trades");
   await page.goto("/#help/missing-guide");
   await expect(reader.getByRole("heading", { name: "Guide unavailable" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -95,11 +119,32 @@ test("returning from a Help shortcut keeps the unlocked market and its filters",
   await page.getByRole("button", { name: "Help", exact: true }).click();
   await page.getByRole("link", { name: "Your first trade", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Before your first trade", exact: true })).toBeVisible();
-  await page.getByRole("link", { name: /^buy Bitcoin$/i }).click();
+  await page.getByRole("link", { name: "post your own offer" }).click();
+  await expect(page).toHaveURL(/#help\/market\/create-offer/);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Arket Help Center" })).toHaveCount(0);
   await expect(page.getByRole("main", { name: "Market", exact: true })).toBeVisible();
   await expect(premium).toHaveValue("3.5");
+});
+
+test("payment shortcuts open the right section and keep it on reload", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto("/");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  for (const [shortcut, route, heading] of [
+    ["Wallet payment pending?", "wallet/balance#did-my-wallet-payment-go-through", "Did my wallet payment go through?"],
+    ["I paid the seller", "problems/trade-payment#i-paid-wheres-my-bitcoin", "I paid. Where’s my Bitcoin?"],
+  ]) {
+    await page.getByRole("button", { name: "Help", exact: true }).click();
+    await page.getByRole("link", { name: shortcut, exact: true }).click();
+    await expect(page).toHaveURL("/#help/" + route);
+    const section = reader.getByRole("heading", { name: heading, exact: true });
+    await expect(section).toBeFocused();
+    await page.reload();
+    await expect(section).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(reader).toHaveCount(0);
+  }
 });
 
 test("Inside Arket connects the technical guides, their diagrams and the signature popups", async ({ page }) => {
@@ -114,20 +159,13 @@ test("Inside Arket connects the technical guides, their diagrams and the signatu
   await expect(readiness.getByText("forfeit PSBTs", { exact: true })).toBeHidden();
   await readiness.locator("summary").click();
   await expect(readiness.getByText("forfeit PSBTs", { exact: true })).toBeVisible();
-  const checkpoints = reader.getByRole("img", { name: /One payout spends the three checkpoint outputs/ });
-  await checkpoints.scrollIntoViewIfNeeded();
-  await expect.poll(() => checkpoints.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  const movement = reader.locator('img[src$="/escrow-movements.svg"]');
-  await movement.scrollIntoViewIfNeeded();
-  await expect.poll(() => movement.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expectIllustration(reader.getByRole("img", { name: /One payout spends both checkpoint outputs/ }));
+  await expectIllustration(reader.locator('img[src$="/escrow-movements.svg"]'));
   await reader.getByRole("link", { name: "Inside Arket", exact: true }).click();
-  await index.getByRole("link", { name: /trade signature/ }).click();
-  await expect(page).toHaveURL(/#help\/how\/signing-permissions$/);
-  const popups = reader.locator("article figure img");
-  await expect(popups).toHaveCount(2);
-  for (const popup of await popups.all()) {
-    await popup.scrollIntoViewIfNeeded();
-    await expect.poll(() => popup.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await index.getByRole("link", { name: /Who can move the Bitcoin in escrow/ }).click();
+  await expect(page).toHaveURL(/#help\/how\/behind-a-trade$/);
+  for (const file of ["escrow-spend-permission.webp", "escrow-clocks.svg", "dispute-signing-permission.webp"]) {
+    await expectIllustration(reader.locator(`article img[src$="/${file}"]`));
   }
   await reader.getByRole("link", { name: "Inside Arket", exact: true }).click();
   await index.getByRole("link", { name: /Nostr/ }).click();
@@ -135,4 +173,183 @@ test("Inside Arket connects the technical guides, their diagrams and the signatu
   await expect(reader.getByRole("heading", { level: 1 })).toContainText("Nostr");
   await expect(reader.locator("article figure img")).toBeVisible();
   expect(await reader.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("the overview explains how to move Bitcoin and illustrates trade history", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/#help");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const link = reader.getByRole("link", { name: /Where do my trade funds go/ });
+  await expect(link).toBeInViewport();
+  await link.click();
+  await expect(page).toHaveURL(/#help\/start\/trade-funds$/);
+  const wallet = reader.getByRole("figure", { name: "Moving Bitcoin into and out of Ark" });
+  const directions = wallet.getByRole("group", { name: "Payment direction" });
+  await expect(directions.getByRole("button", { pressed: true })).toHaveAccessibleName("Receive");
+  await expect(wallet.getByRole("term")).toHaveText(["Lightning", "Bitcoin on-chain", "Ark"]);
+  await expect(wallet).toContainText("Unified QR code");
+  await expect(wallet.getByRole("definition")).toHaveText([/Arkade Money.*Ark wallet/, /convert.*confirms/i, /directly.*Ark wallet/]);
+  await directions.getByRole("button", { name: "Send" }).click();
+  await expect(directions.getByRole("button", { pressed: true })).toHaveAccessibleName("Send");
+  await expect(wallet.getByRole("definition")).toHaveText([/invoice.*swap/, /Withdraw.*Bitcoin address/, /Ark address/]);
+  await expect(wallet.getByRole("heading")).toHaveText("Scan or paste");
+  await directions.getByRole("button", { name: "Receive" }).click();
+  await expect(wallet.getByRole("heading")).toHaveText("Share one QR code");
+  await expect(reader.getByRole("heading", { name: "How does trade escrow work?" })).toBeVisible();
+  await expectIllustration(reader.locator('img[src$="/trade-history.webp"]'));
+  await reader.getByRole("link", { name: "withdraw both purchases together" }).click();
+  await expect(reader.getByRole("heading", { name: "Withdraw to a Bitcoin address" })).toBeFocused();
+  await page.goBack();
+  await expect(reader.getByRole("link", { name: /who signs at each step/i }))
+    .toHaveAttribute("href", /^#help\/how\/behind-a-trade(?:#what-am-i-signing)?$/);
+  await reader.getByRole("link", { name: "Inside Arket", exact: true }).click();
+  await link.click();
+  await reader.getByRole("link", { name: "Try a new persona" }).click();
+  await expect(page).toHaveURL(/#help\/start\/animal-names$/);
+  expect(page.workers()).toHaveLength(0);
+});
+
+test("Inside Arket illustrates which combinations can sign and opens the matching detail from search", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 540 });
+  await page.goto("/#help/inside-arket");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const example = reader.getByRole("region", { name: "Escrow signature example" });
+  await expect(example).toContainText("2 of 3 · Normal release");
+  const buyer = example.getByRole("button", { name: "Buyer" });
+  const seller = example.getByRole("button", { name: "Seller" });
+  await seller.click();
+  await expect(example).toContainText("1 of 3 · Still locked");
+  await example.getByRole("button", { name: "Arket" }).click();
+  await expect(example).toContainText("2 of 3 · Dispute settlement");
+  await buyer.click();
+  await expect(example).toContainText("1 of 3 · Still locked");
+  await seller.click();
+  await expect(example).toContainText("2 of 3 · Release or ruling");
+  await expect(example).toContainText("buyer’s prior approval");
+  await expect(example).toContainText("Ark provider also signs");
+  await reader.getByRole("link", { name: /How Arket uses Ark/ }).click();
+  await expect(reader.getByRole("img", { name: /30,000-sat input/ })).toBeVisible();
+  await reader.getByRole("link", { name: "Search guides" }).click();
+  await reader.getByRole("searchbox").fill("forfeit PSBTs");
+  await reader.getByRole("link", { name: /Where does the Bitcoin go/ }).click();
+  const match = reader.getByText("forfeit PSBTs", { exact: true });
+  await expect(match).toBeVisible();
+  await expect(match).toBeInViewport();
+  await page.goBack();
+  await expect(reader.getByRole("searchbox")).toHaveValue("forfeit PSBTs");
+  expect(page.workers()).toHaveLength(0);
+});
+
+test("the buyer and seller example, fee comparison and sample personas work without a wallet", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/#help");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  await reader.getByRole("link", { name: /Before your first trade/ }).click();
+  const example = reader.getByRole("region", { name: "Example trade" });
+  await expect(example.locator(".identity-name")).toHaveText(["Herb Rabbit", "Sofa Owl"]);
+  await expect(example.locator("strong")).toHaveText(["5,000 sats", "105,000 sats"]);
+  await reader.getByRole("combobox", { name: "Jump to a section" }).selectOption({ label: "Pay the seller" });
+  const payment = reader.getByRole("heading", { name: "Pay the seller", exact: true });
+  await expect(payment).toBeFocused();
+  await expect(payment).toBeInViewport();
+  await expect(page).toHaveURL(/#help\/start\/first-trade#pay-the-seller$/);
+  await reader.getByRole("link", { name: "trading fee" }).click();
+  const fees = reader.getByRole("region", { name: "Example fees" });
+  await expect(fees).toContainText("104,000 sats");
+  await fees.getByRole("button", { name: "Buyer posted" }).click();
+  await expect(fees).toContainText("104,500 sats");
+  await expect(fees.getByRole("row", { name: "Returned 4,500 4,000" })).toBeVisible();
+  await reader.getByRole("link", { name: "All guides" }).click();
+  const personas = reader.getByRole("link", { name: /A new face for every trade/ });
+  await personas.click();
+  const name = reader.locator(".identity-name");
+  await expect(name).toContainText("Rabbit");
+  await reader.getByRole("button", { name: "Change persona" }).click();
+  await expect(name).toContainText("Owl");
+  await expect(reader.getByText("Standing · Established")).toBeVisible();
+  await page.goBack();
+  await expect(personas).toBeFocused();
+  await reader.getByRole("button", { name: "Your wallet" }).click();
+  const position = await reader.evaluate(el => el.scrollTop);
+  expect(position).toBeGreaterThan(0);
+  await reader.getByRole("link", { name: /Send, receive or withdraw Bitcoin/ }).click();
+  await reader.getByRole("link", { name: "All guides" }).click();
+  await expect.poll(() => reader.evaluate(el => el.scrollTop)).toBeCloseTo(position, 0);
+  expect(page.workers()).toHaveLength(0);
+});
+
+test("search distinguishes wallet transfers from paying a seller", async ({ page }) => {
+  await page.goto("/#help");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const search = reader.getByRole("searchbox");
+  const result = reader.getByRole("region", { name: "Search results" }).getByRole("link").first();
+  for (const [question, id] of [
+    ["where does my payout go", "start/trade-funds"],
+    ["what is Ark", "how/ark"],
+    ["inbound capacity", "start/trade-funds"],
+    ["where are my sats?", "wallet/balance"],
+    ["restore wallet", "wallet/backups"],
+    ["what if I lose my phone", "wallet/backups"],
+    ["seller hasn’t released bitcoin", "problems/trade-payment"],
+    ["trade dispute", "problems/cancel-dispute"],
+    ["order expired", "problems/trade-payment"],
+    ["I’ve sent", "start/first-trade"],
+    ["release bitcoin", "start/first-trade"],
+    ["I paid but no bitcoin", "problems/trade-payment"],
+    ["wallet payment stuck", "wallet/balance"],
+    ["waiting for maker approval", "problems/trade-payment"],
+    ["escrow renewal", "how/behind-a-trade"],
+    ["reputation", "start/animal-names"],
+    ["send btc", "wallet/receive"],
+  ]) {
+    await search.fill(question);
+    await expect(result).toHaveAttribute("href", "#help/" + id);
+  }
+  await result.click();
+  await reader.getByRole("link", { name: "Search guides" }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("send btc");
+});
+
+test("retired links open the corresponding guide or focus its merged section", async ({ page }) => {
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  for (const [old, current, section] of [
+    ["start/trade-funds#who-holds-the-bitcoin-during-a-trade", "start/trade-funds", "How does trade escrow work?"],
+    ["wallet/send", "wallet/receive"],
+    ["market/find-offer", "market/create-offer"],
+    ["market/sell", "start/first-trade"],
+    ["market/trade-updates", "problems/trade-payment"],
+    ["problems/timers", "problems/trade-payment"],
+    ["problems/pending", "wallet/balance", "Did my wallet payment go through?"],
+    ["problems/restore", "wallet/backups", "Move to a new device"],
+    ["how/coordinator", "how/behind-a-trade"],
+    ["how/signing-permissions", "how/behind-a-trade", "What am I signing?"],
+    ["how/escrow-renewal", "how/behind-a-trade", "What happens when escrow renews?"],
+  ]) {
+    await page.goto("/#help/" + old);
+    await expect(reader.getByRole("article")).toHaveAttribute("data-guide", current);
+    if (section) await expect(reader.getByRole("heading", { name: section, exact: true })).toBeFocused();
+  }
+});
+
+test("section links can be shared and revisited from a different screen size", async ({ page }) => {
+  await page.setViewportSize({ width: 1240, height: 800 });
+  await page.goto("/#help/start/trade-funds");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  const contents = reader.getByRole("navigation", { name: "On this page" });
+  const section = "Withdrawing to cold storage";
+  const link = contents.getByRole("link", { name: section });
+  await expect(link).toHaveAttribute("href", "#help/start/trade-funds#withdrawing-to-cold-storage");
+  await link.click();
+  const heading = reader.getByRole("heading", { name: section });
+  await expect(heading).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.reload();
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport();
+  const jump = reader.getByRole("combobox", { name: "Jump to a section" });
+  await jump.selectOption({ label: "Buying Bitcoin on Ark" });
+  await expect(page).toHaveURL(/#help\/start\/trade-funds#buying-bitcoin-on-ark$/);
+  await page.goBack();
+  await expect(heading).toBeFocused();
 });

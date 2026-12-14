@@ -1,0 +1,110 @@
+.telegram-settings, .telegram-pairing, .telegram-filter {
+  display: grid;
+  gap: var(--s4);
+  min-width: 0;
+}
+.telegram-settings p, .telegram-filter p { font-size: var(--type-size-label); }
+.telegram-toggle, .telegram-rule, .telegram-connected {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s4);
+  text-align: start;
+  width: 100%;
+}
+.telegram-toggle, .telegram-rule {
+  padding: var(--s4) 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+}
+.telegram-rule + .button { margin-top: var(--s2); }
+.telegram-toggle > span, .telegram-rule > span {
+  display: grid;
+  gap: var(--s1);
+  overflow-wrap: anywhere;
+}
+.telegram-toggle strong, .telegram-rule strong, .telegram-connected strong {
+  font-weight: var(--type-weight-semibold);
+}
+.telegram-toggle span span, .telegram-rule span span {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  font-variant-numeric: var(--type-figures-data);
+}
+.telegram-rule svg { color: var(--muted); }
+.telegram-rule:is(:hover, :focus-visible) svg { color: var(--text); }
+.telegram-toggle input[role="switch"] {
+  appearance: none;
+  background: var(--control);
+  width: 36px;
+  height: 22px;
+  border: 0;
+  border-radius: 22px;
+  padding: 3px;
+  cursor: pointer;
+}
+.telegram-toggle input[role="switch"]::before {
+  content: "";
+  display: block;
+  background: var(--text);
+  height: 16px;
+  width: 16px;
+  border-radius: 50%;
+}
+.telegram-toggle input[role="switch"]:checked { background: var(--accent); }
+.telegram-toggle input[role="switch"]:checked::before {
+  transform: translateX(14px);
+  background: var(--on-primary);
+}
+.telegram-toggle input:disabled { opacity: .7; }
+.telegram-rule span, .telegram-connected strong { overflow-wrap: anywhere; }
+.telegram-connected strong {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+}
+.telegram-connected strong svg {
+  flex: none;
+  width: 18px;
+  color: var(--positive);
+}
+.telegram-connected .button { flex: none; }
+.telegram-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.feedback + .telegram-actions, .dialog-footer > p + .telegram-actions { margin-top: var(--s3); }
+.telegram-pairing input { font-variant-numeric: var(--type-figures-data); }
+.telegram-pairing .button svg { width: 18px; height: 18px; }
+.telegram-pairing .action-row { gap: var(--s1); }
+.telegram-end {
+  border-top: 1px solid var(--border);
+  padding-top: var(--s4);
+}
+.button.telegram-remove { color: var(--negative); }
+.telegram-filter .market-directions { gap: 0 var(--s2); align-items: center; }
+.telegram-filter .market-directions span { font-size: var(--type-size-label); color: var(--muted); }
+.telegram-pair {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: var(--s2) var(--s3);
+}
+.telegram-pair .form-field { min-width: 0; align-content: space-between; }
+.telegram-pair input { font-variant-numeric: var(--type-figures-data); }
+.telegram-pair select { text-overflow: ellipsis; }
+.telegram-pair input:disabled { background: var(--surface); border-color: var(--border); }
+.telegram-pair p { grid-column: 1 / -1; }
+@media (max-width: 480px) {
+  .telegram-filter .market-directions span { width: 100%; }
+  .telegram-pair :is(input, select) { padding-inline: var(--s2); }
+  .telegram-actions > .button { flex: 1 1 auto; }
+  .telegram-pairing .action-row > .button { flex: 1; padding-inline: var(--s2); }
+}
+@media (forced-colors: active) {
+  .telegram-toggle input[role="switch"] { appearance: auto; }
+}

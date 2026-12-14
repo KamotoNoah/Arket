@@ -3,6 +3,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {getSwapLockedOutpoints} from "@arkade-os/swap";
 import {swapClientFixture} from "../../test/swap-client-fixture";
+import {fixtureHtlcVersion} from "../../test/swap-record";
 
 for(const phase of ["prepared","submit_attempted"])
 test(`public swap client persists ${phase} before disclosure`,async t=>{
@@ -85,12 +86,16 @@ test("uncertain claim observation leaves the wallet effect lock available",async
 });
 for(const lost of [undefined,"lost submit","lost finalize","finalized"])
 test(`current client refunds with Bitcoin maturity and exact recovery: ${lost??"normal"}`,async t=>{
- const f=await swapClientFixture(t);const {ArkAddress,VHTLCV2ContractHandler}=await import("@arkade-os/sdk"),{hex}=await import("../protocol"),{fixtureInvoice}=await import("../../test/lightning-fixture");
+ const f=await swapClientFixture(t);const {ArkAddress,ArkadeContractHandler}=await import("@arkade-os/sdk"),{hex}=await import("../protocol"),{fixtureInvoice}=await import("../../test/lightning-fixture");
  const address=await f.wallet.getAddress();f.setCoins([{...f.coins[0],txid:"dd".repeat(32),script:hex(ArkAddress.decode(address).pkScript),value:50000,contractScript:hex(ArkAddress.decode(address).pkScript)}]);
  await f.wallet.getSpendableVtxos({requireSynced:true,maxSyncAgeMs:0});await f.start();
  const quote=await f.client.quote({to:fixtureInvoice("ef".repeat(32),1000)});await f.client.accept(quote);
  assert.equal(f.maturityReads,0);assert.equal(f.sdk.calls.submit.length,1);
- let record=await f.record(quote.id);const contract=VHTLCV2ContractHandler.createScript(record.lockupParams!);
+ let record=await f.record(quote.id);const contract=ArkadeContractHandler.createScript(record.lockupParams!);
+ assert.equal(record.contractVersion,fixtureHtlcVersion);
+ assert.equal(contract.args.minClaimSat,quote.give.amount);
+ assert.equal(contract.args.refundLocktime,BigInt(record.refundLocktime));
+ assert.equal(hex(contract.pkScript),record.lockupPkScript);
  f.setCoins([...f.coins,{...f.coins[0],txid:record.fundingTxid!,vout:0,value:1100,script:hex(contract.pkScript),contractScript:hex(contract.pkScript),tapTree:contract.encode()}]);
  f.setIndexed();f.setTime(record.refundLocktime+1);f.maturity(record.refundLocktime);
  await f.poll();assert.equal(f.sdk.calls.submit.length,1,"equal Bitcoin MTP is not mature");

@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
 import { confirmOffer,prepareOfferReview, confirmTradeAction } from "../../scripts/live-browser";
-import {receiveArkAddress, createWallet, connectWallet, navigate, openSavedTrade, unlockWallet } from "./helpers";
+import {receiveArkAddress,navigate,openSettingsSection,openSavedTrade,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 // The payment-and-confirmation policy through the real browser → Go stack:
 // matching fixes the amount and the agreed four-hour-or-longer duration but
@@ -29,10 +29,9 @@ test("payment window: funding starts the one clock, it survives reload, and late
   try {
     const maker = await makerContext.newPage(), taker = await takerContext.newPage();
     for (const page of [maker, taker]) page.on("pageerror", error => errors.push(error.message));
-    for (const page of [maker, taker]) {
+    await setupParticipants([maker, taker],async page=>{
       await page.goto(f.url);
-      await createWallet(page);
-      await connectWallet(page);
+      await createConnectedWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
       const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
@@ -43,7 +42,7 @@ test("payment window: funding starts the one clock, it survives reload, and late
         f.hint();
       }
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });
-    }
+    });
     await navigate(maker, "Market");
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     const dialog = maker.getByRole("dialog", { name: "Create an offer", exact: true });
@@ -119,16 +118,18 @@ test("payment window: an elapsed chat window keeps reporting and release availab
   try {
     const maker = await makerContext.newPage(), taker = await takerContext.newPage();
     for (const page of [maker, taker]) page.on("pageerror", error => errors.push(error.message));
-    for (const page of [maker, taker]) {
+    await setupParticipants([maker, taker],async page=>{
       await page.goto(f.url);
-      await createWallet(page);
-      await connectWallet(page);
+      await createConnectedWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
       const address = receiveArkAddress((await page.locator("[data-receive-panel] [data-receive-code]").textContent())!);
       await page.keyboard.press("Escape");
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 400000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("400,000", { timeout: 30000 });
-    }
+    });
+    // Advancing past the payment deadline must leave this test wallet open.
+    await openSettingsSection(maker,"lock");
+    await maker.getByLabel("Lock after",{exact:true}).selectOption({label:"Only when I lock it"});
     await navigate(maker, "Market");
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     await prepareOfferReview(maker, { role: "seller", currency:"EUR", method: "SEPA transfer" });
@@ -155,6 +156,7 @@ test("payment window: an elapsed chat window keeps reporting and release availab
     await expect(maker.getByRole("button", { name: "Release Bitcoin", exact: true })).toBeEnabled({ timeout: 30000 });
     const after = new Date((funded.deadline! + 1) * 1000);
     await maker.clock.setFixedTime(after);
+    await maker.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
     await expect(maker.locator(".trade-deadline")).toContainText("Chat closed", {timeout:35000});
     await expect(maker.getByLabel("Message", {exact:true})).toHaveCount(0);
     await expect(maker.getByRole("button", {name:"Release Bitcoin",exact:true})).toBeEnabled();

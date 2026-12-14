@@ -49,16 +49,16 @@ jobs:
         if: matrix.platform != 'ios'
         working-directory: native
         run: |
-          npm install --prefix tools --no-audit --no-fund @tauri-apps/cli@2.12.6
-          tools/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
+          npm ci --prefix cli --ignore-scripts --no-audit --no-fund
+          cli/node_modules/.bin/tauri icon icons/icon.png -o generated-icons
           mkdir -p icons tools/bin
           binary=arti
           if [[ "$RUNNER_OS" == Windows ]]; then binary=arti.exe; fi
           go build -o "tools/bin/$binary" tests/route/sidecar.go
           if [[ "$RUNNER_OS" == Windows ]]; then
-            tools/node_modules/.bin/tauri build --debug --no-bundle
+            cli/node_modules/.bin/tauri build --debug --no-bundle
           else
-            tools/node_modules/.bin/tauri build --debug --bundles app
+            cli/node_modules/.bin/tauri build --debug --bundles app
           fi
       - name: Build and install simulator wallet shell
         if: matrix.platform == 'ios'

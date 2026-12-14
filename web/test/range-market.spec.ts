@@ -6,7 +6,7 @@ import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
 import { relayFixture } from "./relay-fixture";
-import { createWallet, connectWallet, navigate, confirmTradeAction,unlockWallet,openSavedTrade } from "./helpers";
+import {navigate,confirmTradeAction,unlockWallet,openSavedTrade,createConnectedWallet,setupParticipants} from "./helpers";
 import { rulingSigner } from "../src/trade/model";
 import { uiCapture } from "./ui-review";
 
@@ -28,15 +28,15 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
   if(makerRole==="buyer"&&outcome==="release")f.serviceHook(async(request,phase)=>{if(phase==="reply"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="pair_bond"&&!lostPairReply){lostPairReply=true;return false;}});
   for (const context of contexts) await context.route("**/bitcoin/api/tx/*/hex", async route => { await graphGate; await route.continue().catch(() => {}); });
   try {
-    for (const page of pages) {
+    await setupParticipants(pages,async page=>{
       page.on("pageerror", error => errors.push(error.name));
-      await page.goto(f.url); await createWallet(page); await connectWallet(page);
+      await page.goto(f.url); await createConnectedWallet(page);
       await page.getByRole("button", { name: "Receive", exact: true }).click();
       const address = receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       await f.fundVirtual(ArkAddress.decode(address).pkScript, 500000, 1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("500,000");
       await navigate(page, "Market");
-    }
+    });
     await maker.locator("header.page-title").getByRole("button", { name: "Create offer", exact: true }).click();
     await prepareOfferReview(maker,{role:makerRole,minimum:"100.00",maximum:"200.00"});
     const wizard=maker.getByRole("dialog");await wizard.getByRole("button",{name:"Edit payment and amount",exact:true}).click();await wizard.getByRole("button",{name:"Payment methods",exact:true}).click();await wizard.getByLabel("Search payment methods").fill("wise");await wizard.getByRole("option",{name:"Wise",exact:true}).click();await wizard.getByRole("button",{name:"Review changes",exact:true}).click();
@@ -65,13 +65,15 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await reviewFundedTake(taker);
     await expect(taker.getByRole("dialog")).toContainText("$123.46 USD");
     await expect(taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/})).toBeEnabled();
-    await expect(taker.getByRole("dialog")).toContainText("6,173 sats");
-    if(makerRole==="buyer")await expect(taker.getByRole("dialog")).toContainText("123,460 sats");
+    if(makerRole==="buyer"){
+      await expect(taker.getByRole("dialog")).toContainText("123,460 sats for the sale and a 6,173-sat deposit");
+      await expect(taker.getByRole("dialog")).toContainText("129,633 sats");
+    }else await expect(taker.getByRole("dialog")).toContainText("6,173 sats");
     await uiCapture(taker, `range/${makerRole}/${outcome}`, "selected-review", true);
     // Hold the seller's actual SDK submission after its local reservation.
     // The falling available balance must keep progress, not flash Add funds.
     let heldFunding:ReturnType<typeof f.holdArkSubmit>|undefined;
-    if(makerRole==="buyer"){heldFunding=f.holdArkSubmit(123460);finishFunding=heldFunding.release;}
+    if(makerRole==="buyer"){heldFunding=f.holdArkSubmit(129633);finishFunding=heldFunding.release;}
     await confirmFundedTake(taker);
     if(makerRole==="buyer"){
       await heldFunding!.entered;
@@ -87,7 +89,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     }
     if (makerRole === "seller") {
       await expect(room).toHaveAttribute("data-locked-outputs", "2",{timeout:30000});
-      heldFunding=f.holdArkSubmit(123460);finishFunding=heldFunding.release;
+      heldFunding=f.holdArkSubmit(133460);finishFunding=heldFunding.release;
       await confirmTradeAction(seller, "Lock 123,460 sats");
       await heldFunding!.entered;await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
       await expect(seller.getByRole("progressbar")).toBeVisible();heldFunding!.release();

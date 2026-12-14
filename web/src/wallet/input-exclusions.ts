@@ -9,7 +9,11 @@ import {FinancialPending} from "./types";
 // immutable financial reservations here; do not create synthetic SDK intents.
 export function reservedInputs(operations: Iterable<FinancialOperation>, except?: string,retained:Iterable<Outpoint>=[]): Outpoint[] {
   const points = new Map([...retained].map(input=>[`${input.txid}:${input.vout}`,input]));
+  const sales=new Set<string>(),spent=new Set<string>();
   for (const operation of operations) {
+    if(operation.status!=="refused"&&operation.id!==except&&operation.saleUntil&&operation.saleUntil*1000>Date.now())sales.add(operation.id);
+    const receipt=operation.stages.get("observed");
+    if(receipt?.stage==="observed"&&receipt.spentSale)spent.add(receipt.spentSale);
     if (operation.id === except || operation.status !== "uncertain") continue;
     const submit = operation.stages.get("submit"), boarding = operation.stages.get("boarding");
     let inputs:Outpoint[]=[];
@@ -25,6 +29,7 @@ export function reservedInputs(operations: Iterable<FinancialOperation>, except?
     if (!inputs.length) throw new Error("Financial saved operation inputs cannot be established. Payments remain paused.");
     for (const input of inputs) points.set(`${input.txid}:${input.vout}`,input);
   }
+  for(const txid of sales)if(!spent.has(txid))points.set(`${txid}:1`,{txid,vout:1});
   return [...points.values()];
 }
 export function sharedIntentRepository<T extends IntentRepository>(repository: T, operations:()=>Iterable<FinancialOperation>,swaps?:()=>Promise<Outpoint[]>): T&{getLockedVtxoOutpoints(exceptIntentTxId?:string,exceptFinancial?:string):Promise<Outpoint[]>} {

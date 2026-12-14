@@ -186,7 +186,7 @@ export function MarketOffers({
         (view.premiumBps ?? 0) > ceiling) return [];
     const rate=rates[trade.fiat_currency];
     const priced=rate&&now-Date.parse(rate.as_of)<900000&&view.minimumFiat&&trade.maximum_fiat_minor;
-    const range=priced?quotedOfferRange(view.minimumFiat!,trade.maximum_fiat_minor!,rate,view.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller"):undefined;
+    const range=priced?quotedOfferRange(view.minimumFiat!,trade.maximum_fiat_minor!,rate,view.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller",trade.economics):undefined;
     if(priced&&!range&&actor!==trade.maker)return [];
     return [{trade, view, side, range, own:actor === trade.maker}];
   });

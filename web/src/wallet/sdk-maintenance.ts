@@ -3,7 +3,7 @@ import {collectIntents,collectContracts,iteratePages,Estimator,isVirtualCoin} fr
 import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap";
 import {
   ArkAddress, classifyBoardingExpiry, Transaction, VtxoManager, contractSigner, identityDescriptor, Intent,
-  type ArkProvider, type ArkIntent, type IntentRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
+  type ArkProvider, type ArkIntent, type BatchFinalizationEvent, type IntentRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
 } from "@arkade-os/sdk";
 import {hex,sats,fromBase64} from "../protocol";
 import {RenewalPaused,FinancialPending,type WalletCommand,type WalletState} from "./types";
@@ -11,11 +11,11 @@ import {reservedInputs} from "./input-exclusions";
 import type {FinancialOperation} from "./financial";
 import {assertSettlementIntent,settlementBinding,intentBinding,type ObservedIntent,type WithdrawalPlan} from "./withdrawal";
 import {sameRecoveryValue} from "./recovery-store";
-import {isEscrowBoarding} from "./boarding";
 
 export type ConversionReview={id:string;address:string;gross:string;fee:string;net:string;expiresAt?:number;
   inputs:{outpoint:string;value:string}[]};
 type ConversionPlan={params:SettleParams;binding:string;review:ConversionReview&{expiresAt:number}};
+class NoEligibleDeposits extends Error {}
 type TradeIntent=ArkIntent&{tradePreparation?:string};
 type DurableIntents=IntentRepository&{closeUnsubmitted:(prepared:ArkIntent)=>Promise<void>};
 
@@ -69,10 +69,10 @@ async function previewBoardingSettlement(wallet:Wallet,fees:Parameters<Ramps["on
 }
 
 export function retainBatchFinalization(repository:Pick<IntentRepository,"saveBatchRegistration">,saved:ArkIntent,
-  forfeits:string[],signedCommitment?:string){
+  forfeits:string[],commitmentPSBT?:string){
   if(saved.partialForfeits.length&&!sameRecoveryValue(saved.partialForfeits,forfeits))
     throw new Error("The saved SDK forfeits differ from this exact round.");
-  const commitment=signedCommitment?Transaction.fromPSBT(fromBase64(signedCommitment)).id:undefined;
+  const commitment=commitmentPSBT?Transaction.fromPSBT(fromBase64(commitmentPSBT)).id:undefined;
   if(commitment&&saved.commitmentTransactionId&&commitment!==saved.commitmentTransactionId)
     throw new Error("The saved SDK commitment differs from this exact round.");
   return repository.saveBatchRegistration({...saved,partialForfeits:forfeits,
@@ -123,16 +123,10 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   exclusive:<T>(action:()=>Promise<T>)=>Promise<T>;
 }){
   const lifetime=new AbortController();
-  async function ordinaryBoarding<T extends {tapTree:Uint8Array}>(inputs:T[]){
-    if(!inputs.length)return inputs;
-    const scripts=inputs.map(coin=>hex(VtxoScript.decode(coin.tapTree).pkScript));
-    const contracts=await collectContracts(wallet.contractRepository,{type:"boarding",script:[...new Set(scripts)]});guard();
-    const reserved=new Set(contracts.filter(isEscrowBoarding).map(contract=>contract.script));
-    return inputs.filter((_,index)=>!reserved.has(scripts[index]));
-  }
   let manager:VtxoManager|undefined,work:Promise<string>|undefined,attemptID:string|undefined,boarding=false,round:AbortController|undefined;
   let tradePreparation:{scope:string;params:SettleParams}|undefined;
   let approvedWithdrawal:WithdrawalPlan|undefined;
+  let withdrawalFinalization:BatchFinalizationEvent|undefined;
   let approvedConversion:ConversionPlan|undefined,conversionReview:ConversionPlan|undefined,reviewVersion=0;
   let conversionSelection=0;
   let registrationEntered=false;
@@ -168,7 +162,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   const native=new Proxy(provider,{get(target,name){
     if(name==="registerIntent")return async(intent:Parameters<ArkProvider["registerIntent"]>[0])=>{
       await dispatchGuard();
-      const proof=Transaction.fromPSBT(fromBase64(intent.proof)),id=proof.id;
+      const id=Transaction.fromPSBT(fromBase64(intent.proof)).id;
       const [saved]=await collectIntents(repository, {proofTxIds:[id]});guard();
       if(!saved||saved.state!=="waiting_to_submit"||saved.registerProof!==intent.proof||saved.registerProofMessage!==Intent.encodeMessage(intent.message))
         throw new Error("The SDK could not durably prepare this exact intent. No replacement was registered.");
@@ -184,12 +178,6 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       try{
         await repository.saveBatchRegistration(prepared);
         await dispatchGuard();
-        const scripts=boarding?Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1).witnessUtxo)
-          .flatMap(output=>output?[hex(output.script)]:[]):[];
-        const contracts=scripts.length?await collectContracts(wallet.contractRepository,{type:"boarding",script:[...new Set(scripts)]}):[];
-        await dispatchGuard();
-        if(contracts.some(isEscrowBoarding))
-          throw new Error("These Bitcoin deposits are reserved by a retired escrow attempt.");
         const retained=reservedInputs(options.operations(),undefined,options.retainedInputs?.());
         if(saved.proofInputs.some(p=>retained.some(point=>point.txid===p.txid&&point.vout===p.vout)))
           throw new FinancialPending("These inputs are reserved by another saved operation.");
@@ -215,7 +203,12 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       guard();
       const [saved]=await collectIntents(repository, {proofTxIds:[attemptID??""]});guard();
       if(!saved)throw new Error("The SDK signing plan is not durable. No new signatures were sent.");
-      await retainBatchFinalization(repository,saved,args[0],args[1]);guard();
+      // VTXO-only withdrawals submit forfeits without a signed commitment.
+      // The SDK has just validated this round's finalization before signing.
+      // Retain its transaction ID in the same write as the exact forfeits.
+      if(approvedWithdrawal&&(!withdrawalFinalization||withdrawalFinalization.id!==saved.batchId))
+        throw new Error("The withdrawal finalization differs from its saved SDK batch.");
+      await retainBatchFinalization(repository,saved,args[0],args[1]??withdrawalFinalization?.commitmentTx);guard();
       return transmit(()=>target.submitSignedForfeitTxs(...args));
     };
     if(["confirmRegistration","submitTreeNonces","submitTreeSignatures"].includes(String(name)))
@@ -263,12 +256,12 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   async function prepareConversion():Promise<ConversionPlan>{
     guard();
     if(!options.receiving())throw new Error("Financial Bitcoin conversion is paused. Resume it before reviewing a batch.");
-    const inputs=await ordinaryBoarding(await wallet.getBoardingUtxos());guard();
+    const inputs=await wallet.getBoardingUtxos();guard();
     const {expired,unknown}=await boardingExpiry(inputs);
     guard();
     const blocked=new Set([...(await repository.getLockedVtxoOutpoints()),...expired,...unknown].map(p=>`${p.txid}:${p.vout}`));guard();
     const eligible=inputs.filter(coin=>coin.status.confirmed&&!blocked.has(`${coin.txid}:${coin.vout}`));
-    if(!eligible.length)throw new Error("Financial no confirmed, unreserved Bitcoin deposits are available to convert. Pending or expired deposits remain separate.");
+    if(!eligible.length)throw new NoEligibleDeposits("Financial no confirmed, unreserved Bitcoin deposits are available to convert. Pending or expired deposits remain separate.");
     const info=await provider.getInfo();guard();
     if(info.network!==wallet.network.name||info.signerPubkey.slice(-64)!==hex(wallet.operatorPubkey))
       throw new Error("Financial Bitcoin conversion provider does not match this wallet.");
@@ -322,7 +315,6 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         if(typeof coin==="string"||("assets" in coin&&Array.isArray(coin.assets)&&coin.assets.length)||locked.has(`${coin.txid}:${coin.vout}`)||!contract)
           throw new Error("SDK maintenance cannot use escrow, swap or reserved inputs.");
         if(contract.type==="boarding"){
-          if(isEscrowBoarding(contract))throw new Error("This Bitcoin deposit has an exact escrow destination.");
           boarding=true;boardingValue+=BigInt(coin.value);boardingInputs.push(coin);
         }
         inputValue+=BigInt(coin.value);
@@ -376,7 +368,11 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if(!withdrawal)options.changed({phase:"running",stage:boarding?"Converting received Bitcoin into Ark":"Renewing your wallet funds"});
       if(boarding)options.boardingChanged?.({pendingSats:String(boardingValue),stage:"Converting Bitcoin into Ark"});
       round=new AbortController();
-      const id=await settle(params,callback,hooks);
+      const activeRound=round;
+      const id=await settle(params,withdrawal?event=>{
+        if(event.type==="batch_finalization"&&round===activeRound)withdrawalFinalization=event;
+        return callback?.(event);
+      }:callback,hooks);
       guard();
       completedBoarding=boarding;
       if(!withdrawal)options.changed({phase:"ready",stage:boarding?"Bitcoin conversion completed":"Renewal completed"});
@@ -404,7 +400,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if((withdrawal||conversion)&&attemptID)throw Object.assign(new FinancialPending("This transaction is saved. Its funds stay reserved until the provider confirms whether it completed or was cancelled.",{cause:error}),{operationID:attemptID});
       throw error;
     }).finally(()=>{if(work===running){
-      round?.abort();round=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;tradePreparation=undefined;
+      round?.abort();round=undefined;withdrawalFinalization=undefined;work=undefined;attemptID=undefined;registrationEntered=false;boarding=false;approvedWithdrawal=undefined;approvedConversion=undefined;tradePreparation=undefined;
       if(conversionReview===conversion)conversionReview=undefined;
       options.settled?.();
       // Balance/history are display observations. They neither hold financial
@@ -445,7 +441,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       guard();
       if(!options.receiving())return [];
       try{
-        const inputs=await ordinaryBoarding(await target.getBoardingUtxos());guard();
+        const inputs=await target.getBoardingUtxos();guard();
         if(!options.receiving())return [];
         // The public SDK emits contract changes, not boarding snapshots. Forward
         // its existing read; classification also uses its public manager API.
@@ -473,6 +469,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
   }});
   async function reviewConversion(selection:number){
     guard();
+    const initialView=conversionView;
     if(work)await work.catch(()=>{});
     guard();
     if(selection!==conversionSelection)return;
@@ -484,7 +481,19 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       guard();
       if(work){await work.catch(()=>{});continue;}
       const version=reviewVersion;
-      const plan=await prepareConversion();guard();
+      let plan:ConversionPlan;
+      try{
+        plan=await prepareConversion();
+      }catch(error){
+        guard();
+        if(selection!==conversionSelection)return;
+        if(version!==reviewVersion||work)continue;
+        // A conversion finished during this review. The fresh read confirms
+        // there are no deposits left to quote, so keep the new receipt.
+        if(error instanceof NoEligibleDeposits&&conversionView!==initialView&&conversionView?.value.phase==="completed")return;
+        throw error;
+      }
+      guard();
       if(selection!==conversionSelection)return;
       if(version===reviewVersion&&!work){showReview(plan);return;}
     }
@@ -502,7 +511,7 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       const message=JSON.parse(saved.registerProofMessage) as {onchain_output_indexes?:number[]};
       if(message.onchain_output_indexes?.length||proof.outputsLength!==1)continue;
       const inputs=Array.from({length:proof.inputsLength-1},(_,i)=>proof.getInput(i+1));
-      if(!inputs.length||!inputs.every(input=>input.witnessUtxo&&contracts.some(contract=>contract.type==="boarding"&&!isEscrowBoarding(contract)&&contract.script===hex(input.witnessUtxo!.script))))continue;
+      if(!inputs.length||!inputs.every(input=>input.witnessUtxo&&contracts.some(contract=>contract.type==="boarding"&&contract.script===hex(input.witnessUtxo!.script))))continue;
       const output=proof.getOutput(0),destination=contracts.find(contract=>contract.type!=="boarding"&&output.script&&contract.script===hex(output.script));
       if(proof.id!==saved.proofTxId||!destination||output.amount===undefined)throw new FinancialPending("The saved Bitcoin conversion could not be authenticated. Its input reservations remain intact.");
       const gross=inputs.reduce((sum,input)=>sum+input.witnessUtxo!.amount,0n),fee=gross-output.amount;

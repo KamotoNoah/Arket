@@ -25,7 +25,7 @@ test("ordinary amount review remains actionable and spends nothing on validation
     expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(request);
     await page.evaluate(()=>Object.defineProperty(navigator.clipboard,"writeText",{value:()=>Promise.reject(new Error("fixture unavailable"))}));
     await page.getByRole("button",{name:"Payment request copied",exact:true}).click();
-    await expect(page.getByRole("alert")).toContainText("Could not copy");
+    await expect(page.getByRole("region",{name:"Receiving details"}).getByRole("alert")).toContainText("Could not copy");
     await expect(page.getByRole("button",{name:"Copy payment request",exact:true})).toBeVisible();
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await page.keyboard.press("Escape");
     await expect(page.locator("[data-wallet-balance]")).toContainText("42,000");

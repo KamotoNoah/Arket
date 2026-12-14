@@ -33,7 +33,7 @@ const deliveryFor = (trade = crypto.randomUUID()) => ({
 const resetStores = () => { globalThis.indexedDB = new IDBFactory(); };
 const tradeID = () => crypto.randomUUID() as `${string}-${string}-${string}-${string}-${string}`;
 const clearOperatorStore = () => new Promise<void>((resolve, reject) => {
-  const request = indexedDB.deleteDatabase("arket.v2.recovery.mutinynet:arket-local-v1:operator-deliveries");
+  const request = indexedDB.deleteDatabase("arket.v3.mutinynet:arket-local-v1.recovery:operator-deliveries");
   request.onsuccess = () => resolve();
   request.onerror = () => reject(request.error ?? new Error("Could not reset the operator delivery store."));
   request.onblocked = () => reject(new Error("The operator delivery store is blocked."));

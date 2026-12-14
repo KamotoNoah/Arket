@@ -1,0 +1,82 @@
+{
+  // All fields are optional. Omit a field to use its built-in value.
+  // Put // comments on their own lines. Validate changes with -check-market-config.
+
+  // Applies to both ends of the offer and the chosen amount at the accepted rate.
+  // Principal must be 990–1,000,000,000 sats. Each required payout must cover 330 sats.
+  "min_sats": 22000,
+  "max_sats": 5000000,
+
+  // All percentages use integer basis points. 100 bps = 1%.
+  // The maker deposits against the maximum. The taker deposits against the fill.
+  "deposit_bps": 500,
+
+  // The platform receives the sum of these two trade fees, each rounded up in sats.
+  // To set just the total, replace BOTH lines with "platform_fee_bps": 150,
+  // The maker pays one third (rounded down in bps), the taker pays the remainder.
+  // With any two of the three fields, the third is calculated. All three must agree.
+  "maker_fee_bps": 50,
+  "taker_fee_bps": 100,
+
+  // For a unilateral cancellation or funding default that incurs a penalty,
+  // slash 100% of the matched deposit and give 50% of the penalty to the platform.
+  // The other trader receives the rest. Unused, spendable change stays with the owner.
+  "slash_bps": 10000,
+  "slash_platform_bps": 5000,
+
+  // These limits apply when creating an offer. Premium bounds allow -9999 to 99900.
+  // Amounts use minor currency units (e.g. USD cents). One offer can use 1–4 methods.
+  "min_premium_bps": -1000,
+  "max_premium_bps": 5000,
+  "max_fiat_minor": 1000000000,
+  "max_methods": 4,
+  // Empty lists allow the entire catalog. Examples are ["EUR","USD"] and ["sepa","ach"].
+  // Use IDs from server/internal/market/catalog.json. Each selection needs a compatible
+  // counterpart. SEPA/SWIFT-only markets automatically limit an empty currency list.
+  "currencies": [],
+  "payment_methods": [],
+
+  // Use whole minutes expressed in seconds. Listings allow 60–604800 and drafts 60–86400.
+  "min_listing_seconds": 10800,
+  "default_listing_seconds": 86400,
+  "max_listing_seconds": 86400,
+  "draft_lifetime_seconds": 1800,
+
+  "payment": {
+    // Override the catalog speed for individual methods, for example {"wise":"instant"}.
+    "methods": {},
+    // Hours to pay and confirm after escrow is ready. Use 4–168 hours.
+    // Include min, default and max for each class you change. Other classes keep defaults.
+    // Regular SEPA requires at least 48 hours. SWIFT uses its route below.
+    "classes": {
+      "instant": {"min": 4, "default": 6, "max": 24},
+      "regular": {"min": 24, "default": 24, "max": 48},
+      "slow": {"min": 48, "default": 72, "max": 168}
+    },
+    // Zero follows the chosen payment deadline. Set 1–168 hours for a separate
+    // chat deadline measured from payment readiness. A closed trade closes chat.
+    "chat_hours": {"instant": 0, "regular": 0, "slow": 0},
+
+    // Maker funding starts at match. The fastest offered method decides the choices.
+    // Use seconds from 7200 to 86400 in 1800-second increments. Include the default.
+    "funding_windows": {
+      "instant": {"choices": [7200,9000,10800], "default": 9000},
+      "regular": {"choices": [7200,10800,14400,18000,21600,25200,28800], "default": 10800},
+      "slow": {"choices": [7200,10800,14400,18000,21600,25200,28800], "default": 10800}
+    }
+  },
+
+  // Keep 102–720 extra hours of escrow coverage after the longer deadline.
+  "escrow_reserve_hours": 102,
+  // SWIFT is off until configured. One route per currency, 24–168 whole hours.
+  // Example [{"currency":"EUR","route":"EUR corridor","hours":120}]
+  "swift_profiles": [],
+
+  // Coordinator only. One vote per available source for each currency.
+  // Use a comma-separated subset of the supported feeds and refresh every 60–300 seconds.
+  "market_price_apis": "https://blockchain.info/ticker, https://api.yadio.io/exrates/BTC, https://bitpay.com/rates/BTC, https://criptoya.com/api/btc",
+  "market_price_refresh_seconds": 60,
+  // Exclude prices more than 5% from the currency median before averaging.
+  // Set a threshold of 1–10000 bps. With fewer than three quotes, see docs/market-prices.md.
+  "market_price_outlier_bps": 500
+}

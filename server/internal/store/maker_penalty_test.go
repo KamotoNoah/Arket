@@ -98,20 +98,36 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 			t.Fatal(ok, err)
 		}
 	}
+	if err = s.RegisterExpiredReturn(ctx, id, claim.Operation, func() (string, bool, error) {
+		return "verified-checkpoint", false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A stale monitor cannot release the reservation once finalization is possible.
+	if err = s.RegisterExpiredReturn(ctx, id, claim.Operation, func() (string, bool, error) {
+		t.Fatal("rechecked a saved checkpoint for sweep recovery")
+		return "", true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err = s.SaveMakerPenalty(ctx, id, claim.Operation, "", true); err != nil {
 			t.Fatal(err)
 		}
 	}
 	final, err := s.PublicTrade(ctx, id)
-	if err != nil || final.State != "withdrawn" || final.Revision != "3" {
+	if err != nil || final.State != "withdrawn" || final.Revision != "4" {
 		t.Fatal(final.State, final.Revision, err)
 	}
 	old, err := market.ReadDetails(final)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if old.ExpiryReturn == nil || old.ExpiryReturn.FinalCheckpoint != "verified-checkpoint" {
+		t.Fatal("lost the verified checkpoint")
+	}
 	old.Generation = "previous"
+	old.DirectFunding.AutoPairSellerMaxSats = "100000"
 	old.Maker.Key = "old-key"
 	market.PutDetails(&final, old)
 	if _, err = s.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, id, final.Details); err != nil {
@@ -133,6 +149,11 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	if ok, err := resetReturnedOffer(ctx, tx, c, old.Generation, replacement, nil); err != nil || ok {
+		t.Fatal("renewal carried forward the old sale authority", ok, err)
+	}
+	next.DirectFunding = &wire.DirectFundingTerms{FundingWindow: old.DirectFunding.FundingWindow}
+	market.PutDetails(&replacement, next)
 	for _, want := range []bool{true, false} {
 		ok, err := resetReturnedOffer(ctx, tx, c, old.Generation, replacement, nil)
 		if err != nil || ok != want {
@@ -143,8 +164,52 @@ func TestExpiredReturnReservesOnlyReviewedRevisionAndCompletesOnce(t *testing.T)
 		t.Fatal(err)
 	}
 	renewed, err := s.PublicTrade(ctx, id)
-	if err != nil || renewed.Revision != "4" || renewed.State != "draft" || renewed.Maker != tr.Maker {
+	if err != nil || renewed.Revision != "5" || renewed.State != "draft" || renewed.Maker != tr.Maker {
 		t.Fatal(renewed.State, renewed.Revision, err)
 	}
 
+}
+
+func TestRolloverCheckpointIsBoundToOneOperation(t *testing.T) {
+	dsn := os.Getenv("ARKET_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	ctx := t.Context()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Pool.Close()
+	if err = s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := "rollover-" + time.Now().Format("150405.000000000")
+	tr := wire.Trade{Id: id}
+	market.PutDetails(&tr, market.TradeDetails{Rollover: &market.MakerPenalty{Operation: "accepted"}})
+	_, err = s.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES ($1,'draft','seller','maker',100000,'USD',10000,$2,true,$3)`, id, market.PolicyID, tr.Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Pool.Exec(ctx, `DELETE FROM arket_v1.trades WHERE id=$1`, id)
+	for _, attempt := range []struct {
+		op, signed string
+		want       bool
+	}{
+		{"previous", "stale", false},
+		{"accepted", "first", true},
+		{"accepted", "second", false},
+	} {
+		if saved, err := s.SaveRolloverCheckpoint(ctx, id, attempt.op, attempt.signed); err != nil || saved != attempt.want {
+			t.Fatal(attempt, saved, err)
+		}
+	}
+	current, err := s.PublicTrade(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := market.ReadDetails(current)
+	if err != nil || d.Rollover == nil || d.Rollover.FinalCheckpoint != "first" || current.Revision != "1" {
+		t.Fatal("a competing writer replaced the checkpoint or public revision", d.Rollover, current.Revision, err)
+	}
 }

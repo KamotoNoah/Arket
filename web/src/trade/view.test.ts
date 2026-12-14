@@ -1,11 +1,11 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {activityAction,closedTrade,mergeTrades,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,contributionProgress} from "./view";
-import type {Trade} from "../protocol";
+import {activityAction,closedTrade,mergeTrades,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,contributionProgress} from "./view";
+import {POLICY,type Trade} from "../protocol";
 
 const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:string):Trade=>({
  id,revision,state,maker_role:"seller",maker:"maker",taker:"taker",principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",
- policy_id:"arket-market-v4",maker_bond_sats:"10000",taker_bond_sats:"10000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:false,details,
+ policy_id:POLICY,maker_bond_sats:"10000",taker_bond_sats:"10000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:false,details,
 });
 test("the agreed time passing is an elapsed-time projection, not an execution gate",()=>{
  const t={details:JSON.stringify({deadline:1000})};
@@ -95,20 +95,24 @@ test("funding waits name the missing contribution for either maker role",()=>{
  for(const maker_role of ["buyer","seller"] as const){
   const buyer={role:maker_role==="buyer"?"maker_bond":"taker_bond"} as const;
   const seller={role:maker_role==="seller"?"maker_bond":"taker_bond"} as const;
-  const principal={role:"principal"} as const;
-  assert.equal(fundingWaiting({maker_role},[seller,principal]),"Waiting for the buyer to lock their refundable deposit.");
+  assert.equal(fundingWaiting({maker_role},[seller]),"Waiting for the buyer to lock their refundable deposit.");
   assert.equal(fundingWaiting({maker_role},[buyer]),"Waiting for the seller to lock the Bitcoin and their refundable deposit.");
-  assert.equal(fundingWaiting({maker_role},[buyer,seller]),"Waiting for the seller to lock the Bitcoin.");
-  assert.equal(fundingWaiting({maker_role},[buyer,principal]),"Waiting for the seller to lock their refundable deposit.");
   assert.equal(fundingWaiting({maker_role},[]),"Waiting for both traders to lock the remaining funds.");
-  assert.equal(fundingWaiting({maker_role},[buyer,seller,principal]),"Waiting for the buyer’s payout approval.");
-  assert.equal(fundingWaiting({maker_role},[buyer,seller,principal],false),"Waiting for the maker to secure the offer deposit.");
+  assert.equal(fundingWaiting({maker_role},[buyer,seller]),"Waiting for the buyer’s payout approval.");
+  assert.equal(fundingWaiting({maker_role},[buyer,seller],false),maker_role==="seller"?"Waiting for the seller to lock the Bitcoin.":"Waiting for the maker to secure the offer deposit.");
  }
 });
 
+test("empty chat asks about payment instructions only before a payment report",()=>{
+ assert.match(emptyTradeChat("funded","buyer",true),/where to send/);
+ assert.match(emptyTradeChat("payment_sent","buyer",true),/Don’t pay again/);
+ assert.match(emptyTradeChat("payment_sent","seller",true),/Check your account/);
+ assert.equal(emptyTradeChat("cancelling","buyer",true),"No messages were exchanged.");
+ assert.equal(emptyTradeChat("funded","buyer",false),"No messages were exchanged.");
+});
+
 test("contribution feedback follows the actual reviewed sources",()=>{
- assert.equal(contributionProgress(["taker_bond"]),"Locking your deposit");
- assert.equal(contributionProgress(["maker_bond"]),"Locking your deposit");
- assert.equal(contributionProgress(["principal"]),"Locking your Bitcoin");
- assert.equal(contributionProgress(["taker_bond","principal"]),"Locking your Bitcoin and deposit");
+ assert.equal(contributionProgress(["taker_bond"],"seller"),"Locking your deposit");
+ assert.equal(contributionProgress(["maker_bond"],"seller"),"Locking your deposit");
+ assert.equal(contributionProgress(["taker_bond"],"buyer"),"Locking your Bitcoin and deposit");
 });

@@ -70,7 +70,7 @@ const bytes=(value:unknown):number|undefined => typeof value==='string'?value.le
   typeof Blob!=='undefined'&&value instanceof Blob?value.size:undefined;
 const words=(list:string)=>new Set(list.split(' '));
 const detailWords=new Map([
-  ['op',words('configuration rates challenge authenticate authorize snapshot listing trade command take receipt writer execute chat changes admin arbiter')],
+  ['op',words('configuration rates challenge authenticate authorize snapshot listing trade command take receipt writer execute chat changes telegram admin arbiter')],
   ['outcome',words('ok refused deadline aborted ended closed failed retry recovery amount paymentPending busy pending standing')],
   ['kind',words('accepted other')],['family',words('ordinary metadata delegate')],
   ['step',words('writer create send recovery withdrawal restore delegation inspect renew conversion recoverOrdinary unlock protect reveal configure connect discover restoreReservations retryBackups retryDelegation receiveBitcoin resumePayment prepareExits prepareTradeExit exportExits bitcoinRecovery bitcoinDispute bitcoinDisputeDelivery bitcoinDisputeState payLightning receiveLightning tradeStart reviewTrade tradeEvidence tradeChat tradeAction.pause tradeAction.resume tradeAction.discard tradeAction.publish tradeAction.match tradeAction.lock tradeAction.paid tradeAction.release tradeAction.withdraw tradeAction.cancel_early tradeAction.return_cancelled tradeAction.cancel tradeAction.decline tradeAction.retract tradeAction.refund tradeAction.dispute tradeAction.accept_ruling tradeAction.sync')],

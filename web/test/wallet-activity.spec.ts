@@ -8,7 +8,7 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {observeWallet,runWalletJourney} from "../../scripts/live-lightning";
 import {activityPage,type ActivityRequest,type WalletActivity as Entry,type WalletActivityPage} from "../src/wallet/activity";
 import type {WalletState} from "../src/wallet/types";
-import type {Trade} from "../src/protocol";
+import {POLICY,type Trade} from "../src/protocol";
 
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
 const pending=(count:number)=>Array.from({length:count},(_,i):Entry=>({id:`entry-${i}`,kind:"Ark transfer",direction:"out",
@@ -97,7 +97,7 @@ for(const width of [1440,390])test(`wallet payments isolate a marketplace outage
   let roots:ReturnType<Awaited<ReturnType<typeof arkFixture>>["holdRoots"]>|undefined;
   try{
     const page=await context.newPage();await page.goto("/");const phrase=await createWallet(page);
-    const sdk=await arkFixture(context,phrase,0);roots=sdk.holdRoots();
+    const sdk=await arkFixture(context,phrase,0,false,{reopen:false});roots=sdk.holdRoots();
     sdk.serviceHook(async(request,phase)=>{if(request.operation==="snapshot"&&phase==="request"&&JSON.parse(request.payload).history){await sdk.fulfillService(request,503,{code:"unavailable",message:"The trade service is unavailable."});return false;}});
     await page.reload();await unlockWallet(page);await connectWallet(page);
     await roots.started;
@@ -132,7 +132,7 @@ async function pagedWallet(browser:Browser,count:number,rows = pending(count)){
   const otherAccount="bb".repeat(32);
   // Give this read-only selection check its own listing and current cursor.
   const offer:Trade={id:"45990000-0000-4000-8000-000000000001",revision:"1",state:"listed",maker_role:"seller",maker:"a".repeat(64),
-    principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:"arket-market-v4",maker_bond_sats:"10000",
+    principal_sats:"100000",fiat_currency:"USD",fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"10000",
     taker_bond_sats:"10000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true};
   await page.exposeBinding("activityFixture",async(_source,request:ActivityRequest)=>{
     requests.push(request);

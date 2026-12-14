@@ -64,6 +64,9 @@ func (a *API) walletNetworkCall() WalletNetwork {
 		config.StandingKeys = &keys
 	}
 	{
+		limits := market.OfferLimits()
+		config.Economics = market.AdvertisedEconomics()
+		config.OfferLimits = &limits
 		windows := market.WindowPolicies()
 		config.PaymentWindows = &windows
 		config.FundingWindows = &market.MakerFundingWindows

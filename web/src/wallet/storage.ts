@@ -251,10 +251,7 @@ export async function delegationEnabled(enabled?:boolean):Promise<boolean>{
   });}finally{db.close();}
 }
 
-// Secrets of the same class as the vault phrase (standing passes and their
-// pending blind requests) persist only as AES-GCM ciphertext produced from
-// the caller's device-derived key, under account-scoped vault rows. A
-// commit moves every member of one state change in a single transaction.
+// Each record holds one complete, device-encrypted state for this account.
 export async function getSecret(account:string,key:string):Promise<Uint8Array|undefined>{
   const db=await vaultDatabase();
   try{return await new Promise((resolve,reject)=>{
@@ -262,40 +259,11 @@ export async function getSecret(account:string,key:string):Promise<Uint8Array|un
     req.onsuccess=()=>resolve(req.result as Uint8Array|undefined);req.onerror=()=>reject(new Error("Could not read encrypted wallet storage."));
   });}finally{db.close();}
 }
-// One logical owner lists its own account-scoped records; callers receive
-// the raw ciphertext and authenticate each row against its own context.
-export async function listSecrets(account:string,prefix:string):Promise<Array<[string,Uint8Array]>>{
-  const db=await vaultDatabase();
-  try{return await new Promise((resolve,reject)=>{
-    const rows:Array<[string,Uint8Array]>=[];
-    const req=db.transaction("vault").objectStore("vault").openCursor(IDBKeyRange.bound(`secret:${prefix}`,`secret:${prefix}￿`));
-    req.onsuccess=()=>{const cursor=req.result;
-      if(cursor){if(String(cursor.key).endsWith(`:${account}`))rows.push([String(cursor.key),cursor.value as Uint8Array]);cursor.continue();}else resolve(rows);};
-    req.onerror=()=>reject(new Error("Could not read encrypted wallet storage."));
-  });}finally{db.close();}
-}
-// Key-only, account-filtered discovery; never materialize encrypted values just
-// to test whether unresolved work exists. The limit bounds returned keys.
-export async function secretKeys(account:string,prefix:string,limit=Infinity):Promise<string[]>{
-  const db=await vaultDatabase();
-  try{return await new Promise((resolve,reject)=>{
-    const keys:string[]=[];
-    const req=db.transaction("vault").objectStore("vault").openKeyCursor(IDBKeyRange.bound(`secret:${prefix}`,`secret:${prefix}\uffff`));
-    req.onsuccess=()=>{const cursor=req.result;
-      if(!cursor){resolve(keys);return;}
-      const key=String(cursor.key);
-      if(key.endsWith(`:${account}`))keys.push(key.slice("secret:".length,-(`:${account}`).length));
-      if(keys.length>=limit)resolve(keys);else cursor.continue();
-    };
-    req.onerror=()=>reject(new Error("Could not read encrypted wallet storage."));
-  });}finally{db.close();}
-}
-export async function putSecrets(account:string,writes:Array<[string,Uint8Array]>,deletes:string[],current=()=>{}):Promise<void>{
+export async function putSecret(account:string,key:string,value:Uint8Array,current=()=>{}):Promise<void>{
   const db=await vaultDatabase();
   try{current();await new Promise<void>((resolve,reject)=>{
     const tx=db.transaction("vault","readwrite",{durability:"strict"}),store=tx.objectStore("vault");
-    for(const [key,value] of writes)store.put(value,`secret:${key}:${account}`);
-    for(const key of deletes)store.delete(`secret:${key}:${account}`);
+    store.put(value,`secret:${key}:${account}`);
     tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(new Error("Could not retain encrypted wallet storage."));
   });}finally{db.close();}
 }
@@ -332,7 +300,7 @@ async function encryptedSetting<T>(
     const cipher=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData},key,new TextEncoder().encode(JSON.stringify(next))));
     const out=new Uint8Array(iv.length+cipher.length);
     out.set(iv);out.set(cipher,iv.length);
-    current();await putSecrets(account,[[name,out]],[],current);current();
+    current();await putSecret(account,name,out,current);current();
     return next;
   })();
   settingsWork.set(workKey,work);

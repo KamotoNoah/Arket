@@ -7,9 +7,84 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 )
+
+// Run the automatic expiry monitor before the wallet exercises the original
+// batch withdrawal, including a restart after a lost registration reply.
+func checkExpiredReturnRecovery(t *testing.T, api *API, listed wire.Trade, reader *tradeIndexer) wire.Trade {
+	t.Helper()
+	ctx := t.Context()
+	terms, err := market.ReadDetails(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &pendingExecutionTransport{}
+	api.Offchain = transport
+	api.FixtureOnlyClockOffset = terms.LatestMatchAt + terms.DirectFunding.FundingWindow + 1 - time.Now().Unix()
+	defer func() { api.FixtureOnlyClockOffset, api.Offchain = 0, nil }()
+	advance := func() error { return api.advanceMakerPenalty(ctx, listed.Id) }
+	check := func(state wire.TradeState) wire.Trade {
+		t.Helper()
+		trade, err := api.Store.PublicTrade(ctx, listed.Id)
+		if err != nil || trade.State != state || trade.Taker != nil {
+			t.Fatalf("expected unmatched %s, got %s: %v", state, trade.State, err)
+		}
+		d, err := market.ReadDetails(trade)
+		if err != nil || !slices.Equal(terms.Locks, d.Locks) {
+			t.Fatal("expiry changed original deposit", err)
+		}
+		if state == "withdrawing" {
+			if d.ExpiryReturn == nil || d.ExpiryReturn.Operation != transport.operation || d.ExpiryReturn.Proof != transport.proof || d.ExpiryReturn.FinalCheckpoint != "" {
+				t.Fatal("lost the pending transaction")
+			}
+		} else if d.ExpiryReturn != nil || d.Outcome != "" {
+			t.Fatal("the maker's withdrawal is still reserved")
+		}
+		return trade
+	}
+	live := reader.coins[0]
+	for _, expiry := range []time.Time{{}, time.Unix(0, 0), time.Now().Add(15 * time.Second), time.Now().Add(-time.Hour), live.ExpiresAt} {
+		reader.coins[0].Swept = expiry.Equal(live.ExpiresAt)
+		reader.coins[0].ExpiresAt = expiry
+		if err := advance(); err != nil || check("listed").Revision != listed.Revision || transport.submits != 0 {
+			t.Fatal("reserved an unavailable automatic return", err)
+		}
+	}
+	reader.coins[0] = live
+	transport.fail = true
+	if err := advance(); err == nil || transport.submits != 1 {
+		t.Fatal("expected a lost reply for an eligible return", err)
+	}
+	reserved := check("withdrawing")
+	transport.fail = false
+	reader.coins[0].ExpiresAt = time.Now().Add(-time.Hour)
+	for _, reason := range []string{"clock", "spent", "lookup", "pending"} {
+		reader.coins[0].Swept = reason != "clock"
+		reader.coins[0].Spent = reason == "spent"
+		if reason == "lookup" {
+			transport.err = errors.New("operator offline")
+		}
+		if reason == "pending" {
+			transport.final = "unverified pending transaction"
+		}
+		if err := advance(); err == nil || check("withdrawing").Revision != reserved.Revision || transport.submits != 1 {
+			t.Fatalf("changed or retried the return on %s: %v", reason, err)
+		}
+		transport.err, transport.final = nil, ""
+	}
+	if err := advance(); err != nil || transport.submits != 1 || transport.finalizes != 0 {
+		t.Fatal("did not restore the maker's batch withdrawal", err)
+	}
+	paused := check("paused")
+	if err := advance(); err != nil || check("paused").Revision != paused.Revision {
+		t.Fatal("monitor reserved swept bond again", err)
+	}
+	return paused
+}
 
 func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {

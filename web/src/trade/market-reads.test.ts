@@ -79,6 +79,20 @@ test("completeness distinguishes summaries from full details, enforces listing t
   assert.equal(completeness.listingAvailable("offer-1"),true);
 });
 
+test("restoring a funded trade schedules the worker once per revision and stops it when renewal becomes ineligible",()=>{
+  const notifications:string[]=[];
+  const completeness=marketCompleteness({notifyWorker:async t=>{notifications.push(t.revision);}});
+  const current={id:"trade",state:"funded",revision:"4",details:JSON.stringify({
+    locks:[{},{}],paymentReadyAt:1,readinessRenewal:{},escrowExpiresAt:1000,
+  })} as Trade;
+  completeness.rememberDetails(current);
+  completeness.rememberDetails(current);
+  completeness.rememberDetails({...current,revision:"5",state:"payment_sent"});
+  completeness.rememberDetails({...current,revision:"6",state:"disputed",details:'{"executor":"seller"}'});
+  completeness.rememberDetails({...current,revision:"7",state:"disputed",details:'{"executor":"seller"}'});
+  assert.deepEqual(notifications,["4","5","6"]);
+});
+
 test("room and notification share reads while checking independent freshness targets",async()=>{
   const held=hold();
   let calls=0;

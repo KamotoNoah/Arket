@@ -1,6 +1,7 @@
 import { defineConfig, chromium } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { availableParallelism, totalmem } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const chromiumExecutable =
@@ -19,20 +20,28 @@ const artifactEnv: Record<string, string> = existsSync(artifactRoot)
     }
   : {};
 
-// These suites allocate a coordinator database, relay ports and browser
-// contexts per test. Other suites share the fixture at baseURL.
-const parallel = process.env.ARKET_PARALLEL_BROWSER === "1";
-const isolatedSpecs = ["async-trade", "early-cancel", "offer-availability", "post-match-pairing",
-  "premium", "range-market", "standing-adversity"].map(name => `**/${name}.spec.ts`);
+const workersByCPU = availableParallelism() - 1;
+const memory = Math.min(totalmem(), process.constrainedMemory() || totalmem());
+// Leave capacity for PostgreSQL, the coordinator and the Playwright runner.
+const workersByMemory = Math.floor((memory - 1024 ** 3) / (2 * 1024 ** 3));
+const workers = Math.max(1, Math.min(8, workersByCPU, workersByMemory));
+const serial = process.env.ARKET_PARALLEL_BROWSER === "0" ||
+  !!(process.env.ARKET_UI_REVIEW || process.env.ARKET_UI_LIGHTNING || process.env.ARKET_TRADE_PROFILE);
+// These cases use private fixtures or read-only visual scenes. Keep cases
+// that mutate the shared coordinator or share writable files serialized.
+const isolatedSpecs = ["async-trade", "bitcoin-dispute-product", "bitcoin-recovery", "boarding-recovery", "early-cancel",
+  "lightning", "live-trade", "market-settings", "offer-availability", "offer-renewal", "offer-wizard", "ordinary-restore", "payment-window",
+  "post-match-pairing", "premium", "publish-responsive", "range-market", "telegram", "trade",
+  "sdk-maintenance", "sdk-withdrawal", "standing", "standing-adversity", "standing-window"].map(name => `**/${name}.spec.ts`);
 
 export default defineConfig({
   testDir: "./test",
   outputDir: fileURLToPath(new URL("./test-results", import.meta.url)),
-  workers: parallel ? 2 : 1,
-  ...(parallel && {projects: [
+  workers: serial ? 1 : workers,
+  projects: [
     {name: "shared", testIgnore: isolatedSpecs, workers: 1},
-    {name: "isolated", testMatch: isolatedSpecs},
-  ]}),
+    {name: "isolated", testMatch: isolatedSpecs, fullyParallel: !serial},
+  ],
   fullyParallel: false,
   reporter: "list",
   timeout: 30_000,
@@ -48,7 +57,8 @@ export default defineConfig({
     command:
       // The isolated fixture coordinator shifts its business clock so the
       // elapsed-window journey receives a genuinely signed past deadline.
-      `go run ./cmd/arket -addr 127.0.0.1:28195 -origin http://127.0.0.1:28195 -web ../web/dist -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
+      // Match the normal package build so clean worktrees can reuse its Go cache.
+      `go run -trimpath -ldflags=-w ./cmd/arket -addr 127.0.0.1:28195 -origin http://127.0.0.1:28195 -web ../web/dist -fixture -fixture-clock-offset ${process.env.ARKET_TEST_CLOCK_OFFSET ?? "-18000"}`,
     cwd: fileURLToPath(new URL("../server", import.meta.url)),
     env: {
       ...artifactEnv,

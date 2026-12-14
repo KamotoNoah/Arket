@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+for arg in "$@"; do
+  case "$arg" in
+    --list|--help|-h) exec node_modules/.bin/playwright test --config web/playwright.config.ts "$@" ;;
+  esac
+done
 export ARKET_ARTIFACTS
 ARKET_ARTIFACTS=$(node scripts/artifact-root.mjs)
 artifacts=$ARKET_ARTIFACTS
 mkdir -p "$artifacts"/{tmp,go-build-cache,go-mod-cache,npm-cache}
-ln -sfn "$artifacts/tmp" /tmp/arket-channel-tmp
-export TMPDIR="${TMPDIR:-/tmp/arket-channel-tmp}" GOTMPDIR="${GOTMPDIR:-/tmp/arket-channel-tmp}"
+if [[ -z ${TMPDIR:-} ]]; then
+  exec bash scripts/with-test-tmp.sh "$artifacts/tmp" "scripts/test-browser.sh" "$@"
+fi
+export GOTMPDIR="${GOTMPDIR:-$TMPDIR}"
 export GOCACHE="${GOCACHE:-$artifacts/go-build-cache}" GOMODCACHE="${GOMODCACHE:-$artifacts/go-mod-cache}"
 export npm_config_cache="${npm_config_cache:-$artifacts/npm-cache}"
 run_browser() (
@@ -23,12 +30,12 @@ run_browser() (
       export ARKET_TEST_WEB_ROOT="$fixture_dir/dist"
     fi
   fi
-  if [[ -z "${ARKET_BOARDING_FIXTURE:-}" && "${ARKET_PARALLEL_BROWSER:-}" == 1 ]]; then
+  if [[ -z "${ARKET_BOARDING_FIXTURE:-}" ]]; then
     # Build once outside the timed tests and share the executable with all workers.
     export ARKET_BOARDING_FIXTURE="$fixture_dir/boarding-fixture"
-    (cd server && go build -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
+    (cd server && go build -trimpath -o "$ARKET_BOARDING_FIXTURE" ./test/boarding-fixture)
   fi
-  npx playwright test --config web/playwright.config.ts "$@"
+  node_modules/.bin/playwright test --config web/playwright.config.ts "$@"
 )
 if [[ -n "${ARKET_TEST_DATABASE_URL:-}" && -n "${ARKET_SERVICE_RELAYS:-}" ]]; then
   run_browser "$@"

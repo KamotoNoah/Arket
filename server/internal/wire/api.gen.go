@@ -45,6 +45,7 @@ const (
 	ServiceRequestOperationReceipt       ServiceRequestOperation = "receipt"
 	ServiceRequestOperationSnapshot      ServiceRequestOperation = "snapshot"
 	ServiceRequestOperationTake          ServiceRequestOperation = "take"
+	ServiceRequestOperationTelegram      ServiceRequestOperation = "telegram"
 	ServiceRequestOperationTrade         ServiceRequestOperation = "trade"
 	ServiceRequestOperationWriter        ServiceRequestOperation = "writer"
 )
@@ -128,7 +129,6 @@ const (
 	TradeCommandActionEvidence        TradeCommandAction = "evidence"
 	TradeCommandActionFunding         TradeCommandAction = "funding"
 	TradeCommandActionHandoffBitcoin  TradeCommandAction = "handoff_bitcoin"
-	TradeCommandActionLock            TradeCommandAction = "lock"
 	TradeCommandActionMatch           TradeCommandAction = "match"
 	TradeCommandActionPaid            TradeCommandAction = "paid"
 	TradeCommandActionPairBond        TradeCommandAction = "pair_bond"
@@ -259,7 +259,6 @@ type AdminSnapshot struct {
 
 // AdminTrade defines model for AdminTrade.
 type AdminTrade struct {
-	CurrentPolicy       bool               `json:"current_policy"`
 	DetailsAvailable    bool               `json:"details_available"`
 	Escrows             []AdminEscrow      `json:"escrows"`
 	FiatCurrency        string             `json:"fiat_currency"`
@@ -370,7 +369,10 @@ type DeploymentNetwork string
 type DirectFundingTerms struct {
 	AutoPairBuyer bool `json:"autoPairBuyer,omitempty"`
 
-	// FundingWindow Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only.
+	// AutoPairSellerMaxSats Seller's signed limit for automatic funding from the sale amount set aside at publication.
+	AutoPairSellerMaxSats string `json:"autoPairSellerMaxSats,omitempty"`
+
+	// FundingWindow Seconds from match. The fastest selected category sets the choices.
 	FundingWindow int64 `json:"fundingWindow"`
 }
 
@@ -399,8 +401,9 @@ type FundingWindowPolicy struct {
 
 // FundingWindows defines model for FundingWindows.
 type FundingWindows struct {
-	Instant FundingWindowPolicy `json:"instant"`
-	Other   FundingWindowPolicy `json:"other"`
+	Instant FundingWindowPolicy  `json:"instant"`
+	Other   FundingWindowPolicy  `json:"other"`
+	Slow    *FundingWindowPolicy `json:"slow,omitempty"`
 }
 
 // ListingDisplay defines model for ListingDisplay.
@@ -412,13 +415,28 @@ type ListingDisplay struct {
 	PublicUntil *int64   `json:"publicUntil,omitempty"`
 }
 
+// OfferLimits Coordinator admission rules for new listings. Durations are in seconds.
+type OfferLimits struct {
+	Currencies     []string `json:"currencies"`
+	DefaultListing int64    `json:"defaultListing"`
+	DraftLifetime  int64    `json:"draftLifetime"`
+	MaxFiatMinor   int64    `json:"maxFiatMinor"`
+	MaxListing     int64    `json:"maxListing"`
+	MaxMethods     int      `json:"maxMethods"`
+	MaxPremiumBps  int64    `json:"maxPremiumBps"`
+	Methods        []string `json:"methods"`
+	MinListing     int64    `json:"minListing"`
+	MinPremiumBps  int64    `json:"minPremiumBps"`
+}
+
 // PaymentMethodPolicy defines model for PaymentMethodPolicy.
 type PaymentMethodPolicy struct {
-	Ceil    int                      `json:"ceil"`
-	Class   PaymentMethodPolicyClass `json:"class"`
-	Default int                      `json:"default"`
-	Method  string                   `json:"method"`
-	Min     int                      `json:"min"`
+	Ceil        int                      `json:"ceil"`
+	ChatSeconds *int                     `json:"chatSeconds,omitempty"`
+	Class       PaymentMethodPolicyClass `json:"class"`
+	Default     int                      `json:"default"`
+	Method      string                   `json:"method"`
+	Min         int                      `json:"min"`
 }
 
 // PaymentMethodPolicyClass defines model for PaymentMethodPolicy.Class.
@@ -628,6 +646,9 @@ type Trade struct {
 	// Details Exact public funded-trade terms and signed payout, including prior ruling authority when renewed; never plaintext chat or wallet recovery material
 	Details *string `json:"details,omitempty"`
 
+	// Economics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
+	Economics *TradeEconomics `json:"economics,omitempty"`
+
 	// EventAt Time of the latest committed trade transition
 	EventAt          *string         `json:"event_at,omitempty"`
 	EventSeq         *Decimal        `json:"event_seq,omitempty"`
@@ -692,6 +713,17 @@ type TradeDetailRequest struct {
 	WithdrawalProgress *bool `json:"withdrawal_progress,omitempty"`
 }
 
+// TradeEconomics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
+type TradeEconomics struct {
+	DepositBps       int64 `json:"depositBps"`
+	MakerFeeBps      int64 `json:"makerFeeBps"`
+	MaxSats          int64 `json:"maxSats"`
+	MinSats          int64 `json:"minSats"`
+	SlashBps         int64 `json:"slashBps"`
+	SlashPlatformBps int64 `json:"slashPlatformBps"`
+	TakerFeeBps      int64 `json:"takerFeeBps"`
+}
+
 // TradeUpdate defines model for TradeUpdate.
 type TradeUpdate struct {
 	Action     string                `json:"action"`
@@ -711,19 +743,25 @@ type TradeUpdateViewerRole string
 
 // WalletNetwork defines model for WalletNetwork.
 type WalletNetwork struct {
-	Arbiter                   *string            `json:"arbiter,omitempty"`
-	ArkURL                    string             `json:"arkURL"`
-	BitcoinDisputesAcceptance *bool              `json:"bitcoinDisputesAcceptance,omitempty"`
-	BitcoinURL                string             `json:"bitcoinURL"`
-	BoardingEnabled           bool               `json:"boardingEnabled"`
-	Coordinator               *string            `json:"coordinator,omitempty"`
-	EscrowReserve             *int               `json:"escrowReserve,omitempty"`
-	ExecutorURL               *string            `json:"executorURL,omitempty"`
-	FeeAddress                *string            `json:"feeAddress,omitempty"`
-	Fixture                   bool               `json:"fixture"`
-	FundingWindows            *FundingWindows    `json:"fundingWindows,omitempty"`
-	LightningEnabled          bool               `json:"lightningEnabled"`
-	Network                   *DeploymentNetwork `json:"network,omitempty"`
+	Arbiter                   *string `json:"arbiter,omitempty"`
+	ArkURL                    string  `json:"arkURL"`
+	BitcoinDisputesAcceptance *bool   `json:"bitcoinDisputesAcceptance,omitempty"`
+	BitcoinURL                string  `json:"bitcoinURL"`
+	BoardingEnabled           bool    `json:"boardingEnabled"`
+	Coordinator               *string `json:"coordinator,omitempty"`
+
+	// Economics Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
+	Economics        *TradeEconomics    `json:"economics,omitempty"`
+	EscrowReserve    *int               `json:"escrowReserve,omitempty"`
+	ExecutorURL      *string            `json:"executorURL,omitempty"`
+	FeeAddress       *string            `json:"feeAddress,omitempty"`
+	Fixture          bool               `json:"fixture"`
+	FundingWindows   *FundingWindows    `json:"fundingWindows,omitempty"`
+	LightningEnabled bool               `json:"lightningEnabled"`
+	Network          *DeploymentNetwork `json:"network,omitempty"`
+
+	// OfferLimits Coordinator admission rules for new listings. Durations are in seconds.
+	OfferLimits *OfferLimits `json:"offerLimits,omitempty"`
 
 	// PaymentWindows Effective whole-hour payment policy per catalog method, with durations expressed in seconds.
 	PaymentWindows *[]PaymentMethodPolicy `json:"paymentWindows,omitempty"`

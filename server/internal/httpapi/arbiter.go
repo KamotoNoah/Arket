@@ -3,6 +3,7 @@ package httpapi
 import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"context"
 	"encoding/hex"
@@ -43,17 +44,23 @@ func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeR
 
 func (a *API) observeRenewalSponsor(ctx context.Context, refresh market.DisputeRefresh) (types.Vtxo, error) {
 	proof, err := market.ParsePSBT(refresh.Proof)
-	if err != nil || len(proof.Inputs) != 5 || proof.Inputs[4].WitnessUtxo == nil {
+	const sponsorInput = market.EscrowLockCount + 1 // Registration proof precedes the escrow inputs.
+	if err != nil || len(proof.Inputs) != sponsorInput+1 || proof.Inputs[sponsorInput].WitnessUtxo == nil {
 		return types.Vtxo{}, errors.New("missing exact renewal sponsor")
 	}
-	point := proof.UnsignedTx.TxIn[4].PreviousOutPoint
-	input := proof.Inputs[4].WitnessUtxo
-	coins, err := a.Ark.ExactUnspent(ctx, []ark.FundingOutput{{
+	point := proof.UnsignedTx.TxIn[sponsorInput].PreviousOutPoint
+	input := proof.Inputs[sponsorInput].WitnessUtxo
+	outputs := []ark.FundingOutput{{
 		Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
 		Amount:   uint64(input.Value), Script: hex.EncodeToString(input.PkScript),
-	}})
-	if err != nil || len(coins) != 1 || coins[0].IsRecoverable() || coins[0].Swept {
-		return types.Vtxo{}, errors.New("exact renewal sponsor is unavailable")
+	}}
+	observed, err := a.Ark.FundingSnapshot(ctx, outputs)
+	if err != nil {
+		return types.Vtxo{}, err
+	}
+	coins, err := ark.ExactFundingGroup(observed, outputs)
+	if err != nil || coins[0].IsRecoverable() {
+		return types.Vtxo{}, store.ErrRenewalSponsorUnavailable
 	}
 	return coins[0], nil
 }
@@ -97,11 +104,7 @@ func needsDisputeFundingReview(t wire.Trade, d market.TradeDetails) bool {
 }
 
 func (a *API) reviewCase(ctx context.Context, id, operation string) (result applicationResult, failure *applicationError) {
-	load := a.Store.PublicTrade
-	if operation == "review" {
-		load = a.Store.CaseForReview
-	}
-	t, e := load(ctx, id)
+	t, e := a.Store.PublicTrade(ctx, id)
 	if e != nil {
 		failure = &applicationError{404, "trade_missing", "Disputed trade not found."}
 		return
@@ -114,7 +117,7 @@ func (a *API) reviewCase(ctx context.Context, id, operation string) (result appl
 	var renewalStatus string
 	// Inviting a trader must never initiate a batch. The store checks the
 	// signed approval and its receipt under the trade lock for that operation.
-	if operation != "open-bitcoin" && needsDisputeFundingReview(t, d) && !market.RetiredTradeHeld(t) {
+	if operation != "open-bitcoin" && needsDisputeFundingReview(t, d) {
 		t, renewalStatus, e = a.reviewEscrowFunding(ctx, t, d)
 		if e != nil {
 			failure = internalError(e)
@@ -201,6 +204,7 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 }
 
 const escrowAwaitingArk = "Escrow renewal is awaiting confirmation from Ark."
+const sponsoredRenewalStopped = "The approved Ark fee or wallet input is unavailable. Review the renewal again."
 
 func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, takeRefresh *market.DisputeRefresh) (wire.Trade, string, error) {
 	const observing = escrowAwaitingArk
@@ -214,7 +218,7 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		return t, "", err
 	}
 	if attempt != nil && attempt.Stopped {
-		return t, "The Ark fee changed before registration. Review the renewal again.", nil
+		return t, sponsoredRenewalStopped, nil
 	}
 	if attempt == nil || attempt.IntentID != "" && attempt.Commitment == "" && attempt.Leaf == "" {
 		var coins []types.Vtxo
@@ -267,10 +271,20 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		if err != nil {
 			return t, "The saved escrow renewal authorization could not be verified.", nil
 		}
+		stopSponsor := func(reason string) (wire.Trade, string, error) {
+			stopped, err := a.Store.StopSponsoredRefresh(ctx, t, d, signed, reason)
+			if !stopped {
+				return t, observing, err
+			}
+			return t, reason, nil
+		}
 		if signed.FeeSats > 0 {
 			sponsor, err := a.observeRenewalSponsor(ctx, signed)
 			if err != nil {
 				key.Zero()
+				if attempt == nil && errors.Is(err, store.ErrRenewalSponsorUnavailable) {
+					return stopSponsor(sponsoredRenewalStopped)
+				}
 				return t, "The approved renewal fee input could not be verified.", nil
 			}
 			coins = append(coins, sponsor)
@@ -292,6 +306,7 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			defer key.Zero()
 			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 			defer cancel()
+			var registration store.RefreshAttempt
 			intentID := savedIntentID
 			if intentID != "" {
 				close(claimed)
@@ -305,14 +320,16 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 							return err
 						}
 					}
-					if err := a.Store.StartDisputeRefresh(ctx, t, d, signed); err != nil {
+					started, err := a.Store.StartDisputeRefresh(ctx, t, d, signed)
+					if err != nil {
 						return err
 					}
+					registration = started
 					close(claimed)
 					return nil
 				},
 				Registered: func(ctx context.Context, id string) error {
-					if err := a.Store.SaveDisputeRefreshRegistration(ctx, t, d, signed, id); err != nil {
+					if err := a.Store.SaveDisputeRefreshRegistration(ctx, t, d, registration, id); err != nil {
 						return err
 					}
 					intentID = id
@@ -338,17 +355,13 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		case <-ctx.Done():
 			return t, observing, nil
 		}
+		if attempt == nil && signed.FeeSats > 0 && errors.Is(err, store.ErrRenewalSponsorUnavailable) {
+			return stopSponsor(sponsoredRenewalStopped)
+		}
 		var fee *ark.RefreshFeeRequired
 		if attempt == nil && errors.As(err, &fee) {
 			if signed.FeeSats > 0 {
-				stopped, stopErr := a.Store.StopSponsoredRefresh(ctx, t, d, signed)
-				if stopErr != nil {
-					return t, "", stopErr
-				}
-				if stopped {
-					return t, fmt.Sprintf("The Ark renewal fee changed to %d sats. A fresh approval is required.", fee.Sats), nil
-				}
-				return t, observing, nil
+				return stopSponsor(fmt.Sprintf("The Ark fee changed before registration. Review the new fee of %d sats.", fee.Sats))
 			}
 			return t, fmt.Sprintf("The estimated Ark renewal fee is %d sats. Review again when the fee is zero.", fee.Sats), nil
 		}
@@ -411,9 +424,12 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		}
 	}
 	if attempt.Signed.FeeSats > 0 {
-		change := proof.UnsignedTx.TxOut[3]
+		if len(proof.UnsignedTx.TxOut) != market.EscrowLockCount+1 {
+			return t, "", errors.New("missing exact sponsor change")
+		}
+		change := proof.UnsignedTx.TxOut[market.EscrowLockCount]
 		expected := ark.FundingOutput{
-			Outpoint: types.Outpoint{Txid: attempt.Leaf, VOut: 3},
+			Outpoint: types.Outpoint{Txid: attempt.Leaf, VOut: market.EscrowLockCount},
 			Script:   hex.EncodeToString(change.PkScript), Amount: uint64(change.Value),
 		}
 		snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{expected})
@@ -454,6 +470,33 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 	return current, "", nil
 }
 
+// Only a previously signed batch may progress while the trader is offline.
+// The same receipt fences registration from a monitor and a wallet racing it.
+func (a *API) advanceSavedReturn(ctx context.Context, t wire.Trade, d market.TradeDetails, actors []string) (wire.Trade, error) {
+	if a.TradeAuthority == nil || d.Arbiter != a.TradeAuthority.PublicKey {
+		return t, nil
+	}
+	if t.State == "withdrawing" && d.Outcome == "withdrawal" && d.ReleaseConsent != nil && d.Released == nil &&
+		d.ExpiryReturn == nil && d.ReleaseConsent.Command.Actor == t.Maker && slices.Contains(actors, t.Maker) {
+		current, _, err := a.reviewEscrowFunding(ctx, t, d)
+		return current, err
+	}
+	if t.State == "refunding" && d.Outcome == "early_refund" && d.EarlyCancellation != nil {
+		for actor, leg := range d.EarlyCancellation.Returns {
+			if !leg.Batch || leg.Observed != "" || leg.Consent.Command.Actor != actor || !slices.Contains(actors, actor) {
+				continue
+			}
+			plan, err := market.EarlyReturnPlan(t, d, actor)
+			if err != nil {
+				return t, err
+			}
+			current, _, err := a.reviewEscrowFunding(ctx, t, plan)
+			return current, err
+		}
+	}
+	return t, nil
+}
+
 // MonitorEscrow advances saved escrow authorizations even when no wallet or
 // arbiter screen is polling. The cursor rotates past unavailable batches.
 func (a *API) MonitorEscrow(ctx context.Context) {
@@ -475,40 +518,51 @@ func (a *API) MonitorEscrow(ctx context.Context) {
 				slog.Warn("Maker penalty pending", "trade", id, "error", err)
 			}
 		}
-		if len(penalties) == 0 {
+		if err == nil && len(penalties) < store.EscrowMonitorPageSize {
 			penaltyAfter = ""
 		}
-		ids, err := a.Store.DueEscrows(ctx, after, a.now()+int64(ark.DisputeRefreshWindow/time.Second))
-		if err != nil {
-			slog.Warn("Could not list escrow renewals", "error", err)
-			return
+		after = a.advanceDueEscrows(ctx, after)
+	})
+}
+
+func (a *API) advanceDueEscrows(ctx context.Context, after string) string {
+	ids, err := a.Store.DueEscrows(ctx, after, a.now()+int64(ark.DisputeRefreshWindow/time.Second))
+	if err != nil {
+		slog.Warn("Could not list pending escrows", "error", err)
+		return after
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return after
 		}
-		for _, id := range ids {
-			if ctx.Err() != nil {
-				return
-			}
-			after = id
-			run, cancel := context.WithTimeout(ctx, 5*time.Second)
-			t, err := a.Store.PublicTrade(run, id)
-			if err == nil {
-				var d market.TradeDetails
-				d, err = market.ReadDetails(t)
-				if err == nil && d.Arbiter == a.TradeAuthority.PublicKey && !market.RetiredTradeHeld(t) &&
-					(market.QuietEscrow(t, d) || needsDisputeFundingReview(t, d)) {
-					var status string
-					_, status, err = a.reviewEscrowFunding(run, t, d)
-					if err == nil && status != "" {
-						slog.Info("Escrow renewal needs follow-up", "trade", id, "expires_at", d.EscrowExpiresAt, "status", status)
-					}
+		after = id
+		run, cancel := context.WithTimeout(ctx, 5*time.Second)
+		t, err := a.Store.PublicTrade(run, id)
+		if err == nil {
+			var d market.TradeDetails
+			d, err = market.ReadDetails(t)
+			if err == nil && (t.State == "withdrawing" || t.State == "refunding") {
+				actors := []string{t.Maker}
+				if t.Taker != nil {
+					actors = append(actors, *t.Taker)
+				}
+				_, err = a.advanceSavedReturn(run, t, d, actors)
+			} else if err == nil && d.Arbiter == a.TradeAuthority.PublicKey &&
+				(market.QuietEscrow(t, d) || needsDisputeFundingReview(t, d)) {
+				var status string
+				_, status, err = a.reviewEscrowFunding(run, t, d)
+				if err == nil && status != "" {
+					slog.Info("Escrow renewal needs follow-up", "trade", id, "expires_at", d.EscrowExpiresAt, "status", status)
 				}
 			}
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				slog.Warn("Could not advance escrow renewal", "trade", id, "error", err)
-			}
 		}
-		if len(ids) == 0 {
-			after = ""
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Could not advance escrow", "trade", id, "error", err)
 		}
-	})
+	}
+	if len(ids) < store.EscrowMonitorPageSize {
+		after = ""
+	}
+	return after
 }

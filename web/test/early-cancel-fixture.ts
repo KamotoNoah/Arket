@@ -1,5 +1,5 @@
 import {financialPSBT, psbtString} from "../src/wallet/psbt";
-import {tradeCryptoFixture} from "./trade-fixture";
+import {tradeCryptoFixture,signDirectFixture} from "./trade-fixture";
 import {
   earlyReturnTrade,
   details,
@@ -16,7 +16,7 @@ export async function earlyCancelFixture(maker:"buyer"|"seller",canceller:"buyer
  const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,paired);
  const d=f.data;
  delete d.paymentReadyAt;delete d.deadline;delete d.timingProof;delete d.payout;delete d.releaseConsent;
- if(roles)d.locks=d.locks.filter(lock=>roles.includes(lock.role));
+
  f.trade.state="matched";
  const signed=(role:"buyer"|"seller",action:TradeCommand["action"],payload:unknown,revision=f.trade.revision)=>{
   const command:TradeCommand={action,actor:f[`${role}Member`].actor,trade_id:f.trade.id,command_id:crypto.randomUUID(),expected_revision:revision,network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify(payload)};
@@ -25,6 +25,11 @@ export async function earlyCancelFixture(maker:"buyer"|"seller",canceller:"buyer
  d.makerConsent=signed(maker,"draft",{person:d.maker,policy:f.trade.policy_id,currency:f.trade.fiat_currency,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,paymentMethod:d.paymentMethod,window:d.window,generation:d.generation,principal:f.trade.maximum_sats,fiat:f.trade.maximum_fiat_minor,makerRole:maker,minimum:f.trade.minimum_sats,minimumFiat:d.minimumFiat,rate:d.rate});
  const taker=maker==="buyer"?"seller":"buyer";
  d.takerConsent=signed(taker,"match",{person:d.taker,policy:f.trade.policy_id,currency:f.trade.fiat_currency,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,paymentMethod:d.paymentMethod,window:d.window,principal:f.trade.principal_sats,fiat:f.trade.fiat_minor,rate:d.acceptedRate});
+ if(d.directFunding){
+  if(maker==="buyer")d.directFunding.autoPairBuyer=true;
+  await signDirectFixture(f);
+ }
+ if(roles)d.locks=d.locks.filter(lock=>roles.includes(lock.role));
  f.trade.details=JSON.stringify(d);
  const initial=structuredClone(f.trade);
  const proposal=(trade:Trade,role:"buyer"|"seller")=>{

@@ -51,7 +51,10 @@ The combined coordinator and arbitrator as a wallet reaches it: one pinned publi
 The separate Ark protocol service, with its indexer, that co-signs online transactions, runs batches and supplies protocol observations. It is never the coordinator.
 
 **Solver**:
-The Lightning service the SDK trades with when moving value between Ark and Lightning.
+The service that quotes an outgoing Lightning payment and pays the invoice in exchange for Ark funds through a swap.
+
+**Lightning receiver**:
+The Arkade Money service that issues invoices for the wallet's reusable Lightning payment link (LNURL) and delivers the proceeds on Ark.
 
 **Standing**:
 A trader's mandatory marketplace reputation, held per account. Every publish and match must admit it; nobody opts out.
@@ -86,7 +89,7 @@ The agreement between a maker and a taker, from its draft to a terminal state.
 A trade that nobody has matched yet: draft, listed, paused, or being withdrawn.
 
 **Draft**:
-An offer created and signed but not funded. It leaves view after thirty minutes or when its maker discards it.
+An offer created and signed but not funded. It leaves view when its maker discards it or its lifetime ends (thirty minutes by default).
 
 **Market policy**:
 The signed version of marketplace terms a trade is bound to: ranges, bonds and windows. Later defaults never rewrite accepted values.
@@ -101,7 +104,7 @@ The signed Bitcoin–fiat price the coordinator observes and supplies, bound to 
 The maker's signed price adjustment in basis points. Positive always means a higher Bitcoin price, whichever role the maker has. It is part of the price, not a fee.
 
 **Bond**:
-The collateral a trader locks to secure a trade, shown in the interface as a deposit. The maker bond is five percent of the offer maximum and fixed at publication; the taker bond is five percent of the accepted amount.
+The collateral a trader locks to secure a trade, shown as a deposit. The maker bond uses the offer maximum at publication. The taker bond uses the accepted amount. Both default to five percent.
 
 **Principal**:
 The accepted amount of Bitcoin the seller supplies and the buyer receives.
@@ -110,31 +113,37 @@ The accepted amount of Bitcoin the seller supplies and the buyer receives.
 One of the three locked parts of a funded trade: the maker bond, the taker bond or the principal.
 
 **Escrow**:
-The Bitcoin script, and the output locked to it, that holds a contribution and states whose signatures spend it. The fully paired escrow requires two of buyer, seller and arbitrator, with the provider also signing the online branches.
+The paired trade's two outputs and their shared [spending rules](ARCHITECTURE.md#wallet-funded-ark-escrow). One holds the buyer bond, the other the seller bond and principal. Each requires two of buyer, seller and arbitrator. The provider also signs on Ark.
 
 **Lock**:
-The specific output securing one contribution, identified by its transaction, index, value and script. As a verb, to lock is for the seller-maker to fund the principal, shown as "Secure trade".
+An output securing one or more contributions, identified by transaction, output index, value and script. To lock funds is to put them under the agreed spending rules.
 
 **Generation**:
 The version of a trade's escrow contract identity. Each new funding attempt uses a new generation and can never reuse an earlier contract.
 
 **Take**:
-A taker's exact attempt to accept an offer by contributing Ark funds. It binds the signed acceptance, the contribution and a take return. An uncertain take stays pending until its original attempt is reconciled. Exactly one take wins, and every losing funded take is returned in full.
+A taker's signed attempt to accept an offer by contributing Ark funds. The offer stays open to competing takes until a match. At most one wins. An uncertain take stays pending until its original attempt is reconciled.
 
 **Take return**:
-The taker's pre-signed authorization to recover its whole contribution if the take loses or the maker never pairs.
+The taker's pre-signed return of their full contribution if their funded take loses or can no longer match. A missed pairing after a match needs a separate signed claim.
 
 **Match**:
 The coordinator's atomic commitment of one take, which fixes the accepted terms. It does not start the payment window.
 
 **Pairing**:
-The same-value move of the maker's publication bond into the fully paired escrow once the taker's bond is observed. Fiat instructions wait for it.
+The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
+
+**Sale reserve**:
+Sats a seller can set aside in their own wallet when posting a fixed-amount offer. After a match the unlocked wallet can use this reserve for automatic pairing within the signed limit.
 
 **Funding window**:
 The maker-chosen time, counted from matching, within which funding should be complete.
 
 **Funding closure**:
-The coordinator's decision after the funding window to return contributions, or let a ready trade proceed, when funding did not complete.
+The taker's signed claim to return their contribution and apply the agreed penalty if the maker misses the pairing deadline. A pending pairing must first be reconciled.
+
+**Maker deposit timeout**:
+The [absolute time lock](ARCHITECTURE.md#funding-deadline-and-returns) on the unpaired maker bond. After the last possible match time plus the funding window, the arbitrator and provider can spend that bond together. This can be later than the matched trade's funding deadline.
 
 **Payment readiness**:
 The verified point at which all three contributions, pairing and the payout authorization are secured. It starts the payment window and permits the buyer's payment report.
@@ -143,13 +152,13 @@ The verified point at which all three contributions, pairing and the payout auth
 The agreed time for the buyer to send fiat and the seller to receive, check and confirm it. At least four hours, running only from payment readiness, and shown as "Payment and confirmation".
 
 **Public timer**:
-The public lifetime of a listed offer, after which it cannot be matched. It never returns funds.
+The public lifetime of a listed offer, after which it cannot be matched. Its end leaves the bond locked for withdrawal, offer renewal or a later timeout return.
 
 **Trading fee**:
-The marketplace fee taken from each bond when a trade completes normally: 0.5% of the principal from the maker, 1% from the taker.
+The marketplace fee taken from each bond on normal completion. The defaults are 0.5% of the principal for the maker and 1% for the taker.
 
 **Arbitration fee**:
-Everything a ruling awards to the arbitrator, which may be the whole pool. No trading fee is added in a dispute.
+The amount a ruling allocates to the arbitrator from escrow. It replaces the trading fee in a dispute.
 
 **Offer preset**:
 A named personal template of editable offer preferences. It carries nothing signed, and applying it still needs review and consent.
@@ -213,8 +222,14 @@ The exact transaction that distributes escrowed funds to their recipients.
 **Payout authorization**:
 The buyer's signed authorization of the exact normal payout, saved before disclosure. Its acceptance records payment readiness.
 
+**Payment report**:
+The buyer's signed statement that they sent fiat. It authorizes the same payout after verified escrow renewal. It moves no funds. The seller checks receipt separately.
+
+**Escrow renewal**:
+Replacement of both escrow outputs with new ones at the same amounts and under the same spending rules. A trader can authorize a renewal for the current outputs in advance. Each replacement needs fresh authorization for the next renewal.
+
 **Release**:
-The seller's consent, after confirming fiat receipt, that lets the already-authorized payout be finalized.
+The seller's approval of the exact payout after confirming fiat receipt.
 
 **Return**:
 A payout that sends contributions back to their owners.
@@ -276,7 +291,7 @@ The gate that lets a payment or trade proceed only once every known reservation 
 The mandatory standing check before publishing or matching. It consumes a pass or declares New.
 
 **Chat admission**:
-The checks for reading a trade conversation or submitting a new message. A fully secured match can show the seller's conversation before the buyer authorizes the payout; showing it does not make a message writable or establish payment readiness.
+The checks for reading or writing a trade conversation. Both traders can read at match. The buyer can write immediately and the seller once the principal is observed. Chat access alone does not establish payment readiness.
 
 **Hint**:
 An encrypted wake-up from the service saying committed state may have changed. It is never the state and never evidence.
@@ -311,7 +326,7 @@ A cooperative Ark-to-Bitcoin move the trader reviews and approves in the Wallet.
 Hiding an unmatched offer without moving funds, and re-checking the same bond before listing it again.
 
 **Early cancellation**:
-Before payment readiness, a participant with a confirmed bond may cancel alone. That bond is split evenly between coordinator and peer (the odd satoshi to the peer); the principal returns intact.
+Before payment readiness, either trader may cancel once both deposits are confirmed and funding is clear. The agreed penalty applies to the cancelling trader's matched deposit. The platform and peer share the penalty. Any remaining deposit and principal return to their owners.
 
 **Independent return**:
 A trader's separate return of their own contributions after early cancellation. Observation of that return settles the trader's standing obligation for this trade even if the other trader's return is still pending.
@@ -319,11 +334,8 @@ A trader's separate return of their own contributions after early cancellation. 
 **Cooperative cancellation**:
 Both traders' consent to exact returns of the observed locks, with no penalty. A request may be declined by the peer or retracted by the requester.
 
-**Payment report**:
-The buyer's signed statement that it has paid. It is not bank proof and moves nothing.
-
 **Dispute**:
-The case opened by either trader's signed command. It freezes chat and is settled by a ruling.
+The case either trader can open once the funding deadline arrives and escrow is paired. The signed request freezes chat and authorizes one free escrow renewal. A ruling determines the allocation.
 
 **Frozen chat**:
 The complete ordered signed conversation at the moment a dispute opens; new chat then closes.
@@ -335,7 +347,7 @@ A participant's single encrypted evidence submission, disclosing either the whol
 The arbitrator's signed decision binding generation, evidence, allocation and permitted traders. It spends nothing by itself.
 
 **Allocation**:
-A ruling's split of each contribution (principal, buyer bond, seller bond) between buyer, seller and arbitrator in basis points. Each row totals one hundred percent.
+A ruling's split of each contribution (principal, buyer bond, seller bond) between buyer, seller and arbitrator. Each row totals 10,000 basis points.
 
 **Award**:
 The exact outputs a ruling pays.
@@ -353,7 +365,7 @@ The authenticated, recipient-encrypted Bitcoin dispute package the arbitrator ma
 The encrypted conversation between a trade's two personas, carried as signed commands and stored by the coordinator as ciphertext only.
 
 **Fiat instructions**:
-The chat through which the buyer learns how to pay. Allowed only once the trade is payment-ready.
+The seller's payment details shared in encrypted chat. The buyer should wait for payment readiness before sending fiat.
 
 ### Wallet, session and worker
 
@@ -440,13 +452,16 @@ An explicit check that recovery records are retained where expected. It is optio
 A saved relay route where replicas are written, changed only by verified replacement.
 
 **Exit**:
-The signed Bitcoin graph able to move an output on-chain without further cooperation.
+The signed Bitcoin transaction graph that can bring an output on-chain. An escrow exit preserves the spending rules, so the trader still needs the required co-signature to spend it.
 
 **Exit collection**:
 The background gathering and authenticating of exit graphs for escrow outputs.
 
 **Exit package**:
 A saved, authenticated bundle of exit material for particular outputs.
+
+**Lightning refund**:
+The sender's recovery path for an unpaid outgoing swap. A Bitcoin refund needs the swap terms, signed transaction ancestry, the sender's key and the contract's relative delay.
 
 **Delivery**:
 Sending a dispute package to a recipient's trade key by relay or file. It is transport, not execution.

@@ -15,10 +15,15 @@ func TestSEPAPaymentTiming(t *testing.T) {
 }
 
 func TestSWIFTProfileAndReserveAreOfferTerms(t *testing.T) {
-	if err := ConfigureSWIFT(`[{"currency":"EUR","route":"Fixture EUR corridor","hours":120}]`); err != nil {
+	profiles := []SWIFTProfile{{Currency: "EUR", Route: "Fixture EUR corridor", Hours: 120}}
+	if err := ConfigurePaymentTiming(120, profiles); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ConfigureSWIFT("") })
+	t.Cleanup(func() { _ = ConfigurePaymentTiming(EscrowReserve/3600, nil) })
+	profiles[0].Hours = 1
+	if err := ConfigurePaymentTiming(144, profiles); err == nil || ConfiguredEscrowReserve() != 120*3600 || SWIFTProfiles()[0].Hours != 120 {
+		t.Fatal("invalid profile changed the configured timing")
+	}
 	profile := SWIFTProfiles()[0]
 	d := TradeDetails{
 		Window: MinWindow, PaymentOptions: []PaymentOption{{Method: "sepa-instant", Class: SpeedInstant, Seconds: 24 * 3600}, {Method: "swift", Class: SpeedSlow, Seconds: 120 * 3600}}, Reserve: 120 * 3600,

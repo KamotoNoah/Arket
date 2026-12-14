@@ -85,7 +85,7 @@ a second payment automatically.
 Lightning, renewal and Bitcoin conversion have their own SDK lifecycles and
 fee/deadline rules. They share exclusions, not a new account-wide trade lock.
 
-The wallet uses SDK solver discovery for Lightning payments. Bitcoin boarding and withdrawals use the Arkade SDK directly.
+For outgoing Lightning invoices, the Swap SDK uses Solver Discovery. Incoming invoices and reusable payment links go through Arkade Money. Bitcoin deposits and withdrawals use the Arkade SDK directly.
 
 ### A marketplace action
 
@@ -111,8 +111,7 @@ visibility into the winning trade.
 Full matched-trade updates also reach the unlocked worker while the trade room
 is closed. The worker resumes approved contributions, pairs the offer deposit
 and sends the buyer's payout authorization through the usual trade execution
-path. Wallet completion wakes every waiting trade. The seller-maker still
-reviews and explicitly approves locking the sale Bitcoin.
+path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With a fixed offer and a preapproved sale reserve, the unlocked wallet can sign automatically within the approved limit. It must still connect and verify the match.
 
 The market read owner checks listing, full-trade and recipient-check revisions
 within the current account. The worker keeps its own retry progress for durable
@@ -141,12 +140,14 @@ these list and receipt views with an in-memory dataset and no wallet or network 
 | Stage | Buyer | Seller | Coordinator/arbitrator | SDK/provider |
 | --- | --- | --- | --- | --- |
 | Offer and acceptance | Reviews terms and standing admission as maker or taker | Same responsibility for their role | Validates signed terms and atomically publishes/matches | Funds the maker deposit when publishing |
-| Take approval and funding | As taker, funds the deposit. As maker, authorizes the wallet at publication to move the deposit into escrow once it verifies the match. | As taker, funds the deposit and the Bitcoin for sale together. As maker, approves **Secure trade** after the match. | Commits one funded take under the offer lock. As arbitrator, co-signs the move from the maker’s original deposit into the matched escrow. | The maker’s wallet signs and submits that move. The Ark provider co-signs. Either wallet can record the observed output. A seller-maker then funds the Bitcoin for sale. |
-| Ready for payment | Saves and signs the exact normal payout | Waits for verified readiness | Checks buyer authorization and signs the payment-start proof | Supplies the observed escrow outputs |
-| Fiat payment | Sends externally and signs "paid" | Checks external receipt | Records the buyer's statement without treating it as bank proof | No new Ark payout just because the buyer reported payment |
-| Normal release | Saves returned payout recovery material in the background | Approves release and adds the required Bitcoin signature | Checks exact consent, scoped dispatch and receipts | Co-signs/finalizes the exact transaction |
+| Take approval and funding | As taker, funds the deposit. As maker, authorizes the wallet at publication to move the deposit into escrow once it verifies the match. | As taker, funds the deposit and the Bitcoin for sale together. As maker, combines the deposit and sale amount in one transaction after the match, with manual or preapproved funding. | Commits one funded take under the offer lock. As arbitrator, co-signs the move from the maker’s original deposit into the matched escrow. | The maker’s wallet signs and submits that move. The Ark provider co-signs. Either wallet can record the observed output. The funded trade has two outputs. |
+| Ready for payment | Verifies both outputs and signs the exact payout and a free renewal | Waits for verified readiness | Checks buyer authorization and signs the payment-start proof | Supplies the observed escrow outputs |
+| Fiat payment | Pays externally and reports payment, authorizing the same payout after renewal | Checks external receipt | Records the buyer's statement without treating it as bank proof | No new Ark payout just because the buyer reported payment |
+| Normal release | Saves returned payout recovery material in the background | Approves release and adds the required Bitcoin signature | Checks consent and receipts. After renewal, the arbitrator may co-sign the approved payout with the seller | Co-signs/finalizes the exact transaction |
 | Completion | Observes their resulting funds | Observes their result | Records verified completion and applies standing outcome policy | Supplies payout observations |
 | Dispute | May submit evidence and, if permitted, approve/sign the ruling | Same rights and responsibility | Freezes chat, reviews evidence and signs the exact award | Executes the eligible online award with the first accepted permitted peer |
+
+A taker can request their own return after a maker no-show. The separate penalty requires a signed claim and waits for the original maker timeout. An expired, swept maker deposit can leave that penalty unpaid.
 
 Your fee depends on who listed the offer. Your payout depends on whether you bought or sold Bitcoin.
 The [amount example](../CONTRACTS.md#4-where-the-money-goes) shows both arrangements.

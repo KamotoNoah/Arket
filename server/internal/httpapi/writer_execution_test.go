@@ -110,6 +110,39 @@ func executeCall(t *testing.T, s *httptest.Server, request wire.WriterExecution,
 	return []byte(r.Payload)
 }
 
+func TestPairingDispatchBoundToMakerAndApprovedSpend(t *testing.T) {
+	id, payload, _ := executionPayload(t)
+	var submit writerSubmission
+	if err := json.Unmarshal([]byte(payload), &submit); err != nil {
+		t.Fatal(err)
+	}
+	d := market.TradeDetails{Outcome: "pairing", Released: &market.Submission{
+		SignedArkTx: submit.SignedArkTx, CheckpointTxs: submit.CheckpointTxs,
+	}}
+	taker := "taker"
+	trade := wire.Trade{Id: "trade", Maker: "maker", Taker: &taker, State: "matched"}
+	for _, role := range []wire.TradeMakerRole{"buyer", "seller"} {
+		trade.MakerRole = role
+		command := scopedCommand(wire.WriterCommand{Key: trade.Maker, OperationId: id}, trade.Id)
+		if !matchesTradeSpend(trade, d, command, nil) || !matchesTradeSpend(trade, d, command, &submit) {
+			t.Fatal("maker lost the approved pairing")
+		}
+		changed := submit
+		changed.SignedArkTx = ""
+		if matchesTradeSpend(trade, d, command, &changed) || matchesTradeSpend(trade, d, command, &writerSubmission{SignedArkTx: submit.SignedArkTx}) {
+			t.Fatal("altered pairing reached the writer")
+		}
+		command.Scope.Actor = taker
+		if matchesTradeSpend(trade, d, command, &submit) || matchesTradeSpend(trade, d, command, nil) {
+			t.Fatal("taker could dispatch the maker's pairing")
+		}
+		command.Scope.Actor, command.OperationId = trade.Maker, randomToken()
+		if matchesTradeSpend(trade, d, command, &submit) {
+			t.Fatal("pairing operation changed")
+		}
+	}
+}
+
 func TestRetainedOffchainReceiptIsReadableWithoutRevivingItsExecutor(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(fmt.Sprint("lost=", lost), func(t *testing.T) {

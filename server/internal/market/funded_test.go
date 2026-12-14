@@ -1,16 +1,18 @@
 package market
 
 import (
-	"arket/server/internal/wire"
 	"context"
 	"encoding/base64"
-	"fmt"
-
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
+
+	"arket/server/internal/wire"
+	"github.com/btcsuite/btcd/btcutil/psbt"
+	"github.com/btcsuite/btcd/txscript"
 )
 
 // Set the browser build constants before importing the SDK fixture. Fixtures
@@ -32,15 +34,28 @@ func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			// Cross-language fixture uses the pinned browser SDK. Output contains public
 			// transaction/signature bytes only; all generated private keys stay in RAM.
-			cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {escrowSigner} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);try{const wrong=f.template.arkTx.clone();wrong.updateOutput(0,{script:wrong.getOutput(1).script});const wrongRecipient={...f.early,signedArkTx:psbtString(await signer.sign(wrong))};process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient,checkpoint:f.checkpointTapscript}));}finally{raw.fill(0);f.close();}`, role, authority.PublicKey)
+			cmd := marketSDKFixture(`
+import {paidTradeFixture} from './web/test/trade-fixture.ts';
+import {escrowSigner} from './web/src/wallet/trade.ts';
+import {psbtString} from './web/src/wallet/psbt.ts';
+const f=await paidTradeFixture(process.argv[1],process.argv[2]);
+const {raw,signer}=escrowSigner(f.buyer,f.buyerMember);
+try {
+  const wrong=f.template.arkTx.clone(),delayed=f.template.arkTx.clone();
+  wrong.updateOutput(0,{script:wrong.getOutput(1).script});
+  delayed.updateInput(1,{sequence:10});
+  const approve=async tx=>({...f.early,signedArkTx:psbtString(await signer.sign(tx))});
+  process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,wrongRecipient:await approve(wrong),
+    delayed:await approve(delayed),checkpoint:f.checkpointTapscript}));
+} finally {raw.fill(0);f.close();}`, role, authority.PublicKey)
 			raw, e := cmd.Output()
 			if e != nil {
 				t.Fatal("public SDK fixture failed")
 			}
 			var fixture struct {
-				Trade                  wire.Trade
-				Payout, WrongRecipient Submission
-				Checkpoint             string
+				Trade                           wire.Trade
+				Payout, WrongRecipient, Delayed Submission
+				Checkpoint                      string
 			}
 			if json.Unmarshal(raw, &fixture) != nil {
 				t.Fatal("invalid public SDK fixture")
@@ -49,22 +64,49 @@ func TestSDKMakerBondCompletionPreservesBothRolesAndExactPayout(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			approval, err := ReleaseApproval(fixture.Payout)
+			var seller TradePayload
+			if err != nil || d.ReleaseConsent == nil || json.Unmarshal([]byte(d.ReleaseConsent.Command.Payload), &seller) != nil ||
+				seller.Payout != nil || seller.Operation != approval.Operation || seller.PayoutDigest != approval.PayoutDigest {
+				t.Fatal("browser and coordinator disagree on the compact release approval")
+			}
 			authority.CheckpointScript = fixture.Checkpoint
 			if e = ValidatePayout(fixture.Trade, d, fixture.Payout, fixture.Checkpoint, Person(fixture.Trade, d, "buyer").Key); e != nil {
 				t.Fatal(e)
 			}
-			wrong, err := ParsePSBT(fixture.WrongRecipient.SignedArkTx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err = VerifySignatures(wrong, d.Operator, Person(fixture.Trade, d, "seller").Key); err != nil {
-				t.Fatalf("wrong-recipient spend must have a valid buyer signature: %v", err)
-			}
-			if err = ValidatePayout(fixture.Trade, d, fixture.WrongRecipient, fixture.Checkpoint, Person(fixture.Trade, d, "buyer").Key); err == nil || err.Error() != "payout allocation differs" {
-				t.Fatalf("expected refusal of same-total wrong recipient, got %v", err)
+			for name, changed := range map[string]Submission{"wrong recipient": fixture.WrongRecipient, "delayed input": fixture.Delayed} {
+				tx, err := ParsePSBT(changed.SignedArkTx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = VerifySignatures(tx, d.Operator, Person(fixture.Trade, d, "seller").Key); err != nil {
+					t.Fatalf("%s must have a valid buyer signature: %v", name, err)
+				}
+				if err = ValidatePayout(fixture.Trade, d, changed, fixture.Checkpoint, Person(fixture.Trade, d, "buyer").Key); err != errReleasePolicy {
+					t.Fatalf("expected compiled release policy to refuse %s, got %v", name, err)
+				}
 			}
 			if e = ValidatePayout(fixture.Trade, d, fixture.Payout, fixture.Checkpoint+"00", Person(fixture.Trade, d, "buyer").Key); e == nil {
 				t.Fatal("different checkpoint policy accepted")
+			}
+			if d.PaymentReport == nil || d.ReadinessRenewal == nil {
+				t.Fatal("missing signed payment fixture")
+			}
+			forged := *d.PaymentReport
+			forged.Signature = strings.Repeat("00", 64)
+			for name, report := range map[string]*wire.SignedTradeCommand{
+				"missing": nil, "forged": &forged, "payout approval": d.ReadinessRenewal, "seller command": d.ReleaseConsent,
+			} {
+				bad := d
+				bad.PaymentReport = report
+				if _, err := authority.Release(t.Context(), fixture.Trade, bad, fixture.Payout); err == nil {
+					t.Fatalf("accepted %s in place of a signed buyer payment report", name)
+				}
+			}
+			changed := d
+			changed.PaymentReadyAt++
+			if _, err := authority.Release(t.Context(), fixture.Trade, changed, fixture.Payout); err == nil {
+				t.Fatal("accepted a report for different payment terms")
 			}
 			released, e := authority.Release(context.Background(), fixture.Trade, d, fixture.Payout)
 			if e != nil {
@@ -104,9 +146,8 @@ func TestPairBondRejectsValidMakerSignatureForDifferentDestination(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"buyer", "seller"} {
-		t.Run(role, func(t *testing.T) {
-			cmd := marketSDKFixture(`
+	const role = "buyer"
+	cmd := marketSDKFixture(`
 import {SingleKey} from '@arkade-os/sdk';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 import {binding,bondPairingTrade,details,rolloverTemplate} from './web/src/trade/model.ts';
@@ -128,70 +169,68 @@ try {
  const otherLock={...d,locks:d.locks.map(lock=>({...lock,txid:lock.txid==='01'.repeat(32)?'02'.repeat(32):'01'.repeat(32)}))};
  const alternative=payoutTemplate(f.wallet,{...trade,details:JSON.stringify(otherLock)});
  const wrongBond={signedArkTx:psbtString(await signer.sign(alternative.arkTx)),checkpointTxs:await Promise.all(alternative.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),pendingProof:psbtString(await signer.sign(alternative.proof))};
- const previous={...d,outcome:undefined,taker:undefined}, listing={...trade,state:'listed',taker:undefined,details:JSON.stringify(previous)};
+ const previous={...d,outcome:undefined,taker:undefined,fundingDeadline:undefined}, listing={...trade,state:'listed',taker:undefined,details:JSON.stringify(previous)};
  const fresh={...previous,generation:crypto.randomUUID(),maker:{...previous.maker,key:hex(await SingleKey.fromRandomBytes().xOnlyPublicKey())}};
  const renewal=rolloverTemplate(f.wallet,listing,fresh);
  const rollover={signedArkTx:psbtString(await signer.sign(renewal.arkTx)),checkpointTxs:await Promise.all(renewal.checkpoints.map(async cp=>psbtString(await signer.sign(cp)))),pendingProof:psbtString(await signer.sign(renewal.proof))};
  process.stdout.write(JSON.stringify({trade,checkpoint:f.checkpointTapscript,exact,wrongTaker,shortBond,wrongBond,listing,fresh,rollover}));
 } finally {raw.fill(0);f.close();}`, role, authority.PublicKey)
-			raw, err := cmd.Output()
-			if err != nil {
-				t.Fatal("public SDK pairing fixture failed:", err)
-			}
-			var f struct {
-				Trade                                             wire.Trade
-				Checkpoint                                        string
-				Exact, WrongTaker, ShortBond, WrongBond, Rollover Submission
-				Listing                                           wire.Trade
-				Fresh                                             TradeDetails
-			}
-			if err := json.Unmarshal(raw, &f); err != nil {
-				t.Fatal(err)
-			}
-			d, err := ReadDetails(f.Trade)
-			if err != nil {
-				t.Fatal(err)
-			}
-			authority.CheckpointScript = f.Checkpoint
-			previous, err := ReadDetails(f.Listing)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Rollover); err != nil {
-				t.Fatal("valid rollover:", err)
-			}
-			if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Exact); err == nil {
-				t.Fatal("renewal accepted a pairing destination")
-			}
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal("public SDK pairing fixture failed:", err)
+	}
+	var f struct {
+		Trade                                             wire.Trade
+		Checkpoint                                        string
+		Exact, WrongTaker, ShortBond, WrongBond, Rollover Submission
+		Listing                                           wire.Trade
+		Fresh                                             TradeDetails
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ReadDetails(f.Trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority.CheckpointScript = f.Checkpoint
+	previous, err := ReadDetails(f.Listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Rollover); err != nil {
+		t.Fatal("valid rollover:", err)
+	}
+	if _, err = authority.PrepareRollover(t.Context(), f.Listing, previous, f.Listing, f.Fresh, f.Exact); err == nil {
+		t.Fatal("renewal accepted a pairing destination")
+	}
 
-			if err := ValidatePayout(f.Trade, d, f.Exact, f.Checkpoint, d.Maker.Key); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := authority.PairBond(context.Background(), f.Trade, d, f.Exact); err != nil {
-				t.Fatal(err)
-			}
-			for _, candidate := range []struct {
-				name, reason string
-				spend        Submission
-			}{{"wrong taker", "payout allocation differs", f.WrongTaker}, {"one sat short", "payout allocation differs", f.ShortBond}, {"other same-value bond", "payout inputs differ", f.WrongBond}} {
-				tx, err := ParsePSBT(candidate.spend.SignedArkTx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = VerifySignatures(tx, d.Arbiter, d.Operator); err != nil {
-					t.Fatalf("%s: invalid maker signature: %v", candidate.name, err)
-				}
-				got, err := authority.PairBond(context.Background(), f.Trade, d, candidate.spend)
-				if err == nil || err.Error() != candidate.reason || got.SignedArkTx != candidate.spend.SignedArkTx {
-					t.Fatalf("%s: expected refusal without arbiter signature, got %v", candidate.name, err)
-				}
-			}
-		})
+	if err := ValidatePayout(f.Trade, d, f.Exact, f.Checkpoint, d.Maker.Key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authority.PairBond(context.Background(), f.Trade, d, f.Exact); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []struct {
+		name, reason string
+		spend        Submission
+	}{{"wrong taker", "payout allocation differs", f.WrongTaker}, {"one sat short", "payout allocation differs", f.ShortBond}, {"other same-value bond", "payout inputs differ", f.WrongBond}} {
+		tx, err := ParsePSBT(candidate.spend.SignedArkTx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = VerifySignatures(tx, d.Arbiter, d.Operator); err != nil {
+			t.Fatalf("%s: invalid maker signature: %v", candidate.name, err)
+		}
+		got, err := authority.PairBond(context.Background(), f.Trade, d, candidate.spend)
+		if err == nil || err.Error() != candidate.reason || got.SignedArkTx != candidate.spend.SignedArkTx {
+			t.Fatalf("%s: expected refusal without arbiter signature, got %v", candidate.name, err)
+		}
 	}
 }
 
 func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
-	cmd := marketSDKFixture(`import {tradeCryptoFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await tradeCryptoFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[2],signed[0],signed[1]]}));}finally{f.close();}`)
+	cmd := marketSDKFixture(`import {paidTradeFixture} from './web/test/trade-fixture.ts';import {signPayout} from './web/src/wallet/trade.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {financialPSBT} from './web/src/wallet/psbt.ts';const f=await paidTradeFixture();try{const s=await signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early);const signed=await Promise.all(s.checkpointTxs.map(async cp=>psbtString(await f.operator.sign(await f.arbiter.sign(financialPSBT(cp))))));process.stdout.write(JSON.stringify({expected:f.early.checkpointTxs,signed:[signed[1],signed[0]]}));}finally{f.close();}`)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK checkpoint fixture failed")
@@ -203,17 +242,17 @@ func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
 	if err := VerifyFinalCheckpoints(fixture.Signed, fixture.Expected); err != nil {
 		t.Fatal(err)
 	}
-	if VerifyFinalCheckpoints(fixture.Signed[:2], fixture.Expected) == nil {
+	if VerifyFinalCheckpoints(fixture.Signed[:1], fixture.Expected) == nil {
 		t.Fatal("missing checkpoint accepted")
 	}
-	duplicate := []string{fixture.Signed[0], fixture.Signed[0], fixture.Signed[1]}
+	duplicate := []string{fixture.Signed[0], fixture.Signed[0]}
 	if VerifyFinalCheckpoints(duplicate, fixture.Expected) == nil {
 		t.Fatal("duplicate checkpoint accepted")
 	}
 	if VerifyFinalCheckpoints(append(append([]string{}, fixture.Signed...), fixture.Signed[0]), fixture.Expected) == nil {
 		t.Fatal("unexpected extra checkpoint accepted")
 	}
-	if VerifyFinalCheckpoints(fixture.Signed, []string{fixture.Expected[0], fixture.Expected[0], fixture.Expected[2]}) == nil {
+	if VerifyFinalCheckpoints(fixture.Signed, []string{fixture.Expected[0], fixture.Expected[0]}) == nil {
 		t.Fatal("duplicate expected checkpoint accepted")
 	}
 	changed := append([]string{}, fixture.Signed...)
@@ -238,99 +277,101 @@ func TestFinalCheckpointsMatchByIdentityAndRetainEverySignature(t *testing.T) {
 	}
 }
 
-func TestPairedSellerDefaultExactBuyerReturn(t *testing.T) {
-	authority, err := NewAuthority("")
+func TestEarlyCancellationReturnsSellerPrincipalWithOnlyBondAtRisk(t *testing.T) {
+	a, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := marketSDKFixture(`
-		import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
-		import {signPayout} from './web/src/wallet/trade.ts';
-		import {settlementPlan,tradeCommandBytes} from './web/src/trade/model.ts';
-		import {signTrade} from './web/src/wallet/keys.ts';
-		import {NETWORK,COORDINATOR} from './web/src/protocol.ts';
-		const f=await tradeCryptoFixture("seller",process.argv[1]);
-		try {
-		  const {trade,data,buyer,buyerMember}=f;
-		  data.locks=data.locks.filter(lock=>lock.role!=="principal");
-		  data.locks.find(lock=>lock.role==="maker_bond").value=5500;
-		  trade.maker_bond_sats="5500";
-		  trade.maximum_sats="110000";
-		  trade.maximum_fiat_minor="11000";
-		  for(const field of ["paymentReadyAt","deadline","timingProof","payout","releaseConsent"])delete data[field];
-		  data.directFunding={bitcoinTakes:false,fundingWindow:3600};
-		  data.fundingDeadline=data.matchedAt+3600;
-		  data.takerConsent={};
-		  trade.state="matched";
-		  trade.details=JSON.stringify(data);
-		  const plan=settlementPlan(trade,{outcome:"early_refund",actor:buyerMember.actor,parsed:{...data,sellerDefault:true}});
-		  const payout=await signPayout(f.wallet,buyer,buyerMember,plan);
-		  const command={actor:buyerMember.actor,action:"cancel_early",command_id:crypto.randomUUID(),
-		    trade_id:trade.id,expected_revision:trade.revision,network:NETWORK,coordinator:COORDINATOR,
-		    payload:JSON.stringify({sellerDefault:true,previousState:"matched",generation:data.generation,locks:data.locks,payout})};
-		  const consent={command,signature:signTrade(tradeCommandBytes(command),buyer,trade.id)};
-		  process.stdout.write(JSON.stringify({trade,payout,consent,checkpoint:f.checkpointTapscript}));
-		}finally{f.close();}`, authority.PublicKey)
-	raw, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("construct exact closure with pinned SDK: %v %s", err, raw)
-	}
-	var f struct {
-		Trade      wire.Trade
-		Payout     Submission
-		Consent    wire.SignedTradeCommand
-		Checkpoint string
-	}
-	if err = json.Unmarshal(raw, &f); err != nil {
-		t.Fatal(err)
-	}
-	d, err := ReadDetails(f.Trade)
-	if err != nil {
-		t.Fatal(err)
-	}
-	buyer := f.Consent.Command.Actor
-	proof, err := authority.SignMatch(t.Context(), f.Trade.Id, d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.MatchProof = &proof
-	if !CanCloseSellerDefault(f.Trade, d, buyer, d.FundingDeadline) ||
-		CanCloseSellerDefault(f.Trade, d, buyer, d.FundingDeadline-1) ||
-		CanCloseSellerDefault(f.Trade, d, f.Trade.Maker, d.FundingDeadline) {
-		t.Fatal("incorrect closure clock or authority")
-	}
-	pending := d
-	pending.Funding = map[string]Funding{f.Trade.Maker: {AdmittedAt: d.FundingDeadline - 1}}
-	if CanCloseSellerDefault(f.Trade, pending, buyer, d.FundingDeadline+1) {
-		t.Fatal("timely unresolved principal must prevent closure")
-	}
-	pending = d
-	pending.MakerBondPaired = false
-	if CanCloseSellerDefault(f.Trade, pending, buyer, d.FundingDeadline) {
-		t.Fatal("original bond cannot be returned using the paired authority")
-	}
-	f.Trade.State = "refunding"
-	d.Outcome = "early_refund"
-	d.EarlyCancellation = &EarlyCancellation{SellerDefault: true, Consent: f.Consent,
-		Returns: map[string]EarlyReturn{buyer: {Consent: f.Consent, Payout: f.Payout}}}
-	plan, err := EarlyReturnPlan(f.Trade, d, buyer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = EarlyReturnPlan(f.Trade, d, f.Trade.Maker); err == nil {
-		t.Fatal("the seller has no independent return for this allocation")
-	}
-	authority.CheckpointScript = f.Checkpoint
-	approved, err := authority.ReturnEarly(t.Context(), f.Trade, plan, f.Payout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ValidatePayout(f.Trade, plan, approved, f.Checkpoint, Person(f.Trade, d, "buyer").Key, d.Arbiter); err != nil {
-		t.Fatal(err)
-	}
-	out, err := PayoutOutputs(f.Trade, plan)
-	if err != nil || len(out) != 3 || out[0].Value != 7500 || out[1].Value != 500 || out[2].Value != 2500 {
-		t.Fatalf("incorrect buyer return or odd-sat allocation: %v %v", out, err)
+	for _, maker := range []string{"buyer", "seller"} {
+		t.Run(maker, func(t *testing.T) {
+			cmd := marketSDKFixture(`
+import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
+import {psbtString} from './web/src/wallet/psbt.ts';
+import {payoutTemplate,settlementPlan,tradeCommandBytes} from './web/src/trade/model.ts';
+import {signTrade} from './web/src/wallet/keys.ts';
+import {NETWORK,COORDINATOR} from './web/src/protocol.ts';
+const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);
+try{
+ const {trade,data}=f;
+ for(const field of ["paymentReadyAt","deadline","timingProof","payout","releaseConsent"])delete data[field];
+ trade.state="matched";
+ trade.maximum_sats="110000";
+ trade.maximum_fiat_minor="11000";
+ trade.maker_bond_sats="5500";
+ data.locks[0].value+=500;
+ trade.details=JSON.stringify(data);
+ const leg=async(role,action)=>{
+   const member=f[role+"Member"], actor=member.actor;
+   const template=payoutTemplate(f.wallet,settlementPlan(trade,{outcome:"early_refund",actor,parsed:data}));
+   const payout={signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)};
+   const command={actor,action,command_id:crypto.randomUUID(),trade_id:trade.id,expected_revision:trade.revision,
+      network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({previousState:"matched",generation:data.generation,locks:data.locks,payout})};
+   return {payout,consent:{command,signature:signTrade(tradeCommandBytes(command),f[role],trade.id)}};
+ };
+ const seller=await leg("seller","cancel_early");
+ data.earlyCancellation={consent:seller.consent,returns:{}};
+ const buyer=await leg("buyer","return_cancelled");
+ process.stdout.write(JSON.stringify({trade,seller,buyer,checkpoint:f.checkpointTapscript}));
+} finally { f.close(); }`, maker, a.PublicKey)
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("return fixture: %v %s", err, raw)
+			}
+			var f struct {
+				Trade         wire.Trade
+				Seller, Buyer EarlyReturn
+				Checkpoint    string
+			}
+			if err := json.Unmarshal(raw, &f); err != nil {
+				t.Fatal(err)
+			}
+			d, err := ReadDetails(f.Trade)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.CheckpointScript = f.Checkpoint
+			seller, buyer := f.Seller.Consent.Command.Actor, f.Buyer.Consent.Command.Actor
+			if !FullySecuredMatch(f.Trade, d) || !CanCancelEarly(f.Trade, d, seller) {
+				t.Fatal("paired match is not ready")
+			}
+			d.Outcome = "early_refund"
+			d.EarlyCancellation = &EarlyCancellation{Consent: f.Seller.Consent, Returns: map[string]EarlyReturn{seller: f.Seller, buyer: f.Buyer}}
+			f.Trade.State = "refunding"
+			for _, actor := range []string{seller, buyer} {
+				plan, err := EarlyReturnPlan(f.Trade, d, actor)
+				if err != nil || len(plan.Locks) != 1 || plan.Released == nil || len(plan.Released.CheckpointTxs) != 1 {
+					t.Fatalf("wrong independent return: %v", err)
+				}
+				if _, err := a.ReturnEarly(t.Context(), f.Trade, plan, *plan.Released); err != nil {
+					t.Fatal(err)
+				}
+				outputs, err := PayoutOutputs(f.Trade, plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if actor == seller {
+					want := int64(100000)
+					if maker == "seller" {
+						want += 500
+					}
+					if len(outputs) != 3 || outputs[0].Value != 2500 || outputs[1].Value != want || outputs[2].Value != 2500 {
+						t.Fatal("seller principal or partial-fill bond changed")
+					}
+					ObserveEarlyReturn(&f.Trade, &d, actor, "seller-return")
+					if f.Trade.State != "refunding" {
+						t.Fatal("seller observation closed the buyer's return")
+					}
+				} else {
+					if len(outputs) != 1 || outputs[0].Value != plan.Locks[0].Value {
+						t.Fatal("independent buyer refund was penalized")
+					}
+					ObserveEarlyReturn(&f.Trade, &d, actor, "buyer-return")
+					if f.Trade.State != "refunded" {
+						t.Fatal("both independent returns failed to close trade")
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -339,11 +380,15 @@ func TestRecipientRecoveryLocatorsFollowRecipientsAndIndependentReturns(t *testi
 	prep := &PayoutPreparation{Response: json.RawMessage(`{"arkTxid":"` + operation + `"}`)}
 	for _, maker := range []wire.TradeMakerRole{"buyer", "seller"} {
 		peer := strings.Repeat("b", 64)
-		trade := wire.Trade{MakerRole: maker, Maker: strings.Repeat("a", 64), Taker: &peer}
-		locks := []Lock{{Role: "principal", Value: 100000}, {Role: "maker_bond", Value: 5000}, {Role: "taker_bond", Value: 5000}}
+		max := "100000"
+		trade := wire.Trade{MakerRole: maker, Maker: strings.Repeat("a", 64), Taker: &peer, PrincipalSats: max, MaximumSats: &max}
+		locks := []Lock{{Role: "maker_bond"}, {Role: "taker_bond"}}
+		for i := range locks {
+			locks[i].Value = LockValue(trade, TradeDetails{MakerBondPaired: true}, locks[i].Role)
+		}
 		for _, executor := range []string{"buyer", "seller"} {
 			allocation := Allocation{{Role: "principal", Shares: Shares{BuyerBps: 4500, SellerBps: 5000, ArbiterBps: 500}}, {Role: "maker_bond", Shares: Shares{BuyerBps: 4500, SellerBps: 5000, ArbiterBps: 500}}, {Role: "taker_bond", Shares: Shares{BuyerBps: 4500, SellerBps: 5000, ArbiterBps: 500}}}
-			d := TradeDetails{Generation: "generation", Outcome: "dispute", Executor: executor, Locks: locks, Allocation: &allocation, Preparation: prep}
+			d := TradeDetails{Generation: "generation", Outcome: "dispute", Executor: executor, MakerBondPaired: true, Locks: locks, Allocation: &allocation, Preparation: prep}
 			recipient := "buyer"
 			if executor == "buyer" {
 				recipient = "seller"
@@ -373,6 +418,52 @@ func TestRecipientRecoveryLocatorsFollowRecipientsAndIndependentReturns(t *testi
 			if err != nil || len(got.Recipients) != 1 || !slices.Equal(got.Recipients[actor], []string{operation}) {
 				t.Fatal("independent return created an unrelated recipient obligation", err)
 			}
+		}
+	}
+}
+
+func checkIntentProofBinding(t *testing.T, encoded string, pending bool, validate func(string) error) {
+	t.Helper()
+	reject := func(name string, change func(*psbt.Packet)) {
+		t.Helper()
+		p, err := ParsePSBT(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(p)
+		altered, err := p.B64Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if validate(altered) == nil {
+			t.Errorf("accepted proof with changed %s", name)
+		}
+	}
+	reject("version", func(p *psbt.Packet) { p.UnsignedTx.Version++ })
+	reject("locktime", func(p *psbt.Packet) { p.UnsignedTx.LockTime++ })
+	if pending {
+		reject("lookup amount", func(p *psbt.Packet) { p.UnsignedTx.TxOut[0].Value++ })
+		reject("lookup script", func(p *psbt.Packet) { p.UnsignedTx.TxOut[0].PkScript = []byte{txscript.OP_TRUE} })
+	}
+	base, err := ParsePSBT(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, in := range base.Inputs {
+		input := fmt.Sprintf("input %d ", i)
+		reject(input+"sequence", func(p *psbt.Packet) { p.UnsignedTx.TxIn[i].Sequence-- })
+		reject(input+"amount", func(p *psbt.Packet) { p.Inputs[i].WitnessUtxo.Value++ })
+		reject(input+"script", func(p *psbt.Packet) { p.Inputs[i].WitnessUtxo.PkScript[2] ^= 1 })
+		reject(input+"leaf", func(p *psbt.Packet) { p.Inputs[i].TaprootLeafScript = nil })
+		reject(input+"leaf version", func(p *psbt.Packet) { p.Inputs[i].TaprootLeafScript[0].LeafVersion += 2 })
+		reject(input+"sighash", func(p *psbt.Packet) { p.Inputs[i].SighashType = txscript.SigHashNone })
+		if len(in.TaprootScriptSpendSig) > 0 {
+			reject(input+"signature flags", func(p *psbt.Packet) {
+				p.Inputs[i].TaprootScriptSpendSig[0].SigHash = txscript.SigHashDefault
+				if matchesIntentProof(p, len(p.Inputs)-1, len(p.Outputs)) {
+					t.Errorf("template accepted a non-ALL signature on input %d", i)
+				}
+			})
 		}
 	}
 }
@@ -413,12 +504,45 @@ func TestUnmatchedWithdrawalReturnsOnlyFullMakerBond(t *testing.T) {
 			if err = VerifySignatures(packet, d.Operator); err == nil {
 				t.Fatal("arbiter supplied the maker's spending authority")
 			}
+			// No signatures yet, so template validation must catch each change.
+			checkIntentProofBinding(t, f.Payout.PendingProof, true, func(proof string) error {
+				candidate := f.Payout
+				candidate.PendingProof = proof
+				return ValidatePayout(f.Trade, d, candidate, f.Checkpoint)
+			})
 			altered := f.Payout
 			packet, _ = ParsePSBT(altered.SignedArkTx)
 			packet.UnsignedTx.TxOut[0].Value--
 			altered.SignedArkTx, _ = packet.B64Encode()
 			if _, err = authority.Withdraw(context.Background(), f.Trade, d, altered); err == nil {
 				t.Fatal("withdrawal fee accepted")
+			}
+			for _, part := range []string{"checkpoint", "withdrawal"} {
+				for _, change := range []string{"version", "locktime", "sequence"} {
+					candidate := f.Payout
+					tx, _ := ParsePSBT(candidate.SignedArkTx)
+					cp, _ := ParsePSBT(candidate.CheckpointTxs[0])
+					target := tx.UnsignedTx
+					if part == "checkpoint" {
+						target = cp.UnsignedTx
+					}
+					switch change {
+					case "version":
+						target.Version--
+					case "locktime":
+						target.LockTime++
+					case "sequence":
+						target.TxIn[0].Sequence = 10
+					}
+					// Preserve the exact amount and the link to the modified checkpoint.
+					tx.UnsignedTx.TxIn[0].PreviousOutPoint.Hash = cp.UnsignedTx.TxHash()
+					checkpoint, _ := cp.B64Encode()
+					candidate.CheckpointTxs = []string{checkpoint}
+					candidate.SignedArkTx, _ = tx.B64Encode()
+					if err := ValidatePayout(f.Trade, d, candidate, f.Checkpoint); err == nil {
+						t.Errorf("accepted altered %s %s", part, change)
+					}
+				}
 			}
 			changed := d
 			changed.Locks = append([]Lock{}, d.Locks...)
@@ -434,23 +558,17 @@ func TestUnmatchedWithdrawalReturnsOnlyFullMakerBond(t *testing.T) {
 	}
 }
 
-func TestPartialRefundUsesExactObservedSubsetAndBothConsents(t *testing.T) {
+func TestPrePairingRefundUsesBothObservedLocksAndBothConsents(t *testing.T) {
 	authority, err := NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range []struct {
-		role  string
-		locks string
-	}{
-		{"buyer", `["maker_bond"]`}, {"seller", `["maker_bond"]`},
-		{"seller", `["maker_bond","taker_bond"]`}, {"seller", `["maker_bond","principal"]`},
-	} {
-		t.Run(item.role+"/"+item.locks, func(t *testing.T) {
-			cmd := marketSDKFixture(`import {refundCryptoFixture} from './web/test/trade-fixture.ts';const f=await refundCryptoFixture(process.argv[1],process.argv[2],JSON.parse(process.argv[3]));try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, item.role, authority.PublicKey, item.locks)
+	for _, role := range []string{"buyer", "seller"} {
+		t.Run(role, func(t *testing.T) {
+			cmd := marketSDKFixture(`import {refundCryptoFixture} from './web/test/trade-fixture.ts';const f=await refundCryptoFixture(process.argv[1],process.argv[2],["maker_bond","taker_bond"]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.early,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 			raw, err := cmd.Output()
 			if err != nil {
-				t.Fatal("SDK partial refund fixture failed")
+				t.Fatal("SDK pre-pairing refund fixture failed")
 			}
 			var f struct {
 				Trade      wire.Trade
@@ -458,7 +576,7 @@ func TestPartialRefundUsesExactObservedSubsetAndBothConsents(t *testing.T) {
 				Checkpoint string
 			}
 			if json.Unmarshal(raw, &f) != nil {
-				t.Fatal("invalid partial fixture")
+				t.Fatal("invalid refund fixture")
 			}
 			d, _ := ReadDetails(f.Trade)
 			authority.CheckpointScript = f.Checkpoint
@@ -485,7 +603,7 @@ func TestPartialRefundUsesExactObservedSubsetAndBothConsents(t *testing.T) {
 			}
 			d.RefundConsent = nil
 			if _, err = authority.Release(context.Background(), f.Trade, d, f.Payout); err == nil {
-				t.Fatal("unilateral partial refund accepted")
+				t.Fatal("unilateral pre-pairing refund accepted")
 			}
 			d, _ = ReadDetails(f.Trade)
 			d.Locks[0].Value--
@@ -591,6 +709,27 @@ try {
 	if err := ValidateSponsoredDisputeRefresh(fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh); err != nil {
 		t.Fatal(err)
 	}
+	checkIntentProofBinding(t, fixture.Refresh.Proof, false, func(proof string) error {
+		candidate := fixture.Refresh
+		candidate.Proof = proof
+		return ValidateSponsoredDisputeRefresh(fixture.Trade, d, d.Locks, fixture.Actor, candidate)
+	})
+	for i, encoded := range fixture.Refresh.Forfeits {
+		forfeit, err := ParsePSBT(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forfeit.Inputs[0].TaprootLeafScript[0].LeafVersion += 2
+		candidate := fixture.Refresh
+		candidate.Forfeits = slices.Clone(candidate.Forfeits)
+		candidate.Forfeits[i], err = forfeit.B64Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ValidateSponsoredDisputeRefresh(fixture.Trade, d, d.Locks, fixture.Actor, candidate) == nil {
+			t.Errorf("accepted forfeit %d with altered leaf version", i)
+		}
+	}
 	if key, err := authority.DisputeBatchSigner(t.Context(), fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh); err == nil {
 		key.Zero()
 		t.Fatal("resumed a participant-only authorization as a co-signed batch")
@@ -600,7 +739,7 @@ try {
 		t.Fatal(err)
 	}
 	defer key.Zero()
-	if cosigned.Forfeits[3] != fixture.Refresh.Forfeits[3] {
+	if len(cosigned.Forfeits) != EscrowLockCount+1 || cosigned.Forfeits[EscrowLockCount] != fixture.Refresh.Forfeits[EscrowLockCount] {
 		t.Fatal("coordinator changed the signed sponsor forfeit")
 	}
 	if ValidateDisputeRefresh(fixture.Trade, d, d.Locks, fixture.Actor, fixture.Refresh) == nil {
@@ -610,7 +749,7 @@ try {
 	changedFee.FeeSats++
 	missingSponsor := fixture.Refresh
 	missingSponsor.Forfeits = append([]string(nil), missingSponsor.Forfeits...)
-	missingSponsor.Forfeits[3] = missingSponsor.Forfeits[0]
+	missingSponsor.Forfeits[EscrowLockCount] = missingSponsor.Forfeits[0]
 	if !fixture.RedirectedRejected {
 		t.Fatal("wallet signed a redirected sponsor output")
 	}

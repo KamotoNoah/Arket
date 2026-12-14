@@ -24,7 +24,8 @@ import {signPayout} from "./trade";
 import {escrowContract} from "./contracts";
 import {validatePayment} from "./payment";
 
-for(const maker of ["buyer","seller"] as const)test(`${maker} publication bond pairs at its exact value before fiat, with original maker authority`,async()=>{
+test("buyer publication bond pairs at its exact value before fiat, with original maker authority",async()=>{
+ const maker="buyer";
  const f=await tradeCryptoFixture(maker,undefined,undefined,undefined,false);try{
   f.trade.state="matched";f.trade.details=JSON.stringify(f.data);
   const plan=bondPairingTrade(f.trade),template=payoutTemplate(f.wallet,plan);

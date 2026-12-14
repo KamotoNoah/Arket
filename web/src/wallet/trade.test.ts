@@ -1,10 +1,11 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
+import {paidTradeFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
 import {
   validatePayoutBundle,
   payoutTemplate,
   verifyReleaseConsent,
+  releaseApproval,
   checkpointTrade,
   details,
   payouts,
@@ -25,8 +26,8 @@ import {hex} from "../protocol";
 test("range funding keeps the maximum maker bond separate from the selected taker bond",async()=>{
  const f=await tradeCryptoFixture("buyer");try{
   const selected=selectTradeAmount({...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.filter(lock=>lock.role==="maker_bond").map(lock=>({...lock,value:10000}))}),minimum_sats:"100000",maximum_sats:"200000",maximum_fiat_minor:"20000",maker_bond_sats:"10000"},"12346");
-  const targets=fundingTargets({...selected,state:"matched"},f.sellerMember.actor);
-  assert.deepEqual(targets.map(target=>[target.binding.role,target.value]),[["taker_bond",6173],["principal",123460]]);
+  const targets=fundingTargets({...selected,state:"listed"},f.sellerMember.actor);
+  assert.deepEqual(targets.map(target=>[target.binding.role,target.value]),[["taker_bond",129633]]);
   assert.equal(selected.maker_bond_sats,"10000");
  }finally{f.close();}
 });
@@ -53,11 +54,9 @@ for(const role of ["buyer","seller"] as const)test(`cooperative ${role}-maker re
 });
 
 for(const [role,roles,amounts] of [
-  ["buyer",["maker_bond"],[5000n]],
-  ["seller",["maker_bond"],[5000n]],
+  ["buyer",["maker_bond","taker_bond"],[5000n,105000n]],
   ["seller",["maker_bond","taker_bond"],[5000n,5000n]],
-  ["seller",["maker_bond","principal"],[105000n]],
-] as const)test(`partial ${role}-maker refund returns only ${roles.join("+")} with both exact consents`,async()=>{
+] as const)test(`unpaired ${role}-maker refund returns only ${roles.join("+")} with both exact consents`,async()=>{
   const f=await refundCryptoFixture(role,undefined,[...roles]);try{
     assert.deepEqual(payouts(f.trade).map(out=>out.amount),amounts);
     const approved={signedArkTx:psbtString(await f.arbiter.sign(financialPSBT(f.early.signedArkTx))),
@@ -77,13 +76,24 @@ for(const [role,roles,amounts] of [
     const altered=financialPSBT(full.signedArkTx);altered.updateOutput(0,{amount:amounts[0]-1n},true);
     assert.throws(()=>verifyRefundConsent(f.trade,{...full,signedArkTx:psbtString(altered)}),/differs/);
     f.data.locks[0].value--;f.trade.details=JSON.stringify(f.data);
-    assert.throws(()=>payouts(f.trade),/amount/);
+    assert.throws(()=>payouts(f.trade),/contributions/);
   }finally{f.close();}
 });
 
-for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade binds all three escrows, exact fees/payouts and SIGHASH_ALL pending proofs`,async()=>{
-  const f=await tradeCryptoFixture(role);try{
+for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade binds both escrows, exact fees/payouts and SIGHASH_ALL pending proofs`,async()=>{
+  const f=await paidTradeFixture(role);try{
     validatePayoutBundle(f.trade,f.early,f.template,[f.data.maker.actor===f.buyerMember.actor?f.data.maker.key:f.data.taker!.key]);
+    const approval=f.data.releaseConsent!.command.payload;
+    assert.deepEqual(JSON.parse(approval),releaseApproval(f.early));
+    assert.ok(approval.length<200&&approval.length*30<JSON.stringify({payout:f.early}).length);
+    for(const changed of [
+      {...f.early,checkpointTxs:[...f.early.checkpointTxs].reverse()},
+      {...f.early,pendingProof:f.early.signedArkTx},
+    ])assert.throws(()=>verifyReleaseConsent(f.trade,changed),/exact authorization/);
+    const delayed=f.template.arkTx.clone();
+    delayed.updateInput(1,{sequence:10});
+    for(const signedArkTx of [f.early.checkpointTxs[0],psbtString(delayed)])
+      assert.throws(()=>releaseApproval({...f.early,signedArkTx}),/release policy/);
     const consent=f.trade.details;
     f.trade.details=JSON.stringify({...f.data,releaseConsent:undefined});
     await assert.rejects(signPayout(f.wallet,f.seller,f.sellerMember,f.trade,f.early),/seller release authorization/);
@@ -98,7 +108,8 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
     const withheld=withholdCheckpoints({signedArkTx:complete.signedArkTx,checkpointTxs:complete.checkpointTxs});
     validatePayment(withheld,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs}});
     assert.throws(()=>validatePayment(complete,{destination:"fixture",owned:[0],trade:{member:f.buyerMember,snapshot:f.trade,pendingProof:complete.pendingProof,checkpointTxs:complete.checkpointTxs}}),/unsigned request/);
-    for(let i=0;i<3;i++){
+    assert.equal(withheld.checkpointTxs.length,2);
+    for(let i=0;i<2;i++){
       const initial=financialPSBT(withheld.checkpointTxs[i]);assert.equal(initial.getInput(0).tapScriptSig,undefined);
       const server=await f.operator.sign(initial),leaf=server.getInput(0).tapLeafScript![0][1].slice(0,-1);
       const signers=MultisigTapscript.decode(leaf).params.pubkeys.map(hex);
@@ -123,7 +134,7 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
     verifySubmissionResponse(complete,response,f.data.operator);
     verifySubmissionResponse(complete,{...response,signedCheckpointTxs:[...response.signedCheckpointTxs].reverse()},f.data.operator);
     for(const checkpoints of [response.signedCheckpointTxs.slice(1),[...response.signedCheckpointTxs,response.signedCheckpointTxs[0]],
-      [response.signedCheckpointTxs[0],response.signedCheckpointTxs[0],response.signedCheckpointTxs[2]]])
+      [response.signedCheckpointTxs[0],response.signedCheckpointTxs[0]]])
       assert.throws(()=>verifySubmissionResponse(complete,{...response,signedCheckpointTxs:checkpoints},f.data.operator));
     const unexpected=financialPSBT(response.signedCheckpointTxs[0]);unexpected.updateOutput(0,{amount:unexpected.getOutput(0).amount!+1n},true);
     assert.throws(()=>verifySubmissionResponse(complete,{...response,signedCheckpointTxs:[psbtString(unexpected),...response.signedCheckpointTxs.slice(1)]},f.data.operator));
@@ -138,6 +149,15 @@ for(const role of ["buyer","seller"] as const)test(`SDK ${role}-maker trade bind
     assert.throws(()=>validatePayoutBundle(f.trade,{...complete,checkpointTxs:[psbtString(metadata),...complete.checkpointTxs.slice(1)]},f.template,required),/signing metadata/);
     await assert.rejects(signPayout(f.wallet,f.seller,f.sellerMember,f.trade,
       {...f.early,checkpointTxs:[psbtString(metadata),...f.early.checkpointTxs.slice(1)]}),/signing metadata/);
+    for(const field of ["signedArkTx","checkpointTxs","pendingProof"] as const){
+      const raw=field==="checkpointTxs"?f.early.checkpointTxs[0]:f.early[field];
+      const changed=financialPSBT(raw),id=changed.id;
+      changed.updateInput(field==="pendingProof"?1:0,{sighashType:0x83},true);
+      assert.equal(changed.id,id);
+      const tampered={...f.early,[field]:field==="checkpointTxs"?[psbtString(changed),...f.early.checkpointTxs.slice(1)]:psbtString(changed)};
+      assert.throws(()=>validatePayoutBundle(f.trade,tampered,f.template,[]),/signing metadata/);
+      await assert.rejects(signPayout(f.wallet,f.seller,f.sellerMember,f.trade,tampered),/signing metadata/);
+    }
   }finally{f.close();}
 });
 
@@ -167,7 +187,7 @@ for(const role of ["buyer","seller"] as const)test(`unmatched ${role}-maker with
 });
 
 test("SettlementPlan reuses parsed terms across template construction, signing and bundle validation without re-parsing trade.details",async()=>{
-  const f=await tradeCryptoFixture("buyer");
+  const f=await paidTradeFixture("buyer");
   try{
     let detailReads=0;
     const rawDetails=f.trade.details!;

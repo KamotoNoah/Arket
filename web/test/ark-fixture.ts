@@ -9,7 +9,7 @@ import { hex } from "../src/protocol";
 
 // Public configuration and synthetic outputs only. No SDK request escapes this
 // fixture and no phrase or private descriptor is retained in diagnostics.
-export async function arkFixture(context: BrowserContext, phrase: string, hdIndex = 3, delegated = false,options:{rawRootsUnavailable?:boolean}={}) {
+export async function arkFixture(context: BrowserContext, phrase: string, hdIndex = 3, delegated = false,options:{rawRootsUnavailable?:boolean;reopen?:boolean}={}) {
   const keys = deriveKeys(phrase);
   const provider = await HDDescriptorProvider.create(keys.bitcoin, new InMemoryWalletRepository());
   const child = deriveDescriptorLeafPubKey(provider.materializeDescriptorAt(hdIndex));
@@ -104,7 +104,7 @@ export async function arkFixture(context: BrowserContext, phrase: string, hdInde
     if(await lock.isVisible()){
       await lock.click();await page.getByLabel("Wallet password",{exact:true}).waitFor();
     }
-    await page.reload();await unlockWallet(page);
+    if(options.reopen!==false){await page.reload();await unlockWallet(page);}
   }
   setTimeout(openInfo,0);
   return { service,serviceHook:service.serviceHook,fulfillService:service.fulfillService,calls, bitcoinKinds,get rootDownloads(){return rootDownloads;}, setBitcoinUnavailable(value: boolean) { bitcoinUnavailable=value; }, coin,

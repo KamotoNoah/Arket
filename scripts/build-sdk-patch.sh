@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Upstream commit f6da318 (sdk 0.5.21 / swap 0.1.23).
+# Upstream commit a8089e1 (sdk 0.5.22 / swap 0.1.24).
 # Bounded approved durability, exclusions and measured storage work; no SDK fork.
 work="$PWD/.local/sdk-patch-build"
 archive="$work/upstream.tgz"
 mkdir -p "$work" patches
-curl --fail --location --silent --show-error 'https://api.github.com/repos/arkade-os/ts-sdk/tarball/f6da3182b10068e4c8d3a8199739292caa492af7' -o "$archive"
-printf '%s  %s\n' '7c9f839dabc725ba207e807cc626854406b743bffb3ef0f9c541df2cf9e4d2a6' "$archive" | sha256sum --check
+curl --fail --location --silent --show-error 'https://api.github.com/repos/arkade-os/ts-sdk/tarball/a8089e1e86573e51e3a9bfbadc1ee46a9bee1cd5' -o "$archive"
+printf '%s  %s\n' '2d0f22d5985cdb5e3227a36f9597af4a41bde4a38bca0fd4dae921d70b3b4be0' "$archive" | sha256sum --check
 rm -rf "$work/source"
 mkdir -p "$work/source"
 tar -xzf "$archive" --strip-components=1 -C "$work/source"

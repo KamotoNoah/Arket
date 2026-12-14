@@ -10,7 +10,18 @@ test("trade retries retain the original review and wallet failure at phone width
   await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
   const result=await page.evaluate(async()=>{const {tradeFailureProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return tradeFailureProbe();});
   expect(result).toEqual({cancellationRetry:true,wrongRetry:false,reviewOpen:true,calls:["cancel_early","lock"],
-   busyStatus:"The trade amount is approved.",blockedStatus:"The trade amount is approved.",walletAction:true,exactError:true,genericError:false});
+   duplicateFunding:false,busyStatus:"Securing trade funds…",blockedStatus:"Securing this trade is paused.",walletAction:true,exactError:true,genericError:false});
+ }finally{await server.close();}
+});
+
+test("an overdue disputed trade keeps background renewal quiet and recovers without polling",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {disputeRenewalProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return disputeRenewalProbe();});
+  expect(result).toEqual({quiet:true,actionable:true,recoveryOpened:true,checks:3,cleared:true});
  }finally{await server.close();}
 });
 

@@ -1,5 +1,5 @@
 import {useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "react";
-import {Inbox, X} from "lucide-react";
+import {Bell, Inbox, X} from "lucide-react";
 import {Button,positionPopover} from "../ui/controls";
 import {newerSequence,presentTradeUpdate,type TradeUpdate,type TradeUpdatePage} from "./update-view";
 
@@ -10,6 +10,7 @@ type Props = {
   unread:(event:TradeUpdate)=>boolean;
   history:(before?:string)=>Promise<TradeUpdatePage>;
   historyVersion?:number;
+  requestNotifications?:()=>Promise<NotificationPermission>;
   onOpen:(event:TradeUpdate,current:()=>boolean)=>Promise<void>;
   dismiss:()=>void;
   error?:string;
@@ -17,7 +18,25 @@ type Props = {
 
 const time=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
 
-export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,onOpen,dismiss,error}:Props){
+function BrowserPermission({request}:{request:()=>Promise<NotificationPermission>}){
+  const [asking,setAsking]=useState(false);
+  const [result,setResult]=useState<NotificationPermission>();
+  if(result==="granted")return <p className="caption" role="status">Browser notifications are on for this site.</p>;
+  if(result==="denied")return <p className="caption" role="status">Notifications are blocked. Updates will still appear here.</p>;
+  if(Notification.permission!=="default")return null;
+  async function allow(){
+    setAsking(true);
+    try{setResult(await request());}
+    catch{setResult("denied");}
+    finally{setAsking(false);}
+  }
+  return <div className="trade-notification-permission">
+    <Button variant="quiet" disabled={asking} onClick={allow}><Bell size={16} aria-hidden="true"/>Allow browser notifications</Button>
+    <span className="caption">Get important alerts while this tab is open and your wallet is unlocked.</span>
+  </div>;
+}
+
+export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,requestNotifications,onOpen,dismiss,error}:Props){
   const id=useId(),trigger=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null),heading=useRef<HTMLHeadingElement>(null);
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState<TradeUpdatePage>();
@@ -31,6 +50,15 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
   const requestedVersion=useRef(historyVersion);
 
   useLayoutEffect(()=>()=>{lifetime.current++;pageRequest.current++;},[]);
+  useEffect(()=>{
+    // The OS can only open the inbox. A tap never selects a trade, dismisses
+    // a wallet prompt or changes read positions.
+    const showInbox=()=>{
+      if(!document.querySelector("dialog[open]"))panel.current?.showPopover();
+    };
+    window.addEventListener("arket-open-updates",showInbox);
+    return ()=>window.removeEventListener("arket-open-updates",showInbox);
+  },[]);
   useLayoutEffect(()=>{
     if(!open)return;
     const position=()=>positionPopover(trigger.current,panel.current);
@@ -124,6 +152,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
         <h2 ref={heading} id={id+"-title"} tabIndex={-1}>Trade updates</h2>
         <Button variant="quiet" className="icon-button" aria-label="Close trade updates" onClick={()=>panel.current?.hidePopover()}><X aria-hidden="true"/></Button>
       </header>
+      {open&&requestNotifications&&<BrowserPermission request={requestNotifications}/>}
       {(problem||error)&&<p role="status" className="caption">{problem||error}</p>}
       {loading&&<p role="status" className="caption">Loading trade updates…</p>}
       {!loading&&!rows.length&&!problem&&<p className="caption">No trade updates yet.</p>}

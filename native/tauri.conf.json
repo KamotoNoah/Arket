@@ -11,7 +11,8 @@
       "capabilities": [
         { "identifier": "connection", "windows": ["connection"], "permissions": ["allow-connection-choice", "allow-set-connection", "allow-device-vault", "allow-share-payment-request"] },
         { "identifier": "android-tor-progress", "platforms": ["android"], "windows": ["connection"], "permissions": ["allow-tor-progress"] },
-        { "identifier": "android-trade-feedback", "platforms": ["android"], "windows": ["connection"], "permissions": ["allow-trade-haptic"] },
+        { "identifier": "android-trade-feedback", "platforms": ["android"], "windows": ["connection"], "permissions": ["allow-trade-haptic", "allow-trade-notification", "allow-open-telegram"] },
+        { "identifier": "desktop-trade-notifications", "platforms": ["linux", "macOS", "windows"], "windows": ["main"], "permissions": ["allow-trade-notification", "allow-open-telegram"] },
         { "identifier": "wallet-connection", "windows": ["main"], "permissions": ["allow-connection-choice", "allow-set-connection", "allow-tor-progress", "allow-leave-wallet"] }
       ],
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self' blob:; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://arkade-os.github.io https://mutinynet.arkade.sh https://executor.mutinynet.arkade.sh https://executor.arkade.sh https://arkade.computer https://mempool.arkade.sh https://mempool.mutinynet.arkade.sh https://lnurl.mutinynet.arkade.sh https://lnurl.arkade.sh https://arkade.money https://mutinynetswap.lendasat.com wss:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

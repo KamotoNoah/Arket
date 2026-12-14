@@ -1,31 +1,48 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {ed25519} from "@noble/curves/ed25519.js";
 import {sha256} from "@noble/hashes/sha2.js";
-import {COORDINATOR, NETWORK, POLICY, hex, type Trade} from "../protocol";
-import {binding, bondPairingTrade, checkpointTrade, details, payoutTemplate, timingProofBytes, tradeCommandBytes, verifyTradeConsent, type SignedTradeCommand, type TradeCommand} from "../trade/model";
-import {digest} from "../service";
-import {writeMember} from "../trade/storage";
-import {earlyCancelFixture} from "../../test/early-cancel-fixture";
-import {serviceUnit} from "../../test/service-unit";
-import {tradeCryptoFixture} from "../../test/trade-fixture";
-import {walletNetwork} from "./ark";
-import {escrowContract} from "./contracts";
-import {coordinatorRecoveryBytes} from "./coordinator-recovery";
-import {FinancialJournal} from "./financial";
+import {COORDINATOR, NETWORK, POLICY, hex} from "../protocol";
+import {checkpointTrade, details, settlementPlan, timingProofBytes, tradeCommandBytes, verifyReleaseConsent, verifyTradeConsent, type TradeCommand} from "../trade/model";
+import {paidTradeFixture,renewalConsent,tradeCryptoFixture,ruleFixture} from "../../test/trade-fixture";
+import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import {signTrade} from "./keys";
-import {psbtString} from "./psbt";
-import {tradeSession} from "./trade-runtime";
+import {signDisputeRefresh,signPayout} from "./trade";
+import {returnContributions} from "../trade/terms";
+import {financialPSBT} from "./psbt";
 
-test("draft and match consent accept reordered fields and reject changed trade terms",async()=>{
- const f=await tradeCryptoFixture();try{
+function signBuyerMakerTerms(f:Awaited<ReturnType<typeof tradeCryptoFixture>>){
   for(const [person,action,keys] of [[f.data.maker,"draft",f.buyer],[f.data.taker!,"match",f.seller]] as const){
    const command:TradeCommand={command_id:crypto.randomUUID(),actor:person.actor,trade_id:f.trade.id,expected_revision:"0",network:NETWORK,coordinator:COORDINATOR,action,
     payload:JSON.stringify({person,policy:POLICY,currency:"USD",paymentMethods:["ach"],paymentOptions:[{method:"ach",class:"regular",seconds:86400}],publicDuration:86400,paymentMethod:"ach",window:86400,principal:"100000",fiat:"10000",rate:f.data.rate,...(action==="draft"?{minimum:"100000",minimumFiat:"10000",generation:f.data.generation,makerRole:"buyer"}:{})})};
    const signed={command,signature:signTrade(tradeCommandBytes(command),keys,f.trade.id)};
    if(action==="draft")f.data.makerConsent=signed;else f.data.takerConsent=signed;
   }
+}
+
+test("a signed normal payout does not replace the buyer's payment report",async()=>{
+  const f=await paidTradeFixture("buyer");
+  try{
+    signBuyerMakerTerms(f);
+    const d=f.data;
+    verifyTradeConsent(f.trade,d);
+    verifyReleaseConsent(f.trade,f.early,d);
+    const stripped={...d,paymentReport:undefined,readinessRenewal:undefined};
+    assert.throws(()=>verifyTradeConsent(f.trade,stripped),/payment report/);
+    assert.throws(()=>verifyReleaseConsent(f.trade,f.early,stripped),/payment report/);
+    for(const paymentReport of [undefined,{...d.paymentReport!,signature:"00".repeat(64)},
+      renewalConsent(f,"buyer","paid",{renewedRelease:"00".repeat(32)})]){
+      const changed={...d,paymentReport};
+      assert.throws(()=>verifyTradeConsent(f.trade,changed),/payment report|buyer’s approval/);
+      assert.throws(()=>verifyReleaseConsent(f.trade,f.early,changed),/payment report|buyer’s approval/);
+    }
+  }finally{f.close();}
+});
+
+test("draft and match consent accept reordered fields and reject changed trade terms",async()=>{
+ const f=await tradeCryptoFixture();try{
+  f.trade.state="funded";
+  signBuyerMakerTerms(f);
   f.trade.details=JSON.stringify(f.data);verifyTradeConsent(f.trade);
   const reverseFields=(value:object)=>Object.fromEntries(Object.entries(value).reverse());
   const reordered={...f.data,maker:reverseFields(f.data.maker),taker:reverseFields(f.data.taker!),
@@ -69,137 +86,67 @@ test("draft and match consent accept reordered fields and reject changed trade t
  }finally{f.close();}
 });
 
-test("a reordered maker record still permits wallet funding and renewal of a near-expiry writer lease",async()=>{
- const f=await earlyCancelFixture("seller","seller",false,["maker_bond","taker_bond"]);
- const prior={arbiter:walletNetwork.arbiter,signer:walletNetwork.signer,fee:walletNetwork.feeAddress};
- walletNetwork.arbiter=f.data.arbiter;
- walletNetwork.signer="02"+f.data.operator;
- walletNetwork.feeAddress=f.data.feeAddress;
- const {DefaultContractHandler,identityDescriptor}=await import("@arkade-os/sdk");
- const member={
-  ...f.sellerMember,
-  type:"default" as const,
-  descriptor:await identityDescriptor(f.seller.bitcoin),
-  params:DefaultContractHandler.serializeParams({pubKey:await f.seller.bitcoin.xOnlyPublicKey(),serverPubKey:await f.operator.xOnlyPublicKey(),csvTimelock:{type:"seconds",value:2048n}}),
- };
- await writeMember(member);
- f.trade=structuredClone(f.initial);
- f.data=details(f.trade);
- const plan=bondPairingTrade(f.trade),template=payoutTemplate(f.wallet,plan);
- const pairCommand: import("../trade/model").TradeCommand={
-  command_id:crypto.randomUUID(),actor:f.data.maker.actor,trade_id:f.trade.id,expected_revision:"4",action:"pair_bond",
-  network:NETWORK,coordinator:COORDINATOR,
-  payload:JSON.stringify({generation:f.data.generation,locks:details(plan).locks,payout:{signedArkTx:psbtString(template.arkTx),checkpointTxs:template.checkpoints.map(psbtString),pendingProof:psbtString(template.proof)}}),
- };
- f.data.pairingConsent={command:pairCommand,signature:signTrade(tradeCommandBytes(pairCommand),f.seller,f.trade.id)};
- f.data.makerBondPaired=true;
- const pairedOut=template.arkTx.getOutput(0);
- f.data.locks=f.data.locks.map(l=>l.role==="maker_bond"?{role:"maker_bond" as const,txid:template.arkTx.id,vout:0,value:Number(pairedOut.amount),script:hex(pairedOut.script!)}:l);
- // The coordinator can re-encode the participant after the maker signs the draft.
- const makerFromCoordinator=Object.fromEntries(Object.entries(f.data.maker).reverse());
- f.trade.revision="6";f.trade.details=JSON.stringify({...f.data,maker:makerFromCoordinator});
- const principalScript=hex(escrowContract(binding(f.trade,"principal",f.data)).pkScript);
- const principalLock={role:"principal" as const,txid:hex(crypto.getRandomValues(new Uint8Array(32))),vout:0,value:100000,script:principalScript};
-
- const device=crypto.getRandomValues(new Uint8Array(32)),devicePub=hex(ed25519.getPublicKey(device));
- let fence="1",expiresAt=new Date(Date.now()+5_000).toISOString(); // Only 5s left on the 2-minute lease!
- let claims=0,fundTradeCalls=0;
- let currentTrade=structuredClone(f.trade);
-
- const channel=serviceUnit(async(operation,options)=>{
-  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
-  if(operation==="authorize")return new Response(null,{status:204});
-  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
-  if(operation==="trade")return Response.json(currentTrade);
-  if(operation==="writer"){
-   const req=JSON.parse(options.body as string);
-   if(req.command.action==="claim"){
-    claims++;
-    expiresAt=new Date(Date.now()+120_000).toISOString();
-   }
-   return Response.json({fence,device:devicePub,expires_at:expiresAt,active_operation:""});
-  }
-  const signed=JSON.parse(options.body as string) as SignedTradeCommand;
-  const receiptSig=signed.recovery?hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery)))):undefined;
-  const headers:Record<string,string>=receiptSig?{"Arket-Recovery-Receipt":receiptSig}:{};
-  if(signed.command.action==="lock"){
-   const d={...details(currentTrade),locks:[...details(currentTrade).locks,principalLock]};
-   currentTrade={...currentTrade,revision:"7",details:JSON.stringify(d)};
-   return Response.json({command_id:signed.command.command_id,trade:currentTrade},{headers});
-  }
-  throw new Error(`Unexpected command: ${signed.command.action}`);
- });
- const prepare=channel.prepare.bind(channel);
- channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
-
- const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery,undefined);
- const wallet={
-  ...f.wallet,
-  identity:f.seller.bitcoin,
-  operatorPubkey:await f.operator.xOnlyPublicKey(),
-  async signerForDescriptor(){return f.seller.bitcoin;},
-  async advanceSigningDescriptorWatermark(){},
-  async getContractManager(){return {async createContract(contract:unknown){return contract;}};},
-  contractRepository:{async getContractsPage(){return {items:[], page:{current:1,total:1}};}},
- } as unknown as import("@arkade-os/sdk").Wallet;
-
- const session=tradeSession({
-  keys:f.seller,
-  device,
-  sessionActor:"01".repeat(32),
-  access:async()=>channel,
-  connection:{
-   wallet,
-   async fundTrade(_m:unknown,snapshot:Trade,targets:import("./escrow-exit").EscrowFunding["targets"],action:"publish"|"lock"){
-    fundTradeCalls++;
-    assert.ok(Date.parse(expiresAt)>Date.now()+60_000,"writer lease must be renewed before fundTrade starts");
-    const outScript=escrowContract(targets[0].binding).pkScript;
-    const {buildOffchainTx,DefaultContractHandler,MultisigTapscript}=await import("@arkade-os/sdk");
-    const inputContract=DefaultContractHandler.createScript(member.params);
-    const coop=MultisigTapscript.encode({pubkeys:[await f.seller.bitcoin.xOnlyPublicKey(),await f.operator.xOnlyPublicKey()]});
-    const built=buildOffchainTx(
-     [{txid:hex(crypto.getRandomValues(new Uint8Array(32))),vout:0,value:100000,tapTree:inputContract.encode(),tapLeafScript:inputContract.findLeaf(hex(coop.script))}],
-     [{script:outScript,amount:BigInt(targets[0].value)}],
-     f.wallet.serverUnrollScript,
-    );
-    const signedArkTx=psbtString(built.arkTx),id=built.arkTx.id;
-    principalLock.txid=id;principalLock.vout=0;principalLock.script=hex(outScript);
-    await journal.prepareFunding(
-     {signedArkTx,checkpointTxs:built.checkpoints.map(psbtString)},
-     {destination:f.data.maker.address,targets,owned:[],trade:{member,snapshot:checkpointTrade(snapshot),action}},
-    );
-    const cps=built.checkpoints.map(psbtString);
-    await journal.prepare(id,{
-     stage:"finalize",
-     protocol:"arket.market.v1",
-     request:{arkTxid:id,finalCheckpointTxs:cps},
-     response:{arkTxid:id,finalArkTx:signedArkTx,signedCheckpointTxs:cps},
-    });
-    await journal.prepare(id,{stage:"observed",arkTxid:id});
-    return id;
-   },
-  } as unknown as Parameters<typeof tradeSession>[0]["connection"],
-  journal,
-  standing:{async admit(){return undefined;},async settle(){},async reject(){},async reconcile(){},async claim(){},async pendingTrades(){return [];}} as unknown as import("./standing-store").StandingOwner,
-  outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
-  progress(){},
-  chatResult(){},
-  capture(){},
-  beforeFunding(){},
-  reservationsKnown:()=>true,
-  refresh:async()=>{},
- } as unknown as Parameters<typeof tradeSession>[0]);
-
+test("a compact seller authorization binds the publication deposit and the funded output for both wallets",async()=>{
+ const f=await sellerPairingFixture();
  try{
-  const locked=await session.action({trade:currentTrade,action:"lock"});
-  assert.equal(claims,1,"near-expiry lease must be renewed proactively before locking principal");
-  assert.equal(fundTradeCalls,1);
-  assert.equal(details(locked).locks.length,3);
- }finally{
-  session.close();
-  walletNetwork.arbiter=prior.arbiter;
-  walletNetwork.signer=prior.signer;
-  walletNetwork.feeAddress=prior.fee;
-  f.close();
- }
+  const {trade,data:d,pairingConsent,released,operation}=f;
+  const pending={...d,outcome:"pairing" as const,pairingConsent};
+  const verifiedPairings=new Set<string>(),options={wallet:f.wallet,verifiedPairings};
+  verifyTradeConsent(trade,{...pending,released},options);
+  verifyTradeConsent(trade,pending,options);
+  verifyReleaseConsent(trade,released,pending);
+  assert.throws(()=>verifyTradeConsent(trade,{...pending,released:f.early},options),/authorized output/);
+  assert.throws(()=>verifyReleaseConsent(trade,f.early,pending),/exact authorized/);
+  const lock=financialPSBT(released.signedArkTx).getOutput(0);
+  const combined={role:"maker_bond" as const,txid:operation,vout:0,value:Number(lock.amount),script:hex(lock.script!)};
+  const paired={...d,makerBondPaired:true as const,pairingConsent,locks:[combined,d.locks[1]]};
+  verifyTradeConsent(trade,paired,options);
+  for(const changed of [
+    {directFunding:{...d.directFunding,bitcoinTakes:true}},
+    {bitcoinFunding:{operation}},
+    {locks:[...paired.locks,{...combined,role:"principal"}]},
+    {earlyCancellation:{sellerDefault:true}},
+  ])assert.throws(()=>verifyTradeConsent({...trade,details:JSON.stringify({...paired,...changed})},undefined,options),/unsupported escrow terms/);
+  verifyTradeConsent(checkpointTrade({...trade,details:JSON.stringify(paired)}),undefined,options);
+  for(const change of [{txid:d.locks[0].txid},{value:5000},{vout:1},{script:d.locks[0].script}])
+   assert.throws(()=>verifyTradeConsent(trade,{...paired,locks:[{...combined,...change},d.locks[1]]},options),/paired deposit/);
+  const payload=JSON.parse(pairingConsent.command.payload);
+  for(const change of [{operation:d.locks[0].txid},{securePrincipal:"99999"},{generation:crypto.randomUUID()},
+    {locks:[{...payload.locks[0],value:105000}]},{payout:released}]){
+   const changed=renewalConsent(f,"seller","pair_bond",{...payload,...change});
+   assert.throws(()=>verifyTradeConsent(trade,{...paired,pairingConsent:changed},options),/paired deposit|principal/);
+  }
+  assert.throws(()=>verifyTradeConsent(trade,{...paired,pairingConsent:{...pairingConsent,signature:"ff".repeat(64)}},options),/authorization/);
+ }finally{f.close();}
+});
+
+for(const previousState of ["matched","cancelling"] as const)
+test(`a paired escrow disputed from ${previousState} before payment retains verifiable consent through a ruling`,async()=>{
+ const f=await sellerPairingFixture();
+ try{
+  const {trade,data:d,pairingConsent,released,operation}=f;
+  const lock=financialPSBT(released.signedArkTx).getOutput(0);
+  Object.assign(d.locks[0],{txid:operation,value:Number(lock.amount),script:hex(lock.script!)});
+  d.makerBondPaired=true;d.pairingConsent=pairingConsent;
+  trade.details=JSON.stringify(d);
+  if(previousState==="cancelling"){
+    const payout=await signPayout(f.wallet,f.buyer,f.buyerMember,settlementPlan(trade,{outcome:"refund"}));
+    d.cancellation=renewalConsent(f,"buyer","cancel",{previousState:"matched",payout});
+    d.cancellationState="matched";trade.revision=String(Number(trade.revision)+1);
+  }
+  trade.state=previousState;trade.details=JSON.stringify(d);
+  const refresh=await signDisputeRefresh(f.seller,f.sellerMember,trade);
+  const opening={generation:d.generation,previousState,locks:d.locks,refresh};
+  d.dispute=renewalConsent(f,"seller","dispute",opening);
+  trade.state="disputed";trade.details=JSON.stringify(d);
+  const options={wallet:f.wallet};
+  verifyTradeConsent(checkpointTrade(trade),undefined,options);
+  const postPayment=renewalConsent(f,"seller","dispute",{...opening,previousState:"funded"});
+  assert.throws(()=>verifyTradeConsent(trade,{...d,dispute:postPayment},options),/payment window/);
+  assert.throws(()=>verifyTradeConsent(trade,{...d,dispute:{...d.dispute!,signature:"00".repeat(64)}},options),/opening authorization/);
+  if(d.cancellation)assert.throws(()=>verifyTradeConsent(trade,{...d,cancellation:undefined},options),/payment window/);
+  await ruleFixture(f,returnContributions("seller"),"seller","seller");
+  trade.state="adjudicating";trade.details=JSON.stringify(d);
+  verifyTradeConsent(checkpointTrade(trade),undefined,options);
+ }finally{f.close();}
 });

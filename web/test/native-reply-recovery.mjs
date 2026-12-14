@@ -42,12 +42,23 @@ try {
   const fixtureURL = `http://127.0.0.1:${address.port}/__native_reply_fixture`;
   await page.goto(fixtureURL);
   const request = await page.evaluate(async descriptor => {
-    const { CoordinatorChannel } = await import("/src/service.ts");
-    const channel = new CoordinatorChannel(descriptor);
+    const { CoordinatorChannel, coordinatorPool } = await import("/src/service.ts");
+    // Preparing a request needs the channel's reply key. Keep the relay offline
+    // until Go has stored every wrapper, or a late live copy of the last part
+    // can satisfy the assembly without an indexed read for that position.
+    const pool = coordinatorPool();
+    const connect = pool.ensureRelay.bind(pool);
+    const { promise: stored, resolve: resume } = Promise.withResolvers();
+    pool.ensureRelay = async (...args) => {
+      await stored;
+      return connect(...args);
+    };
+    const channel = new CoordinatorChannel(descriptor, pool);
     const attempt = channel.prepare("configuration", {});
     attempt.retry = true;
     window.readStoredReply = async () => {
       try {
+        resume();
         const reply = await channel.send(attempt);
         const text = JSON.parse(reply.payload).text;
         if (reply.status !== 200 || text !== "x".repeat(1 << 20)) throw new Error("Stored reply payload differs.");

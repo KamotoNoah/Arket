@@ -33,9 +33,14 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
   await expect(panel.getByLabel("Bitcoin withdrawal review")).toBeVisible();
   await uiCapture(page,"sdk-withdrawal",`${mode}-review`);
   if(mode==="lost registration")f.loseRegisterReply(true);
-  if(mode==="lost forfeits")f.loseFinalizeReply(true);
+  const bitcoinTransaction=f.url+"/bitcoin/api/tx/*/hex";
+  if(mode==="lost forfeits"){
+   f.loseFinalizeReply(true);
+   // Keep confirmation unavailable across reload until the saved receipt is visible.
+   await context.route(bitcoinTransaction,route=>route.fulfill({status:503,body:"Bitcoin observation unavailable"}));
+  }
   if(mode==="failed recheck")f.vtxoOutage(true);
-  if(mode==="observation failure")await context.route(f.url+"/bitcoin/api/tx/*/hex",route=>route.fulfill({contentType:"text/plain",body:"00"}));
+  if(mode==="observation failure")await context.route(bitcoinTransaction,route=>route.fulfill({contentType:"text/plain",body:"00"}));
   if(mode==="changed fee")f.info.fees.intentFee.offchainInput="100.0";
   await panel.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   if(mode==="partial"){
@@ -64,7 +69,7 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
    await expect(panel.getByText("Bitcoin confirmation could not be checked. Your withdrawal record is saved.",{exact:true})).toBeVisible();
    await openDisclosure(page,"Provider confirmation needed");
    await expect(details.locator("code")).toHaveText(operationID);
-   await context.unroute(f.url+"/bitcoin/api/tx/*/hex");
+   await context.unroute(bitcoinTransaction);
    await page.reload();await unlockWallet(page,false);
    await navigate(page,"Activity");await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
    const receipt=page.getByRole("region",{name:"Wallet activity"}).locator("article").filter({hasText:"Bitcoin withdrawal · 20,000 sats"});
@@ -94,8 +99,10 @@ test(`ordinary SDK Bitcoin withdrawal without writer or recovery services: ${mod
     // completed receipt belongs to lazy history, not a startup archive read.
     await navigate(page,"Activity");await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
     const receipt=page.getByRole("region",{name:"Wallet activity"}).locator("article").filter({hasText:"Bitcoin withdrawal · 20,000 sats"});
+    await expect(receipt).toHaveCount(1);
     await expect(receipt).toContainText("Sent for processing. Waiting for confirmation.");
     await expect(page.getByText("Verify recovery in Settings to include saved invoices and pending operations.",{exact:true})).toHaveCount(0);
+    await context.unroute(bitcoinTransaction);
     await receipt.getByRole("button",{name:"Check Bitcoin confirmation",exact:true}).click();
     await expect(receipt).toContainText("Confirmed on Bitcoin");
     await uiCapture(page,"sdk-withdrawal","lost-forfeits-reloaded-receipt");

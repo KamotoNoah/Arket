@@ -1,7 +1,9 @@
 import {RecoveryFailure} from "./types";
 import {ownedContractHandler} from "./owned-contract";
-import {collectContracts} from "@arkade-os/sdk";
+import {ripemd160} from "@noble/hashes/legacy.js";
+import {sha256} from "@noble/hashes/sha2.js";
 import {
+  arkade, ArkadeContractHandler, contractHandlers, collectContracts, UnifiedHTLC,
   OnchainWallet, UnilateralExit, Transaction, EsploraProvider, serializeExitPackage, deserializeExitPackage,
   type Wallet, type NormalizedExtendedVirtualCoin, type OnchainProvider, type VirtualCoin, type Identity,
 } from "@arkade-os/sdk";
@@ -10,7 +12,7 @@ import {CHAIN,NETWORK} from "../deployment";
 import { decodeRecovery, type RecoveryRecord } from "./recovery";
 import { recoveryRecord, recoveryDigest, queueRecovery,recoveryByOutput } from "./recovery-store";
 import type { RecoveryOutbox } from "./recovery-outbox";
-import {selectedInputs, type Submit} from "./psbt";
+import {financialPSBT,selectedInputs, type Submit} from "./psbt";
 import {type FinancialRecord} from "./financial";
 import {validateEscrowExit, prepareEscrowExit, signedExitAncestors, captureExitAncestors} from "./escrow-exit";
 import {escrowContract, type EscrowBinding, type EscrowExitRequest} from "./contracts";
@@ -110,6 +112,21 @@ export async function requireExitInputs(account:string,key:Uint8Array,inputs:{tx
   }
   return materials;
 }
+export function fundingAncestors(materials:ExitMaterial[],finalCheckpointTxs:string[],finalArkTx:string){
+  const transactions=new Map<string,Transaction>(),roots:Record<string,string>={};
+  const add=(tx:Transaction)=>{
+    const previous=transactions.get(tx.id);
+    if(previous && previous.hex!==tx.hex) throw new Error("Conflicting saved recovery ancestors.");
+    transactions.set(tx.id,tx);
+  };
+  for(const material of materials) {
+    mergeExitRoots(roots,material.roots);
+    for(const step of readExitPackage(material).steps) if(step.kind==="bump")
+      add(Transaction.fromRaw(unhex(step.parentHex)));
+  }
+  for(const encoded of [...finalCheckpointTxs,finalArkTx]) add(financialPSBT(encoded));
+  return {transactions,roots};
+}
 export async function savedExit(account:string,key:Uint8Array,txid:string,vout:number) {
   const standalone=await recoveryRecord(account,`exit:${txid}:${vout}`);
   const direct=material(standalone??await recoveryRecord(account,`financial:${txid}:finalize`));
@@ -131,11 +148,9 @@ export async function savedExit(account:string,key:Uint8Array,txid:string,vout:n
 }
 type ExitVerifier = (encoded: string, roots: string, preserveEscrow: boolean) => boolean;
 type VerifierRuntime = {
-  arketVerifyExit?: ExitVerifier;
   arketVerifyExitForNetwork?: (...args: [...Parameters<ExitVerifier>, typeof NETWORK]) => boolean;
 };
 function deploymentVerifier(runtime:VerifierRuntime):ExitVerifier|undefined {
-  if(NETWORK==="mutinynet")return runtime.arketVerifyExit;
   const verify=runtime.arketVerifyExitForNetwork;
   return verify && ((...args)=>verify(...args,NETWORK));
 }
@@ -298,6 +313,25 @@ export async function prepareExitMaterial(wallet: Wallet, coin: NormalizedExtend
   return value;
 }
 
+// This type exists only in the local sweep view below. The generic Arkade
+// selector cannot infer a preimage or distinguish a solo from a joint refund.
+export const lightningExitType = "unified-htlc-v1";
+contractHandlers.register({
+  ...ArkadeContractHandler,
+  type:lightningExitType,
+  getAllSpendingPaths(script,contract){
+    if(!(script instanceof arkade.ArkadeProgramScript))throw new Error("Invalid Lightning exit script.");
+    const htlc=new arkade.ArkadeProgramScript(UnifiedHTLC.program,script.args,script.keys);
+    if(hex(htlc.pkScript)!==contract.script)throw new Error("Lightning exit contract differs.");
+    const preimage=contract.params.preimage===undefined?undefined:unhex(contract.params.preimage);
+    const {preimageHash,claimDelay,soloRefundDelay}=htlc.args;
+    if(preimage&&(preimage.length!==32||!(preimageHash instanceof Uint8Array)||
+      hex(ripemd160(sha256(preimage)))!==hex(preimageHash)))throw new Error("Lightning exit preimage differs.");
+    const leaf=htlc.functionByName(preimage?"unilateralClaim":"unilateralRefundWithoutReceiver")!.tapLeafScript;
+    return [{leaf,sequence:Number(preimage?claimDelay:soloRefundDelay),extraWitness:preimage?[preimage]:undefined}];
+  },
+});
+
 // The SDK has no sweep-only prepare API and re-finalizes raw ancestors (which
 // have no PSBT signature metadata). Ask it for the owned leaf only, then prepend
 // our already signed closure. An empty local chain is never a Bitcoin root or a
@@ -315,7 +349,7 @@ export async function prepareSavedOwnedExit(wallet:Wallet,coin:Pick<VirtualCoin,
     // contract's HD descriptor. This local view supplies the already validated
     // contract signer (and HTLC preimage) without changing SDK repositories.
     if(name==="identity" && claim) return claim.identity;
-    if(name==="contractRepository" && claim) return {async getContractsPage(){return {items:[{script:coin.script,type:claim.type??"vhtlc-v2",params:claim.params}]};}};
+    if(name==="contractRepository" && claim) return {async getContractsPage(){return {items:[{script:coin.script,type:claim.type??lightningExitType,params:claim.params}]};}};
     if(name==="signInputsByWitnessScript" && claim) return (tx:Transaction)=>claim.identity.sign(tx,[0]);
     if(name==="indexerProvider") return indexer;
     if(name==="onchainProvider") return reader;

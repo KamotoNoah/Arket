@@ -1,7 +1,7 @@
 import {sha256} from "@noble/hashes/sha2.js";
 import type {Trade} from "../protocol";
 import {hex,unhex} from "../protocol";
-import {details,binding,payouts,type Participant} from "../trade/model";
+import {details,lockValue,binding,payouts,type Participant} from "../trade/model";
 import {paymentMethods,fiatForSats,currencyMinor,type OfferTerms} from "../trade/catalog";
 import {closedTrade} from "../trade/view";
 import {labCommand,labFixture,labRate,LAB_TIME,type LabSelection,type SceneID} from "./trade-scenes";
@@ -12,7 +12,7 @@ import {ArkAddress,Transaction} from "@arkade-os/sdk";
 import {escrowContract} from "../wallet/contracts";
 import {financialPSBT} from "../wallet/psbt";
 
-import {depositSats} from "../trade/terms";
+import {depositSats,makerFeeSats,takerFeeSats} from "../trade/terms";
 import {ESCROW_RESERVE} from "../trade/payment-timing";
 import type {OfferTimingPolicy} from "../trade/client";
 
@@ -31,16 +31,16 @@ export async function labOfferPolicy():Promise<OfferTimingPolicy>{
 
 export function labDraft(terms:OfferTerms,at:number):Trade{
   const {trade}=labFixture({scene:"draft",maker:terms.role,viewer:terms.role},at,terms.rate);
-  const d=details(trade),amount=BigInt(terms.principal),bond=depositSats(amount).toString();
+  const d=details(trade),amount=BigInt(terms.principal),bond=depositSats(amount,terms.economics).toString();
   const id="lab-only-"+crypto.randomUUID();
   return {...trade,id,principal_sats:terms.principal,minimum_sats:terms.minimum,maximum_sats:terms.principal,
     fiat_minor:terms.fiat,maximum_fiat_minor:terms.fiat,fiat_currency:terms.currency,trade_window:terms.window,
-    maker_bond_sats:bond,taker_bond_sats:bond,maker_fee_sats:String((amount+199n)/200n),taker_fee_sats:String((amount+99n)/100n),
+    economics:terms.economics,maker_bond_sats:bond,taker_bond_sats:bond,maker_fee_sats:String(makerFeeSats(amount,terms.economics)),taker_fee_sats:String(takerFeeSats(amount,terms.economics)),
     details:JSON.stringify({...d,maker:{...d.maker,appearance:terms.appearance},generation:id+"-draft",
       minimumFiat:terms.minimumFiat,premiumBps:terms.premiumBps,contractDescription:terms.contractDescription,
       paymentMethod:terms.paymentMethod,paymentMethods:terms.paymentMethods,paymentOptions:terms.paymentOptions,swift:terms.swift,reserve:terms.reserve,
       window:terms.window,publicDuration:terms.publicDuration,latestMatchAt:d.draftExpiresAt!+terms.publicDuration,
-      directFunding:{...d.directFunding,fundingWindow:terms.fundingWindow}})};
+      directFunding:{...d.directFunding,fundingWindow:terms.fundingWindow,autoPairSellerMaxSats:terms.autoPairSellerMaxSats}})};
 }
 
 const bytes=(value:string)=>sha256(new TextEncoder().encode(value));
@@ -66,13 +66,14 @@ export function marketDataset(selection:LabSelection){
       });
       d.window=trade.trade_window=d.paymentOptions[0].seconds;
       if(d.paymentReadyAt)d.deadline=d.paymentReadyAt+d.window;
-      if(index%3===0){trade.maximum_sats="200000";trade.maximum_fiat_minor="20000";trade.maker_bond_sats="10000";d.locks=d.locks.map(lock=>lock.role==="maker_bond"?{...lock,value:10000}:lock);}
+      if(index%3===0){trade.maximum_sats="200000";trade.maximum_fiat_minor="20000";trade.maker_bond_sats="10000";d.locks=d.locks.map(lock=>({...lock,value:lockValue(trade,d,lock.role)}));}
       d.premiumBps=[0,250,-300][index%3];
       const price=(sats:string)=>currencyMinor(fiatForSats(sats,rate,d.premiumBps),rate.currency);
       d.minimumFiat=price(trade.minimum_sats!);trade.maximum_fiat_minor=price(trade.maximum_sats!);trade.fiat_minor=price(trade.principal_sats);
       // Non-payable fixture IDs and signatures never pass financial admission.
       d.generation=`lab-generation-${id}`;
       if(d.dispute)d.dispute={...d.dispute,command:{...d.dispute.command,actor:own.actor,trade_id:id}};
+      if(d.paymentReport)d.paymentReport.command={...d.paymentReport.command,actor:maker==="buyer"?d.maker.actor:d.taker!.actor,trade_id:id};
       trade.id=id;trade.maker=d.maker.actor;trade.taker=d.taker?.actor;trade.details=JSON.stringify(d);
       trades.push(trade);actors[id]=own.actor;
     }
@@ -119,6 +120,7 @@ export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
     ...(previous.acceptedRate?{acceptedRate:previous.acceptedRate}:{})});
   if(!unmatched){
     d.takerConsent=previous.takerConsent??labCommand("match",d.taker!.actor);
+    if(d.paymentReport)d.paymentReport.command={...d.paymentReport.command,actor:trade.maker_role==="buyer"?d.maker.actor:d.taker!.actor,trade_id:trade.id};
     if(!previous.matchedAt)d.matchedAt=Math.floor(at/1000);
     if(d.directFunding)d.fundingDeadline=d.matchedAt!+d.directFunding.fundingWindow;
     if(scene==="funded"||previous.paymentReadyAt){
@@ -133,7 +135,7 @@ export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
     early.consent=consent;
     early.penalty!.at=d.latestMatchAt!+d.directFunding!.fundingWindow;
   }
-  d.locks=d.locks.map(lock=>({...lock,value:Number(lock.role==="principal"?trade.principal_sats:lock.role==="maker_bond"?trade.maker_bond_sats:trade.taker_bond_sats)}));
+  d.locks=d.locks.map(lock=>({...lock,value:lockValue(trade,d,lock.role)}));
   return {...trade,state:projected.state,revision:String(BigInt(trade.revision)+1n),taker:unmatched?undefined:d.taker?.actor,details:JSON.stringify(d)};
 }
 export function labTrades(trades:Trade[],surface:LabSelection["surface"],actors:Record<string,string>){

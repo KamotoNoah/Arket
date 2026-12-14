@@ -36,7 +36,7 @@ func OfferAvailability(t wire.Trade, d TradeDetails, c wire.TradeCommand, genera
 
 const Network = deployment.Network
 const Coordinator = deployment.Coordinator
-const PolicyID = "arket-market-v4"
+const PolicyID = "arket-market-v5"
 
 var hexSignature = regexp.MustCompile(`^[0-9a-f]{128}$`)
 var hexKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -64,19 +64,4 @@ func Verify(actor, signature string, message []byte) bool {
 	key, _ := hex.DecodeString(actor)
 	sig, err := hex.DecodeString(signature)
 	return err == nil && ed25519.Verify(key, message, sig)
-}
-
-// MinPrincipal keeps the combined fee output at or above the 330-sat dust limit.
-const MinPrincipal int64 = 22_000
-
-func Fees(sats int64) (maker, taker int64, err error) {
-	return fees(sats, MinPrincipal)
-}
-
-// Amounts are bounded before multiplying, including the ceiling term.
-func fees(sats, minimum int64) (maker, taker int64, err error) {
-	if sats < minimum || sats > 5_000_000 {
-		return 0, 0, errors.New("principal outside market limits")
-	}
-	return (sats*50 + 9_999) / 10_000, (sats*100 + 9_999) / 10_000, nil
 }

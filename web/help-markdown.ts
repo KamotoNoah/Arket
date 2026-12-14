@@ -24,6 +24,11 @@ function plainText(block: Token) {
   return words.join("").replace(/\s+/g, " ").trim();
 }
 
+function sectionIDs(blocks: Token[]) {
+  return blocks.filter(block => block.type === "heading" && block.depth === 2)
+    .map(block => plainText(block).toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, "-").replace(/-$/, ""));
+}
+
 // Only repository-authored Markdown enters this build step. The reader gets
 // static HTML and searchable text, without a browser Markdown parser.
 export function helpMarkdown(): Plugin {
@@ -37,8 +42,14 @@ export function helpMarkdown(): Plugin {
       if (title?.type !== "heading" || title.depth !== 1 || intro?.type !== "paragraph")
         throw new Error(`${file} needs a title followed by a one-paragraph introduction.`);
       marked.walkTokens(body, token => {
-        if (token.type === "link")
-          token.href = "#help/" + guideID(resolve(dirname(file), token.href));
+        if (token.type === "link") {
+          const [path, section] = token.href.split("#");
+          const destination = resolve(dirname(file), path);
+          const route = guideID(destination);
+          if (section && !sectionIDs(marked.lexer(readFileSync(destination, "utf8"))).includes(section))
+            throw new Error(`Unknown section in ${file}: ${token.href}`);
+          token.href = "#help/" + route + (section ? "#" + section : "");
+        }
         if (token.type === "image") {
           const image = resolve(dirname(file), token.href);
           const path = relative(assets, image).replaceAll("\\", "/");
@@ -54,6 +65,7 @@ export function helpMarkdown(): Plugin {
         intro: plainText(intro),
         passages: body.flatMap(block => block.type === "list" ? block.items.map(plainText) : [plainText(block)]).filter(Boolean),
         sections: body.filter(block => block.type === "heading" && block.depth === 2).map(plainText),
+        sectionIDs: sectionIDs(body),
         html: renderBody(body),
       };
       return `export default ${JSON.stringify(guide)}`;

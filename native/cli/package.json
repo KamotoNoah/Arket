@@ -1,0 +1,8 @@
+{
+  "name": "arket-native-build-tools",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@tauri-apps/cli": "2.12.6"
+  }
+}

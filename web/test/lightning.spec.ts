@@ -2,7 +2,7 @@ import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {receiveArkAddress, confirmFundedTake,reviewFundedTake,takeOffer,openSavedTrade} from "./helpers";
 import {confirmOffer,prepareOfferReview,openSettingsSection,openBitcoinRecovery} from "./helpers";
 import {confirmTradeAction} from "./helpers";
-import {ArkAddress,OnchainWallet,SingleKey,VHTLCV2ContractHandler} from "@arkade-os/sdk";
+import {ArkAddress,OnchainWallet,SingleKey,ArkadeContractHandler} from "@arkade-os/sdk";
 import {test,expect,type BrowserContext,type Page} from "@playwright/test";
 import {randomBytes,createHash} from "node:crypto";
 import {mkdir} from "node:fs/promises";
@@ -11,6 +11,7 @@ import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {boardingFixture} from "./boarding-fixture";
 import {lightningSolver,fixtureInvoice,acceptedReceiveRecord} from "./lightning-fixture";
 import {lightningInvoice} from "../src/wallet/invoice";
+import {encodeLnurl} from "@arkade-os/lnurl-client/arkade";
 import {arkOnly} from "../src/wallet/ark";
 import {relayFixture} from "./relay-fixture";
 import {createWallet as createTestWallet,unlockWallet,navigate,restoreWallet,configureRecovery,waitForExitCoverage} from "./helpers";
@@ -539,16 +540,59 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await f.close();}
 });
 
+test("a unified request keeps the Lightning quote bound to its selected LNURL",async({browser})=>{
+ const f=await fixture(),context=await browser.newContext({viewport});
+ try{
+  await f.routes(context);
+  const host="https://example.org",metadata='[["text/plain","Test recipient"]]';
+  const target=encodeLnurl(host+"/receiver");
+  await context.route(host+"/**",route=>{
+    const url=new URL(route.request().url());
+    const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
+    if(url.pathname==="/receiver")return json({tag:"payRequest",callback:host+"/invoice",minSendable:330000,maxSendable:10000000,metadata});
+    if(url.pathname==="/invoice"&&url.searchParams.get("amount")==="1000000")
+      return json({pr:fixtureInvoice("c1".repeat(32),1000,undefined,undefined,metadata),routes:[]});
+    return route.abort();
+  });
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  await page.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  const send=page.getByRole("dialog",{name:"Send Bitcoin",exact:true}),recipient=send.getByLabel("Recipient",{exact:true});
+  await recipient.fill(`bitcoin:?ark=${address}&lightning=${target}`);
+  await send.getByRole("button",{name:"Lightning",exact:true}).click();
+  await send.getByRole("button",{name:"Check Lightning address"}).click();
+  await send.getByLabel("Amount in sats",{exact:true}).fill("1000");
+  await send.getByRole("button",{name:"Review Lightning payment"}).click();
+  await expect.poll(()=>f.quotes()).toBe(1);
+  const pay=send.getByRole("button",{name:"Pay 1100 sats",exact:true});
+  await expect(pay).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(pay).toBeEnabled();
+  expect(f.quotes()).toBe(1);
+  await recipient.fill(`bitcoin:?ark=${address}&lightning=${encodeLnurl(host+"/other")}`);
+  await send.getByRole("button",{name:"Lightning",exact:true}).click();
+  await expect(pay).toHaveCount(0);
+  await expect(send.getByRole("button",{name:"Check Lightning address"})).toBeVisible();
+  expect(f.calls.submitArk).toBe(0);
+ }finally{await context.close();await f.close();}
+});
+
 test("default receive code carries the selected invoice and its exact sender amount",async({browser})=>{
  const f=await boardingFixture(),context=await browser.newContext({viewport});
  const host="https://lnurl.mutinynet.arkade.sh";
  const expectedInvoice=fixtureInvoice("ab".repeat(32),1000);
- let boundAddress="",callbackAmount="";
+ let boundAddress="",callbackAmount="",lookupStarted=false;
+ let releaseLookup!:()=>void;
+ const heldLookup=new Promise<void>(resolve=>{releaseLookup=resolve;});
  try{
-  await context.route(host+"/**",route=>{
+  await context.route(host+"/**",async route=>{
     const request=route.request(),url=new URL(request.url());
     const json=(value:unknown)=>route.fulfill({json:value,headers:{"access-control-allow-origin":"*"}});
     if(request.method()==="OPTIONS")return route.fulfill({status:204,headers:{"access-control-allow-origin":"*","access-control-allow-headers":"authorization,content-type","access-control-allow-methods":"GET,POST"}});
+    if(url.pathname==="/lnurl/address" && request.method()==="GET"){lookupStarted=true;await heldLookup;}
     if(url.pathname==="/lnurl/address")return json(request.method()==="GET"?[]:{handle:"fixture",sessionLnurl:"fixture"});
     if(url.pathname==="/lnurl/domain")return json({allocationModes:["session"],requireApiKey:false});
     if(url.pathname==="/lnurl/address/fixture/arkade"){
@@ -562,8 +606,21 @@ test("default receive code carries the selected invoice and its exact sender amo
     }
     return route.abort();
   });
-  const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
+  await expect.poll(()=>lookupStarted).toBe(true);
+  const codeText=page.locator("[data-receive-panel] [data-receive-code]");
+  await expect(codeText).toHaveText(/^bitcoin:tb1.*\?ark=tark1/i);
+  const localRequest=new URL((await codeText.textContent())!);
+  expect(localRequest.searchParams.has("lightning")).toBe(false);
+  await chooseReceiveFormat(page,"Ark");
+  await expect(codeText).toHaveText(localRequest.searchParams.get("ark")!);
+  await chooseReceiveFormat(page,"Bitcoin");
+  await expect(codeText).toHaveText("bitcoin:"+localRequest.pathname);
+  await expect(page.getByText("Opening Bitcoin receiving…",{exact:true})).toHaveCount(0);
   await chooseReceiveFormat(page,"Unified");
+  releaseLookup();
+  await expect(codeText).toHaveText(/lightning=lnurl1/i);
   const initial=new URL((await page.locator("[data-receive-code]").textContent())!);
   expect(initial.searchParams.get("lightning")).toMatch(/^lnurl1/i);
   await page.getByText("Set an amount",{exact:true}).click();
@@ -586,16 +643,31 @@ test("default receive code carries the selected invoice and its exact sender amo
   expect(code.searchParams.get("ark")).toMatch(/^tark1/);
   expect(code.searchParams.get("ark")).toBe(boundAddress);
   expect(callbackAmount).toBe("1000000");
- }finally{await context.close();await f.close();}
+ }finally{releaseLookup();await context.close();await f.close();}
 });
 
 test("SDK Lightning underfunding withholds the preimage until the full quote is funded",async({browser})=>{
  test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await savedInvoice(f,page);
-  await f.pay(bill,500);await expect(page.getByText("Waiting for Lightning payment",{exact:true})).toBeVisible();
-  const reads=f.calls.vtxos;f.hint();await expect.poll(()=>f.calls.vtxos).toBeGreaterThan(reads);expect(f.calls.submitArk).toBe(0);
-  await f.pay(bill,400);await ready(page);expect(f.calls.submitArk).toBe(1);
+  const receipt=page.getByRole("dialog",{name:"Lightning details",exact:true});
+  await expect(receipt.getByText("Waiting for Lightning payment",{exact:true})).toBeVisible();
+  const partial=await f.pay(bill,500);
+  // Reach the SDK's refusal before topping up. An unrelated indexer read can
+  // finish while the swap manager still sees the original unpaid invoice.
+  await expect(receipt.getByText("Waiting for confirmation of your Lightning funds",{exact:true})).toBeVisible({timeout:25000});
+  expect(f.calls.submitArk).toBe(0);
+  expect(f.calls.finalizeArk).toBe(0);
+  expect(f.coins.find(coin=>coin.outpoint.txid===partial)?.isSpent).toBe(false);
+
+  const topUp=await f.pay(bill,400);
+  await ready(page);
+  expect(f.calls.submitArk).toBe(1);
+  expect(f.calls.finalizeArk).toBe(1);
+  const inputs=[partial,topUp].map(txid=>f.coins.find(coin=>coin.outpoint.txid===txid));
+  expect(inputs.map(coin=>coin?.isSpent)).toEqual([true,true]);
+  expect(inputs[0]?.arkTxid).toMatch(/^[0-9a-f]{64}$/);
+  expect(inputs[1]?.arkTxid).toBe(inputs[0]?.arkTxid);
  }finally{await context.close();await f.close();}
 });
 
@@ -738,7 +810,9 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await withdrawal.getByRole("button",{name:/Send .* sats to Bitcoin/}).click();
   }
   await waiting;await openSavedTrade(page,id!);
-  await confirmTradeAction(maker,"Lock 100,000 sats");await expect(room).toHaveAttribute("data-locked-outputs","3");
+  await confirmTradeAction(maker,"Lock 100,000 sats");
+  await expect.poll(async()=>JSON.parse((await f.trade(id!)).details!).makerBondPaired,{timeout:30000}).toBe(true);
+  await expect(room).toHaveAttribute("data-locked-outputs","2");
   await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
   expect((await f.trade(id!)).state).toBe("matched");
   const checks=await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks);
@@ -756,10 +830,10 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await prepareOfferReview(page);await confirmOffer(page);
    const selection=page.locator("[data-trade-id]");await expect(selection).toHaveAttribute("data-trade-state","draft");
    const selected=await selection.getAttribute("data-trade-id");expect(selected).not.toBe(id);
-   release();await expect.poll(()=>f.calls.finalizeArk).toBe(5);
+   release();await expect.poll(()=>f.calls.finalizeArk).toBe(4);
    await expect(selection).toHaveAttribute("data-trade-id",selected!);await expect(selection).toHaveAttribute("data-trade-state","draft");
    await expect(page.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
-   expect(f.calls.submitArk).toBe(5);await uiCapture(page,"trade/claim-interference","late-wake-keeps-selection",true);return;
+   expect(f.calls.submitArk).toBe(4);await uiCapture(page,"trade/claim-interference","late-wake-keeps-selection",true);return;
   }
   if(scope==="claim after locking"){
    await page.getByRole("button",{name:"Lock wallet",exact:true}).first().click();
@@ -769,13 +843,13 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
    await expect(page.getByLabel("Wallet password",{exact:true})).toBeVisible();
    await expect(page.locator("[data-trade-id]")).toHaveCount(0);
    expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)).toBe(afterLock);
-   expect(f.calls.submitArk).toBe(5);return;
+   expect(f.calls.submitArk).toBe(4);return;
   }
   const started=performance.now();release();
   if(competing==="withdrawal")await expect.poll(()=>page.evaluate(()=>(window as typeof window&{withdrawalFinishedAt:number}).withdrawalFinishedAt),{timeout:30000}).toBeGreaterThan(0);
   await expect(page.getByRole("button",{name:/^I've sent /})).toBeEnabled({timeout:3000});
   await expect(maker.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
-  expect(f.calls.submitArk).toBe(competing==="claim"?5:4);expect(f.calls.finalizeArk).toBe(competing==="claim"?5:4);
+  expect(f.calls.submitArk).toBe(competing==="claim"?4:3);expect(f.calls.finalizeArk).toBe(competing==="claim"?4:3);
   expect(f.calls.register).toBe(competing==="withdrawal"?1:0);expect(f.calls.finalize).toBe(competing==="withdrawal"?1:0);
   expect(f.calls.bitcoinBroadcast).toBe(0);
   const afterSDK=competing==="withdrawal"?await page.evaluate(()=>performance.now()-(window as typeof window&{withdrawalFinishedAt:number}).withdrawalFinishedAt):undefined;
@@ -851,7 +925,7 @@ test(`SDK Lightning send ${boundary}: no backup/writer prerequisites or repeated
   await expect.poll(()=>f.calls.finalizeArk).toBe(1);
   const fundingMs=performance.now()-fundingStarted,providerFinalizeReplyMs=await finalizeReply;
   const quote=f.solver.quotes.get(hash)!;
-  await f.claimVirtual(VHTLCV2ContractHandler.createScript(quote.params!),SingleKey.fromPrivateKey(f.solver.secretKey),preimage,quote.amount);
+  await f.claimVirtual(ArkadeContractHandler.createScript(quote.params!),SingleKey.fromPrivateKey(f.solver.secretKey),preimage,quote.amount);
   if(boundary==="submit"||boundary==="finalize")await page.getByRole("button",{name:"View Lightning payment",exact:true}).click();
   await expect(page.locator("dialog[open]").getByText("Lightning payment complete",{exact:true})).toBeVisible({timeout:20000});await capture(page,"send-complete");
   const feedbackMs=await page.evaluate(()=>(window as typeof window&{fundingFeedbackMs?:number}).fundingFeedbackMs);
@@ -946,7 +1020,7 @@ test("SDK timed refund waits for Bitcoin maturity and observed credit",async({br
   await page.getByRole("button",{name:"Send",exact:true}).click();await page.getByLabel("Recipient",{exact:true}).fill(`lightning:${bill}`);
   await page.getByRole("button",{name:"Review Lightning payment",exact:true}).click();
   await page.getByRole("button",{name:"Pay 1100 sats",exact:true}).click();await expect.poll(()=>f.calls.finalizeArk).toBe(1);
-  const quote=f.solver.quotes.get("12".repeat(32))!,refundAt=Number(quote.params!.refundLocktime);
+  const quote=f.solver.quotes.get("12".repeat(32))!,refundAt=Number(ArkadeContractHandler.createScript(quote.params!).args.refundLocktime);
   // Fixture-only clock affects the normal worker's existing SDK manager.
   // Bitcoin maturity remains independently supplied by the fixture provider.
   const worker=page.workers().find(w=>w.url().includes("worker"))!;
@@ -1018,7 +1092,7 @@ test("maintained Lightning runner observes both SDK outcomes without backup or w
   async function settleFixturePayment(){
     await expect.poll(async()=>!!(await walletState(payer)).lightningSend?.funding,{timeout:30000}).toBe(true);
     const bill=(await walletState(receiver)).lightning!.invoice!,hash=lightningInvoice(bill).paymentHash,outgoing=f.solver.quotes.get(hash)!;
-    const contract=VHTLCV2ContractHandler.createScript(outgoing.params!);
+    const contract=ArkadeContractHandler.createScript(outgoing.params!);
     const script=Buffer.from(contract.pkScript).toString("hex");
     // The wallet can report funding while its Ark transfer is still finalizing.
     await expect.poll(()=>f.coins.filter(coin=>coin.script===script&&!coin.isSpent)

@@ -1,5 +1,6 @@
 import {ed25519} from "@noble/curves/ed25519.js";
 import {schnorr} from "@noble/curves/secp256k1.js";
+import {equalBytes} from "@noble/curves/utils.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
   ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey,
@@ -13,7 +14,9 @@ import {
   type ExtendedVirtualCoin,
   type Wallet,
 } from "@arkade-os/sdk";
+import {escrowPath,offerPath,releasePolicy} from "../wallet/contracts.gen";
 import {escrowContract, type EscrowBinding} from "../wallet/contracts";
+import type {Payment} from "../wallet/payment";
 import {
   financialPSBT,
   selectedInputs,
@@ -26,12 +29,15 @@ import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
 import {releaseIdentity} from "../release";
 import {CHAIN} from "../deployment";
 import type {components} from "../api.gen";
-import {ESCROW_RESERVE,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
-import {allocateContributions,contributionOwner,depositSats,settlementOutputs,makerFeeSats,takerFeeSats,takeAmountIssue,MAX_PRINCIPAL,MIN_PUBLIC_DURATION,MIN_PRINCIPAL,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
+import {ESCROW_RESERVE,optionCoverage,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
+import {validListingDuration} from "./offer-limits";
+import {allocateContributions,contributionAmount,contributionOwner,lockRoles,type LockRole,type ContributionRole,depositSats,settlementOutputs,makerFeeSats,takerFeeSats,takeAmountIssue,DEFAULT_ECONOMICS,validEconomics,tradeRange,matchedPenalty,penaltySats,platformPenaltySats,MIN_WINDOW,validFundingWindow,type Allocation} from "./terms";
 
 import {currencyInfo,paymentMethod,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
-import {participantRole,readTradeDetails} from "./lifecycle";
+import {hasBothEscrowLocks,participantRole,readTradeDetails,sellerFunded} from "./lifecycle";
+export {sellerFunded} from "./lifecycle";
+import {verifyMixedPayment} from "../wallet/mixed-pairing";
 export type TradeCommand=components["schemas"]["TradeCommand"];
 export type SignedTradeCommand=components["schemas"]["SignedTradeCommand"];
 export type DirectFundingTerms=components["schemas"]["DirectFundingTerms"];
@@ -53,13 +59,13 @@ export function sameSignedFields(left:unknown,right:unknown):boolean{
 }
 
 export type LockedOutput={role:EscrowBinding["role"];txid:string;vout:number;value:number;script:string};
+const lockFields=["role","txid","vout","value","script"] as const;
+function completeLock(lock:LockedOutput){
+  return !!lock&&Object.keys(lock).length===lockFields.length&&lockFields.every(field=>Object.hasOwn(lock,field));
+}
 export function sameEscrowLocks(candidate: unknown, locks: readonly LockedOutput[]): boolean {
-  return Array.isArray(candidate) && candidate.length === locks.length &&
-    locks.every(({role, txid, vout, value, script}, index) => {
-      const lock = candidate[index];
-      return lock?.role === role && lock.txid === txid && lock.vout === vout &&
-        lock.value === value && lock.script === script;
-    });
+  return Array.isArray(candidate) && Array.isArray(locks) && candidate.length === locks.length &&
+    locks.every((lock, index) => completeLock(lock) && sameSignedFields(lock,candidate[index]));
 }
 export type DisputeRefresh={proof:string;message:string;forfeits:string[];feeSats?:number};
 export type EscrowRenewalSponsor={coin:ExtendedVirtualCoin;script:string;feeSats:number};
@@ -82,17 +88,18 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
   outcome?:"withdrawal"|"refund"|"dispute"|"pairing"|"early_refund";
   rollover?:{operation:string};
   expiryReturn?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};
-  earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;sellerDefault?:true;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
+  earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
+  paymentReport?:SignedTradeCommand;renewedRelease?:true;
   renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
   retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
   cancellationState?:"matched"|"funded"|"payment_sent";
-  funding?:Record<string,{operation:string;locks:LockedOutput[]|null;admittedAt?:number}>;
+  funding?:Record<string,{operation:string;locks:LockedOutput[]|null}>;
   makerConsent:SignedTradeCommand;takerConsent?:SignedTradeCommand;
   releaseConsent?:SignedTradeCommand;
   feeIndex?:number;feeAddress:string;delay:number;locks:LockedOutput[];payout?:Payout;released?:Payout;
   preparation?:PayoutPreparation};
-export type TradeDetails=RecordedTradeDetails&{sellerDefault?:true;makerTimeout?:true};
+export type TradeDetails=RecordedTradeDetails&{makerTimeout?:true};
 export type PayoutPreparation={response:PendingTx;checkpoints:string[]};
 
 const settlementPlanBrand=Symbol("SettlementPlan");
@@ -127,14 +134,6 @@ export function isSettlementPlan(value:unknown):value is SettlementPlan{
 function tradeOf(value:TradeInput):Trade{
   return isSettlementPlan(value)?value.trade:value;
 }
-// A retained external authorization is evidence only, never an Ark plan.
-export function retiredTradeHeld(trade:Trade){
-  if(!trade.details)return false;
-  const value=JSON.parse(trade.details) as {bitcoinReleaseChoice?:unknown;bitcoinTakeTiming?:unknown;
-    directFunding?:{advancePairing?:boolean};earlyCancellation?:{sellerProtected?:boolean};funding?:Record<string,{boarding?:unknown;lightning?:unknown}>};
-  return value.directFunding?.advancePairing===true||value.bitcoinReleaseChoice!==undefined||value.bitcoinTakeTiming!==undefined||value.earlyCancellation?.sellerProtected===true||
-    Object.values(value.funding??{}).some(held=>held.boarding!==undefined||held.lightning!==undefined);
-}
 export const tradeMembershipRequired = "Financial trade membership must be recovered before continuing.";
 
 export function currentEscrowRenewal(d: TradeDetails): boolean {
@@ -167,6 +166,23 @@ export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
   const d=parsed??details(trade);
   return escrowRenewalPolicy(trade,d,"").automatic;
 }
+// Either trader can authorize another free renewal. Before the payment
+// report only the buyer can replace a payout bound to the old outpoints.
+export function needsRenewedPayout(trade:Trade,parsed?:TradeDetails){
+  if(trade.state!=="funded"||!trade.details)return false;
+  const d=parsed??details(trade);
+  return !!d.readinessProof&&!d.payout&&!d.paymentReport&&quietPaymentEscrow(trade,d)&&currentEscrowRenewal(d);
+}
+export const ESCROW_RENEWAL_WINDOW_MS=48*60*60*1000;
+// A deadline is a reminder to fetch the trade, never permission to sign.
+export function escrowRenewalAt(trade:Trade,parsed?:TradeDetails){
+  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return;
+  const d=parsed??details(trade);
+  if(!d.escrowExpiresAt||!Number.isSafeInteger(d.escrowExpiresAt)||d.escrowExpiresAt<=0||
+     d.executor||d.bitcoin||d.preparation||d.released||d.locks?.length!==2)return;
+  if(quietPaymentEscrow(trade,d)||trade.state==="disputed"&&d.dispute)
+    return d.escrowExpiresAt*1000-ESCROW_RENEWAL_WINDOW_MS;
+}
 export const details=(value:TradeInput):TradeDetails=>{
   if(isSettlementPlan(value))return value.details;
   return readTradeDetails(value);
@@ -187,8 +203,7 @@ export function settlementPlan(value:TradeInput,options?:SettlementPlanOptions):
       ...baseDetails,
       outcome:"early_refund",
       executor:role,
-      locks:options.locks??(baseDetails.sellerDefault||baseDetails.earlyCancellation?.sellerDefault
-        ?baseDetails.locks:baseDetails.locks.filter(lock=>binding(baseTrade,lock.role,baseDetails).owner===role)),
+      locks:options.locks??baseDetails.locks.filter(lock=>binding(baseTrade,lock.role,baseDetails).owner===role),
       payout:undefined,
       released:options.released??(leg?.batch?undefined:leg?.payout),
       releaseConsent:options.releaseConsent??leg?.consent,
@@ -271,7 +286,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   // copying them here also wastes the bounded recovery budget.
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,latestMatchAt:d.latestMatchAt,paymentOptions:d.paymentOptions,paymentMethods:d.paymentMethods,swift:d.swift,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
-    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
+    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,paymentReport:d.paymentReport,renewedRelease:d.renewedRelease,releaseConsent:d.renewedRelease?d.releaseConsent:undefined,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
     ruling:d.ruling,approvers:d.approvers,rulingSelection:d.rulingSelection,executor:d.executor,allocation:d.allocation,rulingConsents:d.rulingConsents,bitcoin:d.bitcoin})};
@@ -279,15 +294,29 @@ export function checkpointTrade(value:TradeInput):Trade{
 export const roleOf=(value:TradeInput,actor:string)=>participantRole(tradeOf(value),actor);
 export function validateTradePolicy(value:TradeInput,parsed?:TradeDetails){
   const trade=tradeOf(value);
-  if(!/^[1-9][0-9]{4,6}$/.test(trade.principal_sats))throw new Error("Financial trade principal is outside the allowed range.");
+  if(!validEconomics(trade.economics))throw new Error("Financial trade limits, fees or penalties are invalid.");
+  const economics=trade.economics??DEFAULT_ECONOMICS;
+  if(!/^[1-9][0-9]{2,9}$/.test(trade.principal_sats))throw new Error("Financial trade principal is outside the allowed range.");
   if(!trade.minimum_sats||!trade.maximum_sats||!trade.maximum_fiat_minor)throw new Error("Financial current offer range is missing.");
   const d=parsed??details(value);
+  // Only current funding and cancellation shapes can authorize an effect.
+  // An unknown settlement choice must never fall through to ordinary release.
+  if(Object.keys(d).some(key=>key.startsWith("bitcoin")&&key!=="bitcoin"&&key!=="bitcoinRecoveryRuling")||
+    Object.keys(d.directFunding??{}).some(key=>key!=="fundingWindow"&&key!=="autoPairBuyer"&&key!=="autoPairSellerMaxSats")||
+    Object.keys(d.earlyCancellation??{}).some(key=>!["consent","makerTimeout","penalty","returns"].includes(key))||
+    Object.values(d.funding??{}).some(f=>Object.keys(f).some(key=>key!=="operation"&&key!=="locks"))||
+    !Array.isArray(d.locks)||d.locks.length>1&&!hasBothEscrowLocks(d)||d.locks.some(l=>!lockRoles.includes(l.role)))
+    throw new Error("Financial trade has unsupported escrow terms.");
   const sats=BigInt(trade.principal_sats);
   const minimum=BigInt(trade.minimum_sats!),maximum=BigInt(trade.maximum_sats!);
-  if(sats<MIN_PRINCIPAL||sats>MAX_PRINCIPAL||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||(!Number.isSafeInteger(d.publicDuration)||d.publicDuration<MIN_PUBLIC_DURATION||d.publicDuration>86400||d.publicDuration%60!==0)||!validPaymentMethods(d.paymentMethods,8)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
-    minimum<MIN_PRINCIPAL||maximum>MAX_PRINCIPAL||minimum>maximum||
-    trade.maker_bond_sats!==depositSats(maximum).toString()||trade.taker_bond_sats!==depositSats(sats).toString()||
-    trade.maker_fee_sats!==makerFeeSats(sats).toString()||trade.taker_fee_sats!==takerFeeSats(sats).toString())
+  const cap=d.directFunding?.autoPairSellerMaxSats;
+  if(cap!==undefined&&(trade.maker_role!=="seller"||d.directFunding?.autoPairBuyer||cap!==trade.maximum_sats||
+    minimum!==maximum||d.minimumFiat!==trade.maximum_fiat_minor||trade.fiat_minor!==d.minimumFiat))
+    throw new Error("The automatic sale limit differs from the original fixed offer.");
+  if(sats<BigInt(economics.minSats)||sats>BigInt(economics.maxSats)||trade.policy_id!==POLICY||!currencyInfo(trade.fiat_currency)||!validListingDuration(d.publicDuration)||!validPaymentMethods(d.paymentMethods,8)||!paymentMethod(d.paymentMethod)||!d.paymentMethods.includes(d.paymentMethod)||
+    minimum<BigInt(economics.minSats)||maximum>BigInt(economics.maxSats)||minimum>maximum||
+    trade.maker_bond_sats!==depositSats(maximum,economics).toString()||trade.taker_bond_sats!==depositSats(sats,economics).toString()||
+    trade.maker_fee_sats!==makerFeeSats(sats,economics).toString()||trade.taker_fee_sats!==takerFeeSats(sats,economics).toString())
     throw new Error("Financial trade amount, bond or fee policy differs.");
   if(!/^[1-9][0-9]*$/.test(d.minimumFiat)||BigInt(d.minimumFiat)>BigInt(trade.maximum_fiat_minor)||BigInt(trade.maximum_fiat_minor)>1_000_000_000n||BigInt(trade.fiat_minor)<BigInt(d.minimumFiat)||BigInt(trade.fiat_minor)>BigInt(trade.maximum_fiat_minor)||d.rate.currency!==trade.fiat_currency||d.acceptedRate&&d.acceptedRate.currency!==trade.fiat_currency||satsForFiat(d.minimumFiat,d.rate,d.premiumBps)!==trade.minimum_sats||satsForFiat(trade.maximum_fiat_minor,d.rate,d.premiumBps)!==trade.maximum_sats||satsForFiat(trade.fiat_minor,d.acceptedRate??d.rate,d.premiumBps)!==trade.principal_sats)throw new Error("Financial price differs from the signed currency amount and rate.");
 }
@@ -308,7 +337,8 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   verifyRate(d.rate,d.arbiter);
   if(d.taker){if(!d.acceptedRate)throw new Error("The accepted exchange rate is missing.");verifyRate(d.acceptedRate,d.arbiter);}
   if(d.maker.actor!==trade.maker||d.taker?.actor!==trade.taker)throw new Error("Financial trade participant roles differ.");
-  if(!d.paymentOptions||d.paymentOptions.length!==d.paymentMethods.length||d.paymentOptions.some((o,i)=>o.method!==d.paymentMethods[i]||!["instant","regular","slow"].includes(o.class)||!Number.isInteger(o.seconds/3600)||o.seconds<MIN_WINDOW||o.seconds>604800||(o.method==="sepa"&&o.seconds<172800))) throw new Error("Invalid signed payment options.");
+  if(!d.paymentOptions||d.paymentOptions.length!==d.paymentMethods.length||d.paymentOptions.some((o,i)=>o.method!==d.paymentMethods[i]||!["instant","regular","slow"].includes(o.class)||!Number.isInteger(o.seconds/3600)||o.seconds<MIN_WINDOW||o.seconds>604800||
+    (o.chatSeconds!==undefined&&(!Number.isSafeInteger(o.chatSeconds)||o.chatSeconds<3600||o.chatSeconds>604800||o.chatSeconds%3600!==0))||(o.method==="sepa"&&o.seconds<172800))) throw new Error("Invalid signed payment options.");
   const reserve=d.reserve??ESCROW_RESERVE;
   if(reserve<ESCROW_RESERVE||reserve>30*86400||reserve%3600!==0)
     throw new Error("The signed escrow reserve differs.");
@@ -334,6 +364,8 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(direct){
       if(!validFundingWindow(direct.fundingWindow)||
         p.directFunding?.fundingWindow!==direct.fundingWindow||
+        p.directFunding?.autoPairSellerMaxSats!==direct.autoPairSellerMaxSats||
+        direct.autoPairSellerMaxSats&&p.renewFrom||
         !!p.directFunding?.autoPairBuyer!==!!direct.autoPairBuyer||
         direct.autoPairBuyer&&trade.maker_role!=="buyer")
         throw new Error("Financial trade changed its signed funding terms.");
@@ -341,27 +373,25 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         if(p.generation!==d.generation||p.take?.rail!=="ark"||p.take.role!==roleOf(trade,c.actor)||
           p.take.returnAddress!==person.address||!/^[0-9a-f]{64}$/.test(p.take.accountBinding))
           throw new Error("Financial trade changed the take payer or return terms.");
-        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,d.paymentOptions.find(o=>o.method===d.paymentMethod)!.seconds,d.matchedAt??0,d.reserve);
-        const roles=trade.maker_role==="buyer"?["taker_bond","principal"] as const:["taker_bond"] as const;
+        verifyTakeObservation(proof,d.arbiter,direct.fundingWindow,optionCoverage(d.paymentOptions.find(o=>o.method===d.paymentMethod)!),d.matchedAt??0,d.reserve);
         const locks=Array.isArray(p.locks)?p.locks as LockedOutput[]:[];
         const current=d.outcome==="early_refund"&&d.executor
           ? JSON.parse(d.earlyCancellation?.consent.command.payload??"{}").locks as LockedOutput[]|undefined
           : originalDisputeLocks(trade,d);
-        if(!/^[0-9a-f]{64}$/.test(p.operation)||locks.length!==roles.length||roles.some((role,vout)=>{
-          const l=locks[vout],expected=role==="principal"?trade.principal_sats:trade.taker_bond_sats;
-          return !l||l.role!==role||l.txid!==p.operation||l.vout!==vout||String(l.value)!==expected||
-            l.script!==hex(escrowContract(binding(trade,role,d)).pkScript)||
-            !current?.some(c=>c.role===l.role&&c.txid===l.txid&&c.vout===l.vout&&c.value===l.value&&c.script===l.script);
-        }))throw new Error("Financial trade changed the observed take outputs.");
+        const lock=locks[0];
+        if(!/^[0-9a-f]{64}$/.test(p.operation)||locks.length!==1||!lock||lock.role!=="taker_bond"||
+          lock.txid!==p.operation||lock.vout!==0||!validLock(trade,d,lock)||
+          !current?.some(c=>sameSignedFields(c,lock)))throw new Error("Financial trade changed the observed take output.");
       }
     }else if(p.directFunding!==undefined||p.take!==undefined||proof.take_observation!==undefined){
       throw new Error("Financial trade lost its signed funding terms.");
     }
+    if(!sameSignedFields(p.economics,trade.economics))throw new Error("Financial trade changed its signed limits, fees or penalties.");
     if(p.policy!==POLICY||p.currency!==trade.fiat_currency||JSON.stringify(p.paymentMethods)!==JSON.stringify(d.paymentMethods)||p.latestMatchAt!==d.latestMatchAt||(d.latestMatchAt!==undefined&&(!Number.isSafeInteger(d.latestMatchAt)||(d.publicUntil??0)>d.latestMatchAt||(d.matchedAt??0)>d.latestMatchAt))||p.publicDuration!==d.publicDuration||(action==="match"?p.paymentMethod!==d.paymentMethod:p.paymentMethod!==d.paymentMethods[0])||(p.premiumBps??0)!==(d.premiumBps??0))throw new Error("Financial trade changed its signed settlement policy.");
     // Both participants sign the exact settlement window; the match consent
     // carries the same duration the taker reviewed.
     if((p.reserve??0)!==(d.reserve??0))throw new Error("The signed escrow reserve differs.");
-    if(!Array.isArray(p.paymentOptions)||p.paymentOptions.length!==d.paymentOptions.length||d.paymentOptions.some((o,i)=>p.paymentOptions[i]?.method!==o.method||p.paymentOptions[i]?.class!==o.class||p.paymentOptions[i]?.seconds!==o.seconds))throw new Error("Signed payment options differ.");
+    if(!Array.isArray(p.paymentOptions)||p.paymentOptions.length!==d.paymentOptions.length||d.paymentOptions.some((o,i)=>p.paymentOptions[i]?.method!==o.method||p.paymentOptions[i]?.class!==o.class||p.paymentOptions[i]?.seconds!==o.seconds||p.paymentOptions[i]?.chatSeconds!==o.chatSeconds))throw new Error("Signed payment options differ.");
     if(p.swift?.currency!==d.swift?.currency||p.swift?.route!==d.swift?.route||p.swift?.hours!==d.swift?.hours)
       throw new Error("The signed SWIFT route differs.");
     if(Number(p.window??0)!==Number(d.window??0))throw new Error("Financial trade changed its signed settlement policy.");
@@ -392,13 +422,18 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   // The agreed time having passed does not invalidate it — expiry proves
   // neither payment nor nonpayment.
   const readyAt=Number(d.paymentReadyAt??0),deadline=Number(d.deadline??0),timing=d.timingProof;
-  // Only the active cancellation/refund lineage can explain a missing clock.
-  // A genuine but superseded request says nothing about a later funded state.
-  const preFundingCancel=(()=>{
-    if(d.outcome==="early_refund"){verifyEarlyCancellation(trade,d);return true;}
+  // A paired trade can enter dispute before the buyer authorizes payment.
+  // The signed opening below must name that state or its exact cancellation.
+  const disputed=["disputed","adjudicating","resolved"].includes(trade.state);
+  const beforePayment=(()=>{
+    if(d.outcome==="early_refund")return true;
+    const openedFrom=disputed&&d.makerBondPaired&&d.dispute&&!d.paymentReport&&!d.readinessRenewal&&!d.readinessProof&&!d.payout
+      ?JSON.parse(d.dispute.command.payload).previousState:undefined;
+    if(openedFrom==="matched")return true;
+    const challenged=openedFrom==="cancelling"&&d.cancellationState==="matched";
     const pending=trade.state==="cancelling"&&d.outcome===undefined;
     const refunded=["refunding","refunded"].includes(trade.state)&&d.outcome==="refund";
-    if(!pending&&!refunded)return false;
+    if(!pending&&!refunded&&!challenged)return false;
     const valid=(proof:SignedTradeCommand|undefined,action:string)=>{
       const c=proof?.command;
       return !!c&&c.action===action&&c.trade_id===trade.id&&c.network===NETWORK&&c.coordinator===COORDINATOR&&
@@ -409,7 +444,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     try{
       const payload=JSON.parse(cancel!.command.payload);
       if(payload.previousState!=="matched"||!payload.payout)return false;
-      if(pending)return BigInt(trade.revision)===BigInt(cancel!.command.expected_revision)+1n;
+      if(pending||challenged)return BigInt(challenged?d.dispute!.command.expected_revision:trade.revision)===BigInt(cancel!.command.expected_revision)+1n;
       const refund=d.refundConsent;
       if(!valid(refund,"refund")||refund!.command.actor===cancel!.command.actor||
         BigInt(refund!.command.expected_revision)!==BigInt(cancel!.command.expected_revision)+1n)return false;
@@ -421,8 +456,8 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         proposed.checkpointTxs.every((cp:string,i:number)=>financialPSBT(cp).id===financialPSBT(approved.checkpointTxs[i]).id);
     }catch{return false;}
   })();
-  const funded=!preFundingCancel&&["funded","payment_sent","releasing","cancelling","refunding","disputed","adjudicating","completed","refunded","resolved"].includes(trade.state);
-  if(readyAt||timing||funded){
+  const funded=!beforePayment&&(disputed||["funded","payment_sent","releasing","cancelling","refunding","completed","refunded"].includes(trade.state));
+  if(readyAt||deadline||timing||funded){
     const window=d.paymentOptions.find(o=>o.method===d.paymentMethod)!.seconds;
     if(window<MIN_WINDOW||window%3600!==0||!Number.isFinite(readyAt)||readyAt<=0||!Number.isSafeInteger(deadline))throw new Error("Financial trade payment window differs from its signed terms.");
     const expected=paymentTiming(d.paymentMethod,window,readyAt);
@@ -444,22 +479,35 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     const proof=d.pairingConsent,c=proof?.command;
     if(!c||c.action!=="pair_bond"||c.actor!==trade.maker||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR)
       throw new Error("Financial paired deposit is missing its exact maker authorization.");
-    const lock=originalDisputeLocks(trade,d).find(item=>item.role==="maker_bond");
-    const key=JSON.stringify([trade.id,trade.maker,trade.maker_role,trade.maker_bond_sats,d.generation,d.operator,d.arbiter,!!d.makerBondPaired,proof,lock]);
+    const original=d.outcome==="early_refund"&&d.executor?
+      JSON.parse(d.earlyCancellation!.consent.command.payload).locks as LockedOutput[]:originalDisputeLocks(trade,d);
+    const lock=original.find(item=>item.role==="maker_bond");
+    const key=JSON.stringify([trade.id,trade.maker,trade.maker_role,trade.maker_bond_sats,trade.principal_sats,d.generation,
+      d.operator,d.arbiter,d.delay,d.latestMatchAt,d.directFunding,d.maker.key,d.taker?.key,!!d.makerBondPaired,proof,lock,d.outcome==="pairing"?d.released?.signedArkTx:undefined]);
     if(!options?.verifiedPairings?.has(key)){
       if(!ed25519.verify(consentBytes(proof.signature),tradeCommandBytes(c),consentBytes(c.actor)))
         throw new Error("Financial paired deposit is missing its exact maker authorization.");
       const p=JSON.parse(c.payload);
-      if(p.generation!==d.generation||!p.payout)throw new Error("Financial paired deposit changed its original generation.");
-      if(p.securePrincipal!==undefined&&(!postMatchPairing(d)||trade.maker_role!=="seller"||p.securePrincipal!==trade.principal_sats))
-        throw new Error("Financial trade changed the approved seller principal.");
-      if(options?.wallet){
-        const original=settlementPlan(trade,{state:"matched",outcome:"pairing",locks:p.locks,parsed:d});
-        const {arkTx:tx}=validatePayoutBundle(original,p.payout,payoutTemplate(options.wallet,original),d.directFunding?[d.maker.key]:[]);
-        if(d.makerBondPaired&&(!lock||lock.txid!==tx.id||lock.vout!==0||lock.value!==Number(tx.getOutput(0).amount)||lock.script!==hex(tx.getOutput(0).script!)))
-          throw new Error("Financial paired deposit differs from its exact authorized output.");
-        options.verifiedPairings?.add(key);
+      if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==1||p.locks[0]?.role!=="maker_bond"||
+        !validLock(trade,{...d,makerBondPaired:undefined},p.locks[0])||!lock||!validLock(trade,d,lock)||
+        !d.makerBondPaired&&!sameEscrowLocks(p.locks,[lock]))
+        throw new Error("Financial paired deposit changed its original generation or publication output.");
+      let operation:string;
+      if(trade.maker_role==="seller"){
+        if(p.payout!==undefined||p.securePrincipal!==trade.principal_sats||!/^[0-9a-f]{64}$/.test(p.operation))
+          throw new Error("Financial trade changed the approved seller principal.");
+        operation=p.operation;
+      }else{
+        if(!p.payout||p.securePrincipal!==undefined||p.operation!==undefined)
+          throw new Error("Financial buyer pairing requires the exact bond spend.");
+        const plan=settlementPlan(trade,{state:"matched",outcome:"pairing",locks:p.locks,parsed:d});
+        operation=options?.wallet?validatePayoutBundle(plan,p.payout,payoutTemplate(options.wallet,plan),d.directFunding?[d.maker.key]:[]).arkTx.id
+          :financialPSBT(p.payout.signedArkTx).id;
       }
+      if(d.makerBondPaired?(lock.txid!==operation||lock.vout!==0||operation===p.locks[0].txid):
+        d.released&&financialPSBT(d.released.signedArkTx).id!==operation)
+        throw new Error("Financial paired deposit differs from its exact authorized output.");
+      options?.verifiedPairings?.add(key);
     }
   }
   if((d.outcome!==undefined&&d.outcome!=="withdrawal"&&d.outcome!=="refund"&&d.outcome!=="dispute"&&d.outcome!=="pairing"&&d.outcome!=="early_refund")||d.outcome==="pairing"&&trade.state!=="matched"||
@@ -477,17 +525,19 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
       }
     }
   }
-  if(["disputed","adjudicating","resolved"].includes(trade.state)){
+  if(disputed){
     if(d.ruling)verifyRuling(trade,undefined,d);
     else verifyDispute(trade,d);
   }
+  if(trade.state==="payment_sent")verifyPaymentReport(trade,d);
   if(trade.state==="cancelling"||d.outcome==="refund"){
     const proposed=JSON.parse(d.cancellation?.command.payload??"{}").payout;
     if(!proposed)throw new Error("Financial refund proposal is missing.");
     if(trade.state==="cancelling"){
       const previous=JSON.parse(d.cancellation!.command.payload).previousState;
-      if(d.outcome!==undefined||previous!=="matched"&&!d.payout||!d.cancellationState||!["matched","funded","payment_sent"].includes(previous)||d.cancellationState!==previous)
+      if(d.outcome!==undefined||previous!=="matched"&&!d.payout&&!d.readinessProof||!d.cancellationState||!["matched","funded","payment_sent"].includes(previous)||d.cancellationState!==previous)
         throw new Error("Financial pending cancellation changed its prior state or approval.");
+      if(previous!=="matched"&&!d.payout)renewedReleaseDigest(trade,d);
       verifyRefundConsent(settlementPlan(trade,{outcome:"refund",parsed:d}),proposed,false);
     }else verifyRefundConsent(trade,proposed,true,d);
   }
@@ -507,7 +557,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         !ed25519.verify(unhex(consent.signature),tradeCommandBytes(command),unhex(trade.maker)))
         throw new Error("Financial batch withdrawal approval is missing.");
       const p=JSON.parse(command.payload);
-      if(p.generation!==d.generation||JSON.stringify(p.locks)!==JSON.stringify(d.locks))
+      if(p.generation!==d.generation||!sameEscrowLocks(p.locks,d.locks))
         throw new Error("Financial batch withdrawal differs from the reviewed bond.");
       validateDisputeRefresh(trade,d,d.locks,trade.maker,p.refresh);
     }else{
@@ -523,11 +573,11 @@ export function selectTradeAmount(trade:Trade,value:string,rate?:ExchangeRate,pa
   if(!/^[1-9][0-9]*$/.test(value)||BigInt(value)<BigInt(d.minimumFiat)||BigInt(value)>BigInt(trade.maximum_fiat_minor!))throw new Error("Choose a currency amount within this offer’s range.");
   if(activeRate.currency!==trade.fiat_currency)throw new Error("The exchange-rate currency changed.");
   const amount=BigInt(satsForFiat(value,activeRate,d.premiumBps));
-  const issue=takeAmountIssue(amount,BigInt(trade.maker_bond_sats),trade.maker_role==="seller");
-  if(issue==="belowMinimum"||issue==="aboveMaximum")throw new Error("The current rate puts this amount outside the 22,000–5,000,000-sat beta range.");
+  const issue=takeAmountIssue(amount,BigInt(trade.maker_bond_sats),trade.maker_role==="seller",trade.economics);
+  if(issue==="belowMinimum"||issue==="aboveMaximum")throw new Error(`At this rate, choose an amount worth ${tradeRange(trade.economics)}.`);
   const nextDetails:TradeDetails={...d,acceptedRate:activeRate};
   const selected={...trade,principal_sats:amount.toString(),fiat_minor:value,details:JSON.stringify(nextDetails),
-    taker_bond_sats:depositSats(amount).toString(),maker_fee_sats:makerFeeSats(amount).toString(),taker_fee_sats:takerFeeSats(amount).toString()};
+    taker_bond_sats:depositSats(amount,trade.economics).toString(),maker_fee_sats:makerFeeSats(amount,trade.economics).toString(),taker_fee_sats:takerFeeSats(amount,trade.economics).toString()};
   validateTradePolicy(selected,nextDetails);
   if(issue==="makerFee")throw new Error("The maker deposit cannot cover the fee at this rate.");
   if(issue==="payoutDust")
@@ -541,7 +591,8 @@ export const participant=(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDe
 export function binding(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails):EscrowBinding {
   const trade=tradeOf(value),d=parsed??details(value),owner=contributionOwner(role,trade.maker_role);
   const unpaired=role==="maker_bond"&&!d.makerBondPaired;
-  return {tradeID:trade.id,generation:d.generation,role,...(unpaired&&d.latestMatchAt&&d.directFunding?{penaltyAt:d.latestMatchAt+d.directFunding.fundingWindow}:{}),maker:trade.maker_role,owner,...(role==="maker_bond"&&d.makerBondPaired?{paired:true as const}:{}),
+  if(unpaired&&(!d.latestMatchAt||!d.directFunding))throw new Error("The publication deposit is missing its signed deadline.");
+  return {tradeID:trade.id,generation:d.generation,role,...(trade.economics?{economics:trade.economics}:{}),...(unpaired&&d.latestMatchAt&&d.directFunding?{penaltyAt:d.latestMatchAt+d.directFunding.fundingWindow}:{}),maker:trade.maker_role,owner,...(role==="maker_bond"&&d.makerBondPaired?{paired:true as const}:{}),
     keys:{buyer:unpaired?(trade.maker_role==="buyer"?d.maker.key:""):participant(trade,"buyer",d).key,
       seller:unpaired?(trade.maker_role==="seller"?d.maker.key:""):participant(trade,"seller",d).key,
       arbiter:d.arbiter,operator:d.operator},delaySeconds:d.delay};
@@ -553,17 +604,35 @@ export function fundingContributions(value:TradeInput,actor:string,parsed?:Trade
     ? (trade.maker_role==="buyer"?"seller":"buyer")
     : roleOf(trade,actor);
   if(!role)throw new Error("Financial trade belongs to another identity.");
-  const roles:EscrowBinding["role"][]=trade.state==="draft"?["maker_bond"]:
-    prospectiveTaker||actor===trade.taker?(role==="seller"?["taker_bond","principal"]:["taker_bond"]):role==="seller"?["principal"]:[];
-  return roles.filter(role=>!d.locks.some(coin=>coin.role===role)).map(role=>({role,
-    amount:BigInt(role==="principal"?trade.principal_sats:role==="taker_bond"?trade.taker_bond_sats:trade.maker_bond_sats)}));
+  const roles:ContributionRole[]=trade.state==="draft"?["maker_bond"]:
+    prospectiveTaker||actor===trade.taker?(role==="seller"?["taker_bond","principal"]:["taker_bond"]):
+    role==="seller"&&!d.makerBondPaired?["principal"]:[];
+  return roles.filter(role=>role==="principal"?!sellerFunded(trade,d):!d.locks.some(coin=>coin.role===role))
+    .map(role=>({role,amount:contributionAmount(trade,role)}));
 }
 export function contributionTotal(rows:ReadonlyArray<{amount:bigint}>){
   return rows.reduce((total,row)=>total+row.amount,0n);
 }
+
+export function lockValue(trade:Trade,d:Pick<TradeDetails,"makerBondPaired">,role:LockRole):number{
+  const sale=contributionOwner(role,trade.maker_role)==="seller"&&(role==="taker_bond"||d.makerBondPaired);
+  return Number(contributionAmount(trade,role)+(sale?contributionAmount(trade,"principal"):0n));
+}
+function validLock(trade:Trade,d:TradeDetails,l:LockedOutput){
+  return completeLock(l)&&lockRoles.includes(l.role)&&l.value===lockValue(trade,d,l.role)&&/^[0-9a-f]{64}$/.test(l.txid)&&
+    Number.isSafeInteger(l.vout)&&l.vout>=0&&l.vout<=0xffffffff&&l.script===hex(escrowContract(binding(trade,l.role,d)).pkScript);
+}
+function validContributions(trade:Trade,d:TradeDetails,locks=d.locks){
+  return locks.length===lockRoles.length&&lockRoles.every((role,i)=>locks[i]?.role===role&&validLock(trade,d,locks[i]))&&
+    (locks[0].txid!==locks[1].txid||locks[0].vout!==locks[1].vout);
+}
 export function fundingTargets(value:TradeInput,actor:string,parsed?:TradeDetails) {
-  const d=parsed??details(value);
-  return fundingContributions(value,actor,d).map(({role,amount})=>({binding:binding(value,role,d),value:Number(amount)}));
+  const trade=tradeOf(value),d=parsed??details(value);
+  validateTradePolicy(trade,d);
+  const role=trade.state==="draft"&&actor===trade.maker?"maker_bond":
+    trade.state==="listed"&&actor===trade.taker?"taker_bond":undefined;
+  if(!role||d.locks.some(coin=>coin.role===role))return [];
+  return [{binding:binding(value,role,d),value:lockValue(trade,d,role)}];
 }
 export function payoutAmounts(value:TradeInput,parsed?:TradeDetails){
   const trade=tradeOf(value),d=parsed??details(value);
@@ -571,29 +640,23 @@ export function payoutAmounts(value:TradeInput,parsed?:TradeDetails){
 }
 function payoutValues(trade:Trade,d:TradeDetails):{amount:bigint;owner:"buyer"|"seller"|"arbiter"|"coordinator"|"escrow"}[]{
   if(d.outcome==="withdrawal")return [{amount:BigInt(trade.maker_bond_sats),owner:trade.maker_role}];
-  if(d.outcome==="pairing")return [{amount:BigInt(trade.maker_bond_sats),owner:"escrow"}];
+  if(d.outcome==="pairing")return [{amount:BigInt(lockValue(trade,{makerBondPaired:true},"maker_bond")),owner:"escrow"}];
   if(d.outcome==="dispute"){
-    const totals=allocateContributions(d.locks,d.allocation!);
+    const totals=allocateContributions(trade,d.allocation!);
     return (["buyer","seller","arbiter"] as const).filter(owner=>totals[owner]>0n).map(owner=>({amount:totals[owner],owner}));
   }
   if(d.outcome==="refund"||d.outcome==="early_refund"){
     const amounts={buyer:0n,seller:0n,coordinator:0n};
     for(const lock of d.locks)amounts[contributionOwner(lock.role,trade.maker_role)]+=BigInt(lock.value);
     if(d.outcome==="early_refund"){
-      if(d.sellerDefault||d.earlyCancellation?.sellerDefault){
-        const penalty=makerPenalty(trade);
-        amounts.coordinator=penalty/2n;
-        amounts.seller-=penalty;
-        if(amounts.seller<0n||(amounts.seller>0n&&amounts.seller<330n))throw new Error("Maker bond cannot cover the agreed penalty and change.");
-        amounts.buyer+=penalty-amounts.coordinator;
-      }else if(!d.makerTimeout&&!d.earlyCancellation?.makerTimeout){
+      if(!d.makerTimeout&&!d.earlyCancellation?.makerTimeout){
         const role=d.executor!;
         const canceller=d.earlyCancellation?.consent.command.actor??participant(trade,role,d).actor;
         if(roleOf(trade,canceller)===role){
-          const bond=role===trade.maker_role?makerPenalty(trade):d.locks.filter(lock=>lock.role!=="principal").reduce((sum,lock)=>sum+BigInt(lock.value),0n);
-          amounts[role]-=bond;
-          amounts.coordinator=bond/2n;
-          amounts[role==="buyer"?"seller":"buyer"]=bond-amounts.coordinator;
+          const penalty=role===trade.maker_role?makerPenalty(trade):penaltySats(BigInt(trade.taker_bond_sats),trade.economics);
+          amounts[role]-=penalty;
+          amounts.coordinator=platformPenaltySats(penalty,trade.economics);
+          amounts[role==="buyer"?"seller":"buyer"]=penalty-amounts.coordinator;
         }
       }
     }
@@ -615,19 +678,9 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
   validateTradePolicy(trade,d);
   if(d.outcome==="early_refund"){
     const role=d.executor;
-    const sellerDefault=d.sellerDefault||d.earlyCancellation?.sellerDefault;
-    if(!role||!d.taker||!d.locks.length||d.locks.length>2||new Set(d.locks.map(l=>l.role)).size!==d.locks.length||new Set(d.locks.map(l=>`${l.txid}:${l.vout}`)).size!==d.locks.length)
+    const lock=d.locks[0];
+    if(!role||!d.taker||d.locks.length!==1||!validLock(trade,d,lock)||contributionOwner(lock.role,trade.maker_role)!==role)
       throw new Error("Financial early return needs this trader's exact contribution.");
-    let bond=0n;
-    for(const lock of d.locks){
-      const policy=binding(trade,lock.role,d);
-      if(!["maker_bond","taker_bond","principal"].includes(lock.role)||!sellerDefault&&policy.owner!==role||lock.value!==Number(lock.role==="principal"?trade.principal_sats:lock.role==="maker_bond"?trade.maker_bond_sats:trade.taker_bond_sats)||lock.script!==hex(escrowContract(policy).pkScript))throw new Error("Financial early return changes a contribution.");
-      if(lock.role!=="principal")bond=BigInt(lock.value);
-    }
-    const canceller=d.earlyCancellation?.consent.command.actor??participant(trade,role,d).actor;
-    if(sellerDefault&&(role!=="buyer"||trade.maker_role!=="seller"||!d.makerBondPaired||
-      d.locks.length!==2||d.locks.some(lock=>lock.role==="principal")))throw new Error("Financial seller default needs the two paired deposits.");
-    if(roleOf(trade,canceller)===role&&!bond)throw new Error("Your deposit must be confirmed before cancelling.");
     return payoutOutputs(trade,d);
   }
   if(d.outcome==="pairing"){
@@ -636,7 +689,7 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
       lock.value!==Number(trade.maker_bond_sats)||lock.script!==hex(escrowContract(binding(trade,"maker_bond",d)).pkScript))
       throw new Error("Financial bond pairing must preserve the original publication deposit.");
     const pairedDetails:TradeDetails={...d,makerBondPaired:true};
-    return [{script:escrowContract(binding(trade,"maker_bond",pairedDetails)).pkScript,amount:BigInt(lock.value),owner:undefined}];
+    return [{script:escrowContract(binding(trade,"maker_bond",pairedDetails)).pkScript,amount:BigInt(lockValue(trade,pairedDetails,"maker_bond")),owner:undefined}];
   }
   if(d.outcome==="withdrawal"){
     if(!["listed","paused","withdrawing","withdrawn"].includes(trade.state)||trade.taker||d.taker||d.locks.length!==1||
@@ -645,29 +698,30 @@ export function payouts(value:TradeInput,parsed?:TradeDetails) {
     return payoutOutputs(trade,d);
   }
   if(d.outcome==="refund"||d.outcome==="dispute"){
-    // Matched: maker bond alone; seller-makers can add either contribution;
-    // seller-takers fund bond + principal together. Every subset still needs
-    // both exact persona consents; no absent contribution or penalty is invented.
     if(!["matched","funded","payment_sent","cancelling","refunding","refunded","disputed","adjudicating","resolved"].includes(trade.state)||!d.taker||
-      !d.locks.length||d.locks.length>3||!d.locks.some(l=>l.role==="maker_bond")||
-      new Set(d.locks.map(l=>l.role)).size!==d.locks.length||new Set(d.locks.map(l=>`${l.txid}:${l.vout}`)).size!==d.locks.length||
-      trade.maker_role==="buyer"&&d.locks.length===2)
-      throw new Error("Financial refund requires a reachable exact set of locked contributions.");
-    for(const lock of d.locks){
-      if(!["maker_bond","taker_bond","principal"].includes(lock.role)||lock.value!==Number(lock.role==="principal"?trade.principal_sats:lock.role==="maker_bond"?trade.maker_bond_sats:trade.taker_bond_sats)||
-        lock.script!==hex(escrowContract(binding(trade,lock.role,d)).pkScript))
-        throw new Error("Financial refund lock differs from its original owner, script or amount.");
-    }
-    if(d.outcome==="dispute"){
-      if(!d.allocation||!d.makerBondPaired||d.locks.length!==3)throw new Error("Financial percentage allocation requires fully secured paired escrow.");
-    }
+      !validContributions(trade,d))
+      throw new Error("Financial refund requires the exact locked contributions.");
+    if(d.outcome==="dispute"&&(!d.allocation||!d.makerBondPaired))
+      throw new Error("Financial percentage allocation requires fully secured paired escrow.");
     return payoutOutputs(trade,d);
   }
   if(d.outcome!==undefined)throw new Error("Financial trade outcome is unsupported.");
+  if(!d.makerBondPaired||!validContributions(trade,d))throw new Error("Financial trade needs both exact paired contributions.");
   return payoutOutputs(trade,d);
 }
 
-export const ownedPayouts=(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDetails)=>payouts(value,parsed).flatMap((out,i)=>out.owner===role?[i]:[]);
+export function ownedPayouts(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDetails){
+  const d=parsed??details(value);
+  if(d.outcome==="pairing"&&tradeOf(value).maker_role==="seller"){
+    if(role!=="seller"||!d.released)return [];
+    const tx=financialPSBT(d.released.signedArkTx);
+    if(tx.outputsLength===2)return [];
+    if(tx.outputsLength!==3||hex(tx.getOutput(1).script!)!==hex(ArkAddress.decode(d.maker.address).pkScript))
+      throw new Error("Seller pairing changed the wallet change output.");
+    return [1];
+  }
+  return payouts(value,d).flatMap((out,i)=>out.owner===role?[i]:[]);
+}
 export const escrowAddress=(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails)=>{
   const trade=tradeOf(value),d=parsed??details(value);
   return new ArkAddress(unhex(d.operator),escrowContract(binding(trade,role,d)).pkScript.slice(2),CHAIN.hrp).encode();
@@ -689,17 +743,10 @@ export function canCancelEarly(value:TradeInput,actor:string,parsed?:TradeDetail
  const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
  return !!role&&trade.state==="matched"&&!!d.taker&&!d.outcome&&!d.payout&&!d.released&&!d.earlyCancellation&&
   !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&
-  d.locks.some(lock=>lock.role!=="principal"&&contributionOwner(lock.role,trade.maker_role)===role);
+  hasBothEscrowLocks(d);
 }
 export function disputeWindowOpen(d:Pick<TradeDetails,"fundingDeadline">,now:number){
  return !!d.fundingDeadline && d.fundingDeadline>0 && now>=d.fundingDeadline*1000;
-}
-export function postMatchPairing(d:TradeDetails){
- return !!d.directFunding;
-}
-export function sellerPrincipalApproved(trade:Trade,d=details(trade)){
- return postMatchPairing(d)&&trade.maker_role==="seller"&&!!d.pairingConsent&&
-  JSON.parse(d.pairingConsent.command.payload).securePrincipal===trade.principal_sats;
 }
 // Local eligibility over recorded terms. The existing action verification and
 // the locked coordinator transition still authenticate the signed match.
@@ -710,14 +757,8 @@ function fundingClosureDue(trade:Trade,actor:string,now:number,d:TradeDetails){
 export function canCloseMakerTimeout(trade:Trade,actor:string,now:number,d=details(trade)){
  return !d.makerBondPaired&&trade.taker===actor&&fundingClosureDue(trade,actor,now,d);
 }
-export function canCloseSellerDefault(trade:Trade,actor:string,now:number,d=details(trade)){
- return trade.maker_role==="seller"&&roleOf(trade,actor)==="buyer"&&!!d.makerBondPaired&&
-  d.locks.length===2&&d.locks.some(lock=>lock.role==="taker_bond")&&d.locks.some(lock=>lock.role==="maker_bond")&&fundingClosureDue(trade,actor,now,d);
-}
 export function fundingClosurePlan(trade:Trade,actor:string,now:number,d=details(trade)){
- const closure=canCloseMakerTimeout(trade,actor,now,d)?{makerTimeout:true as const}:
-  canCloseSellerDefault(trade,actor,now,d)?{sellerDefault:true as const}:undefined;
- if(closure)return settlementPlan(trade,{outcome:"early_refund",actor,parsed:{...d,...closure}});
+ if(canCloseMakerTimeout(trade,actor,now,d))return settlementPlan(trade,{outcome:"early_refund",actor,parsed:{...d,makerTimeout:true}});
 }
 
 export function earlyReturnAmounts(plan:SettlementPlan){
@@ -730,13 +771,10 @@ export function earlyReturnAmounts(plan:SettlementPlan){
 
 export function makerPenalty(trade:Trade){
   const posted=BigInt(trade.maker_bond_sats), selected=BigInt(trade.fiat_minor), maximum=BigInt(trade.maximum_fiat_minor!);
-  if(selected===maximum)return posted;
-  const proportional=posted*selected/maximum;
-  if(proportional>posted-330n)return posted-330n;
-  return proportional<660n?660n:proportional;
+  return matchedPenalty(posted,selected,maximum,trade.economics);
 }
 export function makerTimeoutSplit(trade:Trade){
- const matchedDeposit=makerPenalty(trade),platformFee=matchedDeposit/2n;
+ const matchedDeposit=makerPenalty(trade),platformFee=platformPenaltySats(matchedDeposit,trade.economics);
  return {compensation:matchedDeposit-platformFee,platformFee};
 }
 
@@ -755,10 +793,10 @@ export function earlyReturnSummary(trade:Trade,actor:string,d=details(trade)){
  }
  const otherRole=openerRole==="buyer"?"seller":"buyer";
  const independent=d.locks.some(lock=>contributionOwner(lock.role,trade.maker_role)===role);
- const ownReturn=actor===opener?opening[role]:early.sellerDefault||!independent?0n:
+ const ownReturn=actor===opener?opening[role]:!independent?0n:
   earlyReturnAmounts(settlementPlan(trade,{outcome:"early_refund",actor,parsed:d}))[role];
  const openingObserved=!!early.returns[opener]?.observed;
- const compensation=early.sellerDefault?makerPenalty(trade)-opening.coordinator:opening[otherRole];
+ const compensation=opening[otherRole];
  const observedAmount=(early.returns[actor]?.observed?ownReturn:0n)+
   (actor!==opener&&openingObserved?opening[otherRole]:0n);
  return {ownReturn,observedAmount,openingObserved,compensation,platformFee:opening.coordinator};
@@ -778,14 +816,13 @@ export function verifyEarlyCancellation(value:TradeInput,parsed?:TradeDetails){
   if(c.action!==action||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||!roleOf(trade,c.actor)||
    !ed25519.verify(consentBytes(proof.signature),tradeCommandBytes(c),consentBytes(c.actor)))throw new Error("Financial early return consent is invalid.");
   const p=JSON.parse(c.payload);
-  if(p.generation!==d.generation||(!p.payout&&!(action==="return_cancelled"&&p.refresh))||!Array.isArray(p.locks))throw new Error("Financial early return changes its generation or inputs.");
+  if(p.generation!==d.generation||!!p.payout===!!p.refresh||p.refresh&&action==="cancel_early"&&!p.makerTimeout||!Array.isArray(p.locks))throw new Error("Financial early return changes its generation or inputs.");
   return p;
  };
  const p=validate(opening,"cancel_early");
- const original=p.locks as LockedOutput[],sameLock=(a:LockedOutput,b:LockedOutput)=>
-  a.role===b.role&&a.txid===b.txid&&a.vout===b.vout&&a.value===b.value&&a.script===b.script;
- const sellerDefault=early.sellerDefault===true,makerTimeout=early.makerTimeout===true;
- if(!!p.makerTimeout!==makerTimeout||makerTimeout&&(sellerDefault||!postMatchPairing(d)||d.makerBondPaired||opening.command.actor!==trade.taker))
+ const original=p.locks as LockedOutput[];
+ const makerTimeout=early.makerTimeout===true;
+ if(!!p.makerTimeout!==makerTimeout||makerTimeout&&(!d.directFunding||d.makerBondPaired||opening.command.actor!==trade.taker))
   throw new Error("Financial maker timeout differs from the matched taker's consent.");
  if(makerTimeout&&d.latestMatchAt){
    const claim=early.penalty,bond=original.find(lock=>lock.role==="maker_bond");
@@ -793,28 +830,24 @@ export function verifyEarlyCancellation(value:TradeInput,parsed?:TradeDetails){
      throw new Error("The maker penalty differs from the signed funding deadline.");
    const tx=financialPSBT(claim.arkTx),cp=financialPSBT(claim.checkpoint);
    const inputs=selectedInputs({signedArkTx:claim.arkTx,checkpointTxs:[claim.checkpoint]});
-   const amount=makerPenalty(trade);
-   const outputs=([[d.taker.address,amount-amount/2n],[d.feeAddress,amount/2n],[d.maker.address,BigInt(bond.value)-amount]] as const).filter(([,value])=>value!==0n);
+   const {compensation,platformFee}=makerTimeoutSplit(trade);
+   const outputs=([[d.taker.address,compensation],[d.feeAddress,platformFee],[d.maker.address,BigInt(bond.value)-compensation-platformFee]] as const).filter(([,value])=>value!==0n);
    if(tx.id!==claim.operation||tx.lockTime!==claim.at||cp.lockTime!==claim.at||inputs.length!==1||
      inputs[0].txid!==bond.txid||inputs[0].vout!==bond.vout||inputs[0].script!==bond.script||inputs[0].value!==BigInt(bond.value)||
      tx.outputsLength!==outputs.length+1||outputs.some(([address,value],i)=>value<330n||tx.getOutput(i).amount!==value||hex(tx.getOutput(i).script!)!==hex(ArkAddress.decode(address).pkScript))||
      tx.getOutput(outputs.length).amount!==0n||hex(tx.getOutput(outputs.length).script!)!==hex(P2A.script))
      throw new Error("The maker penalty changes its authorized input or allocation.");
  }
- const expected=d.executor&&!sellerDefault?original.filter(lock=>binding(trade,lock.role,d).owner===d.executor):original;
- if(!!p.sellerDefault!==sellerDefault||sellerDefault&&
-  (trade.maker_role!=="seller"||!d.makerBondPaired||roleOf(trade,opening.command.actor)!=="buyer"||
-   original.length!==2||original.some(lock=>lock.role==="principal")||Object.keys(early.returns).length!==1))
-  throw new Error("Financial seller-default authority differs from the exact buyer consent.");
+ const expected=d.executor?original.filter(lock=>binding(trade,lock.role,d).owner===d.executor):original;
  if(p.previousState!=="matched"||!early.returns[opening.command.actor]||Object.keys(early.returns).length>2||
-  !original.length||original.length>3||!original.some(lock=>lock.role==="maker_bond")||
-  expected.length!==d.locks.length||d.locks.some((lock,i)=>!sameLock(lock,expected[i])))throw new Error("Financial early cancellation changes its original contributions.");
+  !validContributions(trade,d,original)||
+  !sameEscrowLocks(d.locks,expected))throw new Error("Financial early cancellation changes its original contributions.");
  for(const [actor,leg]of Object.entries(early.returns)){
   const payload=validate(leg.consent,actor===opening.command.actor?"cancel_early":"return_cancelled");
-  if(leg.consent.command.actor!==actor||!!payload.sellerDefault!==sellerDefault||!!payload.makerTimeout!==(actor===opening.command.actor&&makerTimeout)||JSON.stringify(payload.locks)!==JSON.stringify(p.locks))throw new Error("Financial early return changes its owner or contributions.");
+  if(leg.consent.command.actor!==actor||!!payload.makerTimeout!==(actor===opening.command.actor&&makerTimeout)||!sameEscrowLocks(payload.locks,original))throw new Error("Financial early return changes its owner or contributions.");
   if(!!leg.batch!==!!payload.refresh)throw new Error("Financial return transport differs from consent.");
   if(leg.batch){
-    if(actor===opening.command.actor||payload.payout||leg.preparation||leg.observed&&!/^[0-9a-f]{64}$/.test(leg.observed))throw new Error("Invalid independent batch return.");
+    if(actor===opening.command.actor&&(!makerTimeout||leg.consent.signature!==opening.signature)||payload.payout||leg.preparation||leg.observed&&!/^[0-9a-f]{64}$/.test(leg.observed))throw new Error("Invalid independent batch return.");
     const plan=settlementPlan(trade,{outcome:"early_refund",actor,parsed:{...d,locks:original}});
     validateDisputeRefresh(trade,plan.details,plan.locks,actor,payload.refresh);
     continue;
@@ -878,12 +911,14 @@ const verifiedDisputeRefreshes=new Set<string>();
 export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:TradeDetails,forfeitOutputScript=defaultForfeitScript,dust=330n,sponsor?:EscrowRenewalSponsor){
   const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
   const withdrawal=d.outcome==="withdrawal";
-  const independent=d.outcome==="early_refund"&&role===d.executor&&!d.earlyCancellation?.sellerDefault&&d.earlyCancellation?.consent.command.actor!==actor;
-  if(!role||d.outcome==="early_refund"&&!independent||(independent&&(d.locks.length<1||d.locks.length>2||d.locks.some(l=>binding(trade,l.role,d).owner!==role)))||(!independent&&!withdrawal&&(!d.makerBondPaired||d.locks.length!==3))||
+  const early=d.earlyCancellation;
+  const independent=d.outcome==="early_refund"&&role===d.executor&&
+    (early?.makerTimeout||d.makerTimeout?actor===trade.taker&&!d.makerBondPaired&&(!early||early.consent.command.actor===actor):early?.consent.command.actor!==actor);
+  if(!role||d.outcome==="early_refund"&&!independent||(independent&&(d.locks.length!==1||d.locks.some(l=>binding(trade,l.role,d).owner!==role)))||(!independent&&!withdrawal&&(!d.makerBondPaired||!validContributions(trade,d)))||
     (withdrawal&&(actor!==trade.maker||d.makerBondPaired||d.locks.length!==1)))
     throw new Error("Financial batch needs its exact escrow contributors.");
   for(const lock of d.locks){
-    if(lock.script!==hex(escrowContract(binding(trade,lock.role,d)).pkScript))
+    if(!validLock(trade,d,lock))
       throw new Error("Financial dispute refresh lock script differs from the trade policy.");
   }
   const plan=settlementPlan(trade,{outcome:independent?"early_refund":withdrawal?"withdrawal":"dispute",executor:role,parsed:d}),inputs=tradeInputs(plan,plan.details);
@@ -921,12 +956,21 @@ export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:Tra
   return {proof,message,forfeits};
 }
 
+// Transaction IDs omit the previous output, spending leaf and signature flags.
+function inputBinding(signed:Transaction,expected:Transaction,index:number){
+  const actual=signed.getInput(index),base=expected.getInput(index);
+  if(!actual.witnessUtxo||!base.witnessUtxo||actual.witnessUtxo.amount!==base.witnessUtxo.amount||
+    !equalBytes(actual.witnessUtxo.script,base.witnessUtxo.script)||(actual.sighashType??0)!==(base.sighashType??0)||
+    actual.tapLeafScript?.length!==1||base.tapLeafScript?.length!==1||!equalBytes(actual.tapLeafScript[0][1],base.tapLeafScript[0][1]))
+    throw new Error("Financial signing metadata differs from the approved template.");
+}
+
 export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|undefined,locks:LockedOutput[],actor:string,refresh:DisputeRefresh,required?:string[],sponsor?:EscrowRenewalSponsor&{ownerKey:string}){
   const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
   const count=locks.length+(sponsor?1:0);
-  if(!role||!refresh||typeof refresh.proof!=="string"||typeof refresh.message!=="string"||!Array.isArray(refresh.forfeits)||d.outcome!=="early_refund"&&locks.length!==(d.outcome==="withdrawal"?1:3)||refresh.forfeits.length!==count||refresh.feeSats!==sponsor?.feeSats)
+  if(!role||!refresh||typeof refresh.proof!=="string"||typeof refresh.message!=="string"||!Array.isArray(refresh.forfeits)||d.outcome!=="early_refund"&&locks.length!==(d.outcome==="withdrawal"?1:2)||refresh.forfeits.length!==count||refresh.feeSats!==sponsor?.feeSats)
     throw new Error("Financial dispute refresh is incomplete.");
-  const cacheKey=!required&&!sponsor?JSON.stringify([trade.id,trade.maker,trade.taker,trade.maker_role,trade.principal_sats,trade.maker_bond_sats,trade.taker_bond_sats,d.generation,d.operator,d.arbiter,d.delay,d.makerBondPaired,d.outcome,d.maker.address,d.maker.key,d.taker?.address,d.taker?.key,d.executor,d.earlyCancellation?.consent.command.actor,d.earlyCancellation?.sellerDefault,actor,locks,refresh]):undefined;
+  const cacheKey=!required&&!sponsor?JSON.stringify([trade.id,trade.maker,trade.taker,trade.maker_role,trade.principal_sats,trade.maker_bond_sats,trade.taker_bond_sats,d.generation,d.operator,d.arbiter,d.delay,d.makerBondPaired,d.outcome,d.maker.address,d.maker.key,d.taker?.address,d.taker?.key,d.executor,d.earlyCancellation?.consent.command.actor,d.earlyCancellation?.makerTimeout,d.makerTimeout,actor,locks,refresh]):undefined;
   if(cacheKey&&verifiedDisputeRefreshes.has(cacheKey))return;
   const baseDetails:TradeDetails={...d,locks};
   const template=disputeRefreshTemplate(trade,actor,baseDetails,undefined,undefined,sponsor);
@@ -934,13 +978,6 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
   const proof=financialPSBT(refresh.proof);
   if(proof.id!==template.proof.id||proof.inputsLength!==count+1||proof.outputsLength!==template.proof.outputsLength)
     throw new Error("Financial dispute refresh proof differs from the exact escrow inputs.");
-  const inputBinding=(signed:Transaction,expected:Transaction,index:number)=>{
-    const actual=signed.getInput(index),base=expected.getInput(index);
-    if(actual.witnessUtxo?.amount!==base.witnessUtxo?.amount||!actual.witnessUtxo||!base.witnessUtxo||
-      hex(actual.witnessUtxo.script)!==hex(base.witnessUtxo.script)||actual.tapLeafScript?.length!==1||
-      !base.tapLeafScript||hex(actual.tapLeafScript[0][1])!==hex(base.tapLeafScript[0][1]))
-      throw new Error("Financial dispute refresh signing metadata differs.");
-  };
   inputBinding(proof,template.proof,0);
   const check=required??[participant(trade,role,d).key];
   if(check.length||proof.getInput(0).tapScriptSig?.length)verifyTapscriptSignatures(proof,0,check,[],[1]);
@@ -949,7 +986,7 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
     inputBinding(proof,template.proof,i+1);
     if(signers.length||proof.getInput(i+1).tapScriptSig?.length)verifyTapscriptSignatures(proof,i+1,signers,[],[1]);
     const forfeit=financialPSBT(refresh.forfeits[i]);
-    if(forfeit.id!==template.forfeits[i].id||forfeit.inputsLength!==1||forfeit.outputsLength!==2||forfeit.getInput(0).sighashType!==0x81)
+    if(forfeit.id!==template.forfeits[i].id||forfeit.inputsLength!==1||forfeit.outputsLength!==2)
       throw new Error("Financial dispute refresh forfeit transaction differs.");
     inputBinding(forfeit,template.forfeits[i],0);
     if(signers.length||forfeit.getInput(0).tapScriptSig?.length)verifyTapscriptSignatures(forfeit,0,signers,[],[0x81]);
@@ -960,24 +997,30 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
   }
 }
 
-export function disputeRefreshProofBytes(value:TradeInput,parsed?:TradeDetails,proof?:Pick<DisputeRefreshProof,"commitmentTxid"|"refreshedAt"|"locks">){
-  const trade=tradeOf(value),d=parsed??details(value),p=proof??d.refreshProof!;
+type RefreshFields=Pick<DisputeRefreshProof,"commitmentTxid"|"refreshedAt"|"locks">;
+function refreshProofBytes(domain:"arket.dispute-refresh.v1"|"arket.readiness-refresh.v1",trade:Trade,d:TradeDetails,consent:SignedTradeCommand,p:RefreshFields){
+  // Recreate Go's Lock field order even if storage reordered JSON properties.
+  const locks=p.locks.map(({role,txid,vout,value,script})=>({role,txid,vout,value,script}));
   return new TextEncoder().encode(JSON.stringify([
-    "arket.dispute-refresh.v1",COORDINATOR,NETWORK,POLICY,trade.id,d.generation,
-    d.dispute!.command.command_id,rulingDigest(d.dispute!),p.commitmentTxid,p.refreshedAt,p.locks,
+    domain,COORDINATOR,NETWORK,POLICY,trade.id,d.generation,
+    consent.command.command_id,rulingDigest(consent),p.commitmentTxid,p.refreshedAt,locks,
   ]));
+}
+export function disputeRefreshProofBytes(value:TradeInput,parsed?:TradeDetails,proof?:RefreshFields){
+  const d=parsed??details(value);
+  return refreshProofBytes("arket.dispute-refresh.v1",tradeOf(value),d,d.dispute!,proof??d.refreshProof!);
 }
 
 export function verifyDisputeRefreshProof(value:TradeInput,parsed:TradeDetails|undefined,originalLocks:LockedOutput[],refresh?:DisputeRefresh){
   const trade=tradeOf(value),d=parsed??details(value),proof=d.refreshProof;
   if(!proof||!refresh||!/^[0-9a-f]{64}$/.test(proof.commitmentTxid)||!Number.isSafeInteger(proof.refreshedAt)||proof.refreshedAt<=0||
-    !/^[0-9a-f]{128}$/.test(proof.signature)||!Array.isArray(proof.locks)||proof.locks.length!==3||
-    JSON.stringify(proof.locks)!==JSON.stringify(d.locks))
+    !/^[0-9a-f]{128}$/.test(proof.signature)||!Array.isArray(proof.locks)||!validContributions(trade,d,originalLocks)||proof.locks.length!==2||
+    !sameEscrowLocks(proof.locks,d.locks))
     throw new Error("Financial dispute refresh proof is incomplete.");
   const leafTxid=d.locks[0].txid;
   if(!/^[0-9a-f]{64}$/.test(leafTxid)||originalLocks.some(lock=>lock.txid===leafTxid))
     throw new Error("Financial dispute refresh output transaction is invalid.");
-  for(let i=0;i<3;i++){
+  for(let i=0;i<d.locks.length;i++){
     const orig=originalLocks[i],curr=d.locks[i];
     if(!orig||curr.role!==orig.role||curr.value!==orig.value||curr.script!==orig.script||curr.txid!==leafTxid||curr.vout!==i)
       throw new Error("Financial dispute refresh changes an escrow contribution.");
@@ -987,17 +1030,36 @@ export function verifyDisputeRefreshProof(value:TradeInput,parsed:TradeDetails|u
 }
 
 export function originalDisputeLocks(value:TradeInput,parsed?:TradeDetails):LockedOutput[]{
+  return escrowLockHistory(value,parsed).at(-1)!;
+}
+
+// Newest first. Verify every link before using an earlier approval, including
+// one made after an intermediate renewal while the buyer was online.
+export function escrowLockHistory(value:TradeInput,parsed?:TradeDetails):LockedOutput[][]{
   const trade=tradeOf(value),d=parsed??details(value);
   let locks=d.locks;
+  const history=[locks];
   if(d.refreshProof&&d.dispute){
     verifyDispute(trade,d);
     locks=JSON.parse(d.dispute.command.payload).locks as LockedOutput[];
+    history.push(locks);
   }
-  if(!d.readinessProof)return locks;
-  for(const record of [...(d.renewalHistory??[])].reverse()){
-    locks=verifyQuietRenewal(trade,d,locks,record.consent,record.proof,"renew_escrow");
+  if(!d.readinessProof){
+    if(d.renewalHistory?.length)throw new Error("Missing original escrow renewal.");
+    return history;
   }
-  return verifyQuietRenewal(trade,d,locks,d.readinessRenewal,d.readinessProof,d.readinessRenewal?.command.action==="renew_escrow"?"renew_escrow":"payout");
+  const replacements=new Set<string>();
+  for(let i=d.renewalHistory?.length??0;i>=0;i--){
+    const record=i?d.renewalHistory![i-1]:undefined;
+    const consent=record?record.consent:d.readinessRenewal;
+    const proof=record?record.proof:d.readinessProof;
+    const prior=verifyQuietRenewal(trade,d,locks,consent,proof,record||consent?.command.action==="renew_escrow"?"renew_escrow":"payout");
+    replacements.add(locks[0].txid);
+    if(prior.some((l:LockedOutput)=>replacements.has(l.txid)))throw new Error("Renewal reused a previous contribution.");
+    history.push(prior);
+    locks=prior;
+  }
+  return history;
 }
 
 function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],consent:SignedTradeCommand|undefined,proof:DisputeRefreshProof,action:"payout"|"renew_escrow"){
@@ -1006,20 +1068,21 @@ function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],cons
     (!roleOf(trade,c.actor)||action==="payout"&&roleOf(trade,c.actor)!=="buyer")||!ed25519.verify(consentBytes(consent.signature),tradeCommandBytes(c),consentBytes(c.actor)))
     throw new Error("The renewed escrow is missing its signed participant authorization.");
   const p=JSON.parse(c.payload);
-  if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==3||!p.refresh||
-    JSON.stringify(proof.locks)!==JSON.stringify(locks)||locks.length!==3||
+  if(p.generation!==d.generation||!Array.isArray(p.locks)||!validContributions(trade,d,p.locks)||!p.refresh||
+    !/^[0-9a-f]{64}$/.test(proof.commitmentTxid)||!Number.isSafeInteger(proof.refreshedAt)||proof.refreshedAt<=0||
+    !sameEscrowLocks(proof.locks,locks)||locks.length!==2||!/^[0-9a-f]{64}$/.test(locks[0].txid)||
     locks.some((l,i)=>l.role!==p.locks[i].role||l.value!==p.locks[i].value||l.script!==p.locks[i].script||
       l.vout!==i||l.txid!==locks[0].txid||p.locks.some((old:LockedOutput)=>old.txid===l.txid)))
     throw new Error("Renewal changed the secured contributions.");
-  const message=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,POLICY,trade.id,d.generation,c.command_id,rulingDigest(consent),proof.commitmentTxid,proof.refreshedAt,proof.locks]);
-  if(!schnorr.verify(consentBytes(proof.signature),sha256(new TextEncoder().encode(message)),consentBytes(d.arbiter)))
+  const message=refreshProofBytes("arket.readiness-refresh.v1",trade,d,consent,proof);
+  if(!schnorr.verify(consentBytes(proof.signature),sha256(message),consentBytes(d.arbiter)))
     throw new Error("The renewed escrow has an invalid coordinator signature.");
   if(p.refresh.feeSats){
     // Replay the signed intent against the observed replacements. The sponsor
     // was verified separately at admission. Only its input may pay the fee.
     const tx=financialPSBT(p.refresh.proof),fee=p.refresh.feeSats;
-    const input=tx.getInput(4),change=tx.getOutput(3);
-    if(action!=="renew_escrow"||!Number.isSafeInteger(fee)||fee<=0||tx.inputsLength!==5||tx.outputsLength!==4||
+    const input=tx.getInput(locks.length+1),change=tx.getOutput(locks.length);
+    if(action!=="renew_escrow"||!Number.isSafeInteger(fee)||fee<=0||tx.inputsLength!==locks.length+2||tx.outputsLength!==locks.length+1||
       !input.witnessUtxo||!change.script||hex(change.script)!==hex(input.witnessUtxo.script)||change.amount!==input.witnessUtxo.amount-BigInt(fee))
       throw new Error("Invalid sponsored escrow renewal.");
     for(const [i,lock] of (p.locks as LockedOutput[]).entries()){
@@ -1037,12 +1100,12 @@ export function verifyDispute(value:TradeInput,parsed?:TradeDetails){
  if(!c||c.action!=="dispute"||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||!roleOf(trade,c.actor)||
   !ed25519.verify(consentBytes(s.signature),tradeCommandBytes(c),consentBytes(c.actor)))throw new Error("Financial dispute opening authorization is invalid.");
  const p=JSON.parse(c.payload);
- if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==3||!["matched","funded","payment_sent","cancelling"].includes(p.previousState))
+ if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==2||!["matched","funded","payment_sent","cancelling"].includes(p.previousState))
   throw new Error("Financial dispute changed its funding generation or exact inputs.");
  if(p.refresh!==undefined)validateDisputeRefresh(trade,d,p.locks,c.actor,p.refresh);
  if(d.refreshProof){
   verifyDisputeRefreshProof(trade,d,p.locks,p.refresh);
- }else if(JSON.stringify(p.locks)!==JSON.stringify(d.locks)){
+ }else if(!sameEscrowLocks(p.locks,d.locks)){
   throw new Error("Financial dispute changed its funding generation or exact inputs.");
  }
 }
@@ -1070,13 +1133,13 @@ export function verifyRuling(value:TradeInput,payout?:Payout,parsed?:TradeDetail
   !schnorr.verify(consentBytes(s.signature),sha256(tradeCommandBytes(c)),consentBytes(d.arbiter)))throw new Error("The platform's ruling signature is invalid.");
  const p=JSON.parse(c.payload);
  verifyPriorRuling(trade,d,p.evidenceIDs);
- if(trade.policy_id!==POLICY||!d.makerBondPaired||d.locks.length!==3||d.outcome!=="dispute"||p.generation!==d.generation||p.dispute!==d.dispute!.command.command_id||
+ if(trade.policy_id!==POLICY||!d.makerBondPaired||d.locks.length!==2||d.outcome!=="dispute"||p.generation!==d.generation||p.dispute!==d.dispute!.command.command_id||
   p.executor!==undefined||p.payout!==undefined||p.penaltySats!=="0"||p.reviewed!==true||!Array.isArray(p.evidenceIDs)||!p.evidenceIDs.length||!p.bundles)
   throw new Error("Financial ruling changes its allocation, fees, penalties or evidence.");
  const roles=approverRoles(p.approvers);
  if(!roles.length||p.approvers!==d.approvers||Object.keys(p.bundles).length!==roles.length||roles.some(role=>!p.bundles[role]))throw new Error("Financial ruling changes its permitted trader signatures.");
  if(!d.allocation||!Array.isArray(p.allocation)||d.allocation.length!==p.allocation.length||d.allocation.some((row,i)=>["role","buyerBps","sellerBps","arbiterBps"].some(key=>p.allocation[i]?.[key]!==row[key as keyof typeof row])))throw new Error("Financial ruling contribution allocation differs.");
- const amounts=allocateContributions(d.locks,d.allocation);
+ const amounts=allocateContributions(trade,d.allocation);
  if(p.feeSats!==amounts.arbiter.toString())throw new Error("Financial platform dispute fee differs from the exact award.");
  if(d.executor&&(!roles.includes(d.executor)||!rulingConsent(trade,participant(trade,d.executor,d).actor,d)))throw new Error("Financial ruling selection is not authenticated.");
  if(!d.executor&&(d.rulingSelection||d.released||d.preparation))throw new Error("Financial ruling has no accepted trader selection.");
@@ -1104,6 +1167,78 @@ export function verifyRefundConsent(value:TradeInput,payout:Payout,accepted=true
   }
 }
 
+// The buyer approves the original contributions and the exact destinations
+// and values, independent of which replacement outpoints back them later.
+export function renewedReleaseDigest(trade:Trade,d:TradeDetails):string{
+  if(trade.policy_id!==POLICY||!d.makerBondPaired||d.outcome||d.dispute||!d.paymentReadyAt||!d.readinessRenewal||
+    d.locks.length!==2||(!d.readinessProof&&d.renewalHistory?.length))
+    throw new Error("Renewed payment requires fully paired escrow.");
+  const locks=originalDisputeLocks(trade,d);
+  if(!validContributions(trade,d,locks))
+    throw new Error("Renewed payment changed the original contributions.");
+  const terms=["arket.renewed-release.v1",NETWORK,COORDINATOR,POLICY,releasePolicy.codeHash,trade.id,d.generation,d.paymentReadyAt,participant(trade,"seller",d).actor,
+    ...locks.map(l=>[l.role,l.txid,l.vout,l.value,l.script]),
+    ...payouts(trade,d).map(o=>[Number(o.amount),hex(o.script)])];
+  return hex(sha256(new TextEncoder().encode(JSON.stringify(terms))));
+}
+
+// Either wallet can save the next free renewal during release review. Only
+// the signed advance approval and its scheduling metadata may have changed.
+// An executed renewal changes outpoints and requires a new review.
+export function sameReleaseAfterRenewalApproval(before:Trade,after:Trade,actor:string){
+  if(before.id!==after.id||before.state!=="payment_sent"||after.state!=="payment_sent"||
+    before.revision===after.revision||!before.details||!after.details||!/^\d+$/.test(before.revision)||
+    String(BigInt(before.revision)+1n)!==after.revision||roleOf(before,actor)!=="seller")return false;
+  try{
+    const prior=details(before),current=details(after),authorization=current.renewal,c=authorization?.command;
+    if(!prior.readinessProof||!prior.paymentReport||prior.payout||currentEscrowRenewal(prior)||!authorization||!c||
+      c.action!=="renew_escrow"||!roleOf(before,c.actor)||c.trade_id!==before.id||c.expected_revision!==before.revision||
+      c.network!==NETWORK||c.coordinator!==COORDINATOR||
+      !ed25519.verify(consentBytes(authorization.signature),tradeCommandBytes(c),consentBytes(c.actor)))return false;
+    const p=JSON.parse(c.payload);
+    if(p.generation!==current.generation||p.dispute!==undefined||!p.refresh||(p.refresh.feeSats??0)!==0||!sameEscrowLocks(p.locks,current.locks))return false;
+    const terms=(t:Trade,d:TradeDetails)=>JSON.stringify({...t,revision:undefined,event_at:undefined,event_seq:undefined,
+      details:{...d,renewal:undefined,followUpAt:undefined}});
+    if(terms(before,prior)!==terms(after,current))return false;
+    validateDisputeRefresh(before,prior,prior.locks,c.actor,p.refresh);
+    return true;
+  }catch{return false;}
+}
+
+function verifyPaymentReport(trade:Trade,d:TradeDetails){
+  const report=d.paymentReport,c=report?.command;
+  if(!report||!c||d.cancellation||d.ruling||!["payment_sent","releasing","completed"].includes(trade.state)||
+    c.action!=="paid"||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||
+    c.actor!==participant(trade,"buyer",d).actor||!ed25519.verify(consentBytes(report.signature),tradeCommandBytes(c),consentBytes(c.actor)))
+    throw new Error("The buyer’s signed payment report is required for settlement.");
+  const digest=renewedReleaseDigest(trade,d);
+  if(JSON.parse(c.payload).renewedRelease!==digest)throw new Error("The payout differs from the buyer’s approval.");
+  return digest;
+}
+
+export function verifyRenewedRelease(trade:Trade,d:TradeDetails){
+  if(!d.readinessProof||d.payout)throw new Error("The payment report only replaces a payout after verified escrow renewal.");
+  return verifyPaymentReport(trade,d);
+}
+
+// The SDK template binds the actual amounts, recipients, checkpoints and
+// anchor. Apply the compiled transaction rules to either signing path.
+function releaseTransaction(payout:Payout){
+  const tx=financialPSBT(payout.signedArkTx),{version,lockTime,sequence,inputs,outputs}=releasePolicy;
+  if(tx.version!==version||tx.lockTime!==lockTime||tx.inputsLength!==inputs||tx.outputsLength!==outputs||
+    payout.checkpointTxs.length!==inputs||tx.getInput(0).sequence!==sequence||tx.getInput(1).sequence!==sequence)
+    throw new Error("The transaction differs from the signed release policy.");
+  return tx;
+}
+
+// The signed command already identifies the trade and its exact revision.
+// Commit to all transactions while allowing the other signers to add signatures.
+export function releaseApproval(payout:Payout){
+  const operation=releaseTransaction(payout).id;
+  const ids=["arket.release.v1",operation,...payout.checkpointTxs.map(cp=>financialPSBT(cp).id),financialPSBT(payout.pendingProof).id];
+  return {operation,payoutDigest:hex(sha256(new TextEncoder().encode(JSON.stringify(ids))))};
+}
+
 export function verifyReleaseConsent(value:TradeInput,payout:Payout,parsed?:TradeDetails){
   // The coordinator owns the arbiter key. Its hints/partial signatures cannot
   // authorize automatic seller signing: require the seller's exact signed intent.
@@ -1120,8 +1255,27 @@ export function verifyReleaseConsent(value:TradeInput,payout:Payout,parsed?:Trad
   if(!c||c.action!==(pairing?"pair_bond":withdrawal?"withdraw":"release")||c.actor!==owner.actor||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||
     !ed25519.verify(unhex(proof.signature),tradeCommandBytes(c),unhex(owner.actor)))
     throw new Error(withdrawal?"Financial trade maker withdrawal authorization is missing or invalid.":"Financial trade seller release authorization is missing or invalid.");
-  const approved=JSON.parse(c.payload).payout as Payout;
-  if(!approved||financialPSBT(approved.signedArkTx).id!==financialPSBT(payout.signedArkTx).id||approved.checkpointTxs.length!==payout.checkpointTxs.length||
+  const payload=JSON.parse(c.payload);
+  if(d.renewedRelease ? payload.renewedRelease!==verifyRenewedRelease(trade,d) : payload.renewedRelease!==undefined)
+    throw new Error("The seller did not approve this settlement path.");
+  if(pairing&&trade.maker_role==="seller"){
+    if(payload.payout!==undefined||payload.generation!==d.generation||payload.securePrincipal!==trade.principal_sats||
+      !sameEscrowLocks(payload.locks,d.locks.filter(lock=>lock.role==="maker_bond"))||
+      payload.operation!==financialPSBT(payout.signedArkTx).id)
+      throw new Error("Financial seller pairing differs from the exact authorized transaction.");
+    return;
+  }
+  if(!withdrawal&&!pairing&&!d.renewedRelease){
+    verifyPaymentReport(trade,d);
+    const approval=releaseApproval(payout);
+    if(payload.payout!==undefined||payload.payoutDigest!==approval.payoutDigest||payload.operation!==approval.operation)
+      throw new Error("Financial trade release differs from the seller's exact authorization.");
+    return;
+  }
+  if(d.renewedRelease&&(payload.payoutDigest!==undefined||payload.operation!==undefined))
+    throw new Error("The seller did not approve this settlement path.");
+  const approved=payload.payout as Payout,proposal=d.renewedRelease?releaseTransaction(payout):financialPSBT(payout.signedArkTx);
+  if(!approved||financialPSBT(approved.signedArkTx).id!==proposal.id||approved.checkpointTxs.length!==payout.checkpointTxs.length||
     approved.checkpointTxs.some((cp,i)=>financialPSBT(cp).id!==financialPSBT(payout.checkpointTxs[i]).id)||
     financialPSBT(approved.pendingProof).id!==financialPSBT(payout.pendingProof).id)
     throw new Error(withdrawal?"Financial trade withdrawal differs from the maker's exact authorization.":"Financial trade release differs from the seller's exact authorization.");
@@ -1129,18 +1283,24 @@ export function verifyReleaseConsent(value:TradeInput,payout:Payout,parsed?:Trad
 
 export function tradeInputs(value:TradeInput,parsed?:TradeDetails){
   const trade=tradeOf(value),d=parsed??details(value);
+  const withArbiter=d.renewedRelease||["dispute","early_refund"].includes(d.outcome??"");
+  const path=!withArbiter?escrowPath.release:payoutExecutor(trade,d)==="seller"?escrowPath.sellerRuling:escrowPath.buyerRuling;
+  // Only an unpaired publication bond has a different tree. Build the paired
+  // contract once per transaction even when both inputs spend it.
+  let paired:ReturnType<typeof escrowContract>|undefined;
   return d.locks.map(coin=>{
-    const policy=binding(trade,coin.role,d),contract=escrowContract(policy),keys=policy.keys;
-    const pubkeys=(coin.role==="maker_bond"&&!policy.paired?[keys[trade.maker_role],keys.arbiter,keys.operator]:(["dispute","early_refund"].includes(d.outcome??"")?[keys[payoutExecutor(trade,d)],keys.arbiter,keys.operator]:[keys.buyer,keys.seller,keys.operator]))
-      .map(unhex);
-    const cooperative=MultisigTapscript.encode({pubkeys});
+    const publication=coin.role==="maker_bond"&&!d.makerBondPaired;
+    const contract=publication?escrowContract(binding(trade,coin.role,d))
+      :paired??=escrowContract(binding(trade,coin.role,d));
+    const index=publication?offerPath.spend:path;
     return {txid:coin.txid,vout:coin.vout,value:coin.value,script:coin.script,tapTree:contract.encode(),
-      tapLeafScript:contract.findLeaf(hex(cooperative.script))};
+      tapLeafScript:contract.findLeaf(hex(contract.scripts[index]))};
   });
 }
 
 export function payoutTemplate(wallet:Pick<Wallet,"serverUnrollScript">,value:TradeInput){
   const plan=settlementPlan(value);
+  if(plan.outcome==="pairing"&&plan.trade.maker_role==="seller")throw new Error("Seller pairing requires the sale amount from the seller’s wallet.");
   return payoutTransactions(wallet,tradeInputs(plan,plan.details),payouts(plan,plan.details));
 }
 
@@ -1169,7 +1329,7 @@ export function takeReturnTemplate(wallet:Pick<Wallet,"serverUnrollScript">,cand
   return payoutTransactions(wallet,inputs,[{script,amount:locks.reduce((sum,lock)=>sum+BigInt(lock.value),0n)}]);
 }
 
-function payoutTransactions(wallet:Pick<Wallet,"serverUnrollScript">,inputs:ReturnType<typeof tradeInputs>,
+export function payoutTransactions(wallet:Pick<Wallet,"serverUnrollScript">,inputs:ReturnType<typeof tradeInputs>,
   outputs:Parameters<typeof buildOffchainTx>[1]){
   // Public SDK state follows its signer-rotation policy. An independent info
   // read adds a round trip and can mix epochs with the existing wallet.
@@ -1184,18 +1344,9 @@ export function validatePayoutBundle(value:TradeInput,payout:Payout,template:Awa
   const plan=settlementPlan(value),trade=plan.trade,d=plan.details;
   const tx=financialPSBT(payout.signedArkTx),proof=financialPSBT(payout.pendingProof);
   if(tx.id!==template.arkTx.id||proof.id!==template.proof.id||payout.checkpointTxs.length!==template.checkpoints.length)throw new Error("Financial trade payout bytes differ from the approved template.");
-  const inputBinding=(signed:Transaction,expected:Transaction,index:number)=>{
-    const actual=signed.getInput(index),base=expected.getInput(index);
-    // Transaction IDs omit PSBT signing metadata. Bind the original value,
-    // script and exact cooperative leaf before adding any signature.
-    if(actual.witnessUtxo?.amount!==base.witnessUtxo?.amount||!actual.witnessUtxo||!base.witnessUtxo||
-      hex(actual.witnessUtxo.script)!==hex(base.witnessUtxo.script)||actual.tapLeafScript?.length!==1||
-      !base.tapLeafScript||hex(actual.tapLeafScript[0][1])!==hex(base.tapLeafScript[0][1]))
-      throw new Error("Financial trade signing metadata differs from the approved template.");
-  };
   inputBinding(proof,template.proof,0);
   const checkpoints:Transaction[]=[];
-  const executor=["dispute","early_refund"].includes(d.outcome??"")?payoutExecutor(plan,d):undefined;
+  const executor=d.renewedRelease||["dispute","early_refund"].includes(d.outcome??"")?payoutExecutor(plan,d):undefined;
   for(let i=0;i<d.locks.length;i++){
     const cp=financialPSBT(payout.checkpointTxs[i]),bind=binding(trade,d.locks[i].role,d),keys=bind.keys;
     if(cp.id!==template.checkpoints[i].id)throw new Error("Financial trade checkpoint differs.");
@@ -1214,7 +1365,7 @@ export function validatePayoutBundle(value:TradeInput,payout:Payout,template:Awa
 export function verifyPayoutPreparation(wallet:Pick<Wallet,"serverUnrollScript">,value:TradeInput,preparation:PayoutPreparation){
   const plan=settlementPlan(value),d=plan.details;
   if(!d.released||!preparation?.response||!Array.isArray(preparation.checkpoints))throw new Error("Financial exact payout preparation is missing.");
-  const required=[d.arbiter,...(!["dispute","early_refund"].includes(d.outcome??"")?[participant(plan,payoutPeer(plan,d),d).key]:[])];
+  const required=[d.arbiter,...(!d.renewedRelease&&!["dispute","early_refund"].includes(d.outcome??"")?[participant(plan,payoutPeer(plan,d),d).key]:[])];
   validatePayoutBundle(plan,d.released,payoutTemplate(wallet,plan),required);
   verifyReleaseConsent(plan,d.released,d);
   const request=withholdCheckpoints(d.released);
@@ -1229,21 +1380,7 @@ export function verifyPayoutPreparation(wallet:Pick<Wallet,"serverUnrollScript">
   for(const {server} of matchServerCheckpoints(preparation.checkpoints,request.checkpointTxs.map(financialPSBT),"trade payout recovery"))complete(server,0);
 }
 
-export function verifyTradePayment(
-  request:Submit,
-  payment:{
-    destination:string;
-    owned:number[];
-    trade?:{
-      member:TradeMember;
-      snapshot:Trade;
-      pendingProof:string;
-      checkpointTxs?:string[];
-      purpose?:"recipient-approval";
-      takeFunding?:string;
-    };
-  },
-){
+export function verifyTradePayment(request:Submit,payment:Payment){
   if(!payment.trade)return;
   if(payment.trade.checkpointTxs){
     const withheld=withholdCheckpoints({...request,checkpointTxs:payment.trade.checkpointTxs});
@@ -1259,6 +1396,13 @@ export function verifyTradePayment(
       targets.some((target,vout)=>!inputs.some(input=>input.txid===payment.trade!.takeFunding&&input.vout===vout&&
         input.value===BigInt(target.value)&&input.script===hex(escrowContract(target.binding).pkScript))))
       throw new Error("Financial losing take return differs from its exact inputs or payer.");
+    return;
+  }
+  if(d.outcome==="pairing"&&snapshot.maker_role==="seller"){
+    if(!payment.destination||payment.trade.purpose!==undefined)throw new Error("Financial pairing dispatch requires the maker’s wallet.");
+    const bundle:Payout={...request,checkpointTxs:payment.trade.checkpointTxs??request.checkpointTxs,pendingProof:payment.trade.pendingProof};
+    verifyReleaseConsent(plan,bundle,d);
+    verifyMixedPayment(plan,bundle,member,payment.owned);
     return;
   }
   const role=roleOf(plan,member.actor),expected=payouts(plan,d),inputs=selectedInputs(request),tx=financialPSBT(request.signedArkTx);
@@ -1277,11 +1421,11 @@ export function verifyTradePayment(
   }
   if(!role||member.id!==snapshot.id||member.generation!==d.generation||!payment.destination||
     JSON.stringify(payment.owned)!==JSON.stringify(ownedPayouts(plan,role,d))||tx.outputsLength!==expected.length+1||inputs.length!==d.locks.length||
-    d.outcome!=="refund"&&d.outcome!=="dispute"&&d.outcome!=="pairing"&&d.outcome!=="early_refund"&&d.locks.length!==3||
+    d.outcome!=="refund"&&d.outcome!=="dispute"&&d.outcome!=="pairing"&&d.outcome!=="early_refund"&&d.locks.length!==2||
     d.outcome==="pairing"&&role!==payoutExecutor(plan,d))
     throw new Error("Financial trade payout consent differs.");
   const bundle:Payout={...request,checkpointTxs:payment.trade.checkpointTxs??request.checkpointTxs,pendingProof:payment.trade.pendingProof};
-  if(d.outcome==="pairing"&&d.directFunding)verifyReleaseConsent(plan,bundle,d);
+  if(d.renewedRelease||d.outcome==="pairing"&&d.directFunding)verifyReleaseConsent(plan,bundle,d);
   if(d.outcome==="dispute"){
     verifyRuling(plan,bundle,d);
     if(role===payoutExecutor(plan,d)&&!rulingConsent(plan,member.actor,d))throw new Error("Financial dispute selection is not authenticated.");

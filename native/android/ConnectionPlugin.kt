@@ -1,11 +1,15 @@
 package org.arket.wallet
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.view.HapticFeedbackConstants as Haptic
+import android.webkit.WebView
+import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -26,6 +30,47 @@ class ProxyEndpoint {
 @TauriPlugin
 class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
     private val vault = DeviceVault(activity)
+    private val notices = TradeNotifications(activity)
+    private var walletView: WebView? = null
+
+    override fun load(webView: WebView) {
+        walletView = webView
+    }
+
+    override fun onPause(activity: AppCompatActivity) = notices.pause()
+    override fun onResume(activity: AppCompatActivity) = notices.resume()
+    override fun onDestroy(activity: AppCompatActivity) {
+        notices.stop()
+        walletView = null
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        // A tap can only open the inbox. Never pass intent data into app code.
+        if (intent.action == activity.openUpdatesAction) {
+            walletView?.evaluateJavascript("window.dispatchEvent(new Event('arket-open-updates'))", null)
+        }
+    }
+
+    @Command
+    fun tradeNotification(invoke: Invoke) = activity.runOnUiThread {
+        val args = invoke.getArgs()
+        try {
+            when (args.getString("kind")) {
+                "prepare" -> notices.prepare()
+                "clear" -> notices.clear()
+                "stop" -> notices.stop()
+                "reset" -> {
+                    notices.stop()
+                    notices.clear()
+                }
+                "show" -> notices.show(args.getString("title"), args.getString("body"), args.getString("portrait"))
+                else -> return@runOnUiThread invoke.reject("Unknown trade notification")
+            }
+            invoke.resolve()
+        } catch (_: RuntimeException) {
+            invoke.reject("Trade notifications unavailable")
+        }
+    }
 
     @Command
     fun tradeHaptic(invoke: Invoke) = activity.runOnUiThread {
@@ -39,6 +84,21 @@ class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
         // Use the device's own tuning and respect the system touch feedback setting.
         if (activity.hasWindowFocus()) activity.window.decorView.performHapticFeedback(effect)
         invoke.resolve()
+    }
+
+    @Command
+    fun openTelegram(invoke: Invoke) = activity.runOnUiThread {
+        val link = invoke.getArgs().getString("link")
+        if (!activity.hasWindowFocus() ||
+            !Regex("""https://t\.me/[a-zA-Z][a-zA-Z0-9_]{4,31}\?start=[A-Za-z0-9_-]{43}""").matches(link)) {
+            return@runOnUiThread invoke.reject("Invalid Telegram link")
+        }
+        try {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addCategory(Intent.CATEGORY_BROWSABLE))
+            invoke.resolve()
+        } catch (_: RuntimeException) {
+            invoke.reject("Could not open Telegram")
+        }
     }
 
     @Command

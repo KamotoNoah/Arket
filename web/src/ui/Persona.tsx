@@ -59,6 +59,21 @@ function loadFace(key: string, mood?: Mood) {
   }
   return pending;
 }
+
+// Rasterize the same bundled artwork for system notification icons. Only the
+// pixels cross the native bridge, never the persona key or an image URL.
+export async function personaIcon(key: string) {
+  const image = new Image();
+  image.src = (await loadFace(key)).src;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 96;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.drawImage(image, 0, 0, 96, 96);
+  return canvas.toDataURL("image/png").split(",")[1];
+}
+
 export function Persona({
   publicKey,
   appearance,

@@ -2,11 +2,11 @@ import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress, spendRestoredBalance, confirmOffer,confirmTradeAction,connectWallet,createWallet,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet} from "./helpers";
+import {receiveArkAddress,spendRestoredBalance,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
 
 for(const makerRole of ["buyer","seller"] as const)
-for(const mode of makerRole==="seller"?["pair","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)
-test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?mode:mode==="timeout"?"returns after cutoff":mode==="lost-pairing-reply"?"pairs after a lost reply and reload":"pairs on return"}`,async({browser})=>{
+for(const mode of makerRole==="seller"?["pair","prefunded","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)
+test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?mode:mode==="prefunded"?"automatically uses its prefunded sale":mode==="timeout"?"returns after cutoff":mode==="lost-pairing-reply"?"pairs after a lost reply and reload":"pairs on return"}`,async({browser})=>{
   test.setTimeout(mode.startsWith("offline-")?180000:120000);
   const timeout=mode==="timeout";
   const interrupted=mode.startsWith("offline-");
@@ -17,11 +17,10 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
   try{
     const maker=await makerContext.newPage(),taker=await takerContext.newPage();
     let takerPhrase="", makerAddress="";
-    for(const page of [maker,taker]){
+    await setupParticipants([maker,taker],async page=>{
       await page.goto(f.url);
-      const phrase=await createWallet(page);
+      const phrase=await createConnectedWallet(page);
       if(page===taker)takerPhrase=phrase;
-      await connectWallet(page);
       await page.getByRole("button",{name:"Receive",exact:true}).click();
       const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);
       if(page===maker)makerAddress=address;
@@ -29,16 +28,26 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("300,000",{timeout:30000});
       await navigate(page,"Market");
-    }
+    });
     await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(maker,{role:makerRole});
+    if(mode==="prefunded")await maker.getByRole("checkbox",{name:/Set aside 100,000 sats/}).check();
     await confirmOffer(maker);
     await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
     const room=maker.locator("[data-trade-state]");
-    await expect(room).toHaveAttribute("data-trade-state","listed");
+    await expect(room).toHaveAttribute("data-trade-id",/\S/);
     const id=(await room.getAttribute("data-trade-id"))!;
+    await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("listed");
+    await expect(room).toHaveAttribute("data-trade-state","listed");
     const listed=details(await f.trade(id));
     expect(listed.directFunding).toBeDefined();
+    expect(listed.directFunding?.autoPairSellerMaxSats).toBe(mode==="prefunded"?"100000":undefined);
+    if(mode==="prefunded"){
+      expect(listed.locks).toHaveLength(1);
+      const sale=f.coins.find(c=>c.outpoint.txid===listed.locks[0].txid&&c.outpoint.vout===1);
+      expect(Number(sale?.amount)).toBe(100000);
+      expect(sale?.isSpent).toBeFalsy();
+    }
     await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();
 
@@ -74,7 +83,8 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     const matched=await f.trade(id),terms=details(matched);
     expect(matched.fiat_minor).toBe("10000");
     expect(terms.fundingDeadline).toBe(terms.matchedAt!+terms.directFunding!.fundingWindow);
-    expect(terms.locks.map(lock=>lock.role)).toEqual(makerRole==="buyer"?["maker_bond","taker_bond","principal"]:["maker_bond","taker_bond"]);
+    expect(terms.locks.map(lock=>lock.role)).toEqual(["maker_bond","taker_bond"]);
+    expect(terms.locks.map(lock=>lock.value)).toEqual([5000,makerRole==="buyer"?105000:5000]);
     expect(terms.pairingConsent).toBeUndefined();
     expect(terms.paymentReadyAt).toBeUndefined();
     if(makerRole==="seller")await expect(taker.getByRole("button",{name:/^I've sent /})).toBeDisabled();
@@ -115,13 +125,14 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       }
       return;
     }
+    await expect(taker.locator("#trade-next-action")).toContainText("Waiting for maker approval");
     if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("Do not send any payment yet");
     else await expect(taker.getByText("Do not send any payment yet",{exact:false})).toHaveCount(0);
     await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;
     await unlockWallet(maker);
-    if(makerRole==="buyer"){
+    if(makerRole==="buyer"||mode==="prefunded"){
       await navigate(maker,"Home");
     }else{
       await openSavedTrade(maker,id);
@@ -130,7 +141,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await maker.getByRole("button",{name:"Lock 100,000 sats",exact:true}).click();
       const secure=maker.getByRole("dialog",{name:"Secure trade?",exact:true});
       await expect(secure).toContainText("existing 5,000-sat deposit");
-      await expect(secure).toContainText("100,000 sats for the sale");
+      await expect(secure).toContainText("100,000 sats from your wallet");
       if(interrupted){
         let blocked=false;
         const phaseToBlock=mode==="offline-before-submit"?"submit":"finalize";
@@ -142,19 +153,41 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
         await secure.getByRole("button",{name:"Confirm and secure trade",exact:true}).click();
         await expect.poll(()=>blocked,{timeout:15000}).toBe(true);
         await makerContext.close();
+        const admitted=details(await f.trade(id));
+        expect(admitted.outcome).toBe("pairing");
+        expect(admitted.pairingConsent).toBeDefined();
+        expect(admitted.released).toBeDefined();
         stop();
         await f.pauseService();
+        const finalizedBeforeRestart=f.calls.finalizeArk;
+        let laterCompletions=0;
+        const stopCounting=f.serviceHook(async(request,phase)=>{
+          if(phase==="request"&&request.operation==="command"&&f.calls.finalizeArk>finalizedBeforeRestart){
+            const {command}=JSON.parse(request.payload);
+            if(command.trade_id===id&&command.action==="complete")laterCompletions++;
+          }
+        });
         if(mode==="offline-before-finalize")f.loseArkFinalizeReply();
         await f.resumeService();
-        await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:85000}).toBe(true);
+        await expect.poll(async()=>{
+          const current=details(await f.trade(id));
+          return {paired:!!current.makerBondPaired,outcome:current.outcome,
+            deadlinePassed:Date.now()>=current.fundingDeadline!*1000,
+            submissions:f.calls.submitArk-submits,finalizations:f.calls.finalizeArk};
+        },{timeout:85000}).toMatchObject({paired:true,submissions:1});
+        stopCounting();
+        // The fixture indexes the exact output even when the final reply is lost.
+        expect(laterCompletions).toBe(0);
+        expect(f.calls.finalizeArk).toBe(finalizedBeforeRestart+1);
         expect(f.calls.submitArk).toBe(submits+1);
-        await taker.getByRole("button",{name:"Review funding closure",exact:true}).click();
-        await taker.getByRole("dialog").getByRole("button",{name:"Confirm funding closure",exact:true}).click();
-        await expect.poll(async()=>details(await f.trade(id)).earlyCancellation?.returns[matched.taker!]?.observed,{timeout:30000}).toMatch(/^[0-9a-f]{64}$/);
-        expect(details(await f.trade(id)).earlyCancellation?.sellerDefault).toBe(true);
+        const secured=details(await f.trade(id));
+        expect(secured.locks.map(lock=>lock.value)).toEqual([105000,5000]);
+        expect(secured.locks[0].txid).toBe(JSON.parse(admitted.pairingConsent!.command.payload).operation);
+        expect(secured.earlyCancellation).toBeUndefined();
+        await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
         return;
       }
-      const takeCheckError=maker.getByText("Financial trade changed the observed take outputs.",{exact:true});
+      const takeCheckError=maker.getByText("Financial trade changed the observed take output.",{exact:true});
       const unexpectedError=mode==="pair"
         ? takeCheckError.waitFor({state:"visible",timeout:30000}).then(()=>true,()=>false)
         : undefined;
@@ -181,7 +214,11 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     await expect.poll(async()=>details(await f.trade(id)).makerBondPaired,{timeout:30000}).toBe(true);
     await expect.poll(async()=>(await f.trade(id)).state,{timeout:30000}).toBe("funded");
     expect((await f.trade(id)).fiat_minor).toBe(matched.fiat_minor);
-    expect(f.calls.submitArk).toBe(submits+(makerRole==="seller"?2:1));
+    if(mode==="prefunded"){
+      expect(f.coins.find(c=>c.outpoint.txid===bond.txid&&c.outpoint.vout===1)?.isSpent).toBe(true);
+      expect(details(await f.trade(id)).locks.map(l=>l.value).sort((a,b)=>a-b)).toEqual([5000,105000]);
+    }
+    expect(f.calls.submitArk).toBe(submits+1);
   }finally{
     resumeMatch();
     await makerContext.close();

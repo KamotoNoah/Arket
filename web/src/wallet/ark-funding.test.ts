@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
-import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture";
+import {decodePSBT,encodePSBT,offchainFixture,takeStanding} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
 import {ESCROW_RESERVE} from "../trade/payment-timing";
@@ -13,13 +13,13 @@ import {FinancialJournal, finalizationObserved, journaledOffchainProvider, valid
 import {verifySubmissionResponse} from "./psbt";
 import {FinancialPending,PublishRefusal,ProviderConfirmationRequired,RenewalPaused,TradeFundsUnavailable,WalletRefusal} from "./types";
 
-for(const action of ["publish","take","lock"] as const)
+for(const action of ["publish","take"] as const)
 for(const type of ["default","delegate","executor"] as const)test(`${action} journals baseline ${type} change without stored signing metadata`,async()=>{
   const sdk=await offchainFixture(undefined,false,true),input=sdk.script as DelegateVtxo.Script;
   const {trade:sample,actor}=labFixture(action==="publish"?{scene:"draft",maker:"buyer",viewer:"buyer"}:
-    {scene:"buyer-funded",maker:"seller",viewer:action==="take"?"buyer":"seller"},Date.now());
+    {scene:"buyer-funded",maker:"seller",viewer:"buyer"},Date.now());
   const terms=details(sample);
-  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...terms,generation:crypto.randomUUID(),
+  const trade={...sample,state:action==="take"?"listed" as const:"draft" as const,id:crypto.randomUUID(),details:JSON.stringify({...terms,generation:crypto.randomUUID(),
     operator:hex(sdk.operatorKey),directFunding:{fundingWindow:5400},
     publicUntil:Math.floor(Date.now()/1000)+86400,draftExpiresAt:Math.floor(Date.now()/1000)+1800,
     ...(action==="take"?{locks:terms.locks.filter(lock=>lock.role==="maker_bond")}:{})})};
@@ -70,7 +70,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
       defaultContractScript:hex(primary.pkScript),
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
       contractRepository:{getContractsPage:async({script}: {script:string[]})=>({items:rows.filter(row=>script.includes(row.script))})},
-      getOperatorInfo:async()=>({vtxoMinAmount:330n}),
+      getOperatorInfo:async()=>({vtxoMinAmount:330n,vtxoMaxAmount:-1n}),
       getSpendableVtxos:async()=>[{value:sdk.inputs[0].value,expiresAt:new Date(Date.now()+7*86400000)}],
       send:({maxChangeFee,validUntil}:{maxChangeFee:number;validUntil?:number})=>{
         assert.equal(validUntil,action==="take"?Math.floor(Date.parse(terms.acceptedRate!.as_of)/1000)+14*60:undefined);
@@ -78,7 +78,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
         return provider.submitTx(tx,built.checkpoints.map(encodePSBT));
       },
     } as unknown as Wallet;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,action,action==="take"?{new:true}:undefined),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,targets,action,action==="take"?takeStanding(trade.id,actor):undefined),
       index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
@@ -126,12 +126,12 @@ test("observes and retries an 80-input publication with the larger SDK-signed re
 
 for (const scenario of ["covered", "free renewal", "renewed too short", "missing expiry", "fee required", "funding expired"] as const) {
   test(`trade funding prepares only needed funds before dispatch · ${scenario}`, async t=>{
-    const fixture=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},Date.now());
+    const fixture=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"seller"},Date.now());
     const actor=fixture.actor;
-    const trade={...fixture.trade,id:crypto.randomUUID(),details:JSON.stringify({...details(fixture.trade),generation:crypto.randomUUID()})};
+    const terms=details(fixture.trade),trade={...fixture.trade,state:"listed" as const,id:crypto.randomUUID(),details:JSON.stringify({...terms,locks:terms.locks.slice(0,1),generation:crypto.randomUUID()})};
     const now=Date.now(), stop=new WalletRefusal("Fixture stopped before provider dispatch.");
     if(scenario==="funding expired"){
-      trade.details=JSON.stringify({...details(trade),fundingDeadline:Math.floor(now/1000)+60});
+      trade.details=JSON.stringify({...details(trade),publicUntil:Math.floor(now/1000)+60});
       t.mock.method(Date,"now",()=>now);
     }
     const fee=new RenewalPaused("fee","Renewal requires a fee.");
@@ -162,7 +162,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
       if(scenario==="funding expired")t.mock.method(Date,"now",()=>now+60_000);
     }} as unknown as NonNullable<typeof provider.maintenance>;
     const targets=fundingTargets(trade,actor).map((target,vout)=>({...target,vout}));
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"lock"),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,targets,"take",takeStanding(trade.id,actor)),
       error=>scenario==="missing expiry"?error instanceof TradeFundsUnavailable&&/verify when/.test(error.message):
         scenario==="renewed too short"?error instanceof TradeFundsUnavailable&&/need coverage through/.test(error.message):
         scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
@@ -240,9 +240,23 @@ test("a take that ages during input renewal never reaches wallet.send",async()=>
   const clock=Date.now;
   try{
     Date.now=()=>now+(renewed?2000:0);
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,[{value:5000} as never],"take",{new:true}),/price needs updating/);
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,[{value:5000} as never],"take",takeStanding(trade.id,actor)),/price needs updating/);
     assert.ok(renewed);
   }finally{Date.now=clock;}
+});
+
+test("publication keeps the full reserve after a late maker timeout",async()=>{
+  const {contributionCoverage}=await import("./contribution-coverage");
+  const now=1_800_000_000_000,{trade}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},now);
+  const terms=details(trade);
+  terms.paymentOptions=terms.paymentOptions!.map(option=>({...option,seconds:14400,chatSeconds:14400}));
+  terms.latestMatchAt=now/1000+terms.publicDuration+86400;
+  const end=terms.latestMatchAt+terms.directFunding!.fundingWindow+(terms.reserve??ESCROW_RESERVE);
+  const assess=contributionCoverage(terms,14400,"publish",5000,[]);
+  const coin={txid:"maker",vout:0,value:5000,expiresAt:new Date(end*1000)};
+  assert.deepEqual(assess([coin],now,true),{coins:[coin]});
+  assert.deepEqual(assess([{...coin,expiresAt:new Date((end-1)*1000)}],now,true),
+    {points:new Set(["maker:0"]),threshold:end-now/1000});
 });
 
 test("trade funding requires exact or returnable change from eligible inputs",async()=>{
@@ -253,6 +267,9 @@ test("trade funding requires exact or returnable change from eligible inputs",as
   const consolidated=coin(5000,30);
   const fragments=Array.from({length:9},(_,i)=>({...coin(500,31),txid:String(i)}));
   assert.deepEqual(assess([...fragments,consolidated],now,false,330),{coins:[consolidated]});
+  const single=coin(5500,25);
+  assert.deepEqual(assess([...fragments,coin(600,31),single],now,false,330),{coins:[single]});
+  assert.deepEqual(assess([single,consolidated],now,false,330),{coins:[consolidated]});
   const first=coin(5100,30),extra=coin(400,20),exact=coin(5000,10);
   const select=(coins:typeof first[],minimum=330)=>assess(coins,now,false,minimum);
   assert.deepEqual(select([first,extra]),{coins:[first,extra]});
@@ -265,4 +282,14 @@ test("trade funding requires exact or returnable change from eligible inputs",as
   assert.deepEqual([...renewal.points],[`${short.txid}:0`]);
   assert.deepEqual(select([first,{...short,expiresAt:extra.expiresAt}]),{coins:[first,extra]});
   assert.throws(()=>assess([first],now,true,330),/too little change/);
+});
+
+test("a seller reserves one input slot for its offer deposit during selection",async()=>{
+  const {contributionCoverage}=await import("./contribution-coverage");
+  const now=Date.now(),{trade}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"},now);
+  const assess=contributionCoverage(details(trade),trade.trade_window!,"lock",100000,[]);
+  const coins=Array.from({length:100},(_,vout)=>({txid:"aa".repeat(32),vout,value:1000,expiresAt:new Date(now+30*86400000)}));
+  assert.throws(()=>assess(coins,now,false,330),/too many wallet inputs/);
+  coins[0].value=2000;
+  assert.deepEqual(assess(coins,now,false,330),{coins:coins.slice(0,99)});
 });

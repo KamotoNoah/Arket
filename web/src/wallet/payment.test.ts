@@ -8,9 +8,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { generateSecretKey } from "nostr-tools/pure";
 import { Wallet, SingleKey, Transaction, RestArkProvider, RestIndexerProvider, CSVMultisigTapscript,
-  InMemoryWalletRepository, InMemoryContractRepository, InMemoryIntentRepository, MnemonicIdentity, ArkAddress, OnchainWallet, VHTLCV2ContractHandler, MUTINYNET_EMULATOR_PUBKEY,
+  InMemoryWalletRepository, InMemoryContractRepository, InMemoryIntentRepository, MnemonicIdentity, ArkAddress, OnchainWallet, ArkadeContractHandler,
   type VirtualCoin, type ArkProvider, type ArkadeInfo } from "@arkade-os/sdk";
-import {lightningSendContract,unilateralClaimDelay} from "@arkade-os/swap/protocol";
+import {registerLockupContract} from "@arkade-os/swap/protocol";
+import {fixtureHtlc} from "../../test/lightning-fixture";
+import {fixtureHtlcVersion} from "../../test/swap-record";
 import { hex } from "../protocol";
 import { arkOnly, arkSnapshot } from "./ark";
 import { newPhrase } from "./keys";
@@ -32,8 +34,14 @@ async function paymentConsent(wallet: import("@arkade-os/sdk").Wallet, request: 
     const output = tx.getOutput(vout);
     if (!output.script || hex(output.script) === hex(P2A.script)) continue;
     const [contract] = await collectContracts(wallet.contractRepository, {script:hex(output.script)});
-    if (contract?.type === "default" || contract?.type === "vhtlc-v2" &&
-      contract.params.sender === hex(await wallet.identity.xOnlyPublicKey())) owned.push(vout);
+    if (contract?.type === "default") owned.push(vout);
+    if (contract?.type === ArkadeContractHandler.type && contract.metadata?.contractVersion === fixtureHtlcVersion) {
+      const lockup=ArkadeContractHandler.createScript(contract.params);
+      assert.equal(hex(lockup.pkScript),hex(output.script));
+      assert.equal(lockup.args.minClaimSat,output.amount);
+      assert.deepEqual(lockup.args.sender,await wallet.identity.xOnlyPublicKey());
+      owned.push(vout);
+    }
   }
   const destination = (await OnchainWallet.create(wallet.identity,"mutinynet",wallet.onchainProvider)).address;
   const payment = {destination,owned};
@@ -41,7 +49,7 @@ async function paymentConsent(wallet: import("@arkade-os/sdk").Wallet, request: 
   return payment;
 }
 import {paymentAddress} from "./destination";
-import { prepareSavedOwnedExit, verifyExitGraph, requireExitCoverage, savedExitMaterials } from "./exit";
+import { prepareSavedOwnedExit, verifyExitGraph, requireExitCoverage, savedExitMaterials,readExitPackage } from "./exit";
 import { RecoveryReplicas, recoveryHeads } from "./recovery";
 import { queueRecovery, acknowledgeRecovery, localRecovery, recoveryRecord, recoveryDigest, saveRecovery } from "./recovery-store";
 
@@ -145,7 +153,12 @@ async function fixture(outgoingLightning=false) {
     }
     await requireExitCoverage(account,key,submit.request,submit.payment!.destination);
   },async id=>{calls.pending++;return pending.get(id);},observe,undefined,
-  (coin,transactions,roots,destination)=>prepareSavedOwnedExit(sender,coin,transactions,roots,destination));
+  async(coin,transactions,roots,destination)=>{
+    const [contract]=outgoingLightning?await collectContracts(sender.contractRepository,{script:coin.script}):[];
+    const refund=contract?.type===ArkadeContractHandler.type&&contract.metadata?.contractVersion===fixtureHtlcVersion
+      ?{identity:sender.identity,params:contract.params}:undefined;
+    return prepareSavedOwnedExit(sender,coin,transactions,roots,destination,refund);
+  });
   let recipientAddress="",amount="10000";
   class Provider extends RestArkProvider {
     override async getInfo(){return info;}
@@ -164,15 +177,13 @@ async function fixture(outgoingLightning=false) {
   const receiver=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:MnemonicIdentity.fromMnemonic(newPhrase(),{isMainnet:false}),walletMode:"hd",storage:storage(),settlementConfig:false,arkProvider:provider,indexerProvider:indexer,onchainProvider:arkOnly});wallets.push(receiver);
   recipientAddress=await receiver.getAddress();
   if(outgoingLightning) {
-    const script=lightningSendContract({senderPubkey:await sender.identity.xOnlyPublicKey(),solverPubkey:await receiver.identity.xOnlyPublicKey(),
-      operatorPubkey:await operator.xOnlyPublicKey(),paymentHash:"01".repeat(32),
-      refundPkScript:ArkAddress.decode(await sender.getAddress()).pkScript,
+    const script=fixtureHtlc({sender:await sender.identity.xOnlyPublicKey(),receiver:await receiver.identity.xOnlyPublicKey(),
+      operatorKey:await operator.xOnlyPublicKey(),paymentHash:"01".repeat(32),amount:Number(amount),
+      senderPkScript:ArkAddress.decode(await sender.getAddress()).pkScript,
       receiverPkScript:ArkAddress.decode(recipientAddress).pkScript,
-      emulatorPubkey:Uint8Array.from(Buffer.from(MUTINYNET_EMULATOR_PUBKEY.slice(2),"hex")),
-      claimDelay:unilateralClaimDelay(Number(info.unilateralExitDelay)),refundLocktime:Math.floor(Date.now()/1000)+3600});
-    recipientAddress=new ArkAddress(await operator.xOnlyPublicKey(),script.pkScript.slice(2),"tark").encode();
-    await (await sender.getContractManager()).createContract({type:"vhtlc-v2",script:hex(script.pkScript),address:recipientAddress,
-      params:VHTLCV2ContractHandler.serializeParams(script.options),metadata:{genericallySpendable:false}});
+      exitDelay:Number(info.unilateralExitDelay),refundLocktime:Math.floor(Date.now()/1000)+3600});
+    recipientAddress=script.address("tark",await operator.xOnlyPublicKey()).encode();
+    await registerLockupContract(await sender.getContractManager(),script,recipientAddress);
   }
   root=new Transaction({version:2});root.addInput({txid:"01".repeat(32),index:0});
   // Spend a separately allocated HD address, rather than only index zero.
@@ -254,6 +265,8 @@ test("payment validation refuses other operators/networks, fractional or subdust
     await assert.rejects(paymentConsent(f.sender,saved.request,await f.sender.getAddress(),"10000"),/approved recipient/);
     assert.throws(()=>validatePayment(saved.request,{...saved.payment!,owned:[]}),/unowned change/);
     assert.throws(()=>validatePayment(saved.request,{...saved.payment!,owned:[1,1]}),/bindings/);
+    const foreign={...saved.payment!,route:"unrecognized"};
+    assert.throws(()=>validatePayment(saved.request,foreign),/unsupported instructions/);
     const changed=decodePSBT(saved.request.signedArkTx);changed.updateOutput(1,{amount:31999n},true);
     assert.throws(()=>validatePayment({...saved.request,signedArkTx:encodePSBT(changed)},saved.payment!),/zero Ark fee/);
   } finally {await f.close();}
@@ -334,6 +347,7 @@ test("outgoing Lightning funding backs up an independently signed sender refund 
   if(saved?.stage!=="finalize")throw new Error("missing finalization");
   assert.equal(saved.exits?.length,2,"refund lockup and ordinary change both have exits");
   assert.equal(saved.exits![0].outpoint,`${id}:0`);
+  assert.equal(readExitPackage(saved.exits![0]).vtxos[0].path,`${fixtureHtlcVersion}:unilateral`);
   for(const material of saved.exits!)await verifyExitGraph(material);
   const final=await recoveryRecord(f.account,`financial:${id}:finalize`);
   assert.ok(f.a.records.has(final!.event.id) && f.b.records.has(final!.event.id));

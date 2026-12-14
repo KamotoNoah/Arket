@@ -2,8 +2,9 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
 import {
-  canCancelEarly,
+  canCancelEarly,lockValue,
   details,
+  fundingClosurePlan,
   earlyReturnSummary,
   earlyReturnTrade,
   payouts,
@@ -12,6 +13,7 @@ import {
   verifyTradeConsent,
   settlementPlan,
   validatePayoutBundle,
+  validateDisputeRefresh,
   payoutTemplate,
 } from "../trade/model";
 import {signDisputeRefresh,signPayout} from "./trade";
@@ -60,20 +62,21 @@ test(`early cancellation: ${maker} maker, ${canceller} cancels, paired=${paired}
   assert.equal(canCancelEarly(f.initial,member.actor),true);
   verifyTradeConsent(checkpointTrade(f.cancelled));
   const dropped=details(f.cancelled);dropped.locks.pop();
-  assert.throws(()=>verifyTradeConsent({...f.cancelled,details:JSON.stringify(dropped)}),/original contributions/);
+  assert.throws(()=>verifyTradeConsent({...f.cancelled,details:JSON.stringify(dropped)}),paired?/original contributions/:/observed take output/);
   const plan=earlyReturnTrade(f.cancelled,member.actor),d=details(plan),outputs=payouts(plan);
-  assert.deepEqual(outputs.map(o=>[o.owner,o.amount]),canceller==="buyer"?[["seller",2500n],[undefined,2500n]]:[["buyer",2500n],["seller",100000n],[undefined,2500n]]);
+  const saleLocked=maker==="buyer"||paired;
+  assert.deepEqual(outputs.map(o=>[o.owner,o.amount]),canceller==="buyer"?[["seller",2500n],[undefined,2500n]]:[["buyer",2500n],...(saleLocked?[["seller",100000n]]:[]),[undefined,2500n]]);
   const signed=await signPayout(f.wallet,f[canceller],member,plan,d.released!);
   validatePayoutBundle(plan,signed,payoutTemplate(f.wallet,plan),[d.arbiter,member.actor===d.maker.actor?d.maker.key:d.taker!.key]);
   const payment={destination:"fixture",owned:ownedPayouts(plan,canceller),trade:{member,snapshot:checkpointTrade(plan),pendingProof:signed.pendingProof,checkpointTxs:signed.checkpointTxs}};
   validatePayment(withholdCheckpoints(signed),payment);
-  assert.deepEqual(details(plan).locks.map(l=>l.role).sort(),(canceller===maker?["maker_bond"]:["taker_bond"]).concat(canceller==="seller"?["principal"]:[]).sort());
+  assert.deepEqual(details(plan).locks.map(l=>l.role).sort(),(canceller===maker?["maker_bond"]:["taker_bond"]));
   // The innocent peer can return its own original deposit while the penalty
   // is unobserved. It never signs or spends the cancelling trader's inputs.
   const accepted=await f.approve(f.cancelled,peer,f.proposal(f.cancelled,peer));
   verifyTradeConsent(checkpointTrade(accepted));
   const returned=earlyReturnTrade(accepted,f[`${peer}Member`].actor),back=payouts(returned);
-  assert.deepEqual(back.map(o=>[o.owner,o.amount]),[[peer,peer==="buyer"?5000n:105000n]]);
+  assert.deepEqual(back.map(o=>[o.owner,o.amount]),[[peer,peer==="buyer"||!saleLocked?5000n:105000n]]);
   const observed=details(accepted);
   const opening=observed.earlyCancellation!.returns[member.actor];
   opening.observed=financialPSBT(opening.payout.signedArkTx).id;
@@ -91,11 +94,12 @@ test(`early cancellation: ${maker} maker, ${canceller} cancels, paired=${paired}
  }finally{f.close();}
 });
 
-test("early cancellation is unavailable without own deposit, during funding or after readiness",async()=>{
- const f=await earlyCancelFixture("seller","seller",false,["maker_bond"]);
+test("early cancellation requires both matched locks and stops during funding or after readiness",async()=>{
+ const f=await earlyCancelFixture("seller","seller",false);
  try{
   const t=f.initial,d=details(t);
-  assert.equal(canCancelEarly(t,f.buyerMember.actor),false);
+  for(const locks of [[d.locks[0]],[d.locks[1]],[d.locks[0],d.locks[0]],d.locks.toReversed()])
+   for(const member of [f.buyerMember,f.sellerMember])assert.equal(canCancelEarly(t,member.actor,{...d,locks}),false);
   for(const change of [{funding:{[f.buyerMember.actor]:{operation:"pending",locks:[]}}},{outcome:"pairing"},{paymentReadyAt:1},{payout:f.unsigned}])assert.equal(canCancelEarly({...t,details:JSON.stringify({...d,...change})},f.sellerMember.actor),false);
   assert.equal(canCancelEarly({...t,state:"funded"},f.sellerMember.actor),false);
   assert.equal(canCancelEarly({...t,state:"listed"},f.sellerMember.actor),false);
@@ -104,10 +108,10 @@ test("early cancellation is unavailable without own deposit, during funding or a
 });
 
 test("an odd deposit gives the extra satoshi to the peer and does not tax principal",async()=>{
- const f=await earlyCancelFixture("seller","seller");
+ const f=await earlyCancelFixture("seller","seller",true);
  try{
   const trade={...f.initial,principal_sats:"100020",minimum_sats:"100020",maximum_sats:"100020",fiat_minor:"10002",maximum_fiat_minor:"10002",maker_bond_sats:"5001",taker_bond_sats:"5001",maker_fee_sats:"501",taker_fee_sats:"1001"};
-  const d={...details(trade),minimumFiat:"10002"};d.locks=d.locks.map(l=>({...l,value:l.role==="principal"?100020:5001}));trade.details=JSON.stringify(d);
+  const d={...details(trade),minimumFiat:"10002"};d.locks=d.locks.map(l=>({...l,value:lockValue(trade,d,l.role)}));trade.details=JSON.stringify(d);
   const plan=earlyReturnTrade(trade,f.sellerMember.actor);
   assert.deepEqual(payouts(plan).map(o=>[o.owner,o.amount]),[["buyer",2501n],["seller",100020n],[undefined,2500n]]);
  }finally{f.close();}
@@ -140,6 +144,27 @@ test("only an observed exact early return retires the interrupted buyer approval
  }finally{replicas.close();f.close();}
 });
 
+
+for(const maker of ["buyer","seller"] as const)
+test(`swept timeout returns the taker's full contribution with a ${maker} maker`,async()=>{
+ const taker=maker==="buyer"?"seller":"buyer",f=await earlyCancelFixture(maker,taker,false);
+ try{
+  const d=details(f.initial),member=f[`${taker}Member`],deadline=d.fundingDeadline!*1000;
+  assert.equal(fundingClosurePlan(f.initial,member.actor,deadline-1),undefined);
+  assert.equal(fundingClosurePlan(f.initial,f.initial.maker,deadline),undefined);
+  const plan=fundingClosurePlan(f.initial,member.actor,deadline)!;
+  assert.deepEqual(plan.locks,[d.locks[1]]);
+  const refresh=await signDisputeRefresh(f[taker],member,plan);
+  const proof=financialPSBT(refresh.proof);
+  assert.equal(proof.outputsLength,1);
+  assert.equal(proof.getOutput(0).amount,BigInt(d.locks[1].value));
+  const consent=f.signed(taker,"cancel_early",{generation:d.generation,previousState:"matched",locks:d.locks,makerTimeout:true,refresh});
+  const saved={...plan.details,makerTimeout:undefined,earlyCancellation:{consent,makerTimeout:true as const,returns:{}}};
+  validateDisputeRefresh(plan.trade,saved,plan.locks,member.actor,refresh);
+  assert.throws(()=>validateDisputeRefresh(plan.trade,{...saved,earlyCancellation:{consent,returns:{}}},plan.locks,member.actor,refresh));
+  assert.throws(()=>validateDisputeRefresh(plan.trade,{...saved,makerBondPaired:true},plan.locks,member.actor,refresh));
+ }finally{f.close();}
+});
 
 for(const peer of ["buyer","seller"] as const)
 test(`swept independent return verifies after reload for the unpaired ${peer} maker`,async()=>{

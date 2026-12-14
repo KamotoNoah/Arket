@@ -1,4 +1,4 @@
-import {DEPLOYMENT,NETWORK} from "../deployment";
+import {APP_STORAGE,DEPLOYMENT,NETWORK} from "../deployment";
 import {bytesToHex} from "@noble/hashes/utils.js";
 export type VaultEnvelope = {
   format: "arket.vault.v2";
@@ -114,7 +114,7 @@ export const walletLockName=(account:string)=>`arket.v2.wallet.${DEPLOYMENT}:${a
 export const walletLockWaitMs=5000;
 export function vaultDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(`arket.v2.vault:${DEPLOYMENT}`, 1);
+    const req = indexedDB.open(`${APP_STORAGE}.vault`, 1);
     req.onupgradeneeded = () => req.result.createObjectStore("vault");
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(new Error("Browser storage is unavailable."));

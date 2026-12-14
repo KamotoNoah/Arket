@@ -36,6 +36,9 @@ type FundingOutput struct {
 	Amount uint64
 }
 
+// A seller can use multiple wallet inputs alongside the published bond.
+const MaxFundingObservation = 100
+
 // ExactUnspent reads only the expected outpoints. Contract and amount policy
 // is verified by the caller before this provider observation.
 func (o *Observer) ExactUnspent(ctx context.Context, outputs []FundingOutput) ([]types.Vtxo, error) {
@@ -49,11 +52,11 @@ func (o *Observer) ExactUnspent(ctx context.Context, outputs []FundingOutput) ([
 // FundingSnapshot reads a bounded, exact set once. Missing outputs are left
 // absent so independently authorized groups can be classified separately.
 func (o *Observer) FundingSnapshot(ctx context.Context, outputs []FundingOutput) (map[types.Outpoint]types.Vtxo, error) {
-	points := make([]types.Outpoint, len(outputs))
-	wanted := make(map[types.Outpoint]bool, len(outputs))
-	if len(outputs) == 0 || len(outputs) > 3 {
+	if len(outputs) == 0 || len(outputs) > MaxFundingObservation {
 		return nil, errors.New("invalid funding observation size")
 	}
+	points := make([]types.Outpoint, len(outputs))
+	wanted := make(map[types.Outpoint]bool, len(outputs))
 	for i, out := range outputs {
 		if wanted[out.Outpoint] {
 			return nil, errors.New("duplicate funding outpoint")
@@ -81,12 +84,17 @@ func (o *Observer) FundingSnapshot(ctx context.Context, outputs []FundingOutput)
 }
 
 func ExactFundingGroup(observed map[types.Outpoint]types.Vtxo, outputs []FundingOutput) ([]types.Vtxo, error) {
+	if len(outputs) == 0 || len(outputs) > MaxFundingObservation {
+		return nil, errors.New("invalid funding observation size")
+	}
 	coins := make([]types.Vtxo, len(outputs))
+	seen := make(map[types.Outpoint]bool, len(outputs))
 	for i, out := range outputs {
 		v, ok := observed[out.Outpoint]
-		if !ok || v.Script != out.Script || v.Amount != out.Amount || v.Spent || v.Unrolled || len(v.Assets) != 0 {
+		if !ok || seen[out.Outpoint] || v.Outpoint != out.Outpoint || v.Script != out.Script || v.Amount != out.Amount || v.Spent || v.Unrolled || len(v.Assets) != 0 {
 			return nil, errors.New("funding is absent, spent or differs")
 		}
+		seen[out.Outpoint] = true
 		coins[i] = v
 	}
 	return coins, nil
@@ -187,20 +195,71 @@ func NewObserver() (*Observer, func(), error) {
 }
 
 func (o *Observer) Completed(ctx context.Context, id string) (bool, error) {
+	return o.completed(ctx, id, nil)
+}
+
+// CompletedSpend also binds a reported conflicting spend to the checkpoint
+// listed on the spent VTXO. An unrelated completed payment cannot retire it.
+func (o *Observer) CompletedSpend(ctx context.Context, v types.Vtxo) (bool, error) {
+	if !v.Spent || v.SpentBy == "" || v.ArkTxid == "" {
+		return false, nil
+	}
+	return o.completed(ctx, v.ArkTxid, &v)
+}
+
+func (o *Observer) completed(ctx context.Context, id string, spent *types.Vtxo) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// The txid commits to every input/output. Reconstruct the accepted
 	// transaction through the SDK instead of uploading a wallet recovery record.
-	virtual, err := o.Indexer.GetVirtualTxs(ctx, []string{id})
+	ids := []string{id}
+	if spent != nil {
+		ids = append(ids, spent.SpentBy)
+	}
+	virtual, err := o.Indexer.GetVirtualTxs(ctx, ids)
 	if err != nil {
 		return false, err
 	}
-	if len(virtual.Txs) != 1 || len(virtual.Txs[0]) > MaxFinancialPSBTChars || virtual.Page != nil && virtual.Page.Current < virtual.Page.Total {
+	if len(virtual.Txs) != len(ids) || virtual.Page != nil && virtual.Page.Current < virtual.Page.Total {
 		return false, errors.New("transaction is not independently available")
 	}
-	tx, err := psbt.NewFromRawBytes(strings.NewReader(virtual.Txs[0]), true)
-	if err != nil || tx.UnsignedTx.TxHash().String() != id || len(tx.UnsignedTx.TxOut) > 100 {
+	var tx, checkpoint *psbt.Packet
+	for _, raw := range virtual.Txs {
+		if len(raw) > MaxFinancialPSBTChars {
+			return false, errors.New("transaction exceeds observation limit")
+		}
+		packet, err := psbt.NewFromRawBytes(strings.NewReader(raw), true)
+		if err != nil {
+			return false, err
+		}
+		txid := packet.UnsignedTx.TxID()
+		if txid == id {
+			tx = packet
+		} else if spent != nil && txid == spent.SpentBy {
+			checkpoint = packet
+		}
+	}
+	if tx == nil || len(tx.UnsignedTx.TxOut) > 100 {
 		return false, errors.New("submission evidence does not match operation")
+	}
+	if spent != nil {
+		if checkpoint == nil || len(checkpoint.Inputs) != 1 {
+			return false, errors.New("missing spending checkpoint")
+		}
+		point := checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint
+		if point.Hash.String() != spent.Txid || point.Index != spent.VOut {
+			return false, errors.New("checkpoint spends a different input")
+		}
+		found := false
+		for _, in := range tx.UnsignedTx.TxIn {
+			if in.PreviousOutPoint.Index == 0 && in.PreviousOutPoint.Hash.String() == spent.SpentBy {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, errors.New("payment does not spend the reported checkpoint")
+		}
 	}
 	expected := make(map[types.Outpoint]int)
 	var points []types.Outpoint

@@ -1,0 +1,44 @@
+// Local co-signing policy. Never install this program as a spending leaf.
+// The same distribution applies to cooperative and renewed settlement.
+contract Release(
+    int makerAmount, bytes32 makerProgram, int takerAmount, bytes32 takerProgram,
+    int buyerPayout, bytes32 buyerProgram, int sellerPayout, bytes32 sellerProgram,
+    int fee, bytes32 feeProgram
+) {
+    @expect(unsigned-spend-path, "Arket checks the proposed distribution locally before signing")
+    function settle() {
+        require(tx.version == 3);
+        @expect(offchain-locktime, "check the actual proposal before the operator rebuilds it")
+        require(tx.locktime == 0);
+        require(tx.inputs.length == 2);
+        require(tx.outputs.length == 4);
+        require(tx.inputs[0].sequence == 4294967295);
+        require(tx.inputs[1].sequence == 4294967295);
+
+        require(tx.inputs[0].value == makerAmount);
+        let maker = tx.inputs[0].script;
+        require(maker.version == 1);
+        require(maker.program == makerProgram);
+        require(tx.inputs[1].value == takerAmount);
+        let taker = tx.inputs[1].script;
+        require(taker.version == 1);
+        require(taker.program == takerProgram);
+
+        require(tx.outputs[0].value == buyerPayout);
+        let buyer = tx.outputs[0].script;
+        require(buyer.version == 1);
+        require(buyer.program == buyerProgram);
+        require(tx.outputs[1].value == sellerPayout);
+        let seller = tx.outputs[1].script;
+        require(seller.version == 1);
+        require(seller.program == sellerProgram);
+        require(tx.outputs[2].value == fee);
+        let platform = tx.outputs[2].script;
+        require(platform.version == 1);
+        require(platform.program == feeProgram);
+        require(tx.outputs[3].value == 0);
+        let anchor = tx.outputs[3].script;
+        require(anchor.version == 1);
+        require(anchor.program == 0x4e73);
+    }
+}

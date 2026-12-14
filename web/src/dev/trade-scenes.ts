@@ -1,7 +1,7 @@
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
-import {details,type Participant,type SignedTradeCommand,type TradeDetails} from "../trade/model";
+import {details,lockValue,type Participant,type SignedTradeCommand,type TradeDetails} from "../trade/model";
 import {DEFAULT_FUNDING_WINDOW,contributionRoles} from "../trade/terms";
 import {rateBytes} from "../trade/rates";
 import type {ExchangeRate} from "../trade/catalog";
@@ -38,7 +38,7 @@ export const LAB_SCENES = [
   {id:"cancel-received",group:"Cancellation",label:"Partner requested cancellation",state:"cancelling",description:"Explicit agreement or decline."},
   {id:"refunding",group:"Cancellation",label:"Returning funds",state:"refunding",description:"Approved exact returns in progress."},
   {id:"refunded",group:"Cancellation",label:"Trade cancelled",state:"refunded",description:"Locked funds returned without a fee."},
-  {id:"partial-refund",group:"Cancellation",label:"Partial funding returned",state:"refunded",description:"Only the observed publication deposit was returned."},
+  {id:"partial-refund",group:"Cancellation",label:"Unpaired refund",state:"refunded",description:"Both contributions were returned before pairing."},
   {id:"disputed",group:"Arbitration",label:"Prepare a statement",state:"disputed",description:"Choose a statement and all chat or no chat."},
   {id:"evidence-shared",group:"Arbitration",label:"Statement received",state:"disputed",description:"Frozen evidence awaits arbiter review."},
   {id:"ruling-buyer",group:"Arbitration",label:"Ruling for buyer",state:"disputed",description:"Buyer can authorize the exact award."},
@@ -53,7 +53,7 @@ export type TraderRole = Trade["maker_role"];
 export const VIEWPORTS = {phone:{label:"Phone",width:390,height:844},small:{label:"Small phone",width:320,height:740},tablet:{label:"Tablet",width:768,height:1024},desktop:{label:"Desktop",width:1440,height:900}} as const;
 export type Viewport = keyof typeof VIEWPORTS;
 export const LAB_SURFACES={market:"Market",offers:"Your offers",progress:"In progress",room:"Trade room",history:"Trade history",wallet:"Wallet activity",templates:"Offer templates",arbitration:"Ruling review",backups:"Backup status",updates:"Trade updates"} as const;
-export const LAB_SCENARIOS={loaded:"Loaded",empty:"Empty",loading:"Loading",unknown:"Unknown action",failed:"Action refused",taken:"Taken before pause",stale:"Stale taker review",retained:"Retained offer",paused:"All paused",mixed:"Mixed history"} as const;
+export const LAB_SCENARIOS={loaded:"Loaded",empty:"Empty",loading:"Loading",unknown:"Unknown action",failed:"Action refused",taken:"Taken before pause",stale:"Stale taker review",paused:"All paused",mixed:"Mixed history"} as const;
 export type LabSelection = {scene:SceneID;viewer:TraderRole;maker:TraderRole;viewport:Viewport;surface:keyof typeof LAB_SURFACES;scenario:keyof typeof LAB_SCENARIOS;seed:string;count:0|5|50|250};
 export const LAB_DEFAULTS={surface:"room",scenario:"loaded",seed:"arket",count:5} as const;
 export const LAB_TIME=Date.UTC(2026,10,14,12);
@@ -103,14 +103,7 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   const window=paymentOptions[0].seconds,fundingWindow=mixed?9000:DEFAULT_FUNDING_WINDOW;
   const noShow=["maker-absent","bond-pending","bond-settled"].includes(selection.scene);
   const matchedAt=Math.floor(now/1000)-(noShow?fundingWindow+600:600);
-  const d:TradeDetails={minimumFiat:"10000",paymentMethods:paymentOptions.map(option=>option.method),paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,window,...(selection.scenario!=="retained"?{latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})}}:{}),rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
-  const roles:TradeDetails["locks"][number]["role"][]=scene.state==="draft"?[]:unmatched||scene.state==="matched"?["maker_bond"]:["maker_bond","taker_bond","principal"];
-  if(scene.state==="matched"||noShow){
-    roles.splice(0,roles.length,"maker_bond","taker_bond");
-    if(selection.maker==="buyer"||selection.scene==="seller-funded")roles.push("principal");
-  }
-  if(selection.scene==="partial-refund")roles.splice(1);
-  d.locks=roles.map((role,i)=>({role,txid:String(i+1).repeat(64),vout:0,value:role==="principal"?100000:5000,script:"00"}));
+  const d:TradeDetails={minimumFiat:"10000",paymentMethods:paymentOptions.map(option=>option.method),paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,window,latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})},rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&selection.scene!=="partial-refund"&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
   if(selection.scene==="funding-pending")d.funding={[actor]:{operation:"lab-saved-deposit",locks:[]}};
   if(scene.state==="withdrawing"||scene.state==="withdrawn")d.outcome="withdrawal";
   if(scene.state==="cancelling"){
@@ -119,6 +112,7 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   }
   if(scene.state==="refunding"||scene.state==="refunded")d.outcome="refund";
   if(scene.state==="matched")delete d.deadline;
+  if(scene.state==="payment_sent")d.paymentReport=labCommand("paid",LAB_PEOPLE.buyer.actor);
   if(selection.scene==="early-cancelled"||selection.scene==="early-returned"){
     delete d.deadline;d.outcome="early_refund";
     const consent=labCommand("cancel_early",maker.actor,{previousState:"matched"});
@@ -153,6 +147,9 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
     }
   }
   const trade:Trade={id:"lab-only-334772",revision:"1",state:scene.state,maker_role:selection.maker,maker:maker.actor,...(!unmatched?{taker:taker.actor}:{}),principal_sats:"100000",minimum_sats:"100000",maximum_sats:"100000",maximum_fiat_minor:"10000",trade_window:window,fiat_currency:rate.currency,fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify(d)};
+  const roles:TradeDetails["locks"][number]["role"][]=scene.state==="draft"?[]:unmatched?["maker_bond"]:["maker_bond","taker_bond"];
+  d.locks=roles.map((role,i)=>({role,txid:String(i+1).repeat(64),vout:0,value:lockValue(trade,d,role),script:"00"}));
+  trade.details=JSON.stringify(d);
   const state:WalletState={status:"unlocked",connected:true,sessionActor:actor,availableSats:selection.scene==="insufficient-funds"?"1000":"500000"};
   if(selection.scene==="funding-pending")state.tradeProgress={id:trade.id,stage:`Offer accepted. ${selection.viewer==="seller"?"Locking your Bitcoin and deposit":"Locking your deposit"}`,pending:true,funding:true,trade};
   if(selection.scene==="matched"&&selection.scenario==="failed")state.tradeProgress={id:trade.id,stage:"Offer accepted",pending:false,funding:true,trade,error:"Your offer was accepted. Continue the saved contribution when the wallet reconnects."};

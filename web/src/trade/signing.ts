@@ -1,35 +1,51 @@
 import {closedTrade,estimatedTrade} from "./view";
 import type {Trade} from "../protocol";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
-import {contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers} from "./model";
+import {sameReleaseAfterRenewalApproval,sameSignedFields,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers} from "./model";
 import {contributionLabel,contributionOwner,type Allocation} from "./terms";
 
 export type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
 type MatchChoice={appearance:string;method:string};
-type ReviewAction={action:"match";choice:MatchChoice}|{action:Exclude<TraderReviewAction,"match">};
+type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">};
+
+// A refreshed read can correct a same-revision snapshot. Ignore only display
+// metadata and recovery locators when deciding whether an approval is current.
+function reviewTerms(trade:Trade){
+ return {...trade,event_at:undefined,event_seq:undefined,listing_display:undefined,recipient_recovery:undefined,economics:undefined};
+}
+export function sameReviewTerms(before:Trade,after:Trade){
+ return sameSignedFields(before.economics,after.economics)&&sameSignedFields(reviewTerms(before),reviewTerms(after));
+}
 
 export function captureTradeReview(trade:Trade, actor:string, session:string|undefined, requested:ReviewAction,closure?:ReturnType<typeof settlementPlan>){
  const terms=details(trade);
  const funding=requested.action==="publish"||requested.action==="lock"||requested.action==="match";
+ // The taker's priced selection differs from the original public offer.
+ const source=requested.action==="match"?requested.offer:trade;
  return {
   ...requested,trade:{...trade},actor,session,terms,funding,
+  source:{...source,economics:source.economics&&{...source.economics}},
+  buyerPayout:requested.action==="paid"?payoutAmounts(trade,terms).find(output=>output.owner==="buyer")?.amount:undefined,
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
   fee:BigInt(actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats),
   estimatedFee:requested.action!=="match"&&estimatedTrade(trade),
   earlyReturn:requested.action==="cancel_early"||requested.action==="return_cancelled"
    ?earlyReturnAmounts(closure??settlementPlan(trade,{outcome:"early_refund",actor,parsed:terms})):undefined,
-  lockedDeposit:BigInt(terms.locks.find(lock=>lock.role===(actor===trade.maker?"maker_bond":"taker_bond"))?.value??0),
+  lockedDeposit:terms.locks.some(lock=>lock.role===(actor===trade.maker?"maker_bond":"taker_bond"))?BigInt(actor===trade.maker?trade.maker_bond_sats:trade.taker_bond_sats):0n,
  };
 }
 
 export type TradeReview=ReturnType<typeof captureTradeReview>;
 
+export function reviewAfterRenewalApproval(review:TradeReview|undefined,trade:Trade){
+ if(review?.action!=="release"||!sameReleaseAfterRenewalApproval(review.trade,trade,review.actor))return review;
+ return captureTradeReview(trade,review.actor,review.session,{action:"release"});
+}
+
 export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined){
- return review.trade.id===trade.id&&review.trade.revision===trade.revision
-  &&review.actor===actor&&review.session===session&&(review.action!=="release"||!closedTrade(trade))
-  &&(review.action!=="match"||(review.terms.contractDescription===details(trade).contractDescription&&
-    review.terms.makerConsent?.signature===details(trade).makerConsent?.signature));
+ return review.actor===actor&&review.session===session&&sameReviewTerms(review.source,trade)
+  &&(review.action!=="release"||!closedTrade(trade));
 }
 
 const platform={label:"Platform",platform:true} as const;
@@ -47,25 +63,27 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
   help:"Buyer + seller, buyer + Arket, or seller + Arket can approve a spend. The Ark provider also co-signs online spends."};
  const input=(lock:typeof d.locks[number])=>{
   const owner=contributionOwner(lock.role,trade.maker_role);
-  const label=action==="bitcoin_ruling"&&lock.role==="principal"?"Trade amount":
-   owner===role?(lock.role==="principal"?"Your sale Bitcoin":"Your deposit"):contributionLabel(lock.role,trade.maker_role);
+  const combined=owner==="seller"&&(lock.role==="taker_bond"||d.makerBondPaired);
+  const label=combined?(owner===role?"Your sale and deposit":"Sale and seller’s deposit"):
+    owner===role?"Your deposit":contributionLabel(lock.role,trade.maker_role);
   return {label,amount:String(lock.value),outpoint:`${lock.txid}:${lock.vout}`,person:person(owner)};
  };
  if(["publish","match","lock"].includes(action)){
-  const rows=fundingContributions(trade,actor,d,taking),total=contributionTotal(rows);
-  return {inputs:[{label:"Your wallet VTXOs",person:own,detail:"Selected after approval"}],
-   outputs:rows.map(({role,amount})=>{
-    const publicationDeposit=role==="maker_bond"&&!d.makerBondPaired;
-    return {label:publicationDeposit?"Locked deposit":role==="principal"?"Your sale Bitcoin":"Your deposit",amount:String(amount),
-     spendApproval:publicationDeposit?{parties:[own,platform],help:"Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval};
-   }),
-   signers:[{...own,signs:"Fund your contribution",when:"now"}],effect:`Lock ${total.toLocaleString()} sats`};
+  const total=contributionTotal(fundingContributions(trade,actor,d,taking));
+  const publicationDeposit=action==="publish";
+  const reserved=publicationDeposit?d.directFunding?.autoPairSellerMaxSats:undefined;
+  const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
+  return {inputs:[...(source?[input(source)]:[]),{label:"Your wallet VTXOs",person:own,detail:"Selected after approval",amount:String(total+BigInt(reserved??0))}],
+   outputs:[{label:publicationDeposit?"Locked deposit":role==="seller"?"Your sale and deposit":"Your deposit",amount:String(total+BigInt(source?.value??0)),
+     spendApproval:publicationDeposit?{parties:[own,platform],help:"Normally, you and Arket both sign (2-of-2). After the timelock, Arket and the Ark provider can settle a no-show claim."}:pairedApproval},
+     ...(reserved?[{label:"Set aside in your wallet",person:own,amount:reserved}]:[])],
+   signers:[{...own,signs:"Fund your contribution",when:"now"},...(source?[{...platform,signs:"Move the publication deposit",when:"later" as const}]:[])],effect:`Lock ${total.toLocaleString()} sats`};
  }
  const statement=action==="dispute",request=action==="cancel";
  if(statement)return {inputs:d.locks.map(input),
   outputs:[{label:"Same escrow VTXOs",detail:"Funds stay locked"}],signers:[{...own,signs:"Dispute request and zero-fee renewal authorization",when:"now"},
     {...platform,signs:"Escrow renewal if needed",when:"later"}],effect:"Open a dispute · funds stay locked",transactionLabel:"Request",
-  note:"A renewal keeps the same three escrow amounts and approval rules."};
+  note:"A renewal keeps both escrow amounts and the same approval rules."};
  const plan=action==="withdraw"?settlementPlan(trade,{outcome:"withdrawal",parsed:d})
   :action==="cancel"||action==="refund"?settlementPlan(trade,{outcome:"refund",parsed:d})
   :action==="cancel_early"||action==="return_cancelled"?settlementPlan(trade,{outcome:"early_refund",actor,parsed:d})
@@ -77,7 +95,13 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
   amount:String(output.amount),...(output.owner==="escrow"?{spendApproval:pairedApproval}:{person:output.owner==="buyer"||output.owner==="seller"?person(output.owner):platform})}));
  const signers:SigningParty[]=[{...own,signs:action==="ruling"?"Ruling & payout authorization":action==="cancel"?"Cancellation request":action==="refund"?"Cancellation agreement":"Exact payout",when:options.saved?"saved":"now"}];
  let note:string|undefined;
- if(action==="release")signers.push({...person("buyer"),signs:"Exact buyer payout",when:"saved"});
+ if(action==="release"){
+   if(d.readinessProof&&!d.payout&&d.paymentReport){
+     signers.push({...person("buyer"),signs:"Agreed payout after renewal in the signed payment report",when:"saved"},
+       {...platform,signs:"Co-sign the renewed payout",when:"later"});
+     note="You, Arket’s arbitrator and the Ark provider sign the transaction spending the renewed escrow.";
+   }else signers.push({...person("buyer"),signs:"Exact buyer payout",when:"saved"});
+ }
  else if(action==="ruling"){
   const approvers=options.approvers??d.approvers;
   for(const owner of ["buyer","seller"] as const)if(approvers==="either"||approvers===owner)signers.push({...person(owner),signs:"Approve signed ruling",when:approvers==="either"?"either":"later"});

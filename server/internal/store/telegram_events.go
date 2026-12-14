@@ -1,0 +1,393 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"github.com/jackc/pgx/v5"
+)
+
+// Side is the subscriber's side of a new trade, opposite the maker's role.
+// An omitted bound is open. Minor units are meaningful only with a currency.
+type TelegramRule struct {
+	Side     string `json:"side"`
+	Currency string `json:"currency"`
+	Method   string `json:"method"`
+	MinMinor string `json:"minMinor,omitempty"`
+	MaxMinor string `json:"maxMinor,omitempty"`
+	MinBps   *int   `json:"minBps,omitempty"`
+	MaxBps   *int   `json:"maxBps,omitempty"`
+}
+
+type TelegramPreferences struct {
+	Trades bool           `json:"trades"`
+	Offers bool           `json:"offers"`
+	Rules  []TelegramRule `json:"rules"`
+}
+
+func (p TelegramPreferences) Valid() bool {
+	if len(p.Rules) > 8 || p.Offers && len(p.Rules) == 0 {
+		return false
+	}
+	for _, rule := range p.Rules {
+		if rule.Side != "buy" && rule.Side != "sell" && rule.Side != "either" {
+			return false
+		}
+		if rule.Currency == "" {
+			if rule.MinMinor != "" || rule.MaxMinor != "" {
+				return false
+			}
+		} else if _, ok := market.CurrencyDecimals(rule.Currency); !ok {
+			return false
+		}
+		if rule.Method != "" && !market.ValidPaymentMethod(rule.Method) {
+			return false
+		}
+		if _, _, ok := minorRange(rule.MinMinor, rule.MaxMinor); !ok {
+			return false
+		}
+		if rule.MinBps != nil && !validPremium(*rule.MinBps) ||
+			rule.MaxBps != nil && !validPremium(*rule.MaxBps) ||
+			rule.MinBps != nil && rule.MaxBps != nil && *rule.MinBps > *rule.MaxBps {
+			return false
+		}
+	}
+	return true
+}
+
+func validPremium(value int) bool { return value >= -9999 && value <= 99900 }
+
+func minorRange(low, high string) (int64, int64, bool) {
+	if low == "" {
+		low = "1"
+	}
+	if high == "" {
+		high = "1000000000"
+	}
+	minMinor, errMin := market.Decimal(low)
+	maxMinor, errMax := market.Decimal(high)
+	return minMinor, maxMinor, errMin == nil && errMax == nil && minMinor > 0 && minMinor <= maxMinor && maxMinor <= 1_000_000_000
+}
+
+// Only fields from the public listing summary may enter an offer alert.
+type telegramOffer struct {
+	side, currency string
+	methods        []string
+	low, high      int64
+	bps, decimals  int
+}
+
+func readTelegramOffer(t wire.Trade, now int64) (telegramOffer, bool) {
+	d := t.ListingDisplay
+	decimals, known := market.CurrencyDecimals(t.FiatCurrency)
+	if !known || t.State != "listed" || d == nil || !market.ValidPaymentMethods(d.Methods) ||
+		d.PublicUntil != nil && *d.PublicUntil != 0 && *d.PublicUntil <= now {
+		return telegramOffer{}, false
+	}
+	o := telegramOffer{currency: t.FiatCurrency, decimals: decimals, methods: d.Methods}
+	switch t.MakerRole {
+	case "buyer":
+		o.side = "sell"
+	case "seller":
+		o.side = "buy"
+	default:
+		return telegramOffer{}, false
+	}
+	if d.PremiumBps != nil {
+		o.bps = *d.PremiumBps
+	}
+	low, high := t.FiatMinor, t.FiatMinor
+	if d.MinimumFiat != nil {
+		low = *d.MinimumFiat
+	}
+	if t.MaximumFiatMinor != nil {
+		high = *t.MaximumFiatMinor
+	}
+	var ok bool
+	o.low, o.high, ok = minorRange(low, high)
+	return o, ok && low != "" && high != "" && validPremium(o.bps)
+}
+
+func (o telegramOffer) matches(rule TelegramRule) bool {
+	if rule.Side != "either" && rule.Side != o.side ||
+		rule.Currency != "" && rule.Currency != o.currency ||
+		rule.Method != "" && !slices.Contains(o.methods, rule.Method) ||
+		rule.MinBps != nil && o.bps < *rule.MinBps ||
+		rule.MaxBps != nil && o.bps > *rule.MaxBps {
+		return false
+	}
+	// A taker can choose any amount in the intersection, including an endpoint.
+	low, high, valid := minorRange(rule.MinMinor, rule.MaxMinor)
+	return valid && low <= o.high && high >= o.low
+}
+
+func (o telegramOffer) message(shortID string) string {
+	amount := func(minor int64) string {
+		s := fmt.Sprintf("%0*d", o.decimals+1, minor)
+		if o.decimals == 0 {
+			return s
+		}
+		at := len(s) - o.decimals
+		return s[:at] + "." + s[at:]
+	}
+	total := amount(o.low)
+	if o.low != o.high {
+		total += "–" + amount(o.high)
+	}
+	methods := make([]string, len(o.methods))
+	for i, id := range o.methods {
+		methods[i] = market.PaymentMethodName(id)
+	}
+	side := "Buy"
+	if o.side == "sell" {
+		side = "Sell"
+	}
+	premium := "Market price"
+	if o.bps != 0 {
+		premium = fmt.Sprintf("Premium %+.2f%%", float64(o.bps)/100)
+	}
+	return fmt.Sprintf("New offer · %s BTC\n%s %s · %s\n%s\nFind offer %s in Arket.", side, total, o.currency, premium, strings.Join(methods, ", "), shortID)
+}
+
+// Use committed transitions, not a state label alone. Declining cancellation
+// can restore payment_sent without a second payment report. Chat, standing,
+// signatures and background funding writes are not status notifications.
+func telegramStatus(action, state string) string {
+	switch action {
+	case "publish":
+		if state == "listed" {
+			return "Your offer is live."
+		}
+		if state == "paused" {
+			return "Your offer could not go live. Review it in Arket."
+		}
+	case "match":
+		return "Offer accepted. Open the trade in Arket."
+	case "pause":
+		return "Your offer is paused."
+	case "resume":
+		return "Your offer is live again."
+	case "payout":
+		return "Escrow is funded. The trade is ready for payment."
+	case "paid":
+		return "The buyer reported payment. This does not confirm receipt."
+	case "release":
+		return "Release is in progress."
+	case "withdraw":
+		if state == "withdrawn" {
+			return "Your offer deposit was returned."
+		}
+		return "Your offer closed. The deposit return is in progress."
+	case "cancel":
+		return "Cancellation requested. Review the trade in Arket."
+	case "decline":
+		return "The cancellation request was declined."
+	case "retract":
+		return "The cancellation request was withdrawn."
+	case "cancel_early", "refund":
+		return "Trade cancelled. Returns are in progress."
+	case "dispute":
+		return "A dispute was opened. Review the case in Arket."
+	case "ruling":
+		return "A ruling is ready for review in Arket."
+	case "open_bitcoin":
+		return "A unilateral exit is available for review in Arket."
+	case "accept_ruling":
+		if state == "disputed" {
+			return "A trader selected unilateral exit for this ruling."
+		}
+		return "The ruling was approved. Settlement is in progress."
+	case "bitcoin":
+		return "The unilateral exit was approved."
+	case "escrow_follow_up":
+		return "Your escrow needs attention. Open the trade in Arket."
+	case "review", "complete", "maker_penalty":
+		// The coordinator records observed renewals, withdrawals and early
+		// returns as reviews when they settle through a batch.
+		if action == "review" && state == "disputed" {
+			return "Escrow renewed. Review the dispute in Arket."
+		}
+		switch state {
+		case "completed":
+			return "Trade completed. Funds were released."
+		case "resolved":
+			return "Dispute resolved. The payout was confirmed."
+		case "withdrawn":
+			return "Your offer deposit was returned."
+		case "refunded":
+			return "Cancellation returns were confirmed."
+		}
+	}
+	return ""
+}
+
+type telegramEvent struct {
+	Seq      int64
+	TradeID  string
+	Revision string
+	Action   string
+	State    string
+	Listing  *wire.Trade
+}
+
+// A listing_changed row can also signal removal or a revision to an already
+// visible listing. Only a transition into the public book is a new offer.
+// Retain ignored rows in the page so its cursor always advances.
+const telegramEventsSQL = `
+ SELECT e.seq,e.trade_id,e.revision::text,
+   CASE WHEN e.kind='trade_changed' OR e.action='escrow_follow_up'
+        THEN coalesce(e.action,'') ELSE '' END,coalesce(e.state,''),
+   CASE WHEN e.kind='listing_changed' AND e.state IS DISTINCT FROM 'removed'
+       AND t.state='listed' AND t.revision=e.revision
+       AND EXISTS (SELECT 1 FROM arket_v1.events publication
+         WHERE publication.trade_id=e.trade_id AND publication.revision=e.revision
+         AND publication.kind='trade_changed' AND publication.state='listed'
+         AND publication.action IN ('publish','resume'))
+     THEN e.listing END
+ FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
+ WHERE e.seq BETWEEN $1 AND $2 ORDER BY e.seq LIMIT 32`
+
+// A current participant binding is insufficient by itself. A private alert
+// also needs that persona in the original audience at the time of the event.
+const telegramTradeRecipients = `
+ AND s.preferences->>'trades'='true'
+ AND s.account IN (
+   SELECT p.account FROM arket_v1.events e
+   JOIN arket_v1.trades t ON t.id=e.trade_id
+   JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=ANY(e.audience)
+   WHERE e.seq=$1 AND p.actor IN (t.maker,t.taker)
+ )`
+
+const telegramOfferRecipients = `
+ AND s.preferences->>'offers'='true' AND NOT EXISTS (
+   SELECT 1 FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
+   JOIN arket_v1.telegram_participants p ON p.trade_id=e.trade_id AND p.actor=t.maker
+   WHERE e.seq=$1 AND p.account=s.account
+ )`
+
+type telegramRecipient struct {
+	Account     string
+	ChatID      int64
+	Version     string
+	Preferences TelegramPreferences
+}
+
+func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, remaining *int) (string, error) {
+	if !market.ValidID(e.TradeID) {
+		return "", nil
+	}
+	recipients := telegramTradeRecipients
+	key := "trade:" + strconv.FormatInt(e.Seq, 10)
+	var message string
+	var offer telegramOffer
+	if t := e.Listing; t != nil {
+		var ok bool
+		offer, ok = readTelegramOffer(*t, time.Now().Unix())
+		if !ok || t.Id != e.TradeID || t.Revision != e.Revision {
+			return "", nil
+		}
+		recipients = telegramOfferRecipients
+		key = "listing:" + e.TradeID + ":" + e.Revision
+		message = offer.message(e.TradeID[:8])
+	} else {
+		status := telegramStatus(e.Action, e.State)
+		if status == "" {
+			return "", nil
+		}
+		message = "Trade " + e.TradeID[:8] + "\n" + status
+	}
+
+	rows, err := tx.Query(ctx, `SELECT s.account,s.chat_id,s.version,s.preferences
+		FROM arket_v1.telegram_subscriptions s
+		WHERE s.chat_id IS NOT NULL AND s.since_seq<$1 AND s.account>$2`+recipients+`
+		ORDER BY s.account LIMIT $3 FOR SHARE OF s`, e.Seq, after, *remaining+1)
+	if err != nil {
+		return "", err
+	}
+	page, err := pgx.CollectRows(rows, pgx.RowToStructByPos[telegramRecipient])
+	if err != nil {
+		return "", err
+	}
+	for _, r := range page {
+		if *remaining == 0 {
+			return after, nil
+		}
+		*remaining--
+		after = r.Account
+		if e.Listing != nil && !slices.ContainsFunc(r.Preferences.Rules, offer.matches) {
+			continue
+		}
+		if err := enqueueTelegram(ctx, tx, r.ChatID, r.Account, r.Version, key, message); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// DispatchTelegramEvents advances the committed cursor and inserts its
+// deliveries in one transaction. An account cursor resumes a popular offer
+// without requiring a transaction large enough to visit every subscriber.
+func (s *Store) DispatchTelegramEvents(ctx context.Context) (bool, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var seq, high int64
+	var account string
+	if err := tx.QueryRow(ctx, `SELECT event_seq,event_account FROM arket_v1.telegram_state
+		WHERE singleton FOR UPDATE`).Scan(&seq, &account); err != nil {
+		return false, err
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(seq),0), EXISTS(
+		SELECT 1 FROM arket_v1.telegram_subscriptions WHERE chat_id IS NOT NULL)
+		FROM arket_v1.events`).Scan(&high, &active); err != nil {
+		return false, err
+	}
+	if seq >= high && account == "" {
+		return false, nil
+	}
+	if !active {
+		seq, account = high, ""
+	} else {
+		// Read the high-water mark first so every binding committed before an
+		// event in this page is also visible to the recovery projection.
+		if err := syncTelegramParticipants(ctx, tx); err != nil {
+			return false, err
+		}
+		start := seq
+		if account == "" {
+			start++
+		}
+		rows, err := tx.Query(ctx, telegramEventsSQL, start, high)
+		if err != nil {
+			return false, err
+		}
+		events, err := pgx.CollectRows(rows, pgx.RowToStructByPos[telegramEvent])
+		if err != nil {
+			return false, err
+		}
+		remaining := 100
+		for _, e := range events {
+			seq = e.Seq
+			account, err = e.dispatch(ctx, tx, account, &remaining)
+			if err != nil {
+				return false, err
+			}
+			if account != "" || remaining == 0 {
+				break
+			}
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE arket_v1.telegram_state SET event_seq=$1,event_account=$2 WHERE singleton`, seq, account); err != nil {
+		return false, err
+	}
+	return seq < high || account != "", tx.Commit(ctx)
+}

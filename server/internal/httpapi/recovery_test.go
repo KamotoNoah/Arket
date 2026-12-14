@@ -109,7 +109,7 @@ func TestCurrentTradeDispatchInterruptionAndScopedHandover(t *testing.T) {
 			b.scope = scope
 			b.authority = authority.PublicKey
 			details, _ := json.Marshal(market.TradeDetails{Generation: scope.Generation, Maker: market.Participant{Actor: a.key}})
-			if _, err = db.Pool.Exec(context.Background(), `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,'draft','buyer',$2,100000,'USD',10000,'arket-market-v4',true,$3)`, scope.TradeId, a.key, string(details)); err != nil {
+			if _, err = db.Pool.Exec(context.Background(), `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,'draft','buyer',$2,100000,'USD',10000,$4,true,$3)`, scope.TradeId, a.key, string(details), market.PolicyID); err != nil {
 				t.Fatal(err)
 			}
 			requireWriter(t, server, a.sign("claim", "0", "", "", ""), 200)
@@ -552,7 +552,7 @@ func TestCoordinatorArchiveAdmissionCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
-	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES('fixture','draft','buyer',$1,100000,'USD',10000,'fixture',true)`, account.key); err != nil {
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture) VALUES('fixture','draft','buyer',$1,100000,'USD',10000,$2,true)`, account.key, market.PolicyID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,actor,action,command_id,state,audience) VALUES('trade_changed','fixture',1,$1,'funding','lost-accepted', 'draft','{}')`, account.key); err != nil {

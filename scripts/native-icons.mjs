@@ -30,6 +30,8 @@ if (platform === "ios") {
     const dir = join(destination, `mipmap-${density}`);
     render(join(dir, "ic_launcher.png"), 48 * scale, 72, 55, true);
     render(join(dir, "ic_launcher_foreground.png"), 108 * scale, 108, 55);
+    // Android tints the small notification icon from its alpha mask.
+    render(join(destination, `drawable-${density}`, "ic_arket_notification.png"), 24 * scale, 24, 22);
     rmSync(join(dir, "ic_launcher_round.png"), {force:true});
   }
   const adaptive = join(destination, "mipmap-anydpi-v26", "ic_launcher.xml");

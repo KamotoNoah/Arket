@@ -37,7 +37,7 @@ async function run({operation,secret,trade,checkpointScript,chat,request}:Input)
     if(operation!=="ruling"||trade.state!=="disputed"||d.ruling||!evidence.length||trade.policy_id!==POLICY||
       request.revision!==trade.revision||d.generation!==request.generation||JSON.stringify(ids)!==JSON.stringify(request.evidenceIDs)||
       !approverRoles(approvers).length)throw Error("Case changed");
-    const awards=allocateContributions(d.locks,allocation);
+    const awards=allocateContributions(trade,allocation);
     const wallet={serverUnrollScript:CSVMultisigTapscript.decode(unhex(checkpointScript))} as Wallet;
     const bundles:Partial<Record<"buyer"|"seller",Payout>>={};
     for(const executor of approverRoles(approvers)){

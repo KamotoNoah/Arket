@@ -1,4 +1,4 @@
-import {receiveArkAddress, openDisclosure,writerAction,openSettingsSection,openBitcoinRecovery} from "./helpers";
+import {receiveArkAddress, disconnectCoordinator, openDisclosure,writerAction,openSettingsSection,openBitcoinRecovery} from "./helpers";
 import {uiCapture} from "./ui-review";
 import {test,expect as standardExpect,type Page} from "@playwright/test";
 import {ArkAddress,Transaction} from "@arkade-os/sdk";
@@ -9,8 +9,7 @@ import {deriveKeys} from "../src/wallet/keys";
 import {decodeRecovery,recoveryBundle} from "../src/wallet/recovery";
 
 const viewport=process.env.ARKET_UI_PHONE?{width:390,height:844}:undefined;
-// These cases deliberately blackhole both exact status attempts (20s each).
-// Wait for that outage result before judging independent Bitcoin execution.
+// The coordinator-unavailable case exercises both real 20s status deadlines.
 const expect=standardExpect.configure({timeout:45000});
 
 for(const mode of ["coordinator unavailable","review navigation","phrase restore","pending Ark spend","SDK pending payment","SDK pending renewal","maturity","provider outage","lost broadcast reply","already spent","stale writer",
@@ -83,8 +82,9 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
     await page.getByLabel("Backup service address 1",{exact:true}).fill(a.url);await page.getByLabel("Backup service address 2",{exact:true}).fill(b.url);
    }else{await configureRecovery(restored,[a.url,b.url]);await navigate(restored,"Settings");await openSettingsSection(restored,"advanced");await restored.getByRole("button",{name:"Enable saved-operation access",exact:true}).click();}
   }
+  const beforeOutage=f.serviceCalls.length;
   if(mode!=="stale writer"){
-   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
+   await disconnectCoordinator(f,page,{realDeadline:mode==="coordinator unavailable"});
   }
   await navigate(page,"Settings");
   await navigate(page,"Settings");const recovery=await openBitcoinRecovery(page);
@@ -150,6 +150,12 @@ for(const mode of ["coordinator unavailable","review navigation","phrase restore
    await expect(recovery.getByRole("checkbox")).toHaveCount(0);
   }
   await uiCapture(page,"bitcoin-recovery/"+mode,"outcome");
+  if(mode==="maturity"||mode==="coordinator unavailable"){
+   const status=f.serviceCalls.slice(beforeOutage).filter(call=>call.operation==="writer"&&call.action==="status");
+   expect(status).toHaveLength(2);
+   expect(status[0].command).toBeTruthy();
+   expect(status[1].command).toBe(status[0].command);
+  }
   expect(f.calls.submitArk).toBe(mode==="SDK pending payment"?1:0);expect(f.calls.finalizeArk).toBe(0);expect(f.calls.register).toBe(mode==="SDK pending renewal"?1:0);expect(f.calls.unexpected).toEqual([]);
   console.info(JSON.stringify({fixture:"saved Bitcoin recovery",mode,ms:+(performance.now()-started).toFixed(2),bitcoinBroadcast:f.calls.bitcoinBroadcast,
    bitcoinRequests:f.calls.bitcoin-bitcoinRequests,relayRequests:a.reads.length+b.reads.length-relayReads,
@@ -248,7 +254,7 @@ test(`exact SDK fee sponsorship: ${mode}`,async({browser})=>{
    }
   }
   if(mode!=="stale writer"){
-   f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation!=="configuration")return false;});await page.context().route(f.url+"/ark/**",route=>route.abort());
+   await disconnectCoordinator(f,page);
   }
   if(mode==="lost package reply")f.loseBitcoinReply();f.maturity(Math.floor(Date.now()/1000)+4096);
   const executed=performance.now();await recovery.getByRole("button",{name:"Start unilateral exit",exact:true}).click();

@@ -30,7 +30,7 @@ func TestPayoutPreparationIsImmutableAndReceiptSurvivesRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			input, _ := json.Marshal(map[string]string{"key": hex.EncodeToString(key.Serialize()), "maker": maker})
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {readFileSync} from 'node:fs';import {SingleKey} from '@arkade-os/sdk';import {tradeCryptoFixture,preparedPayoutFixture} from './web/test/trade-fixture.ts';const input=JSON.parse(readFileSync(0,'utf8'));const f=await tradeCryptoFixture(input.maker,undefined,undefined,SingleKey.fromPrivateKey(Uint8Array.from(Buffer.from(input.key,'hex'))));try{const result=await preparedPayoutFixture(f,false);process.stdout.write(JSON.stringify({trade:f.trade,preparation:result.preparation,checkpoint:f.checkpointTapscript}));}finally{f.close();}`)
+			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {readFileSync} from 'node:fs';import {SingleKey} from '@arkade-os/sdk';import {paidTradeFixture,preparedPayoutFixture} from './web/test/trade-fixture.ts';const input=JSON.parse(readFileSync(0,'utf8'));const f=await paidTradeFixture(input.maker,undefined,undefined,SingleKey.fromPrivateKey(Uint8Array.from(Buffer.from(input.key,'hex'))));try{const result=await preparedPayoutFixture(f,false);process.stdout.write(JSON.stringify({trade:f.trade,preparation:result.preparation,checkpoint:f.checkpointTapscript}));}finally{f.close();}`)
 			cmd.Dir = "../../.."
 			cmd.Stdin = strings.NewReader(string(input))
 			raw, err := cmd.Output()

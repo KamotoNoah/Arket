@@ -139,11 +139,19 @@ async fn tor_progress(window: WebviewWindow, state: State<'_, Connection>) -> Re
     })
 }
 
+// React cleanup may never run once we navigate away or close the process.
+async fn reset_notifications(plugin: &Proxy) {
+    let _ = plugin.0.run_mobile_plugin_async::<()>(
+        "tradeNotification", serde_json::json!({"kind": "reset"})
+    ).await;
+}
+
 // Logout hands the installation back to its connection choice in this process.
 #[tauri::command]
 async fn leave_wallet(
     window: WebviewWindow,
     state: State<'_, Connection>,
+    plugin: State<'_, Proxy>,
 ) -> Result<(), &'static str> {
     let admitted = state.admitted.load(Ordering::Acquire);
     if admitted == 0 || !window.url().is_ok_and(|url| wallet_page(&url, admitted, false)) {
@@ -157,6 +165,7 @@ async fn leave_wallet(
     }
     runtime.saved = 0;
     state.closed.store(true, Ordering::Release);
+    reset_notifications(&plugin).await;
     window
         .navigate(format!("{ORIGIN}{SETUP}").parse().unwrap())
         .map_err(|_| "Could not open the connection choice.")
@@ -217,6 +226,7 @@ async fn set_connection(
         runtime.saved = choice;
     }
     if restart {
+        reset_notifications(&plugin).await;
         runtime.child.take();
         return plugin
             .0
@@ -264,6 +274,60 @@ async fn trade_haptic(kind: String, window: WebviewWindow, plugin: State<'_, Pro
         .await.map_err(|_| "Trade feedback unavailable.")
 }
 
+fn active_wallet(window: &WebviewWindow, state: &Connection) -> bool {
+    let admitted = state.admitted.load(Ordering::Acquire);
+    admitted != 0
+        && !state.closed.load(Ordering::Acquire)
+        && window.label() == "connection"
+        && window.url().is_ok_and(|url| {
+            url.origin().ascii_serialization() == ORIGIN && wallet_page(&url, admitted, false)
+        })
+}
+
+#[tauri::command]
+async fn open_telegram(
+    link: String,
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+    plugin: State<'_, Proxy>,
+) -> Result<(), &'static str> {
+    let _runtime = state.runtime.lock().await;
+    if !active_wallet(&window, &state) || !crate::telegram_link::valid(&link) {
+        return Err("Invalid Telegram link.");
+    }
+    plugin
+        .0
+        .run_mobile_plugin_async("openTelegram", serde_json::json!({"link": link}))
+        .await
+        .map_err(|_| "Could not open Telegram.")
+}
+
+#[tauri::command]
+async fn trade_notification(
+    kind: String,
+    portrait: Option<String>,
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+    plugin: State<'_, Proxy>,
+) -> Result<(), &'static str> {
+    // Serialize against logout and route changes to prevent a stale alert.
+    let _runtime = state.runtime.lock().await;
+    if !active_wallet(&window, &state) {
+        return Err("Invalid trade notification request.");
+    }
+    let args = match kind.as_str() {
+        "prepare" | "clear" | "stop" => serde_json::json!({"kind": kind}),
+        _ => {
+            let (title, body) = crate::trade_notice::content(&kind)
+                .ok_or("Unknown trade notification.")?;
+            let portrait = portrait.filter(|value| value.len() <= 65536 && value.starts_with("iVBORw0KGgo"));
+            serde_json::json!({"kind": "show", "title": title, "body": body, "portrait": portrait})
+        }
+    };
+    plugin.0.run_mobile_plugin_async("tradeNotification", args)
+        .await.map_err(|_| "Trade notifications unavailable.")
+}
+
 #[tauri::command]
 async fn device_vault(
     action: String,
@@ -295,7 +359,7 @@ pub fn run() {
             app.manage(Proxy(api.register_android_plugin("org.arket.wallet","ConnectionPlugin")?));
             Ok(())
         }).build())
-        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,share_payment_request,trade_haptic,device_vault,tor_progress,leave_wallet])
+        .invoke_handler(tauri::generate_handler![connection_choice,set_connection,share_payment_request,open_telegram,trade_haptic,trade_notification,device_vault,tor_progress,leave_wallet])
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             fs::create_dir_all(&directory)?;

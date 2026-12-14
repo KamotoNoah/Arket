@@ -26,19 +26,6 @@ type AdminQuery struct {
 	TradeId string `json:"trade_id"`
 }
 
-// CaseForReview can open resolved disputes from before the minimum changed.
-// Active cases can trigger funding checks and must still meet current policy.
-func (s *Store) CaseForReview(ctx context.Context, id string) (wire.Trade, error) {
-	t, err := scanTradeRecord(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1`, id))
-	if err != nil {
-		return t, err
-	}
-	if t.State == "resolved" && t.PolicyId == market.PolicyID {
-		return tradeWithFees(t, market.InspectionFees)
-	}
-	return tradeWithFees(t, market.Fees)
-}
-
 func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnapshot, error) {
 	counts := map[string]string{}
 	out := wire.AdminSnapshot{Trades: []wire.Trade{}, Activity: []wire.AdminEvent{}, Counts: &counts}
@@ -49,7 +36,7 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 	defer tx.Rollback(ctx)
 	var rows pgx.Rows
 	if q.TradeId == "" {
-		rows, err = tx.Query(ctx, `SELECT state,count(*)::text FROM arket_v1.trades WHERE `+currentTrades+` GROUP BY state`)
+		rows, err = tx.Query(ctx, `SELECT state,count(*)::text FROM arket_v1.trades GROUP BY state`)
 		if err != nil {
 			return out, err
 		}
@@ -117,7 +104,7 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 			out.Activity = out.Activity[:50]
 		}
 	} else {
-		where := `id>$1 AND ` + currentTrades + ` AND ($2='' OR state=$2) AND ($3='' OR strpos(lower(id),$3)>0 OR strpos(lower(maker),$3)>0 OR strpos(lower(taker),$3)>0)`
+		where := `id>$1 AND ($2='' OR state=$2) AND ($3='' OR strpos(lower(id),$3)>0 OR strpos(lower(maker),$3)>0 OR strpos(lower(taker),$3)>0)`
 		if q.View == "disputes" {
 			where += ` AND state IN ('disputed','adjudicating','resolved')`
 		}
@@ -130,11 +117,7 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 		}
 		defer rows.Close()
 		for rows.Next() {
-			t, e := scanTradeRecord(rows)
-			if e != nil {
-				return out, e
-			}
-			t, e = tradeWithFees(t, market.InspectionFees)
+			t, e := scanTrade(rows)
 			if e != nil {
 				return out, e
 			}

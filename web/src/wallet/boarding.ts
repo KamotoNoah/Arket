@@ -1,11 +1,12 @@
 import { ArkAddress, Transaction,P2A, VtxoScript, TxTree,validateConnectorsTxGraph, verifyTapscriptSignatures,
-  type Contract,type SignedIntent, type Intent, type IndexerProvider,type OnchainProvider } from "@arkade-os/sdk";
+  type SignedIntent, type Intent, type IndexerProvider,type OnchainProvider } from "@arkade-os/sdk";
 import {hex, unhex, fromBase64 } from "../protocol";
 import { readExitPackage, type ExitMaterial } from "./exit";
 import type { FinancialRecord } from "./financial";
 import {decodeRecovery} from "./recovery";
 import {localRecovery,recoveryRecordKeys} from "./recovery-store";
 import {read} from "../trade/storage";
+import {selectedInputs} from "./psbt";
 import {tradeCommandSlot,type SignedTradeCommand} from "../trade/model";
 
 // SDK 0.4.79 documented default; getExpiringVtxos takes milliseconds.
@@ -14,9 +15,19 @@ export const RENEWAL_WINDOW_MS=3*24*60*60*1000;
 export type BatchRequest = {kind:string;intent?:SignedIntent<Intent.Message>;intentId?:string;sweptRecovery?:boolean;
   batchId?:string;pubkey?:string;values?:Record<string,string>;signedCommitmentTx?:string;renewal?:boolean;withdrawal?:boolean;commitmentTx?:string;forfeits?:string[]};
 
-// Decode only the input locators of an authenticated retired registration.
-// Do not recover its signing state or infer a successful provider outcome.
+export const reservesWalletInputs=(entity:string)=>entity.startsWith("renewal-sponsor:")||entity.startsWith("seller-funding:");
+
 export function retainedEscrowInputs(entity:string,value:Record<string,unknown>) {
+  if(entity.startsWith("seller-funding:")){
+    const command=(value.signed as SignedTradeCommand|undefined)?.command;
+    if(value.kind!=="trade-command"||command?.action!=="pair_bond"||entity!==`seller-funding:${command.trade_id}:${command.command_id}`)
+      throw new Error("Invalid retained sale funding.");
+    const {payout,securePrincipal,locks}=JSON.parse(command.payload);
+    const [deposit,...coins]=selectedInputs(payout);
+    if(!securePrincipal||!coins.length||locks?.length!==1||deposit.txid!==locks[0].txid||deposit.vout!==locks[0].vout)
+      throw new Error("The sale funding inputs differ.");
+    return coins.map(({txid,vout})=>({txid,vout}));
+  }
   if(entity.startsWith("renewal-sponsor:")){
     const signed=value.signed as import("../trade/model").SignedTradeCommand|undefined;
     const command=signed?.command;
@@ -26,9 +37,9 @@ export function retainedEscrowInputs(entity:string,value:Record<string,unknown>)
     if(!Number.isSafeInteger(refresh?.feeSats)||refresh.feeSats<=0)
       throw new Error("Missing exact escrow renewal fee.");
     const proof=psbt(refresh.proof);
-    if(proof.inputsLength!==5||proof.outputsLength!==4)
+    if(proof.inputsLength!==4||proof.outputsLength!==3)
       throw new Error("Invalid retained escrow renewal input scope.");
-    const input=proof.getInput(4);
+    const input=proof.getInput(3);
     if(!input.txid||input.index===undefined)throw new Error("Missing escrow renewal sponsor.");
     return [{txid:hex(input.txid),vout:input.index}];
   }
@@ -41,37 +52,19 @@ export function retainedEscrowInputs(entity:string,value:Record<string,unknown>)
       throw new Error("The retained Bitcoin payout has changed inputs.");
     return [{txid:point.txid,vout:point.vout}];
   }
-  if(value.kind!=="escrow-boarding-phase"&&value.kind!=="escrow-offboarding-phase")return [];
-  const match=/^eb:([^:]+):([0-9a-f]{64}):submit$/.exec(entity);
-  if(!match)return [];
-  const request=value.request as {kind?:string;intent?:{proof:string;message?:{type:string}}}|undefined;
-  const count=value.kind==="escrow-offboarding-phase"?3:1;
-  if(request?.kind!==value.kind.replace(/phase$/,"register")||request.intent?.message?.type!=="register")
-    throw new Error("The retained escrow registration has no exact intent.");
-  const proof=psbt(request.intent.proof);
-  if(proof.id!==match[2]||proof.inputsLength!==count+1)throw new Error("The retained escrow registration has changed inputs.");
-  return Array.from({length:count},(_,index)=>{
-    const input=proof.getInput(index+1);
-    if(!input.txid||input.index===undefined)throw new Error("The retained escrow input is missing.");
-    return {txid:hex(input.txid),vout:input.index};
-  });
-}
-// A refusal releases only the input bound to this exact signed command.
-async function renewalSponsorRefused(signed:SignedTradeCommand){
-  const saved=await read<{signed?:SignedTradeCommand;status?:string;sponsorRefused?:boolean}>("commands",tradeCommandSlot(signed.command));
-  return saved?.status==="rejected"&&saved.sponsorRefused===true&&saved.signed?.signature===signed.signature;
+  return [];
 }
 export async function activeEscrowInputs(entity:string,payload:Record<string,unknown>){
   const points=retainedEscrowInputs(entity,payload);
-  if(entity.startsWith("renewal-sponsor:")&&await renewalSponsorRefused(payload.signed as SignedTradeCommand))return [];
+  if(reservesWalletInputs(entity)){
+    const signed=payload.signed as SignedTradeCommand;
+    const saved=await read<{signed?:SignedTradeCommand;status?:string;inputsRefused?:true}>("commands",tradeCommandSlot(signed.command));
+    if(saved?.status==="rejected"&&saved.inputsRefused&&saved.signed?.signature===signed.signature)return [];
+  }
   return points;
 }
 export async function loadRetainedEscrowInputs(account:string,key:Uint8Array){
-  const [phases,withdrawals,sponsors]=await Promise.all([
-    recoveryRecordKeys(account,"eb:"),recoveryRecordKeys(account,"trade-bitcoin-payout:"),
-    recoveryRecordKeys(account,"renewal-sponsor:"),
-  ]);
-  const entities=[...phases.filter(entity=>entity.endsWith(":submit")),...withdrawals,...sponsors];
+  const entities=(await Promise.all(["seller-funding:","trade-bitcoin-payout:","renewal-sponsor:"].map(prefix=>recoveryRecordKeys(account,prefix)))).flat();
   const records=await localRecovery(account,entities);
   if(records.length!==entities.length)throw new Error("Retained escrow input bindings are incomplete.");
   return (await Promise.all(records.map(async saved=>{
@@ -79,11 +72,10 @@ export async function loadRetainedEscrowInputs(account:string,key:Uint8Array){
     if(record.entity!==saved.entity||record.revision!==1||record.parent!==null||record.payload.protocol!=="arket.market.v1")
       throw new Error("Invalid retained escrow registration.");
     const points=await activeEscrowInputs(record.entity,record.payload);
-    if(!points.length&&!record.entity.startsWith("renewal-sponsor:"))throw new Error("Retained escrow input bindings are missing.");
+    if(!points.length&&!reservesWalletInputs(record.entity))throw new Error("Retained escrow input bindings are missing.");
     return points;
   }))).flat();
 }
-export const isEscrowBoarding=(contract:Contract)=>contract.type==="boarding"&&contract.metadata?.escrowBoarding!==undefined;
 
 export type BoardingRecord = {
   stage:"boarding";

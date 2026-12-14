@@ -1,20 +1,61 @@
 // Integer-only market terms, shared by review and execution verification.
-export const MIN_PUBLIC_DURATION=3*3600;
+import type {Trade} from "../protocol";
+import {DEFAULT_OFFER_LIMITS} from "./offer-limits";
 export const MIN_WINDOW=4*3600;
 export const MIN_FUNDING_WINDOW=7200;
 export const DEFAULT_FUNDING_WINDOW=10800;
-export const MAX_FUNDING_WINDOW=28800;
-export const FUNDING_WINDOW_STEP=3600;
+export const MAX_FUNDING_WINDOW=24*3600;
+export const FUNDING_WINDOW_STEP=1800;
 export function validFundingWindow(value:number){
-  return value===9000||Number.isSafeInteger(value)&&value>=MIN_FUNDING_WINDOW&&value<=MAX_FUNDING_WINDOW&&value%FUNDING_WINDOW_STEP===0;
+  return Number.isSafeInteger(value)&&value>=MIN_FUNDING_WINDOW&&value<=MAX_FUNDING_WINDOW&&value%FUNDING_WINDOW_STEP===0;
 }
-export const depositSats = (principal: bigint) => (principal + 19n) / 20n;
-// The smallest accepted trade (the server's MinPrincipal): 22,000 sats keeps the
-// coordinator's 0.5% + 1% fee output at or above the 330-sat dust limit.
-export const MIN_PRINCIPAL=22000n;
-export const MAX_PRINCIPAL=5000000n;
-export const makerFeeSats=(principal:bigint)=>(principal+199n)/200n;
-export const takerFeeSats=(principal:bigint)=>(principal+99n)/100n;
+export type TradeEconomics = import("../api.gen").components["schemas"]["TradeEconomics"];
+
+// An omitted schedule means the original signed market terms, including on
+// restored trades. Only a new draft may use the coordinator's current policy.
+export const DEFAULT_ECONOMICS: TradeEconomics = Object.freeze({
+  minSats: 22_000, maxSats: 5_000_000,
+  depositBps: 500, makerFeeBps: 50, takerFeeBps: 100,
+  slashBps: 10_000, slashPlatformBps: 5_000,
+});
+const ceilBps = (value: bigint, bps: number) => (value * BigInt(bps) + 9999n) / 10000n;
+export const depositSats = (principal: bigint, terms = DEFAULT_ECONOMICS) => ceilBps(principal, terms.depositBps);
+export const makerFeeSats = (principal: bigint, terms = DEFAULT_ECONOMICS) => ceilBps(principal, terms.makerFeeBps);
+export const takerFeeSats = (principal: bigint, terms = DEFAULT_ECONOMICS) => ceilBps(principal, terms.takerFeeBps);
+export const penaltySats = (bond: bigint, terms = DEFAULT_ECONOMICS) => ceilBps(bond, terms.slashBps);
+export const platformPenaltySats = (penalty: bigint, terms = DEFAULT_ECONOMICS) => penalty * BigInt(terms.slashPlatformBps) / 10000n;
+
+// Each share and any returned change must remain spendable on its own.
+function minimumPenalty(terms: TradeEconomics) {
+  const smaller = BigInt(Math.min(terms.slashPlatformBps, 10000 - terms.slashPlatformBps));
+  return (330n * 10000n + smaller - 1n) / smaller;
+}
+export function matchedPenalty(posted: bigint, chosen: bigint, maximum: bigint, terms = DEFAULT_ECONOMICS) {
+  if (chosen === maximum) return penaltySats(posted, terms);
+  const penalty = penaltySats(posted * chosen / maximum, terms);
+  const minimum = minimumPenalty(terms);
+  return penalty < minimum ? minimum : penalty > posted - 330n ? posted - 330n : penalty;
+}
+
+export function validEconomics(terms: TradeEconomics = DEFAULT_ECONOMICS): boolean {
+  if (terms === DEFAULT_ECONOMICS) return true;
+  if (!terms || typeof terms !== "object" || Array.isArray(terms) || Object.keys(terms).length !== Object.keys(DEFAULT_ECONOMICS).length) return false;
+  const {minSats, maxSats, depositBps, makerFeeBps, takerFeeBps, slashBps, slashPlatformBps} = terms;
+  const maxFee = Math.max(makerFeeBps, takerFeeBps);
+  if (![minSats, maxSats, depositBps, makerFeeBps, takerFeeBps, slashBps, slashPlatformBps].every(Number.isSafeInteger) ||
+      minSats < 990 || maxSats < minSats || maxSats > 1_000_000_000 ||
+      makerFeeBps < 0 || takerFeeBps < 0 || maxFee >= depositBps || depositBps > 10000 ||
+      slashBps <= 0 || slashBps > 10000 || slashPlatformBps <= 0 || slashPlatformBps >= 10000) return false;
+  const principal = BigInt(minSats), bond = depositSats(principal, terms);
+  const minimum = minimumPenalty(terms), penalty = penaltySats(bond, terms);
+  return makerFeeSats(principal, terms) + takerFeeSats(principal, terms) >= 330n &&
+    principal * BigInt(depositBps - maxFee) / 10000n >= 330n &&
+    bond >= minimum + 330n && penalty >= minimum && (slashBps === 10000 || bond - penalty >= 330n);
+}
+
+export function tradeRange(terms = DEFAULT_ECONOMICS) {
+  return `${terms.minSats.toLocaleString("en-US")}–${terms.maxSats.toLocaleString("en-US")} sats`;
+}
 
 export function settlementOutputs(principal:bigint,makerBond:bigint,takerBond:bigint,makerFee:bigint,takerFee:bigint,sellerMaker:boolean){
   const makerNet=makerBond-makerFee,takerNet=takerBond-takerFee;
@@ -26,15 +67,24 @@ export function settlementOutputs(principal:bigint,makerBond:bigint,takerBond:bi
 }
 
 // Within the principal limits only the fixed maker bond can cap a repriced Take.
-export function takeAmountIssue(principal:bigint,makerBond:bigint,sellerMaker:boolean){
-  if(principal<MIN_PRINCIPAL)return "belowMinimum";
-  if(principal>MAX_PRINCIPAL)return "aboveMaximum";
-  const makerFee=makerFeeSats(principal);
+export function takeAmountIssue(principal:bigint,makerBond:bigint,sellerMaker:boolean,terms=DEFAULT_ECONOMICS){
+  if(principal<BigInt(terms.minSats))return "belowMinimum";
+  if(principal>BigInt(terms.maxSats))return "aboveMaximum";
+  const makerFee=makerFeeSats(principal,terms);
   if(makerFee>makerBond)return "makerFee";
-  const outputs=settlementOutputs(principal,makerBond,depositSats(principal),makerFee,takerFeeSats(principal),sellerMaker);
+  const outputs=settlementOutputs(principal,makerBond,depositSats(principal,terms),makerFee,takerFeeSats(principal,terms),sellerMaker);
   if(outputs.some(output=>output.amount<330n))return "payoutDust";
 }
+export function saleReserveIssue(reserved:bigint,principal:bigint){
+  const change=reserved-principal;
+  if(change<0n)return "overLimit";
+  if(change>0n&&change<330n)return "smallChange";
+}
 export type Shares = { buyerBps: number; sellerBps: number; arbiterBps: number };
+export const lockRoles=["maker_bond","taker_bond"] as const;
+export type LockRole=typeof lockRoles[number];
+// Each party has one physical output. The award still assigns the three
+// economic components independently, including per-component rounding.
 export const contributionRoles=["principal","maker_bond","taker_bond"] as const;
 export type ContributionRole=typeof contributionRoles[number];
 export type AllocationRow=Shares&{role:ContributionRole};
@@ -43,17 +93,17 @@ export const contributionOwner=(role:ContributionRole,maker:"buyer"|"seller")=>r
 export const contributionLabel=(role:ContributionRole,maker:"buyer"|"seller")=>role==="principal"?"Seller principal":contributionOwner(role,maker)==="buyer"?"Buyer deposit":"Seller deposit";
 export const returnContributions=(maker:"buyer"|"seller"):Allocation=>contributionRoles.map(role=>({role,buyerBps:contributionOwner(role,maker)==="buyer"?10000:0,sellerBps:contributionOwner(role,maker)==="seller"?10000:0,arbiterBps:0}));
 export function percentBps(value: string): number {
-  if (!/^(?:0|[1-9][0-9]?|100)(?:\.[0-9]{1,2})?$/.test(value)) throw new Error("Enter a percentage from 0 to 100, with up to two decimal places.");
+  if (!/^(?:0|[1-9][0-9]?|100)(?:\.[0-9]{1,2})?$/.test(value)) throw new Error("Enter a valid percentage with up to two decimal places.");
   const [whole, fraction = ""] = value.split(".");
   const result = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  if (result > 10000) throw new Error("A percentage cannot exceed 100%.");
+  if (result > 10000) throw new Error("This percentage is too high.");
   return result;
 }
 export const percentText = (bps: number) => `${Math.floor(bps / 100)}${bps % 100 ? `.${String(bps % 100).padStart(2, "0").replace(/0$/, "")}` : ""}`;
 export function allocateContribution(total: bigint, allocation: Shares) {
   const shares = [allocation.buyerBps, allocation.sellerBps, allocation.arbiterBps];
   if (total <= 0n || shares.some(value => !Number.isSafeInteger(value) || value < 0 || value > 10000) || shares.reduce((sum, value) => sum + value, 0) !== 10000)
-    throw new Error("Buyer, seller and platform dispute fee must total 100%.");
+    throw new Error("Allocate the full amount between the buyer, seller and dispute fee.");
   const amounts = shares.map(value => total * BigInt(value) / 10000n);
   const order = shares.map((value, i) => ({ i, remainder: total * BigInt(value) % 10000n }))
     .sort((a, b) => a.remainder === b.remainder ? a.i - b.i : a.remainder > b.remainder ? -1 : 1);
@@ -63,13 +113,19 @@ export function allocateContribution(total: bigint, allocation: Shares) {
   return { buyer: amounts[0], seller: amounts[1], arbiter: amounts[2] };
 }
 
-export function allocateContributions(locks:readonly {role:string;value:number}[],allocation:Allocation){
- if(!Array.isArray(allocation)||locks.length!==3||allocation.length!==3||contributionRoles.some(role=>locks.filter(lock=>lock.role===role).length!==1||allocation.filter(row=>row.role===role).length!==1))
+type TradeAmounts=Pick<Trade,"principal_sats"|"maker_bond_sats"|"taker_bond_sats">;
+export function contributionAmount(trade:TradeAmounts,role:ContributionRole){
+ const sats=trade[`${role}_sats`];
+ if(!/^[1-9]\d*$/.test(sats)||!Number.isSafeInteger(Number(sats)))throw new Error("Invalid locked contribution.");
+ return BigInt(sats);
+}
+
+export function allocateContributions(trade:TradeAmounts,allocation:Allocation){
+ if(!Array.isArray(allocation)||allocation.length!==3||contributionRoles.some(role=>allocation.filter(row=>row.role===role).length!==1))
   throw new Error("Include each principal and deposit exactly once.");
  const rows=contributionRoles.map(role=>{
-  const lock=locks.find(lock=>lock.role===role)!,row=allocation.find(row=>row.role===role)!;
-  if(!Number.isSafeInteger(lock.value)||lock.value<=0)throw new Error("Invalid locked contribution.");
-  return {role,value:BigInt(lock.value),...allocateContribution(BigInt(lock.value),row)};
+  const value=contributionAmount(trade,role),row=allocation.find(row=>row.role===role)!;
+  return {role,value,...allocateContribution(value,row)};
  });
  const totals=rows.reduce((sum,row)=>({buyer:sum.buyer+row.buyer,seller:sum.seller+row.seller,arbiter:sum.arbiter+row.arbiter}),{buyer:0n,seller:0n,arbiter:0n});
  if(Object.values(totals).some(value=>value>BigInt(Number.MAX_SAFE_INTEGER)))throw new Error("Invalid locked pool.");
@@ -82,7 +138,7 @@ type DatedCoin = {value:number; expiresAt?:Date};
 
 // The limiting expiry is the earliest expiry among the selected inputs.
 export function escrowCoverage<T extends DatedCoin>(
-  coins:readonly T[], amount:number, paymentSeconds:number, now:number, publicSeconds=0,
+  coins:readonly T[], amount:number, paymentSeconds:number, now:number, publicSeconds=0, limits=DEFAULT_OFFER_LIMITS,
 ){
   const dated=coins.filter(coin=>coin.expiresAt && Number.isFinite(coin.expiresAt.getTime()))
     .sort((a,b)=>b.expiresAt!.getTime()-a.expiresAt!.getTime() || b.value-a.value);
@@ -96,7 +152,7 @@ export function escrowCoverage<T extends DatedCoin>(
     return {
       expiresAt:expiry,
       coins:dated.slice(0,index+1),
-      longestListing:minutes*60>=MIN_PUBLIC_DURATION?Math.min(86400,minutes*60):0,
+      longestListing:minutes*60>=limits.minListing?Math.min(limits.maxListing,minutes*60):0,
       coversWindow:expiry>=requiredUntil+publicSeconds*1000,
     };
   }

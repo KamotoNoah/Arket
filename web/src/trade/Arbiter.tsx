@@ -80,7 +80,7 @@ function OperatorWorkspace() {
   let allocation:Allocation|undefined, awards:ReturnType<typeof allocateContributions>|undefined;
   try {
     allocation=tradeDetails?.ruling?tradeDetails.allocation:allocationFromDraft(draft);
-    if(trade&&allocation)awards=allocateContributions(tradeDetails!.locks,allocation);
+    if(trade&&allocation)awards=allocateContributions(trade,allocation);
   } catch { /* An incomplete allocation keeps review disabled. */ }
   const reviewToken=JSON.stringify([trade?.id,trade?.revision,tradeDetails?.generation,Object.values(tradeDetails?.evidence??{}).map(item=>item.command.command_id).sort(),allocation,approvers]);
   const currentReview=useRef(reviewToken);currentReview.current=reviewToken;
@@ -314,7 +314,7 @@ function OperatorWorkspace() {
                       Funding checks must confirm the trade amount and both deposits
                       before this payment can proceed.
                     </p>
-                    {details(trade).locks.length !== 3 && <Notice>This trade is only partly funded. The current dispute policy does not allow a payment yet.</Notice>}
+                    {(!details(trade).makerBondPaired || details(trade).locks.length !== 2) && <Notice>This trade is only partly funded. The current dispute policy does not allow a payment yet.</Notice>}
                     <label className="checkbox-field">
                       <input
                         type="checkbox"
@@ -334,7 +334,7 @@ function OperatorWorkspace() {
                         !!renewalStatus || !reviewed ||
                         !evidence.length ||
                         (!awards||trade.policy_id!==POLICY) ||
-                        details(trade).locks.length !== 3
+                        (!details(trade).makerBondPaired || details(trade).locks.length !== 2)
                       }
                     >
                       Review ruling

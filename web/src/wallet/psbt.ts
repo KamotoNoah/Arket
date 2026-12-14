@@ -33,7 +33,7 @@ export function withholdCheckpoints(request:Submit):Submit {
   })};
 }
 
-export function submitID(request: Submit) {
+function parseSubmit(request: Submit) {
   if (
     !Array.isArray(request?.checkpointTxs) ||
     !request.checkpointTxs.length ||
@@ -43,25 +43,30 @@ export function submitID(request: Submit) {
   const tx = financialPSBT(request.signedArkTx);
   if (!tx.inputsLength || !tx.outputsLength)
     throw new Error("Invalid financial transaction.");
-  const checkpoints = request.checkpointTxs.map(financialPSBT);
-  if (new Set(checkpoints.map((c) => c.id)).size !== checkpoints.length)
-    throw new Error("Duplicate financial checkpoints.");
-  return tx.id;
+  const checkpoints=new Map<string,{tx:Transaction;index:number}>();
+  for(const [index,encoded] of request.checkpointTxs.entries()){
+    const checkpoint=financialPSBT(encoded),id=checkpoint.id;
+    if(checkpoints.has(id))throw new Error("Duplicate financial checkpoints.");
+    checkpoints.set(id,{tx:checkpoint,index});
+  }
+  return {tx,checkpoints};
+}
+
+export function submitID(request: Submit) {
+  return parseSubmit(request).tx.id;
 }
 
 // Ark inputs spend checkpoint outputs, not the original coins. Follow each
 // exact checkpoint once and bind its output to the signed Ark input. Coverage
 // and pending proofs must use these original outpoints/witness UTXOs.
-export function selectedInputs(request: Submit) {
-  submitID(request);
-  const tx=financialPSBT(request.signedArkTx);
-  const checkpoints=request.checkpointTxs.map(financialPSBT);
-  if (tx.inputsLength!==checkpoints.length) throw new Error("Financial inputs do not match their checkpoints.");
+export function selectedInputs(request: Submit,ordered=false) {
+  const {tx,checkpoints}=parseSubmit(request);
+  if (tx.inputsLength!==checkpoints.size) throw new Error("Financial inputs do not match their checkpoints.");
   const seen=new Set<string>();
   return Array.from({length:tx.inputsLength},(_,i)=>{
     const arkInput=tx.getInput(i);
-    const cp=checkpoints.find(cp=>cp.id===hex(arkInput.txid!));
-    if (!cp || cp.inputsLength!==1 || arkInput.index!==0)
+    const entry=checkpoints.get(hex(arkInput.txid!)),cp=entry?.tx;
+    if (!cp || ordered&&entry.index!==i || cp.inputsLength!==1 || arkInput.index!==0)
       throw new Error("Financial inputs do not match their checkpoints.");
     const input=cp.getInput(0),output=cp.getOutput(0);
     if (!input.txid || input.index===undefined || !input.witnessUtxo?.script ||

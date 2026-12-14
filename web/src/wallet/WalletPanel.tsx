@@ -62,6 +62,7 @@ type Scope =
   | "financial"
   | "send"
   | "receive"
+  | "lnurl"
   | "phrase";
 type Rail = "ark" | "bitcoin" | "lightning";
 // The welcome faces are decoration. Draw a fresh set for each step on every
@@ -70,15 +71,17 @@ const welcomeFaces = () => Array.from({ length: 3 }, freshPersonaAppearance);
 const exitOutputCount = (count: number) => `${count} ${count === 1 ? "output" : "outputs"}`;
 export const settingsLabels = {
   recovery: "Backup & recovery", lock: "Wallet lock", wallet: "Wallet settings",
+  telegram: "Telegram alerts",
   connection: "Connection", advanced: "Advanced tools",
 } as const;
 export type SettingsSection = "menu" | keyof typeof settingsLabels;
 const settingsGroups = [
   {title:"Security",items:["recovery","lock"]},
-  {title:"General",items:["wallet","connection","advanced"]},
+  {title:"General",items:["wallet","telegram","connection","advanced"]},
 ] as const;
 
 const BitcoinRecovery = lazy(() => import("./BitcoinRecovery").then(module => ({default: module.BitcoinRecovery})));
+const TelegramSettings = lazy(() => import("./TelegramSettings"));
 
 export function WalletPanel({
   state,
@@ -225,8 +228,12 @@ export function WalletPanel({
     }).catch(()=>{if(current)setParsedReceipt({draft:bitcoinReceiptDraft,invoice:""});});
     return ()=>{current=false;};
   },[bitcoinReceiptDraft]);
-  const receiptInvoice=parsedReceipt?.draft===invoiceDraft?parsedReceipt.invoice:invoiceDraft;
-  const selectedLightningReceipt=(state.lightningSend?.target===invoiceDraft||state.lightningSend?.invoice?.toLowerCase()===receiptInvoice.toLowerCase())?state.lightningSend:undefined;
+  // A unified request contains the LNURL. Its quote has a different, newly
+  // issued invoice, so match the selected destination against the saved target.
+  const lightningAddress=destinationChoices.find(choice=>choice.rail==="lightning")?.address??
+    (parsedReceipt?.draft===invoiceDraft?parsedReceipt.invoice:invoiceDraft);
+  const selectedLightningReceipt=(state.lightningSend?.target===lightningAddress||
+    state.lightningSend?.invoice?.toLowerCase()===lightningAddress.toLowerCase())?state.lightningSend:undefined;
   const savedLightningReceipt=!!selectedLightningReceipt?.id;
   // Keep saved approvals and the unsupported-invoice explanation reachable,
   // but don't offer a new Lightning route in a mixed payment request.
@@ -521,7 +528,7 @@ export function WalletPanel({
     if(rail==="ark"&&state.payment)readDestination(state.payment.address);
     if(rail==="bitcoin"&&(state.withdrawal?.review?.address||state.withdrawal?.address))readDestination(state.withdrawal.review?.address??state.withdrawal.address!);
     if(rail==="lightning"&&state.lightningSend?.invoice)readDestination(state.lightningSend.invoice);
-    setSendRail(rail??"ark");
+    if(rail)setSendRail(rail);
     setDestinationError("");
     setReview(false);
     setSend(true);
@@ -846,7 +853,8 @@ export function WalletPanel({
                   const current = state.connected ? state : (await wallet.connect()).state;
                   if(current?.boardingEnabled && current.receivingEnabled !== false && !current.receiving?.address)
                     await wallet.receiveBitcoin();
-                  if(!lnurl && current?.lightningEnabled && !current.marketRecoveryRequired && opening===receiveOpening.current)await loadLnurl(opening);
+                  if(!lnurl && current?.lightningEnabled && !current.marketRecoveryRequired && opening===receiveOpening.current)
+                    void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(opening));
                 });
               }}
             >
@@ -993,6 +1001,9 @@ export function WalletPanel({
           </section>)}
         </nav>}
         <div className="settings-content">
+        {view==="settings"&&settingsTab==="telegram"&&<Suspense fallback={<p role="status">Loading Telegram alerts…</p>}>
+          <TelegramSettings key={state.sessionActor}/>
+        </Suspense>}
         {settingsTab==="wallet"&&<>
         <Section title="Offline renewal" description="Allow Arkade to renew eligible funds while your wallet is closed."
           help="Arkade can renew these funds only back to your wallet. It does not receive your keys. Funds reserved for trades or unfinished payments are excluded.">
@@ -1442,7 +1453,8 @@ export function WalletPanel({
           )}
           {receiveRail==="lightning" && newLightning && !receiveInvoice && !lightningAmount && !state.marketRecoveryRequired && (lnurl
             ? <ReceiveCode value={lnurl} label="LNURL"/>
-            : !pending.receive && <Button onClick={()=>void run("receive","Preparing your QR code…",()=>loadLnurl(receiveOpening.current))}>Get Lightning QR</Button>)}
+            : !pending.receive && !pending.lnurl && <Button onClick={()=>void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(receiveOpening.current))}>Get Lightning QR</Button>)}
+          {receiveRail==="lightning" && !lnurl && !receiveInvoice && feedback("lnurl")}
           {receiveRail === "lightning" && (
             receiveInvoice ? <LightningReceiveDetails value={receiveInvoice} pending={!!pending.receive}
               onContinue={id=>void run("receive","Continuing your saved invoice…",()=>wallet.receiveLightning(undefined,id))}

@@ -54,20 +54,17 @@ func (a *API) financialConfig() (operator, fee string) {
 var errPaymentCoverage = errors.New("The escrow lifetime could not be verified for the full payment window. Wait before sending payment.")
 
 func fundingOutputs(t wire.Trade, d market.TradeDetails, locks []market.Lock) ([]ark.FundingOutput, error) {
-	if len(locks) == 0 || len(locks) > 3 {
+	if len(locks) == 0 || len(locks) > market.EscrowLockCount {
 		return nil, errors.New("Ark funding observation unavailable")
 	}
 	points := make([]types.Outpoint, len(locks))
 	seen := map[string]bool{}
 	for i, l := range locks {
-		if seen[l.Role] || !slices.Contains([]string{"maker_bond", "taker_bond", "principal"}, l.Role) {
+		if seen[l.Role] || !slices.Contains([]string{"maker_bond", "taker_bond"}, l.Role) {
 			return nil, errors.New("duplicate funding role")
 		}
 		seen[l.Role] = true
-		amount := market.Bond(t, l.Role)
-		if l.Role == "principal" {
-			amount, _ = market.Decimal(t.PrincipalSats)
-		}
+		amount := market.LockValue(t, d, l.Role)
 		pk, e := market.ContractScript(t, d, l.Role)
 		if e != nil || l.Value != amount || l.Script != hex.EncodeToString(pk) {
 			return nil, errors.New("funding terms differ")
@@ -121,8 +118,8 @@ func fundingExpiry(coins []types.Vtxo, requiredUntil time.Time, recordPublicatio
 }
 
 func (a *API) checkDisputeLocks(ctx context.Context, t wire.Trade, d market.TradeDetails) ([]types.Vtxo, bool, error) {
-	if len(d.Locks) != 3 {
-		return nil, false, errors.New("three escrow locks required")
+	if len(d.Locks) != market.EscrowLockCount {
+		return nil, false, errors.New("two escrow locks required")
 	}
 	coins, err := a.observedFunding(ctx, t, d, d.Locks)
 	if err != nil {
@@ -180,13 +177,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		return a.savedTradeResult(ctx, signed, *saved)
 	}
 
-	var p market.TradePayload
-	if json.Unmarshal([]byte(c.Payload), &p) != nil {
+	p, payloadErr := market.DecodeTradePayload(c.Payload)
+	if payloadErr != nil {
 		failure = &applicationError{400, "trade_payload", "Invalid exact trade payload."}
 		return
-	}
-	if market.RetiredTradeCommand(c) {
-		return applicationResult{}, &applicationError{409, "trade_rail_retired", "Marketplace trades use spendable Ark from Wallet."}
 	}
 	operator, fee := a.financialConfig()
 	if a.TradeAuthority == nil || fee == "" {
@@ -218,9 +212,6 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			failure = &applicationError{409, "trade_terms", "Financial trade configuration is unavailable."}
 			return
 		}
-		if market.RetiredTradeHeld(t) {
-			return applicationResult{}, &applicationError{409, "trade_rail_retired", "The original payout remains reserved. No replacement is authorized."}
-		}
 		// A stale signed ruling is definitively unaccepted; report revision
 		// conflict before comparing the now-changed evidence set.
 		if (arbiter || c.Action == "pause" || c.Action == "resume" || c.Action == "match" || c.Action == "cancel_early" || c.Action == "return_cancelled" || c.Action == "renew_escrow" && p.Refresh != nil && p.Refresh.FeeSats == 0) && c.ExpectedRevision != t.Revision {
@@ -234,7 +225,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 	if c.Action == "match" {
 		if d.DirectFunding == nil {
-			return applicationResult{}, &applicationError{409, "trade_rail_retired", "This offer lacks signed funding terms. Publish a new offer to accept funded takes."}
+			return applicationResult{}, &applicationError{409, "trade_terms", "This offer lacks signed funding terms."}
 		}
 		if signed.Recovery == nil || p.Take == nil ||
 			p.Take.AccountBinding != market.TakeAccountBinding(recoveryAccount, t.Id, d.Generation) {
@@ -264,6 +255,13 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		d.MakerConsent = signed
 	}
 	reject := func(message string) { failure = &applicationError{409, "trade_state", "Financial trade: " + message} }
+	refuseInputs := func(code, message string) (applicationResult, *applicationError) {
+		saved, err := a.Store.RefuseTradeInputs(ctx, c, wire.Failure{Code: code, Message: message})
+		if err != nil {
+			return applicationResult{}, internalError(err)
+		}
+		return a.savedTradeResult(ctx, signedWithRecovery(signed, privateRecovery), saved)
+	}
 	var sdkTime time.Duration
 	var commit func(*market.TradeDetails) error
 	var requiredUntil, observedExpiry time.Time
@@ -275,7 +273,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		if e != nil {
 			if errors.Is(e, errPaymentCoverage) {
 				if c.Action == "ruling" {
-					reject("all three escrow outputs must cover another 48 hours before a ruling.")
+					reject("both escrow outputs must cover another 48 hours before a ruling.")
 				} else {
 					reject(e.Error())
 				}
@@ -332,7 +330,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				return
 			}
 			prev, err := market.ReadDetails(old)
-			if err != nil || old.Revision != c.ExpectedRevision || prev.Generation != p.RenewFrom || old.State != "listed" && old.State != "paused" || !market.OfferExpired(prev, a.now()) || old.Maker != c.Actor || prev.Outcome != "" || len(prev.Funding) != 0 || prev.Rollover != nil || market.RetiredTradeHeld(old) {
+			if err != nil || old.Revision != c.ExpectedRevision || prev.Generation != p.RenewFrom || old.State != "listed" && old.State != "paused" || !market.OfferExpired(prev, a.now()) || old.Maker != c.Actor || prev.Outcome != "" || len(prev.Funding) != 0 || prev.Rollover != nil {
 				reject("the expired deposit has already changed.")
 				return
 			}
@@ -380,7 +378,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		takeObservedAt := a.now()
 		var takeObservedUntil time.Time
-		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+market.PaymentWindowCap(terms.PaymentMethod, terms.PaymentWindow(terms.PaymentMethod))+terms.ReserveSeconds(), 0)
+		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+terms.CoverageWindow(terms.PaymentMethod)+terms.ReserveSeconds(), 0)
 		maker, err := fundingOutputs(t, d, d.Locks)
 		if err != nil {
 			reject("exact maker bond differs.")
@@ -459,50 +457,64 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return err
 		}
 	case "pair_bond":
-		if p.SecurePrincipal != "" && (!market.PostMatchPairing(d) || t.MakerRole != "seller" || p.SecurePrincipal != t.PrincipalSats ||
-			slices.ContainsFunc(d.Locks, func(lock market.Lock) bool { return lock.Role == "principal" })) {
-			reject("the seller's approval must bind the exact outstanding trade amount.")
+		if c.ExpectedRevision != t.Revision {
+			return refuseInputs("revision_changed", "The trade changed. Check the current terms before securing it.")
+		}
+		if d.DirectFunding == nil || len(d.Locks) != market.EscrowLockCount || d.Locks[0].Role != "maker_bond" || d.Locks[1].Role != "taker_bond" {
+			reject("both deposits must be present before pairing.")
 			return
 		}
-		if market.PostMatchPairing(d) && market.FundingAdmissionClosed(t.Id, d, time.Now().Unix()) {
-			reject("the funding window ended before the maker paired the offer deposit.")
-			return
+		if market.FundingAdmissionClosed(t.Id, d, time.Now().Unix()) {
+			return refuseInputs("funding_expired", "The funding window ended before pairing.")
 		}
 		if t.State != "matched" || d.Outcome != "" || d.MakerBondPaired || len(d.Funding) > 0 || c.Actor != t.Maker || p.Payout == nil {
 			reject("only the matched maker can secure the original publication bond.")
 			return
 		}
 		source := d
-		source.Locks = nil
-		for _, lock := range d.Locks {
-			if lock.Role == "maker_bond" {
-				source.Locks = append(source.Locks, lock)
-			}
-		}
+		source.Locks = d.Locks[:1]
 		source.Outcome = "pairing"
 		if p.Generation != d.Generation || !slices.Equal(p.Locks, source.Locks) {
 			reject("pairing consent must bind the original deposit and generation.")
 			return
 		}
-		var required []string
-		if d.DirectFunding != nil {
-			required = []string{d.Maker.Key}
+		d.Outcome = "pairing"
+		d.Released = p.Payout
+		if t.MakerRole == "seller" {
+			funding, err := a.TradeAuthority.SellerPairing(t, source, p)
+			if err != nil || a.Ark == nil {
+				reject("the seller must pair the deposit and fund the exact sale together.")
+				return
+			}
+			inputs := funding.Inputs()
+			outputs := make([]ark.FundingOutput, len(inputs))
+			for i, l := range inputs {
+				outputs[i] = ark.FundingOutput{Outpoint: types.Outpoint{Txid: l.Txid, VOut: l.Vout}, Script: l.Script, Amount: uint64(l.Value)}
+			}
+			coins, err := a.Ark.ExactUnspent(ctx, outputs)
+			if err == nil {
+				_, err = fundingExpiry(coins, time.Now().Add(time.Duration(d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds())*time.Second), false)
+			}
+			if err != nil {
+				return refuseInputs("pairing_inputs", "The wallet inputs could not be verified for the full trade window. Check your balance and retry.")
+			}
+			d.PairingConsent = p.PairingConsent
+			commit = commitSignedPayout(func() (market.Submission, error) { return a.TradeAuthority.SignSellerPairing(ctx, funding) })
+			break
 		}
-		if market.ValidatePayout(t, source, *p.Payout, a.TradeAuthority.CheckpointScript, required...) != nil {
-			reject("bond pairing must preserve its exact original amount and matched keys.")
+		if p.SecurePrincipal != "" || p.PairingConsent != nil || market.ValidatePayout(t, source, *p.Payout, a.TradeAuthority.CheckpointScript, d.Maker.Key) != nil {
+			reject("pairing must preserve the buyer deposit and matched keys.")
 			return
 		}
 		if !observe(source.Locks) {
 			return
 		}
-		d.Outcome = "pairing"
 		d.PairingConsent = &signed
-		d.Released = p.Payout
-		approvedTrade, approvedTerms := t, source
+		approvedTrade := t
 		commit = commitSignedPayout(func() (market.Submission, error) {
-			return a.TradeAuthority.PairBond(ctx, approvedTrade, approvedTerms, *p.Payout)
+			return a.TradeAuthority.PairBond(ctx, approvedTrade, source, *p.Payout)
 		})
-	case "publish", "funding", "lock":
+	case "publish", "funding":
 		next, proposed, err := market.ProposeContribution(t, d, c, p, time.Now().Unix())
 		if err != nil {
 			reject(err.Error())
@@ -522,12 +534,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("secure the matched deposit before starting fiat payment or a funded dispute.")
 			return
 		}
-		if !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling"}, string(t.State)) || len(d.Locks) != 3 || d.Dispute != nil || d.Outcome != "" || len(d.Funding) > 0 || p.Generation != d.Generation || p.PreviousState != string(t.State) || !slices.Equal(p.Locks, d.Locks) {
+		if !slices.Contains([]string{"matched", "funded", "payment_sent", "cancelling"}, string(t.State)) || len(d.Locks) != market.EscrowLockCount || d.Dispute != nil || d.Outcome != "" || len(d.Funding) > 0 || p.Generation != d.Generation || p.PreviousState != string(t.State) || !slices.Equal(p.Locks, d.Locks) {
 			reject("reconcile pending funding or authorized settlement before opening a dispute.")
 			return
 		}
 		if p.Refresh == nil || market.ValidateDisputeRefresh(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
-			reject("include a signed zero-fee renewal for the three locked contributions.")
+			reject("include a signed zero-fee renewal for the two locked outputs.")
 			return
 		}
 		begin := time.Now()
@@ -566,11 +578,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 			stopped = previous != nil && previous.Stopped
 			if !stopped {
-				saved, err := a.Store.RejectRenewalFee(ctx, c)
-				if err != nil {
-					return applicationResult{}, internalError(err)
-				}
-				return a.savedTradeResult(ctx, signedWithRecovery(signed, privateRecovery), saved)
+				return refuseInputs("renewal_fee_changed", "The approved Ark fee or wallet input is unavailable. Review the renewal again.")
 			}
 		}
 		disputed := d.Dispute != nil && p.Dispute == d.Dispute.Command.CommandId && (unselected || market.AcceptedRulingRenewal(t, d, c.Actor))
@@ -578,7 +586,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			p.Generation != d.Generation ||
 			!slices.Equal(p.Locks, d.Locks) || p.Refresh == nil ||
 			validate(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
-			reject("renewal must preserve the three current escrow contributions.")
+			reject("renewal must preserve both escrow outputs.")
 			return
 		}
 		if !sponsored && !stopped && current && (d.Ruling == nil || d.Renewal != nil) {
@@ -593,11 +601,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		if sponsored {
 			if a.checkSponsoredRenewal(ctx, *p.Refresh, coins) != nil {
-				saved, err := a.Store.RejectRenewalFee(ctx, c)
-				if err != nil {
-					return applicationResult{}, internalError(err)
-				}
-				return a.savedTradeResult(ctx, signedWithRecovery(signed, privateRecovery), saved)
+				return refuseInputs("renewal_fee_changed", "The approved Ark fee or wallet input is unavailable. Review the renewal again.")
 			}
 			if result.Recovery, failure = a.saveRecovery(ctx, recoveryInput{privateRecovery, c.Actor, c.TradeId, d.Generation, c.CommandId, string(c.Action), market.TradeDigest(c)}); failure != nil {
 				return
@@ -655,8 +659,9 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			return
 		}
 		if selectRuling {
-			// Selection supersedes an unused free approval. The store fences an in-flight batch.
-			if approval, ok := market.CurrentEscrowRenewal(d); ok && approval.Refresh.FeeSats == 0 {
+			// The store fences started batches and requires a durable refusal
+			// before selection can replace an unused paid approval.
+			if _, ok := market.CurrentEscrowRenewal(d); ok {
 				d.Renewal = nil
 				market.SetEscrowFollowUp(&d, d.EscrowExpiresAt)
 			}
@@ -669,7 +674,8 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 		}
 	case "replace_payout":
-		if !market.QuietEscrow(t, d) || d.ReadinessProof == nil || d.Payout != nil || market.Role(t, c.Actor) != "buyer" ||
+		if t.State != "funded" || d.PaymentReport != nil || !market.QuietEscrow(t, d) ||
+			d.ReadinessProof == nil || d.Payout != nil || market.Role(t, c.Actor) != "buyer" ||
 			p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.Payout == nil ||
 			market.ValidatePayout(t, d, *p.Payout, a.TradeAuthority.CheckpointScript, market.Person(t, d, "buyer").Key) != nil {
 			reject("The replacement payout must spend the current renewed escrow under the original trade terms.")
@@ -686,17 +692,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		if p.Refresh == nil || p.Refresh.FeeSats != 0 || p.Generation != d.Generation ||
 			!slices.Equal(p.Locks, d.Locks) || market.ValidateDisputeRefresh(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
-			reject("Payment readiness requires a zero-fee renewal for the three current escrow outputs.")
+			reject("Payment readiness requires a zero-fee renewal for both escrow outputs.")
 			return
 		}
 		d.ReadinessRenewal = &signed
 		readyAt := a.now()
-		deadline, _, timingErr := market.ResolvePaymentTiming(d.PaymentMethod, d.PaymentWindow(d.PaymentMethod), readyAt)
-		if timingErr != nil {
-			reject(timingErr.Error())
-			return
-		}
-		requiredUntil = time.Unix(deadline+d.ReserveSeconds(), 0)
+		requiredUntil = time.Unix(readyAt+d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds(), 0)
 		if !observe(d.Locks) {
 			return
 		}
@@ -706,8 +707,23 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		market.SetEscrowFollowUp(&d, observedExpiry.Unix())
 	case "release":
-		if t.State != "payment_sent" || market.Role(t, c.Actor) != "seller" || p.Payout == nil {
+		if t.State != "payment_sent" || market.Role(t, c.Actor) != "seller" {
 			reject("only the seller may release after fiat notification.")
+			return
+		}
+		if p.RenewedRelease == "" {
+			if p.Payout != nil || d.Payout == nil {
+				reject("The buyer's approved payout is required.")
+				return
+			}
+			approval, err := market.ReleaseApproval(*d.Payout)
+			if err != nil || approval.Operation != p.Operation || approval.PayoutDigest != p.PayoutDigest {
+				reject("The release differs from the approved payout.")
+				return
+			}
+			p.Payout = d.Payout
+		} else if p.Payout == nil || p.Operation != "" || p.PayoutDigest != "" {
+			reject("The renewed payout must specify one exact transaction.")
 			return
 		}
 		if !observe(d.Locks) {
@@ -715,9 +731,13 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		approvedTrade, approvedTerms := t, d
 		commit = commitSignedPayout(func() (market.Submission, error) {
+			if p.RenewedRelease != "" {
+				return a.TradeAuthority.ReleaseRenewed(ctx, approvedTrade, approvedTerms, signed)
+			}
 			return a.TradeAuthority.Release(ctx, approvedTrade, approvedTerms, *p.Payout)
 		})
-		d.Released = p.Payout
+		d.RenewedRelease = p.RenewedRelease != ""
+		d.Released, d.Payout = p.Payout, nil
 		d.ReleaseConsent = &signed
 		t.State = "releasing"
 	case "withdraw":
@@ -753,7 +773,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		d.ReleaseConsent = &signed
 		t.State = "withdrawing"
 	case "cancel_early", "return_cancelled":
-		if (p.Payout == nil) == (p.Refresh == nil) || p.Refresh != nil && c.Action != "return_cancelled" || p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.MakerTimeout && (p.SellerDefault || c.Action != "cancel_early") {
+		if (p.Payout == nil) == (p.Refresh == nil) || p.Refresh != nil && c.Action == "cancel_early" && !p.MakerTimeout || p.Generation != d.Generation || !slices.Equal(p.Locks, d.Locks) || p.MakerTimeout && c.Action != "cancel_early" {
 			reject("review this trade's exact contributions before cancelling or returning funds.")
 			return
 		}
@@ -764,9 +784,9 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				return
 			}
 			d.Outcome = "early_refund"
-			d.EarlyCancellation = &market.EarlyCancellation{Consent: signed, Returns: map[string]market.EarlyReturn{}, SellerDefault: p.SellerDefault, MakerTimeout: p.MakerTimeout}
+			d.EarlyCancellation = &market.EarlyCancellation{Consent: signed, Returns: map[string]market.EarlyReturn{}, MakerTimeout: p.MakerTimeout}
 			t.State = "refunding"
-		} else if t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil || d.EarlyCancellation.SellerDefault || d.EarlyCancellation.Consent.Command.Actor == c.Actor {
+		} else if t.State != "refunding" || d.Outcome != "early_refund" || d.EarlyCancellation == nil || d.EarlyCancellation.Consent.Command.Actor == c.Actor {
 			reject("this trade has no cancelled contribution to return.")
 			return
 		}
@@ -774,9 +794,18 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("resume the original exact return instead of authorizing another.")
 			return
 		}
+		// Both transports retain the same independently authorized maker claim.
+		savePenalty := func(next *market.TradeDetails) error {
+			if !p.MakerTimeout {
+				return nil
+			}
+			penalty, err := a.TradeAuthority.PrepareMakerPenalty(ctx, t, *next)
+			next.EarlyCancellation.Penalty = penalty
+			return err
+		}
 		if p.Refresh != nil {
 			plan, err := market.EarlyReturnPlan(t, d, c.Actor)
-			if err != nil || p.SellerDefault || market.ValidateDisputeRefresh(t, plan, plan.Locks, c.Actor, *p.Refresh) != nil {
+			if err != nil || market.ValidateDisputeRefresh(t, plan, plan.Locks, c.Actor, *p.Refresh) != nil {
 				reject("batch return differs from the exact independent contribution.")
 				return
 			}
@@ -786,12 +815,15 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				return
 			}
 			d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Batch: true}
+			if p.MakerTimeout {
+				commit = savePenalty
+			}
 			break
 		}
 		d.EarlyCancellation.Returns[c.Actor] = market.EarlyReturn{Consent: signed, Payout: *p.Payout}
 		plan, err := market.EarlyReturnPlan(t, d, c.Actor)
 		var required []string
-		if p.SellerDefault || p.MakerTimeout {
+		if p.MakerTimeout {
 			required = []string{market.Person(t, d, market.Role(t, c.Actor)).Key}
 		}
 		if err != nil || market.EarlyReturnApproved(t, plan, *p.Payout) != nil || market.ValidatePayout(t, plan, *p.Payout, a.TradeAuthority.CheckpointScript, required...) != nil {
@@ -809,14 +841,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			leg := next.EarlyCancellation.Returns[c.Actor]
 			leg.Payout = value
 			next.EarlyCancellation.Returns[c.Actor] = leg
-			if p.MakerTimeout {
-				next.EarlyCancellation.Penalty, err = a.TradeAuthority.PrepareMakerPenalty(ctx, t, *next)
-				return err
-			}
-			return nil
+			return savePenalty(next)
 		}
 	case "cancel":
-		if t.State != "matched" && t.State != "funded" && t.State != "payment_sent" || p.Payout == nil || t.State != "matched" && d.Payout == nil || d.Outcome != "" || p.PreviousState != string(t.State) || len(d.Funding) > 0 {
+		if t.State != "matched" && t.State != "funded" && t.State != "payment_sent" || p.Payout == nil || t.State != "matched" && !market.CanRestorePayment(t, d) || d.Outcome != "" || p.PreviousState != string(t.State) || len(d.Funding) > 0 {
 			reject("cooperative cancellation needs a funded trade without a release.")
 			return
 		}
@@ -939,7 +967,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			paired := d
 			paired.MakerBondPaired = true
 			pk, err := market.ContractScript(t, paired, "maker_bond")
-			if err != nil || len(tx.UnsignedTx.TxOut) != 2 || hex.EncodeToString(tx.UnsignedTx.TxOut[0].PkScript) != hex.EncodeToString(pk) || tx.UnsignedTx.TxOut[0].Value != market.Bond(t, "maker_bond") {
+			if err != nil || (len(tx.UnsignedTx.TxOut) != 2 && (t.MakerRole != "seller" || len(tx.UnsignedTx.TxOut) != 3)) || hex.EncodeToString(tx.UnsignedTx.TxOut[0].PkScript) != hex.EncodeToString(pk) || tx.UnsignedTx.TxOut[0].Value != market.LockValue(t, paired, "maker_bond") {
 				reject("paired deposit differs.")
 				return
 			}
@@ -949,14 +977,26 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				return
 			}
 			point := types.Outpoint{Txid: lock.Txid, VOut: lock.Vout}
-			snapshot, err := a.Ark.FundingSnapshot(ctx, []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}})
+			outputs := []ark.FundingOutput{{Outpoint: point, Script: lock.Script, Amount: uint64(lock.Value)}}
+			snapshot, err := a.Ark.FundingSnapshot(ctx, outputs)
 			coin, found := snapshot[point]
-			if err != nil || !found || coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0 {
-				if err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
-					if recoveryErr := a.recoverPairing(ctx, p.Operation, *d.Released); recoveryErr != nil {
-						slog.Warn("recovering expired bond pairing", "error", recoveryErr)
-					}
+			if err == nil && !found && a.Offchain != nil && t.Taker != nil && c.Actor == *t.Taker && d.FundingDeadline > 0 && time.Now().Unix() >= d.FundingDeadline {
+				recoveryErr := a.recoverPairing(ctx, p.Operation, *d.Released)
+				if recoveryErr != nil {
+					slog.Warn("recovering expired bond pairing", "error", recoveryErr)
 				}
+				// Finalization may have succeeded even if the reply was lost.
+				// Only the exact indexed output below can advance the trade.
+				snapshot, err = a.Ark.FundingSnapshot(ctx, outputs)
+				coin, found = snapshot[point]
+				if recoveryErr != nil && err == nil && !found && t.MakerRole == "seller" && a.sellerPairingConflicted(ctx, p.Operation, *d.Released) {
+					// No funds move here. The taker can now sign the usual
+					// timeout return against the original two contributions.
+					d.Outcome, d.Released, d.PairingConsent = "", nil, nil
+					break
+				}
+			}
+			if err != nil || !found || coin.Script != lock.Script || coin.Amount != uint64(lock.Value) || len(coin.Assets) != 0 {
 				failure = &applicationError{409, "pairing_unobserved", "The paired deposit is awaiting exact Ark observation."}
 				return
 			}
@@ -1003,6 +1043,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	if e != nil {
 		failure = internalError(e)
 		return
+	}
+	if c.Action == "pair_bond" && out.Status == 409 {
+		var refusal wire.Failure
+		if json.Unmarshal(out.Body, &refusal) == nil && refusal.Code == "financial_inputs_reserved" {
+			return refuseInputs(refusal.Code, refusal.Message)
+		}
 	}
 	if out.Status == 200 && c.Action == "draft" && d.Rollover != nil {
 		advance, cancel := context.WithTimeout(ctx, 5*time.Second)

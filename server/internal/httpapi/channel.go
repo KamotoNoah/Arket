@@ -47,7 +47,7 @@ func validServiceRequest(in wire.ServiceRequest, author, service nostr.PubKey) b
 		return false
 	}
 	switch in.Operation {
-	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "changes", "admin", "arbiter":
+	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "changes", "telegram", "admin", "arbiter":
 	default:
 		return false
 	}
@@ -149,6 +149,12 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			if e == nil {
 				respond(v)
 			}
+		case "telegram":
+			v, e := a.telegramCall(ctx, in.Service, author.Hex(), session.Actor, in.Payload)
+			failure = e
+			if e == nil {
+				respond(v)
+			}
 		case "authorize":
 			var proof wire.SessionProof
 			if failure = decodeService(in.Payload, &proof); failure == nil {
@@ -209,30 +215,10 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				renewal := p.RenewalProgress != nil && *p.RenewalProgress
 				v, e := a.tradeCall(ctx, session, p.Id, summary && !progress && !renewal)
 				failure = e
-				if e == nil && progress &&
-					v.State == "withdrawing" && slices.Contains(session.Actors, v.Maker) {
+				if e == nil && progress && (v.State == "withdrawing" || v.State == "refunding") {
 					d, err := market.ReadDetails(v)
-					if err == nil && d.Outcome == "withdrawal" && d.ReleaseConsent != nil && d.Released == nil {
-						v, _, err = a.reviewEscrowFunding(ctx, v, d)
-					}
-					if err != nil {
-						failure = internalError(err)
-					}
-				}
-				if failure == nil && progress && v.State == "refunding" {
-					d, err := market.ReadDetails(v)
-					if err == nil && d.EarlyCancellation != nil {
-						for actor, leg := range d.EarlyCancellation.Returns {
-							if !leg.Batch || leg.Observed != "" || !slices.Contains(session.Actors, actor) {
-								continue
-							}
-							var plan market.TradeDetails
-							plan, err = market.EarlyReturnPlan(v, d, actor)
-							if err == nil {
-								v, _, err = a.reviewEscrowFunding(ctx, v, plan)
-							}
-							break
-						}
+					if err == nil {
+						v, err = a.advanceSavedReturn(ctx, v, d, session.Actors)
 					}
 					if err != nil {
 						failure = internalError(err)
@@ -242,9 +228,19 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 					d, err := market.ReadDetails(v)
 					quiet := market.QuietEscrow(v, d)
 					if err == nil && (d.Dispute != nil || quiet) {
-						if approval, ok := market.CurrentEscrowRenewal(d); ok && slices.Contains(session.Actors, approval.Consent.Command.Actor) &&
+						if approval, ok := market.CurrentEscrowRenewal(d); ok &&
 							(quiet || v.State == "disputed" && d.Executor == "" || market.AcceptedRulingRenewal(v, d, approval.Consent.Command.Actor)) {
-							v, _, err = a.reviewEscrowFunding(ctx, v, d)
+							if slices.Contains(session.Actors, approval.Consent.Command.Actor) {
+								v, _, err = a.reviewEscrowFunding(ctx, v, d)
+							} else if approval.Refresh.FeeSats > 0 {
+								// The peer can replace a stopped approval without access to
+								// the sponsor's private receipt or starting its registration.
+								var attempt *store.RefreshAttempt
+								attempt, err = a.Store.DisputeRefreshAttempt(ctx, v, d)
+								if err == nil && attempt != nil && attempt.Stopped {
+									failure = &applicationError{409, "renewal_fee_changed", sponsoredRenewalStopped}
+								}
+							}
 						}
 					}
 					if err != nil {

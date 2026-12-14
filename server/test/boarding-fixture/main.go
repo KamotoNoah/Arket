@@ -7,6 +7,7 @@ import (
 	"arket/server/internal/bitcoin"
 	"arket/server/internal/httpapi"
 	"arket/server/internal/market"
+	"arket/server/internal/marketconfig"
 	"arket/server/internal/store"
 	apiwire "arket/server/internal/wire"
 	"bufio"
@@ -28,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arkade-os/arkd/pkg/ark-lib/arkfee"
@@ -43,6 +45,7 @@ import (
 var fixtureStore *store.Store
 var fixtureDatabaseURL string
 var fixtureCleanup func()
+var startEscrowMonitor func()
 
 func databaseURL() string {
 	if fixtureDatabaseURL != "" {
@@ -75,6 +78,7 @@ type request struct {
 	ServiceRelays                            []string
 	Executor                                 bool
 	BitcoinDisputes                          bool
+	Telegram                                 bool
 }
 type response struct {
 	Trade      *apiwire.Trade    `json:"trade,omitempty"`
@@ -92,7 +96,13 @@ type response struct {
 }
 
 func main() {
-	if err := market.ConfigureSWIFT(`[{"currency":"EUR","route":"Fixture EUR corridor","hours":120}]`); err != nil {
+	// Policy is private to this fixture process. Quotes still come from
+	// the deterministic fixture, with no upstream network requests.
+	if len(os.Args) == 2 {
+		if _, err := marketconfig.Load(os.Args[1]); err != nil {
+			panic(err)
+		}
+	} else if err := market.ConfigurePaymentTiming(market.EscrowReserve/3600, []market.SWIFTProfile{{Currency: "EUR", Route: "Fixture EUR corridor", Hours: 120}}); err != nil {
 		panic(err)
 	}
 	var coordinator tree.CoordinatorSession
@@ -110,6 +120,20 @@ func main() {
 			continue
 		}
 		switch req.Kind {
+		case "telegram-start":
+			// The fixture drives exactly the private update that would arrive
+			// over long polling. It never contacts the real bot API.
+			ctx := context.Background()
+			if err := fixtureStore.TelegramUpdate(ctx, 1, 101, "start", req.Key); err != nil {
+				out.Error = "could not link test chat"
+				break
+			}
+			d, err := fixtureStore.TelegramNext(ctx)
+			if err != nil || d == nil || d.ChatID != 101 || fixtureStore.TelegramResult(ctx, d.ID, "sent", 0) != nil {
+				out.Error = "expected a confirmation message"
+				break
+			}
+			out.Result, _ = json.Marshal(map[string]string{"text": d.Text})
 		case "expire-sessions":
 			db, err := store.Open(context.Background(), databaseURL())
 			if err != nil {
@@ -200,6 +224,30 @@ func main() {
 			} else {
 				out.Result = saved.Body
 			}
+		case "expire-offer":
+			// Change only the listing clock. Keep the signed funding deadline,
+			// scripts and revision so renewal spends the real publication deposit.
+			tag, err := fixtureStore.Pool.Exec(context.Background(), `UPDATE arket_v1.trades
+				SET details = regexp_replace(details,'"publicUntil":[0-9]+','"publicUntil":'||$2::bigint)
+				WHERE id=$1 AND state IN ('listed','paused') AND taker IS NULL AND details::jsonb ? 'publicUntil'`, req.ID, time.Now().Unix()-1)
+			if err != nil || tag.RowsAffected() != 1 {
+				out.Error = "fixture listed offer unavailable"
+			}
+		case "monitor-escrow":
+			if req.ID == "" {
+				startEscrowMonitor()
+				break
+			}
+			// Only make the test output due. The real monitor must still observe
+			// the coin, verify the approval and wait for provider settlement.
+			tag, err := fixtureStore.Pool.Exec(context.Background(), `UPDATE arket_v1.trades
+				SET details=regexp_replace(details,'"escrowExpiresAt":[0-9]+','"escrowExpiresAt":'||$2::bigint)
+				WHERE id=$1 AND state IN ('funded','payment_sent') AND details::jsonb ? 'escrowExpiresAt'`, req.ID, req.Amount)
+			if err != nil || tag.RowsAffected() != 1 || startEscrowMonitor == nil {
+				out.Error = "fixture payment escrow unavailable"
+				break
+			}
+			startEscrowMonitor()
 		case "inspect-trade":
 			trade, err := fixtureStore.PublicTrade(context.Background(), req.ID)
 			if err != nil {
@@ -230,7 +278,7 @@ func main() {
 				}
 			}
 		case "serve":
-			out.URL, out.Error = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes)
+			out.URL, out.Error = serve(req.Endpoint, req.Signer, req.Script, req.Key, req.WebRoot, req.RecoveryRelays, req.ServiceRelays, req.Executor, req.BitcoinDisputes, req.Telegram)
 		case "build":
 			proof, err := psbt.NewFromRawBytes(strings.NewReader(req.Proof), true)
 			if err != nil {
@@ -711,7 +759,7 @@ func (f fixtureTransport) RefreshDispute(ctx context.Context, cosigner *btcec.Pr
 func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
 	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee)
 }
-func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes bool) (string, string) {
+func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled bool) (string, string) {
 	target, err := url.Parse(endpoint)
 	if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" {
 		return "", "fixture requires a loopback operator"
@@ -772,6 +820,9 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 	api := &httpapi.API{Store: db, Hub: &httpapi.Hub{}, Fixture: true, BitcoinDisputesAcceptance: bitcoinDisputes, FixtureOnlyClockOffset: clockOffset, Offchain: transport, Ark: &ark.Observer{Indexer: transport},
 		WalletNetwork: &httpapi.WalletNetwork{Signer: signer, ArkURL: origin + "/ark", BitcoinURL: origin + "/bitcoin/api", BoardingEnabled: true, LightningEnabled: true, Fixture: true}}
+	if telegramEnabled {
+		api.TelegramUsername = func() string { return "ArketFixtureBot" }
+	}
 	if executor {
 		url := origin + "/executor"
 		api.WalletNetwork.ExecutorURL = &url
@@ -826,8 +877,10 @@ func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRela
 	}
 
 	api.Bitcoin = &bitcoin.Observer{URL: endpoint + "/api"}
-	go api.MonitorBitcoinHandoffs(ctx)
+	// The regtest miner confirms on demand. Recheck those real blocks promptly.
+	go api.MonitorBitcoinHandoffs(ctx, 250*time.Millisecond, time.Second)
 	authority.CheckpointScript = checkpointScript
+	startEscrowMonitor = sync.OnceFunc(func() { go api.MonitorEscrow(ctx) })
 	go api.Hub.Listen(ctx, fixtureDatabaseURL)
 	mux := http.NewServeMux()
 	for _, prefix := range []string{"/ark", "/bitcoin"} {

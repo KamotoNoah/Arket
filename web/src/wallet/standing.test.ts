@@ -1,4 +1,3 @@
-import "fake-indexeddb/auto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -49,38 +48,4 @@ test("a pass blinded under one key does not finalize under another", async () =>
   } catch {
     // A decode/size error is also a correct rejection.
   }
-});
-
-// ── The account-scoped standing owner: one mandatory admission protocol ──
-import { deriveKeys, newPhrase } from "./keys";
-import { standingOwner } from "./standing-store";
-
-const hexOf = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
-const unhex = (value: string) => Uint8Array.from(value.match(/../g) ?? [], b => parseInt(b, 16));
-
-// A local issuer stands in for the coordinator's blind RSA keys, exactly as
-// the live issuer does: the count is proven by WHICH key signed.
-async function authority() {
-  const keys = await Promise.all([0, 1, 2].map(() => suite.generateKey({ modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) })));
-  const issuer = await Promise.all(keys.map(k => crypto.subtle.exportKey("jwk", k.publicKey as unknown as CryptoKey) as Promise<Record<string, unknown>>));
-  return {
-    issuer,
-    grant: async (count: number, blinded: string) => hexOf(await suite.blindSign(keys[count - 1].privateKey, unhex(blinded))),
-  };
-}
-
-test("accepted standing continues through lost response and reopen",async()=>{
- const keys=deriveKeys(newPhrase()),a=await authority(),trade=crypto.randomUUID();
- const owner=standingOwner(keys,keys.accountID,a.issuer,async()=>false);
- assert.deepEqual(await owner.admit({trade,role:"maker"}),{new:true});
- await assert.rejects(owner.admit({trade:crypto.randomUUID(),role:"taker"}),error=>
-   error instanceof Error && error.message.includes(trade.slice(-6)) && !error.message.includes(trade));
- await owner.settle({trade,role:"maker"});
- await assert.rejects(owner.admit({trade:crypto.randomUUID(),role:"taker"}),{code:"standing_pending"});
- const requests:unknown[]=[];
- await assert.rejects(owner.claim(trade,"completed","a1".repeat(32),async payload=>{requests.push(payload);throw new Error("lost reply");}));
- const reopened=standingOwner(keys,keys.accountID,a.issuer,async()=>false);
- const pass=await reopened.claim(trade,"completed","a1".repeat(32),async payload=>{requests.push(payload);return {standing:{count:payload.count,signature:await a.grant(payload.count,payload.blinded)}};});
- assert.equal(pass?.count,1);assert.deepEqual(requests[0],requests[1]);
- assert.deepEqual(await reopened.admit({trade:crypto.randomUUID(),role:"taker"}),pass);
 });

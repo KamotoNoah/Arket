@@ -1,20 +1,70 @@
 # Before your first trade
 
-Arket is a Bitcoin wallet with a market where you can buy from or sell to another person. The buyer pays the seller using the method on the offer. While that payment takes place, a contract called escrow holds the Bitcoin.
+Herb Rabbit wants to buy 100,000 sats from Sofa Owl for $100. Rabbit will pay by bank transfer. So why does Rabbit need Bitcoin in Arket before buying any?
 
-## Why do I need a deposit to buy Bitcoin?
+## Get your wallet ready
 
-You'll need an Arket wallet with some sats in it, even if you're buying Bitcoin. A sat is the smallest unit of Bitcoin. There are 100 million sats in one bitcoin. Each trader puts down a deposit as a commitment to follow through. Either can lose sats by backing out after a match. The seller also puts up the Bitcoin for sale.
+In this example, each trader locks a [5% deposit](../market/deposits-fees.md) of 5,000 sats. Rabbit needs only the deposit in Arket. Owl also needs the 100,000 sats for sale.
 
-For example, to take a seller's offer for 100,000 sats, you need 5,000 sats for your deposit, plus the money you'll pay the seller. You can [receive sats in your wallet](../wallet/receive.md) before choosing an offer.
+1. Choose **Create wallet**, save your recovery phrase and set a password. If you’ve used Arket before, unlock your wallet or [restore it](../wallet/backups.md#move-to-a-new-device).
+2. Open **Receive** on Home. You can [fund your wallet](../wallet/receive.md) from another Ark wallet, over Lightning or with an on-chain deposit.
+3. Check your available balance before choosing an offer. Allow for any fees when adding funds.
 
-## What happens after we match?
+> Trading on **Mutinynet**? Use test sats and simulate the bank transfer. Never send real money.
 
-1. Both of you lock your deposits in [trade escrow](../how/behind-a-trade.md). The seller locks the Bitcoin for sale. This can take a little time if the person who posted the offer is away.
-2. Once the payment step opens, the buyer gets the seller's payment details in the trade chat, pays using the agreed method and marks the payment as sent.
-3. The seller checks their account and releases the Bitcoin. The buyer receives the purchase, and each trader gets their deposit back after the [trading fee](../market/deposits-fees.md).
+## Find or post an offer
 
-[Find an offer that fits](../market/find-offer.md). If you've already picked one, open the guide for your side of the trade.
+Owl chooses **Sell Bitcoin** on Home and posts an offer. Owl is the **maker**, the person who created the offer, and locks the 5,000-sat deposit to publish it.
 
-- [Buy Bitcoin](../market/buy.md)
-- [Sell Bitcoin](../market/sell.md)
+Rabbit chooses **Buy Bitcoin** and finds Owl’s offer in Market. By accepting, Rabbit becomes the **taker**. You can [post your own offer](../market/create-offer.md) whether you’re buying or selling.
+
+Before you take an offer, check the price, currency, payment method and instructions. Will the seller have time to receive and check the money? A 24-hour window might be fine for an instant transfer but too short for a wire sent on Friday.
+
+## Secure the trade
+
+Rabbit chooses **Lock 5,000 sats and accept offer**. In the review, you can tap **Sign** to [inspect the transaction](../how/behind-a-trade.md). If the maker included instructions, read them and tick the box if you agree.
+
+![A buyer reviews a 5,000-sat deposit and a 24-hour payment window.](../../../../public/assets/help/screens/buyer-lock-review.webp "Want a different name or portrait? Choose Change persona before you accept.")
+
+The offer stays open to everyone during review. Rabbit confirms with **Lock 5,000 sats to escrow**. If someone else wins the match, Rabbit’s [signed return](../how/escrow-movements.md#what-does-each-signature-do) covers the full deposit.
+
+When Rabbit matches, Owl’s funding clock starts.
+
+1. Owl opens **Your trades → In progress** and selects the trade with Rabbit.
+2. Owl chooses **Lock 100,000 sats**, then **Confirm and secure trade**. Arket moves the original deposit into escrow along with the Bitcoin for sale. Owl only puts down the deposit once.
+
+If Owl [set aside the sale amount](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), the unlocked wallet can handle both steps. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
+
+**What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. The buyer needs to open Arket before the deadline and leave it unlocked until the wallet secures the deposit automatically.
+
+## Pay the seller
+
+Wait until **I’ve sent** is enabled before paying. Chat can open earlier.
+
+Rabbit keeps the wallet unlocked. It checks both deposits and the Bitcoin for sale, then signs the agreed payout. The clock starts when Arket verifies it. In this example, they have 24 hours.
+
+1. Owl shares the bank details in the trade chat. Rabbit checks the amount, currency and account details.
+2. Rabbit sends $100 directly to Owl’s bank account.
+3. Back in Arket, Rabbit chooses **I’ve sent 100 USD** → **Confirm payment sent**. This also approves the same payout if [escrow renews](../how/behind-a-trade.md#what-happens-when-escrow-renews) while Rabbit is offline.
+
+Already sent the money? [Check what your trade room says](../problems/trade-payment.md#i-paid-wheres-my-bitcoin). Don’t pay twice.
+
+## Check payment and release Bitcoin
+
+If you’re selling, check your own bank or payment app for the full amount in the agreed currency. A screenshot or pending transfer isn’t enough.
+
+![The seller sees a reported payment of $100 USD above Release Bitcoin.](../../../../public/assets/help/screens/seller-payment-check.webp "Rabbit has marked $100 as sent. The Bitcoin is still in escrow.")
+
+Once the $100 arrives, Owl chooses **Release Bitcoin**, reviews the amounts and selects **Confirm payment and release**. If the payment is [missing or short](../problems/trade-payment.md#the-buyer-says-they-paid), keep the Bitcoin locked.
+
+## Find your receipt
+
+Once Arket confirms the payout, open **Activity → Trade history**. In this example Rabbit pays a [trading fee](../market/deposits-fees.md) of 1% for taking the offer. Owl pays 0.5% for posting it.
+
+| In sats | Rabbit | Owl |
+| --- | ---: | ---: |
+| Deposit | 5,000 | 5,000 |
+| Trading fee | 1,000 | 500 |
+| Deposit returned | 4,000 | 4,500 |
+
+Rabbit receives **104,000 sats** in Arket, including the 100,000 purchased. Owl keeps the **$100** in the bank and gets **4,500 sats** back in Arket. You can follow the individual movements in **Activity → Wallet payments**.

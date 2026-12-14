@@ -346,7 +346,8 @@ Source: [operator-delivery.ts](../web/src/wallet/operator-delivery.ts),
 | --- | --- |
 | Downloading the app and initial service configuration | Browser HTTP/HTTPS |
 | Ordinary Ark payment and provider observations | SDK/provider protocol transports |
-| Lightning solver communication | Swap SDK's solver protocol |
+| Outgoing Lightning payments | The Swap SDK discovers solvers and negotiates the swap independently of the market channel |
+| Incoming Lightning invoices and reusable links | The Arkade Money receiver uses the LNURL client |
 | Bitcoin transaction/status queries and broadcasting | The selected Bitcoin provider APIs |
 | Local vault writes and SDK repositories | Browser IndexedDB and existing storage owners |
 | Coordinator transaction/receipt commits | Internal PostgreSQL connection |

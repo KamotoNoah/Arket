@@ -33,11 +33,20 @@ func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
 	return err
 }
 
+// A short page finishes a pass. The next tick can immediately revisit a
+// pending batch even if no other trade needed the monitor.
+const EscrowMonitorPageSize = 12
+
 func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]string, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades
-		WHERE state IN ('funded','payment_sent','cancelling','disputed','adjudicating') AND id > $1
-		AND (details::jsonb->>'escrowExpiresAt')::bigint <= $2
-		ORDER BY id LIMIT 12`, after, until)
+		WHERE id > $1 AND (
+			(state IN ('funded','payment_sent','cancelling','disputed','adjudicating')
+				AND (details::jsonb->>'escrowExpiresAt')::bigint <= $2)
+			OR (state='withdrawing' AND details::jsonb->>'outcome'='withdrawal'
+				AND details::jsonb ? 'releaseConsent' AND NOT details::jsonb ? 'released')
+			OR (state='refunding' AND details::jsonb @? '$.earlyCancellation.returns.* ? (@.batch == true && !exists (@.observed))')
+		)
+		ORDER BY id LIMIT $3`, after, until, EscrowMonitorPageSize)
 	if err != nil {
 		return nil, err
 	}

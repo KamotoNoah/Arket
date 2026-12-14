@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"slices"
@@ -24,8 +23,8 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 	}
 	if request.Phase == "status" {
 		r := signed.Recovery
-		var p market.TradePayload
-		if c.Action != "match" || json.Unmarshal([]byte(c.Payload), &p) != nil || p.Take == nil || r == nil ||
+		p, err := market.DecodeTradePayload(c.Payload)
+		if c.Action != "match" || err != nil || p.Take == nil || r == nil ||
 			market.ValidateRecovery(*r, a.TradeAuthority.PublicKey) != nil || r.Actor != c.Actor || r.TradeId != c.TradeId ||
 			r.Generation != p.Generation || r.OperationId != c.CommandId || r.Phase != "match" || r.RequestDigest != market.TradeDigest(c) ||
 			p.Take.AccountBinding != market.TakeAccountBinding(r.Account, c.TradeId, r.Generation) {
@@ -37,18 +36,18 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		}
 		return status, nil
 	}
-	if market.RetiredTradeCommand(c) {
-		return nil, &applicationError{409, "trade_rail_retired", "Marketplace trades use spendable Ark from Wallet."}
+	if c.Action != "match" {
+		return nil, &applicationError{403, "trade_signature", "This phase requires the taker's exact command."}
 	}
 	current, err := a.Store.PublicTrade(ctx, c.TradeId)
 	if err != nil {
 		return nil, &applicationError{404, "trade_missing", "The original trade is unavailable."}
 	}
-	if market.RetiredTradeHeld(current) {
-		return nil, &applicationError{409, "trade_rail_retired", "This saved trade is read-only. Its exact records are retained."}
-	}
-	if c.Action != "match" {
-		return nil, &applicationError{403, "trade_signature", "This phase requires the taker's exact command."}
+	if request.Phase == "return" && signed.Recovery != nil {
+		current, err = a.Store.TakeReturnOffer(ctx, current, signed.Recovery.Generation)
+		if err != nil {
+			return nil, &applicationError{409, "take_invalid", "The original offer generation is unavailable."}
+		}
 	}
 	candidate, d, payload, err := a.TradeAuthority.ValidateTakeReturn(current, signed)
 	if err != nil {

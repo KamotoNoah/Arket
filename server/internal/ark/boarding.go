@@ -34,7 +34,7 @@ type BatchIntent struct {
 type BatchRequest struct {
 	Kind               string            `json:"kind"`
 	Intent             *BatchIntent      `json:"intent,omitempty"`
-	IntentID           string            // Resume a saved registration before any signing checkpoint.            `json:"intentId,omitempty"`
+	IntentID           string            `json:"intentId,omitempty"`
 	BatchID            string            `json:"batchId,omitempty"`
 	Pubkey             string            `json:"pubkey,omitempty"`
 	Values             map[string]string `json:"values,omitempty"`
@@ -56,13 +56,16 @@ type BatchClient interface {
 	GetEventStream(ctx context.Context, topics []string) (<-chan client.BatchEventChannel, func(), error)
 }
 
-const DisputeRefreshWindow = 48 * time.Hour
+const (
+	DisputeRefreshWindow = 48 * time.Hour
+	escrowOutputCount    = 2 // Buyer deposit and seller deposit plus principal.
+)
 
 // The durable owner must claim the original authorization before registration and
 // retain the exact candidate before releasing any signing material.
 type RefreshCheckpoints struct {
 	IntentID           string // Resume a saved registration before any signing checkpoint.
-	FeeSats            int64  // Exact approved fee, funded by a fourth input.
+	FeeSats            int64  // Exact approved fee, funded by a third input.
 	BeforeRegistration func(context.Context) error
 	Registered         func(context.Context, string) error
 	BeforeSigning      func(context.Context, string, string) error
@@ -114,10 +117,10 @@ func (t *Transport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Pa
 func CheckSponsoredRenewalFee(ctx context.Context, provider interface {
 	GetInfo(context.Context) (*client.Info, error)
 }, proof *psbt.Packet, coins []types.Vtxo, approved int64) error {
-	if len(coins) != 4 || proof == nil || len(proof.Inputs) != 5 {
+	if approved <= 0 || len(coins) != escrowOutputCount+1 {
 		return errors.New("invalid sponsored renewal fee scope")
 	}
-	if err := checkSponsoredRefresh(proof, coins, approved); err != nil {
+	if err := checkEscrowBatch(proof, coins, approved); err != nil {
 		return err
 	}
 	info, err := provider.GetInfo(ctx)
@@ -132,7 +135,7 @@ func CheckSponsoredRenewalFee(ctx context.Context, provider interface {
 func checkRegistrationFee(config arkfee.Config, coins []types.Vtxo, outputs []*wire.TxOut, approved int64) error {
 	if approved > 0 {
 		var required *RefreshFeeRequired
-		err := checkRefreshFee(config, coins[:3], outputs[:3], 0)
+		err := checkRefreshFee(config, coins[:escrowOutputCount], outputs[:escrowOutputCount], 0)
 		if err == nil {
 			return &RefreshFeeRequired{Sats: 0}
 		}
@@ -143,12 +146,19 @@ func checkRegistrationFee(config arkfee.Config, coins []types.Vtxo, outputs []*w
 	return checkRefreshFee(config, coins, outputs, approved)
 }
 
-// The sponsor's change returns to its original wallet script. Verify the
-// actual indexed inputs, the three unchanged contributions and the exact fee
-// even when joining a saved registration under a newer operator fee schedule.
-func checkSponsoredRefresh(proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
-	if len(coins) != 4 || len(proof.UnsignedTx.TxOut) != 4 || fee <= 0 {
-		return errors.New("invalid sponsored renewal shape")
+// Each contribution is preserved in full. For a single withdrawal or
+// independent return the caller verifies the wallet destination. Renewals
+// keep both scripts, with any approved fee coming only from sponsor change.
+func checkEscrowBatch(proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
+	count := escrowOutputCount
+	if fee > 0 {
+		count++
+	} else if len(coins) == 1 {
+		count = 1
+	}
+	if fee < 0 || len(coins) != count || proof == nil || proof.UnsignedTx == nil ||
+		len(proof.Inputs) != count+1 || len(proof.UnsignedTx.TxIn) != count+1 || len(proof.UnsignedTx.TxOut) != count {
+		return errors.New("invalid escrow batch shape")
 	}
 	seen := make(map[wire.OutPoint]bool, len(coins))
 	for i, coin := range coins {
@@ -158,14 +168,14 @@ func checkSponsoredRefresh(proof *psbt.Packet, coins []types.Vtxo, fee int64) er
 		if seen[point] || coin.Spent || coin.Unrolled || in == nil || in.Value <= 0 || uint64(in.Value) != coin.Amount ||
 			point.Hash.String() != coin.Txid || point.Index != coin.VOut ||
 			hex.EncodeToString(in.PkScript) != coin.Script || len(coin.Assets) != 0 ||
-			!bytes.Equal(out.PkScript, in.PkScript) {
-			return errors.New("sponsored renewal differs from the observed inputs")
+			count > 1 && !bytes.Equal(out.PkScript, in.PkScript) {
+			return errors.New("escrow batch differs from the observed inputs")
 		}
 		seen[point] = true
-		if i < 3 && out.Value != in.Value {
-			return errors.New("sponsored renewal changes an escrow amount")
+		if i < escrowOutputCount && out.Value != in.Value {
+			return errors.New("batch changes an escrow amount")
 		}
-		if i == 3 && (coin.IsRecoverable() || in.Value <= fee || out.Value != in.Value-fee || out.Value < 330) {
+		if i == escrowOutputCount && (coin.IsRecoverable() || in.Value <= fee || out.Value != in.Value-fee || out.Value < 330) {
 			return errors.New("sponsored renewal changes the approved fee or wallet change")
 		}
 	}
@@ -183,30 +193,20 @@ func RefreshEscrowBatch(
 ) (string, string, error) {
 	count := len(coins)
 	proofPacket, err := psbt.NewFromRawBytes(strings.NewReader(proof), true)
-	sponsored := checkpoints.FeeSats > 0
 	if err != nil {
 		return "", "", err
 	}
-	outputs := proofPacket.UnsignedTx.TxOut
-	validShape := sponsored && count == 4 && len(outputs) == 4 ||
-		checkpoints.FeeSats == 0 && ((count == 1 || count == 3) && len(outputs) == count || count == 2 && len(outputs) == 1)
-	if !validShape || len(proofPacket.Inputs) != count+1 || len(forfeits) != count ||
+	if len(forfeits) != count ||
 		checkpoints.IntentID == "" && (checkpoints.BeforeRegistration == nil || checkpoints.Registered == nil) || checkpoints.BeforeSigning == nil {
 		return "", "", errors.New("invalid escrow batch inputs or outputs")
 	}
-	if count == 2 {
-		// The caller authorizes the exact recipient. The ceremony must
-		// return the entire combined contribution in a single output.
-		amount := outputs[0].Value
-		if amount < 330 || coins[0].Amount == 0 || coins[0].Amount >= uint64(amount) || coins[1].Amount != uint64(amount)-coins[0].Amount {
-			return "", "", errors.New("combined return must preserve the full contribution")
-		}
+	// A withdrawal or independent return spends one contribution. Only
+	// renewals have two escrow inputs and optional sponsored change.
+	renewal := count != 1
+	if err := checkEscrowBatch(proofPacket, coins, checkpoints.FeeSats); err != nil {
+		return "", "", err
 	}
-	if sponsored {
-		if err := checkSponsoredRefresh(proofPacket, coins, checkpoints.FeeSats); err != nil {
-			return "", "", err
-		}
-	}
+	outputs := proofPacket.UnsignedTx.TxOut
 	info, err := c.GetInfo(ctx)
 	if err != nil {
 		return "", "", err
@@ -222,18 +222,18 @@ func RefreshEscrowBatch(
 	// A saved registration already passed the operator's fee admission. A
 	// newer fee schedule applies to new registrations, so resume the exact one.
 	if checkpoints.IntentID == "" {
-		if err := checkRegistrationFee(info.Fees.IntentFees, coins, proofPacket.UnsignedTx.TxOut, checkpoints.FeeSats); err != nil {
+		if err := checkRegistrationFee(info.Fees.IntentFees, coins, outputs, checkpoints.FeeSats); err != nil {
 			return "", "", err
 		}
 	}
 	signer := tree.NewTreeSignerSession(cosigner)
 	pubkey := signer.GetPublicKey()
-	topics := make([]string, 0, 4)
+	topics := make([]string, 0, count+1)
 	forfeitCount := 0
-	recoverable := make([]bool, len(coins))
+	// An expired escrow VTXO can enter a recovery batch, but Ark still
+	// requires its connector and forfeit until the operator sweeps it.
 	for i, coin := range coins {
-		recoverable[i] = coin.IsRecoverable()
-		if !recoverable[i] {
+		if !coin.Swept {
 			topics = append(topics, proofPacket.UnsignedTx.TxIn[i+1].PreviousOutPoint.String())
 			forfeitCount++
 		}
@@ -294,7 +294,7 @@ func RefreshEscrowBatch(
 				}
 				var rounded bool
 				batchExpiry, rounded = arklib.ParseRelativeLocktime(uint32(e.BatchExpiry))
-				if rounded || batchExpiry.Type != arklib.LocktimeTypeSecond || count >= 3 && time.Duration(batchExpiry.Seconds())*time.Second <= DisputeRefreshWindow {
+				if rounded || batchExpiry.Type != arklib.LocktimeTypeSecond || renewal && time.Duration(batchExpiry.Seconds())*time.Second <= DisputeRefreshWindow {
 					return "", "", errors.New("batch lifetime does not cover the escrow renewal window")
 				}
 				if err := c.ConfirmRegistration(ctx, intentID); err != nil {
@@ -465,7 +465,7 @@ func RefreshEscrowBatch(
 					completed := make([]string, 0, forfeitCount)
 					connIdx := 0
 					for i := 0; i < count; i++ {
-						if recoverable[i] {
+						if coins[i].Swept {
 							continue
 						}
 						connectorTx := connectorLeaves[connIdx]

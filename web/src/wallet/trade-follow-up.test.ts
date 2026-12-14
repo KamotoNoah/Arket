@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escrowRenewalPolicy,type TradeDetails} from "../trade/model";
 import type {Trade} from "../protocol";
-import {FinancialBusy,TradeFundsUnavailable} from "./types";
+import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable} from "./types";
 import {retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
 
 const trade=(id:string,revision:string)=>({id,revision,state:"matched"} as Trade);
@@ -73,6 +73,95 @@ test("an unlocked wallet follows refreshed disputes once per uncovered set of lo
   }finally{session.close();}
 });
 
+test("only the returning buyer prepares the missing payout after the seller has covered renewal",async()=>{
+  const locks=[0,1].map(vout=>({txid:"renewed",vout,role:vout?"taker_bond":"maker_bond",value:5000,script:"ab"}));
+  const d={locks,paymentReadyAt:1,readinessRenewal:{},readinessProof:{},renewal:{command:{payload:JSON.stringify({locks})}}};
+  const current:Trade={...trade("sale","7"),state:"funded",details:JSON.stringify(d)};
+  for(const buyer of [true,false]){
+    const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+    const session=tradeFollowUp({busy:()=>false,isBuyer:()=>buyer,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+      sync:async value=>{
+        calls.push(value.revision);
+        return {...current,revision:"8",details:JSON.stringify({...d,payout:{}})};
+      }});
+    try{
+      session.observe(current);session.observe(current);
+      if(buyer)await queue.shift()!();
+      assert.deepEqual(calls,buyer?["7"]:[]);
+      session.observe({...current,revision:"9",state:"payment_sent",details:JSON.stringify({...d,paymentReport:{}})});
+      session.observe({...current,revision:"10",state:"cancelling"});
+      assert.equal(queue.length,0);
+    }finally{session.close();}
+  }
+});
+
+test("two missed renewal events rearm both locks without visiting the trade, then stop after settlement",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],reads:string[]=[],approvals:string[]=[];
+  const day=86400;
+  const position=(revision:number,cycle:number,covered:boolean):Trade=>{
+    const locks=[0,1].map(vout=>({txid:String(cycle),vout,role:vout?"taker_bond":"maker_bond",value:vout?5000:105000,script:"ab"}));
+    return {...trade("sale",String(revision)),state:"payment_sent",details:JSON.stringify({
+      generation:"current",locks,paymentReadyAt:1,readinessRenewal:{},escrowExpiresAt:(cycle*30+32)*day,
+      readinessProof:cycle?{}:undefined,renewal:covered?{command:{payload:JSON.stringify({locks})}}:undefined,
+    })};
+  };
+  let cycle=0;
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,e)=>{throw e;},
+    checkRenewal:async(id,generation)=>{
+      reads.push(id+":"+generation);
+      return position(++cycle*2,cycle,false);
+    },
+    sync:async value=>{
+      approvals.push(value.revision);
+      return position(Number(value.revision)+1,cycle,true);
+    }});
+  try{
+    session.observe(position(1,0,true));
+    for(const n of [1,2]){
+      t.mock.timers.tick(n*30*day*1000-Date.now());
+      assert.equal(queue.length,0,"long timers must not overflow");
+      t.mock.timers.tick(120000);
+      assert.equal(queue.length,1);
+      await queue.shift()!();
+      await queue.shift()!();
+      assert.equal(queue.length,0);
+      assert.equal(approvals.length,n);
+      // A delayed command reply or market hint must leave the new deadline alone.
+      session.update(trade("sale","1"));
+      session.observe(trade("sale","1"));
+      assert.equal(queue.length,0,"stale match scheduled after renewal");
+    }
+    session.observe({...position(6,2,true),state:"completed"});
+    t.mock.timers.tick(60*day*1000);
+    assert.equal(queue.length,0);
+    assert.deepEqual(reads,["sale:current","sale:current"]);
+    assert.deepEqual(approvals,["2","4"]);
+  }finally{session.close();}
+});
+
+test("a late deadline read cannot reopen a selected payout or cross a session lock",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  for(const locked of [false,true]){
+    const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+    const d={generation:"case",dispute:{},escrowExpiresAt:1,locks:[{},{}]};
+    const initial:Trade={...trade("case","3"),state:"disputed",details:JSON.stringify(d)};
+    const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+      sync:async value=>{calls.push(value.id);return value;},
+      checkRenewal:async()=>{
+        if(locked)session.close();
+        else session.observe({...initial,revision:"5",state:"adjudicating"});
+        return {...initial,revision:"4",details:JSON.stringify({...d,refreshProof:{}})};
+      }});
+    session.observe(initial);
+    t.mock.timers.tick(120000);await queue.shift()!();
+    t.mock.timers.tick(3600000);
+    assert.equal(queue.length,0);
+    assert.deepEqual(calls,[]);
+    session.close();
+  }
+});
+
 test("an advanced matched receipt continues once without another market hint",async()=>{
   const queue:(()=>Promise<void>)[]=[],revisions:string[]=[];
   const paired=trade("first","2");
@@ -102,6 +191,25 @@ test("a failed trade keeps its backoff while a healthy trade progresses and clos
     t.mock.timers.tick(1);assert.equal(queue.length,1);
     session.close();await queue.shift()!();
     assert.deepEqual(calls,["first","second"]);
+  }finally{session.close();}
+});
+
+test("a pending pairing wakes at the funding deadline once, then backs off again",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],checks:number[]=[];
+  const pairing={...trade("pair","5"),details:JSON.stringify({outcome:"pairing",fundingDeadline:35})};
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:()=>{},
+    sync:async value=>{checks.push(Date.now());throw new PairingObservationPending(value);}});
+  try{
+    session.observe(pairing);
+    for(const time of [0,500,1500,3500,7500,15500,31500]){
+      t.mock.timers.tick(time-Date.now());await queue.shift()!();
+    }
+    t.mock.timers.tick(3499);assert.equal(queue.length,0);
+    t.mock.timers.tick(1);await queue.shift()!();
+    assert.equal(checks.at(-1),35000);
+    t.mock.timers.tick(59999);assert.equal(queue.length,0);
+    t.mock.timers.tick(1);assert.equal(queue.length,1);
   }finally{session.close();}
 });
 
@@ -179,7 +287,7 @@ test("deferred non-matched sync wakes once background operations finish",()=>{
 test("failed claims retain exact work while unrelated recovery publishes",async()=>{
   let waiting=false;
   const calls:string[]=[];
-  const terminal=(id:string,revision="1")=>({id,revision,state:"completed",details:'{"preparation":{}}'} as Trade);
+  const terminal=(id:string,revision="1")=>({id,revision,state:"completed",details:'{"generation":"one","preparation":{}}'} as Trade);
   const owner=tradeRetention({capture:()=>()=>true,actor:()=>"buyer",retry:()=>{waiting=true;},
     wake:()=>{},retainContext:async trade=>{calls.push(`context:${trade.id}:${trade.revision}`);},
     recover:async trade=>{calls.push(`recover:${trade.id}:${trade.revision}`);},

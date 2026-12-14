@@ -67,8 +67,6 @@ function App() {
   const online = useSyncExternalStore(watchNetwork, browserOnline);
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const [settingsSection,setSettingsSection]=useState<SettingsSection>("menu");
-  const [reputationChecking,setReputationChecking]=useState(false);
-  const [reputationError,setReputationError]=useState("");
   const identity = useWallet();
   const sessionRef=useRef(identity.sessionActor);sessionRef.current=identity.sessionActor;
   const unlocked = identity.status === "unlocked";
@@ -143,11 +141,11 @@ function App() {
   function reviseOffer(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>){
     const d=readTradeDetails(trade);
     setOfferRevision({trade,review:!!changes,terms:{
-      role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
+      economics:trade.economics,role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
       fiat:trade.maximum_fiat_minor!,minimumFiat:d.minimumFiat,currency:trade.fiat_currency,
       paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,publicDuration:d.publicDuration,
       appearance:d.maker.appearance??"",rate:d.rate,premiumBps:d.premiumBps,window:d.window,
-      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,
+      swift:d.swift,reserve:d.reserve,fundingWindow:d.directFunding?.fundingWindow,autoPairSellerMaxSats:d.directFunding?.autoPairSellerMaxSats,
       contractDescription:d.contractDescription,...changes,
     }});
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
@@ -449,18 +447,6 @@ function App() {
           <header className="page-title" hidden={route!=="Market"&&!(tradesRoute&&!showTrade)}>
             <div>
               <h1>{tradesRoute?"Your trades":"Buy & sell Bitcoin"}</h1>
-              {/* One mandatory reputation path: every participant's current
-                  standing is visible, and a first participant is an explicit
-                  New, never a silent absence. */}
-              <p className="muted" data-standing>{identity.standing?.pendingTrade
-                ? `Reputation pending · trade ${identity.standing.pendingTrade.slice(-6)}`
-                : identity.standing?`Reputation ${identity.standing.tier}${identity.standing.count>0?` · ${identity.standing.count}`:""}`:"Checking reputation"}</p>
-              {identity.standing?.pendingTrade&&<Button variant="quiet" disabled={reputationChecking} onClick={()=>{
-                setReputationError("");setReputationChecking(true);
-                void wallet.retryReputation().catch(()=>setReputationError("Could not check reputation. Your saved update is unchanged.")).finally(()=>setReputationChecking(false));
-              }}>{reputationChecking?"Checking reputation…":"Retry reputation"}</Button>}
-              {identity.standing?.pendingTrade&&reputationError&&<p role="status">{reputationError}</p>}
-
             </div>
             {(route === "Market"||tradesRoute&&!showTrade) && (
               <Button
@@ -578,6 +564,7 @@ function App() {
                   onEditOfferTiming={reviseOffer}
                   onActor={(actor) => market.rememberActor(trade.id, actor)}
                   onWallet={() => setPage("Home")}
+                  onRecovery={()=>openSettingsScreen("recovery")}
                 /></Suspense>
               ) : closedTrade(trade) ? (
                 <div className="receipt">

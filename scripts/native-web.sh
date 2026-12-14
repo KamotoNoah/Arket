@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 copy_build_source() {
-  rsync -a --delete --exclude=.git --exclude=.local --exclude=.taste-skill --exclude='.env*' \
+  # The native build uses only ordinary source paths. Keep local state and keys out of staging.
+  rsync -a --delete --exclude='.*' --exclude='*.local' --exclude='*.log' \
+    --exclude='*.key' --exclude='*.key.*' --exclude='*.standing' --exclude='*.pem' --exclude='*.pem.*' \
+    --exclude='*.p12' --exclude='*.pfx' --exclude='*.keystore' --exclude='*.jks' \
+    --exclude='*.seed' --exclude='*.mnemonic' --exclude='*.token' --exclude='*.mdb' \
+    --exclude='*.sqlite*' --exclude='*.db' --exclude='*.db-*' --exclude='*.dump' \
+    --exclude='/market.jsonc' --exclude='/service.json' --exclude='/*-service.json' \
+    --exclude='arket-diagnostics-*.json' --exclude=playwright-report --exclude=blob-report --exclude=coverage \
     --exclude=node_modules --exclude=/test-results --exclude=/web/dist --exclude=/web/test-results \
     --exclude=/native/gen --exclude=/native/target --exclude=/native/tools --exclude=/native/generated-icons \
     --exclude=/native/ios/build --exclude=/native/ios/WebApp --exclude=/native/ios/tor-native/target \
@@ -15,7 +22,9 @@ prepare_native_web() {
   export TMPDIR="$artifacts/tmp" GOTMPDIR="$artifacts/tmp" GOCACHE="$artifacts/go-build-cache" GOMODCACHE="$artifacts/go-mod-cache"
   export npm_config_cache="$artifacts/npm-cache" CARGO_HOME="$artifacts/native-cargo" CARGO_TARGET_DIR="$artifacts/native-target"
   copy_build_source "$repo" "$source_dir"
-  ln -sfn "${ARKET_NATIVE_NODE_MODULES:-$artifacts/node_modules}" "$source_dir/node_modules"
+  local modules="$artifacts/node_modules"
+  if [[ ! -d "$modules" ]]; then modules="$repo/node_modules"; fi
+  ln -sfn "${ARKET_NATIVE_NODE_MODULES:-$modules}" "$source_dir/node_modules"
   cd "$source_dir"
   node scripts/native-bootstrap.mjs "$bootstrap" .local/native-service.json
   npm run check:trade-consent
@@ -36,4 +45,16 @@ verify_coordinated_descriptor() {
   if [[ -n "${ARKET_NATIVE_OUTPUT_DIR:-}" ]]; then
     cmp -- "$1" "$2/.local/native-web/service.json"
   fi
+}
+
+# Rust embeds paths from file!() in release binaries, including Cargo's registry.
+build_linux_desktop() {
+  local flags
+  flags=$(node -e '
+    const paths = [process.cwd(), process.argv[1], process.argv[2]];
+    console.log(JSON.stringify(paths.map((path, i) =>
+      "--remap-path-prefix=" + path + "=" + [".", "cargo", "target"][i])));
+  ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}")
+  cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
+    build --locked --release --manifest-path native/Cargo.toml
 }

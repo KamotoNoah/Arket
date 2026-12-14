@@ -65,6 +65,7 @@ const safeErrorPattern =
   /^(This wallet is open|This browser already|A vault already|Incorrect password|Check the recovery|Use a password|Unlock your wallet|Create or restore|Bitcoin |Current Bitcoin|Saved Bitcoin|Claim this browser|The vault identity|Browser storage|Could not read|Recovery (verification|exit|wallet|has no|verifier|relay|record)|Verify both recovery|Writer coordination|Financial |Submission outcome|Finalization outcome)/;
 
 export function walletErrorMessage(error:unknown){
+  if((error as {code?:string})?.code==="standing_admission")return "The wallet couldn’t verify this trade. Check backup & recovery if this continues.";
   const message=error instanceof Error?error.message:"";
   const safe=error instanceof RecoveryFailure||error instanceof PaymentAmountError||error instanceof FinancialPending||error instanceof WalletRefusal||
     (error as {code?:string})?.code==="standing_pending"||safeErrorPattern.test(message);

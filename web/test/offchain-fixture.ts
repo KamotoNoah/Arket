@@ -12,6 +12,13 @@ import {
 } from "@arkade-os/sdk";
 import type {PendingTx} from "../src/wallet/psbt";
 import { hex } from "../src/protocol";
+import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
+import {sealStandingWindow} from "../src/wallet/standing-window";
+
+export function takeStanding(trade:string,actor:string){
+  const service=getPublicKey(generateSecretKey());
+  return {window:sealStandingWindow(crypto.getRandomValues(new Uint8Array(32)),service,{purpose:"open",initial:{new:true}},trade,actor)};
+}
 
 export const encodePSBT = (tx: Transaction) =>
   btoa(String.fromCharCode(...tx.toPSBT()));

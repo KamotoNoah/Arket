@@ -20,6 +20,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
   const a=await relayFixture(),b=await relayFixture();
   const f=await boardingFixture({recoveryRelays:[a.url,b.url]});
   const context=await browser.newContext({viewport:{width,height:width===390?844:900}});
+  let receivingScan=f.holdBoardingReads();
   try{
     // Exercise the normal component/client during SDK address and session
     // updates. Only display replies are controlled; transport stays real.
@@ -86,6 +87,9 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(receive.getByLabel("Lightning amount in sats",{exact:true})).toHaveValue("1200");
     await uiCapture(page,"usability/receive","ready",true);await page.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);await waitForExitCoverage(page,1);
+    // Receive starts its own SDK poll. Keep that read in flight so any extra
+    // boarding request during payment review is counted independently.
+    await receivingScan.entered;
     const beforeSendScans=f.calls.boardingProbes;
     // The balance badge is gone: the number and its split rows stand alone.
     await expect(page.locator("[data-wallet-total]")).toContainText("42,000");
@@ -146,6 +150,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await send.getByRole("button",{name:"Review payment",exact:true}).click();
     await send.getByRole("button",{name:"Edit payment",exact:true}).click();
     expect(f.calls.boardingProbes).toBe(beforeSendScans);
+    receivingScan.release();
     const btc=(await OnchainWallet.create(SingleKey.fromRandomBytes(),"mutinynet",arkOnly)).address;
     const request=`bitcoin:${btc}?amount=0.0002`;
     await destination.fill(request);
@@ -154,6 +159,8 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(destination).toHaveValue(request);
     await send.getByRole("button",{name:"Review Bitcoin withdrawal",exact:true}).click();
     await expect(send.getByText("20,000 sats to recipient",{exact:false})).toBeVisible();
+    receivingScan=f.holdBoardingReads();
+    await receivingScan.entered;
     const afterBitcoinReview=f.calls.boardingProbes;
     await uiCapture(page,"usability/send","bitcoin-review",true);
     // A changed destination retains the old review but cannot execute it.
@@ -188,6 +195,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await uiCapture(page,"usability/send","reflow-keyboard-action",true);
     await page.setViewportSize(originalViewport);
     expect(f.calls.boardingProbes).toBe(afterBitcoinReview);
+    receivingScan.release();
     await page.keyboard.press("Escape");
     await navigate(page,"Settings");await openSettingsSection(page,"wallet");
     await page.getByRole("button",{name:"Pause automatic conversion",exact:true}).click();
@@ -200,5 +208,5 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await uiCapture(page,"usability/receive","conversion-paused",true);
     expect(f.calls.register).toBe(0);expect(f.calls.submitArk).toBe(0);expect(f.calls.finalize).toBe(0);
     expect(f.calls.bitcoinBroadcast).toBe(0);
-  }finally{await context.close();await f.close();await a.close();await b.close();}
+  }finally{receivingScan.release();await context.close();await f.close();await a.close();await b.close();}
 });

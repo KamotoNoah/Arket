@@ -12,7 +12,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"arket/server/internal/wire"
@@ -39,6 +38,9 @@ type Participant struct {
 	BitcoinAddress string `json:"bitcoinAddress"`
 	Appearance     string `json:"appearance,omitempty"`
 }
+
+const EscrowLockCount = 2
+
 type Lock struct {
 	Role   string `json:"role"`
 	Txid   string `json:"txid"`
@@ -100,7 +102,7 @@ func RecipientRecovery(t wire.Trade, d TradeDetails) (wire.RecipientRecovery, er
 		return out, nil
 	}
 	if d.Outcome == "early_refund" {
-		if d.EarlyCancellation != nil && !d.EarlyCancellation.SellerDefault && !d.EarlyCancellation.MakerTimeout {
+		if d.EarlyCancellation != nil && !d.EarlyCancellation.MakerTimeout {
 			actor := d.EarlyCancellation.Consent.Command.Actor
 			role := Role(t, actor)
 			if role == "" {
@@ -129,7 +131,7 @@ func RecipientRecovery(t wire.Trade, d TradeDetails) (wire.RecipientRecovery, er
 		if d.Allocation == nil {
 			return out, errors.New("recovery allocation missing")
 		}
-		amounts, err := AllocateContributions(d.Locks, *d.Allocation)
+		amounts, err := AllocateContributions(t, *d.Allocation)
 		if err != nil {
 			return out, err
 		}
@@ -163,7 +165,7 @@ func ValidatePreparation(d TradeDetails, p *PayoutPreparation) error {
 		return errors.New("invalid payout response")
 	}
 	received, err := ParsePSBT(response.FinalArkTx)
-	if err != nil || response.ArkTxid != expected.UnsignedTx.TxHash().String() || VerifyPreparedTransaction(received, expected) != nil || len(p.Checkpoints) != len(d.Locks) {
+	if err != nil || response.ArkTxid != expected.UnsignedTx.TxHash().String() || VerifyPreparedTransaction(received, expected) != nil || len(p.Checkpoints) != len(d.Locks) || len(p.Checkpoints) > EscrowLockCount {
 		return errors.New("operator response differs from the authorized payout")
 	}
 	if err := VerifyFinalCheckpoints(p.Checkpoints, d.Released.CheckpointTxs); err != nil {
@@ -215,18 +217,20 @@ func SamePreparation(a, b *PayoutPreparation) bool {
 }
 
 type Funding struct {
-	Operation  string `json:"operation"`
-	Locks      []Lock `json:"locks"`
-	AdmittedAt int64  `json:"admittedAt,omitempty"`
+	Operation string `json:"operation"`
+	Locks     []Lock `json:"locks"`
 }
 
 type PaymentOption struct {
-	Method  string     `json:"method"`
-	Class   SpeedClass `json:"class"`
-	Seconds int64      `json:"seconds"`
+	Method      string     `json:"method"`
+	Class       SpeedClass `json:"class"`
+	Seconds     int64      `json:"seconds"`
+	ChatSeconds int64      `json:"chatSeconds,omitempty"`
 }
 
 type TradeDetails struct {
+	PaymentReport           *wire.SignedTradeCommand           `json:"paymentReport,omitempty"`
+	RenewedRelease          bool                               `json:"renewedRelease,omitempty"`
 	Rollover                *MakerPenalty                      `json:"rollover,omitempty"`
 	ExpiryReturn            *MakerPenalty                      `json:"expiryReturn,omitempty"`
 	BitcoinRecoveryRuling   string                             `json:"bitcoinRecoveryRuling,omitempty"`
@@ -305,12 +309,15 @@ type TradeDetails struct {
 	Window            int64        `json:"window,omitempty"`
 }
 type TradePayload struct {
+	PayoutDigest     string                   `json:"payoutDigest,omitempty"`
+	RenewedRelease   string                   `json:"renewedRelease,omitempty"`
+	Economics        *wire.TradeEconomics     `json:"economics,omitempty"`
 	RenewFrom        string                   `json:"renewFrom,omitempty"`
 	BitcoinHandoff   *BitcoinHandoff          `json:"bitcoinHandoff,omitempty"`
 	PaymentOptions   []PaymentOption          `json:"paymentOptions"`
 	SecurePrincipal  string                   `json:"securePrincipal,omitempty"`
 	MakerTimeout     bool                     `json:"makerTimeout,omitempty"`
-	SellerDefault    bool                     `json:"sellerDefault,omitempty"`
+	PairingConsent   *wire.SignedTradeCommand `json:"pairingConsent,omitempty"`
 	DirectFunding    *wire.DirectFundingTerms `json:"directFunding,omitempty"`
 	Take             *wire.TakeTerms          `json:"take,omitempty"`
 	Reserve          int64                    `json:"reserve,omitempty"`
@@ -355,11 +362,25 @@ type TradePayload struct {
 	Cipher           string                   `json:"cipher,omitempty"`
 	Commitment       string                   `json:"commitment,omitempty"`
 	Standing         *StandingPresentation    `json:"standing,omitempty"`
+	Count            int                      `json:"count,omitempty"`
 	Blinded          string                   `json:"blinded,omitempty"`
 	Window           int64                    `json:"window,omitempty"`
 
 	ContractDescription string `json:"contractDescription,omitempty"`
 	AcceptedDescription string `json:"acceptedDescription,omitempty"`
+}
+
+// DecodeTradePayload admits a single signed object. Unknown fields could
+// otherwise silently change the meaning of the wallet's authorization.
+func DecodeTradePayload(payload string) (TradePayload, error) {
+	payload = strings.TrimSpace(payload)
+	decoder := json.NewDecoder(strings.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	var p TradePayload
+	if !strings.HasPrefix(payload, "{") || decoder.Decode(&p) != nil || decoder.InputOffset() != int64(len(payload)) {
+		return TradePayload{}, errors.New("invalid trade payload")
+	}
+	return p, nil
 }
 
 func TradeCommandBytes(c wire.TradeCommand) []byte {
@@ -477,6 +498,15 @@ func AddressScript(address, operator string) ([]byte, error) {
 	return script.P2TRScript(a.VtxoTapKey)
 }
 
+// Compare the parsed x-only keys, since the same key can have multiple hex spellings.
+func contractKey(encoded string, assigned ...*btcec.PublicKey) (*btcec.PublicKey, error) {
+	key, err := Key(encoded)
+	if err == nil && slices.ContainsFunc(assigned, key.IsEqual) {
+		return nil, errors.New("independent escrow signing keys required")
+	}
+	return key, err
+}
+
 // Identical policy composition to the browser, through ark-lib. Principal has
 // no arbiter-only or timeout-refund leaf. Maker bonds support completed-trade
 // payouts and unmatched withdrawal with the maker, plus a time-locked
@@ -484,48 +514,56 @@ func AddressScript(address, operator string) ([]byte, error) {
 // Paired contributions can share a script. Spending checks must bind each
 // exact outpoint and amount to the signed trade generation.
 func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxoScript, error) {
+	if role != "maker_bond" && role != "taker_bond" {
+		return nil, errors.New("unknown escrow output")
+	}
 	op, e := Key(d.Operator)
 	if e != nil {
 		return nil, e
 	}
-	arb, e := Key(d.Arbiter)
+	arb, e := contractKey(d.Arbiter, op)
 	if e != nil {
 		return nil, e
 	}
-	var pairs [][]*btcec.PublicKey
+	delay := arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: uint32(d.Delay)}
 	if role == "maker_bond" && !d.MakerBondPaired {
-		maker, e := Key(d.Maker.Key)
+		maker, e := contractKey(d.Maker.Key, op, arb)
 		if e != nil {
 			return nil, e
 		}
-		pairs = [][]*btcec.PublicKey{{maker, arb}}
-	} else {
-		buyer, e := Key(Person(t, d, "buyer").Key)
-		if e != nil {
-			return nil, e
-		}
-		seller, e := Key(Person(t, d, "seller").Key)
-		if e != nil {
-			return nil, e
-		}
-		pairs = [][]*btcec.PublicKey{{seller, arb}, {buyer, arb}, {buyer, seller}}
-	}
-	out := &script.TapscriptsVtxoScript{}
-	for _, pair := range pairs {
-		keys := append(append([]*btcec.PublicKey{}, pair...), op)
-		out.Closures = append(out.Closures, &script.MultisigClosure{PubKeys: keys})
-	}
-	for _, pair := range pairs {
-		out.Closures = append(out.Closures, &script.CSVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: pair}, Locktime: arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: uint32(d.Delay)}})
-	}
-	if role == "maker_bond" && !d.MakerBondPaired && d.LatestMatchAt > 0 {
 		if d.DirectFunding == nil || !ValidFundingWindow(d.DirectFunding.FundingWindow) || d.LatestMatchAt < 500000000 || d.LatestMatchAt > 0xffffffff-d.DirectFunding.FundingWindow {
 			return nil, errors.New("invalid publication bond maturity")
 		}
-		out.Closures = append(out.Closures, &script.CLTVMultisigClosure{MultisigClosure: script.MultisigClosure{PubKeys: []*btcec.PublicKey{arb, op}}, Locktime: arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)})
+		penaltyAt := arklib.AbsoluteLocktime(d.LatestMatchAt + d.DirectFunding.FundingWindow)
+		return offerTree(maker, arb, op, delay, penaltyAt), nil
 	}
-	return out, nil
+	buyer, e := contractKey(Person(t, d, "buyer").Key, op, arb)
+	if e != nil {
+		return nil, e
+	}
+	seller, e := contractKey(Person(t, d, "seller").Key, op, arb, buyer)
+	if e != nil {
+		return nil, e
+	}
+	return escrowTree(buyer, seller, arb, op, delay), nil
 }
+
+// The maker's unpaired bond has its own spend path. All paired contributions
+// share a script, including the maker's bond once it enters the escrow.
+func paymentPath(d TradeDetails, role, executor string) int {
+	if role == "maker_bond" && !d.MakerBondPaired {
+		return offerSpendPath
+	}
+	switch executor {
+	case "seller":
+		return escrowSellerRulingPath
+	case "buyer":
+		return escrowBuyerRulingPath
+	default:
+		return escrowReleasePath
+	}
+}
+
 func ContractScript(t wire.Trade, d TradeDetails, role string) ([]byte, error) {
 	c, e := Contract(t, d, role)
 	if e != nil {
@@ -537,9 +575,40 @@ func ContractScript(t wire.Trade, d TradeDetails, role string) ([]byte, error) {
 	}
 	return script.P2TRScript(key)
 }
+
+func escrowPair(locks []Lock) bool {
+	return len(locks) == EscrowLockCount && locks[0].Role == "maker_bond" && locks[1].Role == "taker_bond"
+}
+
+// The publication output is replaced in place when the maker pairs. Both
+// escrow outputs then use the same script but must have distinct outpoints.
+func validEscrows(t wire.Trade, d TradeDetails, locks []Lock) bool {
+	if d.Taker == nil || !escrowPair(locks) ||
+		locks[0].Txid == locks[1].Txid && locks[0].Vout == locks[1].Vout {
+		return false
+	}
+	var script string
+	for i, lock := range locks {
+		if !ValidKey(lock.Txid) || lock.Value <= 0 || lock.Value != LockValue(t, d, lock.Role) {
+			return false
+		}
+		if i == 0 || !d.MakerBondPaired {
+			pk, err := ContractScript(t, d, lock.Role)
+			if err != nil {
+				return false
+			}
+			script = hex.EncodeToString(pk)
+		}
+		if lock.Script != script {
+			return false
+		}
+	}
+	return true
+}
+
 func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	if d.Outcome == "take_return" {
-		return takeReturnOutputs(d)
+		return takeReturnOutputs(t, d)
 	}
 	if d.Outcome == "early_refund" {
 		return earlyReturnOutputs(t, d)
@@ -557,7 +626,11 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 		if e != nil {
 			return nil, e
 		}
-		return []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, target)}, nil
+		value := LockValue(t, d, "maker_bond")
+		if value <= 0 {
+			return nil, errors.New("invalid paired maker amount")
+		}
+		return []*btcwire.TxOut{btcwire.NewTxOut(value, target)}, nil
 	}
 	if d.Outcome == "withdrawal" {
 		if (t.State != "listed" && t.State != "paused" && t.State != "withdrawing" && t.State != "withdrawn") || t.Taker != nil || d.Taker != nil || len(d.Locks) != 1 || d.Locks[0].Role != "maker_bond" || d.Locks[0].Value != Bond(t, "maker_bond") {
@@ -569,44 +642,15 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 		}
 		return []*btcwire.TxOut{btcwire.NewTxOut(Bond(t, "maker_bond"), pk)}, nil
 	}
+	if !validEscrows(t, d, d.Locks) || !d.MakerBondPaired && d.Outcome != "refund" {
+		return nil, errors.New("payout requires both exact escrow outputs")
+	}
 	if d.Outcome == "refund" || d.Outcome == "dispute" {
-
-		// All matched subsets require both exact persona consents. Sum only
-		// independently observed original locks; absent deposits are not debts.
-		if d.Taker == nil || len(d.Locks) < 1 || len(d.Locks) > 3 || t.MakerRole == "buyer" && len(d.Locks) == 2 {
-			return nil, errors.New("refund requires a reachable locked contribution set")
-		}
-		totals := map[string]int64{}
-		seen := map[string]bool{}
-		points := map[string]bool{}
-		for _, lock := range d.Locks {
-			want := Bond(t, lock.Role)
-			if lock.Role == "principal" {
-				want, _ = Decimal(t.PrincipalSats)
-			}
-			pk, err := ContractScript(t, d, lock.Role)
-			point := lock.Txid + ":" + strconv.FormatUint(uint64(lock.Vout), 10)
-			if !slices.Contains([]string{"maker_bond", "taker_bond", "principal"}, lock.Role) || seen[lock.Role] || points[point] || lock.Value != want || err != nil || hex.EncodeToString(pk) != lock.Script {
-				return nil, errors.New("refund lock owner, amount or script differs")
-			}
-			seen[lock.Role] = true
-			points[point] = true
-			owner := "seller"
-			if lock.Role == "maker_bond" {
-				owner = string(t.MakerRole)
-			} else if lock.Role == "taker_bond" && t.MakerRole == "seller" {
-				owner = "buyer"
-			}
-			totals[owner] += lock.Value
-		}
-		if !seen["maker_bond"] {
-			return nil, errors.New("refund maker bond is missing")
-		}
 		if d.Outcome == "dispute" {
-			if t.PolicyId != PolicyID || !d.MakerBondPaired || d.Allocation == nil || len(d.Locks) != 3 {
+			if t.PolicyId != PolicyID || d.Allocation == nil {
 				return nil, errors.New("percentage ruling requires its originally agreed full funding")
 			}
-			amounts, err := AllocateContributions(d.Locks, *d.Allocation)
+			amounts, err := AllocateContributions(t, *d.Allocation)
 			if err != nil {
 				return nil, err
 			}
@@ -624,11 +668,12 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 			}
 			return out, nil
 		}
+		totals := map[string]int64{}
+		for _, lock := range d.Locks {
+			totals[LockOwner(t, lock.Role)] = lock.Value
+		}
 		var out []*btcwire.TxOut
 		for _, owner := range []string{"buyer", "seller"} {
-			if totals[owner] == 0 {
-				continue
-			}
 			pk, err := AddressScript(Person(t, d, owner).Address, d.Operator)
 			if err != nil {
 				return nil, err
@@ -656,7 +701,8 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	return out, nil
 }
 func ParsePSBT(encoded string) (*psbt.Packet, error) {
-	if len(encoded) > 60000 {
+	// Match the wallet and the Ark writer for mixed-input seller funding.
+	if len(encoded) > 128_000 {
 		return nil, errors.New("oversized PSBT")
 	}
 	return psbt.NewFromRawBytes(strings.NewReader(encoded), true)
@@ -686,10 +732,47 @@ func VerifySignatures(tx *psbt.Packet, skip ...string) error {
 	return e
 }
 
+// Ark's intent.Verify checks the message outpoint and signatures, but
+// reconstructs the message prevout itself. Also bind the PSBT our signer
+// receives to the wallet's cooperative proof template, even before signing.
+func matchesIntentProof(proof *psbt.Packet, inputs, outputs int) bool {
+	tx := proof.UnsignedTx
+	if inputs < 1 || len(proof.Inputs) != inputs+1 || len(tx.TxOut) != outputs || tx.Version != 2 || tx.LockTime != 0 {
+		return false
+	}
+	for i, in := range proof.Inputs {
+		if tx.TxIn[i].Sequence != btcwire.MaxTxInSequenceNum || in.WitnessUtxo == nil ||
+			in.SighashType != txscript.SigHashAll || len(in.TaprootLeafScript) != 1 ||
+			in.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion {
+			return false
+		}
+		for _, sig := range in.TaprootScriptSpendSig {
+			if sig.SigHash != txscript.SigHashAll {
+				return false
+			}
+		}
+	}
+	message, first := proof.Inputs[0], proof.Inputs[1]
+	return message.WitnessUtxo.Value == 0 && bytes.Equal(message.WitnessUtxo.PkScript, first.WitnessUtxo.PkScript) &&
+		bytes.Equal(message.TaprootLeafScript[0].Script, first.TaprootLeafScript[0].Script)
+}
+
+// The provider accepts unsigned checkpoints at submission. Keep all trader
+// signatures on the retained packet until its reply has been verified.
+func UnsignedCheckpoint(cp *psbt.Packet) (string, error) {
+	if len(cp.Inputs) != 1 {
+		return "", errors.New("expected one checkpoint input")
+	}
+	unsigned := *cp
+	unsigned.Inputs = []psbt.PInput{cp.Inputs[0]}
+	unsigned.Inputs[0].TaprootScriptSpendSig = nil
+	return unsigned.B64Encode()
+}
+
 // Ark may return checkpoints in a different order. Bind the complete signed
 // set by transaction ID; never reorder or rebuild the wallet's saved request.
 func VerifyFinalCheckpoints(signed, expected []string) error {
-	if len(signed) != len(expected) || len(expected) < 1 || len(expected) > 3 {
+	if len(signed) != len(expected) || len(expected) < 1 || len(expected) > 100 {
 		return errors.New("checkpoint set differs")
 	}
 	remaining := make(map[string]*psbt.Packet, len(expected))
@@ -720,23 +803,51 @@ func VerifyFinalCheckpoints(signed, expected []string) error {
 	}
 	return nil
 }
+
+// ReleaseApproval references the buyer's already stored transaction. A signature
+// over the command binds its network, trade, revision and the entire ordered set
+// of unsigned transaction IDs. Signing metadata is verified by ValidatePayout.
+func ReleaseApproval(s Submission) (TradePayload, error) {
+	if len(s.CheckpointTxs) != EscrowLockCount {
+		return TradePayload{}, errors.New("incomplete release")
+	}
+	ids := []string{"arket.release.v1"}
+	for _, encoded := range []string{s.SignedArkTx, s.CheckpointTxs[0], s.CheckpointTxs[1], s.PendingProof} {
+		tx, err := ParsePSBT(encoded)
+		if err != nil {
+			return TradePayload{}, err
+		}
+		ids = append(ids, tx.UnsignedTx.TxHash().String())
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return TradePayload{}, err
+	}
+	digest := sha256.Sum256(raw)
+	return TradePayload{Operation: ids[1], PayoutDigest: hex.EncodeToString(digest[:])}, nil
+}
+
+var errReleasePolicy = errors.New("transaction differs from the signed release policy")
+
 func ValidatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript string, required ...string) error {
+	if d.Outcome == "pairing" && t.MakerRole != "buyer" {
+		return errors.New("seller pairing requires the sale funding inputs")
+	}
+	if d.RenewedRelease && (d.Outcome != "" || d.Payout != nil) {
+		return errors.New("renewed release conflicts with an existing payout")
+	}
 	expected, err := PayoutOutputs(t, d)
 	if err != nil {
 		return err
 	}
 	executor := ""
-	if d.Outcome == "dispute" || d.Outcome == "early_refund" {
+	if d.RenewedRelease || d.Outcome == "dispute" || d.Outcome == "early_refund" {
 		executor = Executor(d)
 	}
-	count := 3
-	if d.Outcome != "" {
-		count = len(d.Locks)
-	}
-	return validatePayout(t, d, s, checkpointScript, expected, count, executor, required...)
+	return validatePayout(t, d, s, checkpointScript, expected, executor, required...)
 }
 
-func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript string, expected []*btcwire.TxOut, count int, executor string, required ...string) error {
+func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript string, expected []*btcwire.TxOut, executor string, required ...string) error {
 	checkpoint, e := hex.DecodeString(checkpointScript)
 	if e != nil || len(checkpoint) == 0 {
 		return errors.New("checkpoint policy unavailable")
@@ -745,20 +856,35 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 	if e != nil {
 		return e
 	}
-	if len(s.CheckpointTxs) != count || len(tx.Inputs) != count || len(tx.UnsignedTx.TxOut) != len(expected)+1 {
+	count := len(d.Locks)
+	if count == 0 || len(s.CheckpointTxs) != count || len(tx.Inputs) != count || len(tx.UnsignedTx.TxOut) != len(expected)+1 {
 		return errors.New("payout requires the exact locked inputs and outputs")
 	}
-	for i, out := range expected {
-		got := tx.UnsignedTx.TxOut[i]
-		if got.Value != out.Value || !bytes.Equal(got.PkScript, out.PkScript) {
-			return errors.New("payout allocation differs")
+	// Both release paths have the same economic terms. Refunds, rollovers
+	// and other non-sale transactions have their own output lists.
+	release := d.MakerBondPaired && d.Outcome == ""
+	var releaseInputs [EscrowLockCount]*btcwire.TxOut
+	if release {
+		if t.PolicyId != PolicyID || count != len(releaseInputs) {
+			return errReleasePolicy
+		}
+	} else {
+		if !matchesCooperativeTx(tx.UnsignedTx) {
+			return errors.New("payout timing, version or anchor differs")
+		}
+		for i, out := range expected {
+			got := tx.UnsignedTx.TxOut[i]
+			if got.Value != out.Value || !bytes.Equal(got.PkScript, out.PkScript) {
+				return errors.New("payout allocation differs")
+			}
 		}
 	}
-	anchor := tx.UnsignedTx.TxOut[len(expected)]
-	if anchor.Value != 0 || !bytes.Equal(anchor.PkScript, []byte{0x51, 0x02, 0x4e, 0x73}) {
-		return errors.New("payout anchor differs")
+	proof, e := ParsePSBT(s.PendingProof)
+	if e != nil || !matchesIntentProof(proof, count, 1) || proof.UnsignedTx.TxOut[0].Value != 0 ||
+		!bytes.Equal(proof.UnsignedTx.TxOut[0].PkScript, []byte{txscript.OP_RETURN}) {
+		return errors.New("missing exact pending proof")
 	}
-	seen := map[string]bool{}
+	seen := make(map[btcwire.OutPoint]bool, count)
 	// Verification is asymmetric by design: only the required keys must have
 	// signed these exact bytes. Every other leaf key is skipped because the
 	// poster's persona command already binds the payload, every input and
@@ -775,53 +901,43 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 	}
 	for i, encoded := range s.CheckpointTxs {
 		cp, e := ParsePSBT(encoded)
-		if e != nil || len(cp.Inputs) != 1 || len(cp.UnsignedTx.TxOut) != 2 {
+		if e != nil || len(cp.Inputs) != 1 || len(cp.UnsignedTx.TxOut) != 2 || !matchesCooperativeTx(cp.UnsignedTx) {
 			return errors.New("invalid payout checkpoint")
 		}
 		point := cp.UnsignedTx.TxIn[0].PreviousOutPoint
-		var locked *Lock
-		for j := range d.Locks {
-			l := &d.Locks[j]
-			if l.Txid == point.Hash.String() && l.Vout == point.Index {
-				locked = l
-				break
-			}
-		}
-		if locked == nil || seen[locked.Role] {
+		locked := d.Locks[i]
+		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || seen[point] {
 			return errors.New("payout inputs differ")
 		}
-		seen[locked.Role] = true
+		seen[point] = true
 		in := cp.Inputs[0]
 		if in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || in.SighashType != txscript.SigHashDefault {
 			return errors.New("checkpoint input differs")
 		}
-		contract, e := Contract(t, d, locked.Role)
+		var want []byte
+		if d.Outcome == "pairing" && t.MakerRole == "seller" && i > 0 {
+			want, e = pairingWalletLeaf(d, in.TaprootLeafScript[0].Script, in.TaprootLeafScript[0].ControlBlock, in.WitnessUtxo.PkScript)
+		} else {
+			contract, err := Contract(t, d, locked.Role)
+			if err != nil {
+				return err
+			}
+			want, e = contract.Closures[paymentPath(d, locked.Role, executor)].Script()
+		}
 		if e != nil {
 			return e
 		}
-		leaf := 0
-		if locked.Role != "maker_bond" || d.MakerBondPaired {
-			leaf = 2
-			if executor != "" {
-				if executor == "seller" {
-					leaf = 0
-				} else {
-					leaf = 1
-				}
-			}
-		}
-		want, _ := contract.Closures[leaf].Script()
-		if !bytes.Equal(in.TaprootLeafScript[0].Script, want) {
+		if in.TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion || !bytes.Equal(in.TaprootLeafScript[0].Script, want) {
 			return errors.New("payout authorization leaf differs")
 		}
-		if cp.UnsignedTx.TxOut[0].Value != locked.Value || cp.UnsignedTx.TxOut[1].Value != 0 {
+		if cp.UnsignedTx.TxOut[0].Value != locked.Value {
 			return errors.New("checkpoint changes value")
 		}
 		ref := tx.UnsignedTx.TxIn[i].PreviousOutPoint
 		if ref.Hash != cp.UnsignedTx.TxHash() || ref.Index != 0 || tx.Inputs[i].WitnessUtxo == nil || !bytes.Equal(tx.Inputs[i].WitnessUtxo.PkScript, cp.UnsignedTx.TxOut[0].PkScript) || tx.Inputs[i].WitnessUtxo.Value != locked.Value {
 			return errors.New("Ark checkpoint binding differs")
 		}
-		if len(tx.Inputs[i].TaprootLeafScript) != 1 || !bytes.Equal(tx.Inputs[i].TaprootLeafScript[0].Script, want) {
+		if len(tx.Inputs[i].TaprootLeafScript) != 1 || tx.Inputs[i].TaprootLeafScript[0].LeafVersion != txscript.BaseLeafVersion || !bytes.Equal(tx.Inputs[i].TaprootLeafScript[0].Script, want) {
 			return errors.New("Ark authorization leaf differs")
 		}
 		// A matching spend leaf alone is insufficient: an extra attacker leaf
@@ -858,28 +974,26 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 		if !coop || !unroll || !bytes.Equal(checkpointOutput, cp.UnsignedTx.TxOut[0].PkScript) {
 			return errors.New("checkpoint policy differs")
 		}
+		if release {
+			// Arkade input inspection reads the VTXO behind each checkpoint.
+			releaseInputs[i] = in.WitnessUtxo
+		}
+		proofIn := proof.Inputs[i+1]
+		proofPoint := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
+		if proofPoint != point || proofIn.WitnessUtxo.Value != locked.Value || !bytes.Equal(proofIn.WitnessUtxo.PkScript, in.WitnessUtxo.PkScript) ||
+			!bytes.Equal(proofIn.TaprootLeafScript[0].Script, want) {
+			return errors.New("pending proof input differs")
+		}
 		// Both participant signatures commit to every payout output (DEFAULT only).
 		if e := VerifySignatures(cp, skip...); e != nil {
 			return e
 		}
 	}
+	if release && !matchesRelease(tx.UnsignedTx, releaseInputs, d.Locks, expected) {
+		return errReleasePolicy
+	}
 	if e = VerifySignatures(tx, skip...); e != nil {
 		return e
-	}
-	proof, e := ParsePSBT(s.PendingProof)
-	if e != nil || len(proof.Inputs) != count+1 {
-		return errors.New("missing exact pending proof")
-	}
-	for i, locked := range d.Locks {
-		cp, checkpointError := ParsePSBT(s.CheckpointTxs[i])
-		if checkpointError != nil {
-			return checkpointError
-		}
-		in := proof.Inputs[i+1]
-		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
-		if point.Hash.String() != locked.Txid || point.Index != locked.Vout || in.WitnessUtxo == nil || in.WitnessUtxo.Value != locked.Value || hex.EncodeToString(in.WitnessUtxo.PkScript) != locked.Script || len(in.TaprootLeafScript) != 1 || !bytes.Equal(in.TaprootLeafScript[0].Script, cp.Inputs[0].TaprootLeafScript[0].Script) {
-			return errors.New("pending proof input differs")
-		}
 	}
 	var skipKeys []*btcec.PublicKey
 	for _, skipped := range skip {
@@ -963,28 +1077,28 @@ func (a *Authority) Release(ctx context.Context, t wire.Trade, d TradeDetails, s
 	if d.Arbiter != a.PublicKey || !refund && (t.State != "payment_sent" || d.Outcome != "") {
 		return s, errors.New("maker bond completion is not authorized")
 	}
-	// The seller's signed persona command authorizes this exact payout. Return
-	// the arbiter's maker-bond share before the seller signs Bitcoin inputs, so
-	// those final spending signatures first cross the wallet's submit barrier.
+	if d.Payout == nil || s.SignedArkTx != d.Payout.SignedArkTx || s.PendingProof != d.Payout.PendingProof ||
+		!slices.Equal(s.CheckpointTxs, d.Payout.CheckpointTxs) {
+		return s, errors.New("buyer payout authorization differs")
+	}
+	if !refund {
+		if _, err := paymentReportDigest(t, d); err != nil {
+			return s, err
+		}
+	}
 	if e := ValidatePayout(t, d, s, a.CheckpointScript, Person(t, d, "buyer").Key); e != nil {
 		return s, e
 	}
-	if d.Payout == nil {
-		return s, errors.New("buyer payout authorization is missing")
-	}
-	early, earlyError := ParsePSBT(d.Payout.SignedArkTx)
-	full, fullError := ParsePSBT(s.SignedArkTx)
-	if earlyError != nil || fullError != nil {
-		return s, errors.New("buyer payout authorization is unreadable")
-	}
-	if early.UnsignedTx.TxHash() != full.UnsignedTx.TxHash() {
-		return s, errors.New("buyer authorized a different payout")
+	// Paired inputs on this path only use the traders and Ark operator.
+	// The publication bond alone needs the arbiter's share on return.
+	if d.MakerBondPaired {
+		return s, nil
 	}
 	return a.signPayout(ctx, s)
 }
 
 // Both exact persona consents are required; time never authorizes principal.
-// The arbiter adds only its maker-bond share, never either principal key.
+// Only a return of the unpaired publication output needs the arbiter.
 func RefundApproved(t wire.Trade, d TradeDetails, s Submission) error {
 	if d.Outcome != "refund" || d.Cancellation == nil || d.RefundConsent == nil || d.Cancellation.Command.Actor == d.RefundConsent.Command.Actor {
 		return errors.New("refund needs both participants")
@@ -1035,7 +1149,7 @@ func (a *Authority) PairBond(ctx context.Context, t wire.Trade, d TradeDetails, 
 	if d.Arbiter != a.PublicKey || t.State != "matched" || d.Outcome != "pairing" {
 		return s, errors.New("bond pairing is not authorized")
 	}
-	if e := ValidatePayout(t, d, s, a.CheckpointScript); e != nil {
+	if e := ValidatePayout(t, d, s, a.CheckpointScript, d.Maker.Key); e != nil {
 		return s, e
 	}
 	return a.signPayout(ctx, s)
@@ -1046,6 +1160,8 @@ func (a *Authority) signPayout(ctx context.Context, s Submission) (Submission, e
 		return s, e
 	}
 	s.SignedArkTx = signed
+	// The caller retains the original signed approval for exact replay.
+	s.CheckpointTxs = slices.Clone(s.CheckpointTxs)
 	for i, encoded := range s.CheckpointTxs {
 		cp, parseError := ParsePSBT(encoded)
 		if parseError != nil {

@@ -8,7 +8,7 @@ export type Session = components["schemas"]["Session"];
 export type Change = components["schemas"]["Change"];
 import { NETWORK, COORDINATOR } from "./deployment";
 export { NETWORK, COORDINATOR };
-export const POLICY = "arket-market-v4";
+export const POLICY = "arket-market-v5";
 const encode = (items: string[]) =>
   new TextEncoder().encode(JSON.stringify(items));
 export const sessionActorBytes = (

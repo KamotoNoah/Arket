@@ -45,7 +45,7 @@ components:
         id: { type: string }
         operation:
           type: string
-          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, changes, admin, arbiter]
+          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, changes, telegram, admin, arbiter]
         digest: { type: string }
         reply: { type: string }
         expires: { type: integer, format: int64 }
@@ -135,7 +135,7 @@ components:
         logs_started_at: { type: string }
     AdminTrade:
       type: object
-      required: [id, revision, state, policy_id, principal_sats, fiat_minor, fiat_currency, participants, escrows, signatures, transactions, current_policy, details_available]
+      required: [id, revision, state, policy_id, principal_sats, fiat_minor, fiat_currency, participants, escrows, signatures, transactions, details_available]
       properties:
         id: { type: string }
         revision: { type: string }
@@ -146,7 +146,6 @@ components:
         fiat_currency: { type: string }
         generation: { type: string }
         outcome: { type: string }
-        current_policy: { type: boolean }
         details_available: { type: boolean }
         needs_escrow_follow_up: { type: boolean }
         maker_bond_paired: { type: boolean }
@@ -238,6 +237,8 @@ components:
           items:
             type: object
             additionalProperties: true
+        economics: { $ref: "#/components/schemas/TradeEconomics" }
+        offerLimits: { $ref: "#/components/schemas/OfferLimits" }
         escrowReserve: { type: integer, minimum: 367200, multipleOf: 3600 }
         swiftProfiles:
           type: array
@@ -249,12 +250,42 @@ components:
           description: Effective whole-hour payment policy per catalog method, with durations expressed in seconds.
           items:
             $ref: '#/components/schemas/PaymentMethodPolicy'
+    TradeEconomics:
+      description: Maker and taker sign these integer terms. Omission selects the fixed protocol defaults.
+      type: object
+      additionalProperties: false
+      required: [minSats, maxSats, depositBps, makerFeeBps, takerFeeBps, slashBps, slashPlatformBps]
+      properties:
+        minSats: { type: integer, format: int64 }
+        maxSats: { type: integer, format: int64 }
+        depositBps: { type: integer, format: int64 }
+        makerFeeBps: { type: integer, format: int64 }
+        takerFeeBps: { type: integer, format: int64 }
+        slashBps: { type: integer, format: int64 }
+        slashPlatformBps: { type: integer, format: int64 }
+    OfferLimits:
+      description: Coordinator admission rules for new listings. Durations are in seconds.
+      type: object
+      additionalProperties: false
+      required: [minPremiumBps, maxPremiumBps, minListing, defaultListing, maxListing, draftLifetime, maxFiatMinor, maxMethods, currencies, methods]
+      properties:
+        minPremiumBps: { type: integer, format: int64 }
+        maxPremiumBps: { type: integer, format: int64 }
+        minListing: { type: integer, format: int64 }
+        defaultListing: { type: integer, format: int64 }
+        maxListing: { type: integer, format: int64 }
+        draftLifetime: { type: integer, format: int64 }
+        maxFiatMinor: { type: integer, format: int64 }
+        maxMethods: { type: integer }
+        currencies: { type: array, items: { type: string } }
+        methods: { type: array, items: { type: string } }
     FundingWindows:
       type: object
       required: [instant, other]
       properties:
         instant: { $ref: "#/components/schemas/FundingWindowPolicy" }
         other: { $ref: "#/components/schemas/FundingWindowPolicy" }
+        slow: { $ref: "#/components/schemas/FundingWindowPolicy" }
     FundingWindowPolicy:
       type: object
       required: [choices, default]
@@ -271,6 +302,7 @@ components:
         min: { type: integer }
         default: { type: integer }
         ceil: { type: integer }
+        chatSeconds: { type: integer }
     SWIFTProfile:
       type: object
       additionalProperties: false
@@ -447,6 +479,7 @@ components:
         minimum_sats: { $ref: "#/components/schemas/Decimal" }
         maximum_sats: { $ref: "#/components/schemas/Decimal" }
         maximum_fiat_minor: { $ref: "#/components/schemas/Decimal" }
+        economics: { $ref: "#/components/schemas/TradeEconomics" }
         trade_window: { type: integer, description: Maker-signed fixed window in seconds for methods using the class policy. SEPA and SWIFT use their signed method-specific rules. }
         fiat_currency: { type: string, pattern: "^[A-Z]{3}$" }
         fiat_minor: { $ref: "#/components/schemas/Decimal" }
@@ -483,7 +516,7 @@ components:
         actor: { type: string }
         trade_id: { type: string }
         expected_revision: { $ref: "#/components/schemas/Decimal" }
-        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, lock, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
+        action: { type: string, enum: [draft, discard, publish, pause, resume, match, pair_bond, funding, payout, replace_payout, paid, release, withdraw, cancel_early, return_cancelled, cancel, decline, retract, refund, prepared, complete, chat, dispute, renew_escrow, evidence, accept_ruling, bitcoin, handoff_bitcoin, review, ruling, standing, admin] }
         payload: { type: string }
         network: { $ref: "#/components/schemas/DeploymentNetwork" }
         coordinator: { type: string }
@@ -502,8 +535,13 @@ components:
       additionalProperties: false
       required: [fundingWindow]
       properties:
-        fundingWindow: { type: integer, format: int64, minimum: 7200, maximum: 28800, multipleOf: 1800, description: "Seconds from match. Instant listings allow 7200, 9000 or 10800. Other listings allow whole hours only." }
+        fundingWindow: { type: integer, format: int64, minimum: 7200, maximum: 86400, multipleOf: 1800, description: "Seconds from match. The fastest selected category sets the choices." }
         autoPairBuyer: { type: boolean, x-go-type-skip-optional-pointer: true }
+        autoPairSellerMaxSats:
+          type: string
+          pattern: '^[1-9][0-9]{0,15}$'
+          x-go-type-skip-optional-pointer: true
+          description: Seller's signed limit for automatic funding from the sale amount set aside at publication.
     TakeTerms:
       type: object
       additionalProperties: false

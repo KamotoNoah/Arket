@@ -2,10 +2,13 @@ package httpapi
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/wire"
 	"context"
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"github.com/btcsuite/btcd/btcutil/psbt"
 )
 
 // Retry only the immutable transaction stored when the claim was accepted.
@@ -24,6 +27,15 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if t.State == "draft" && d.Rollover != nil {
 		p = d.Rollover
 	} else if t.State == "listed" || t.State == "paused" {
+		// An expired or swept input needs the maker's batch withdrawal.
+		// Leave that path available if the monitor missed the offchain window.
+		coins, err := a.observedFunding(ctx, t, d, d.Locks)
+		if err != nil {
+			return err
+		}
+		if _, err = fundingExpiry(coins, time.Now(), false); err != nil {
+			return nil
+		}
 		p, err = a.TradeAuthority.PrepareExpiredReturn(ctx, t, d, a.now())
 		if err != nil {
 			return err
@@ -32,6 +44,7 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 		if err != nil || !reserved {
 			return err
 		}
+		d.ExpiryReturn = p
 	} else if p == nil && d.EarlyCancellation != nil && t.State == "refunding" {
 		p = d.EarlyCancellation.Penalty
 	}
@@ -47,7 +60,7 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 	if err = a.Offchain.Ready(ctx); err != nil {
 		return err
 	}
-	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
+	observed := func() error {
 		if d.Rollover != nil {
 			pk, err := market.ContractScript(t, d, "maker_bond")
 			if err != nil {
@@ -62,37 +75,72 @@ func (a *API) advanceMakerPenalty(ctx context.Context, id string) error {
 		}
 		return a.Store.SaveMakerPenalty(ctx, id, p.Operation, "", true)
 	}
-	if p.FinalCheckpoint != "" {
-		return a.Offchain.FinalizeTx(ctx, p.Operation, []string{p.FinalCheckpoint})
+	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
+		return observed()
 	}
-	var final string
-	var cps []string
-	if reader, ok := a.Offchain.(interface {
-		PendingOffchainTx(context.Context, string, string) (string, []string, error)
-	}); ok {
-		final, cps, err = reader.PendingOffchainTx(ctx, p.Operation, p.Proof)
+	if p.FinalCheckpoint == "" {
+		register := func() (string, bool, error) {
+			return a.registerMakerCheckpoint(ctx, t, d, p)
+		}
+		if d.ExpiryReturn != nil {
+			if err = a.Store.RegisterExpiredReturn(ctx, id, p.Operation, register); err != nil || p.FinalCheckpoint == "" {
+				return err
+			}
+		} else {
+			signed, _, err := register()
+			if err != nil {
+				return err
+			}
+			if d.Rollover != nil {
+				saved, err := a.Store.SaveRolloverCheckpoint(ctx, id, p.Operation, signed)
+				if err != nil || !saved {
+					return err
+				}
+			} else if err = a.Store.SaveMakerPenalty(ctx, id, p.Operation, signed, false); err != nil {
+				return err
+			}
+		}
+	}
+	if err = a.Offchain.FinalizeTx(ctx, p.Operation, []string{p.FinalCheckpoint}); err != nil {
+		return err
+	}
+	// If indexing is already complete, publish the result on this pass.
+	// Otherwise the saved checkpoint and operation stay with the monitor.
+	if done, _ := a.Ark.Completed(ctx, p.Operation); done {
+		return observed()
+	}
+	return nil
+}
+
+func (a *API) registerMakerCheckpoint(ctx context.Context, t wire.Trade, d market.TradeDetails, p *market.MakerPenalty) (string, bool, error) {
+	final, cps, err := a.pendingOffchainTx(ctx, p.Operation, p.Proof)
+	if err != nil {
+		return "", false, err
 	}
 	if final == "" {
-		var submitted string
-		submitted, final, cps, err = a.Offchain.SubmitTx(ctx, p.ArkTx, []string{p.Checkpoint})
+		if d.ExpiryReturn != nil && t.State == "withdrawing" {
+			coins, err := a.observedFunding(ctx, t, d, d.Locks)
+			if err != nil {
+				return "", false, err
+			}
+			// Only a confirmed sweep can end an attempted return.
+			// A local clock or a lost operator reply is insufficient.
+			if len(coins) == 1 && coins[0].Swept {
+				return "", true, nil
+			}
+			if _, err = fundingExpiry(coins, time.Now(), false); err != nil {
+				return "", false, err
+			}
+		}
+		checkpoint, err := market.ParsePSBT(p.Checkpoint)
 		if err != nil {
-			return err
+			return "", false, err
 		}
-		if submitted != p.Operation {
-			return errors.New("unexpected penalty transaction id")
+		final, cps, err = a.submitOffchainTx(ctx, p.Operation, p.ArkTx, []*psbt.Packet{checkpoint})
+		if err != nil {
+			return "", false, err
 		}
 	}
-	signed, err := a.TradeAuthority.FinishMakerPenalty(ctx, *p, final, cps)
-	if err != nil {
-		return err
-	}
-	if d.Rollover != nil {
-		_, err = a.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=jsonb_set(details::jsonb,'{rollover,finalCheckpoint}',to_jsonb($3::text))::text WHERE id=$1 AND state='draft' AND details::jsonb#>>'{rollover,operation}'=$2`, id, p.Operation, signed)
-	} else {
-		err = a.Store.SaveMakerPenalty(ctx, id, p.Operation, signed, false)
-	}
-	if err != nil {
-		return err
-	}
-	return a.Offchain.FinalizeTx(ctx, p.Operation, []string{signed})
+	p.FinalCheckpoint, err = a.TradeAuthority.FinishMakerPenalty(ctx, *p, final, cps)
+	return p.FinalCheckpoint, false, err
 }

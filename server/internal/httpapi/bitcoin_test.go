@@ -107,6 +107,30 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	if json.Unmarshal([]byte(f.Signed.Command.Payload), &payload) != nil {
 		t.Fatal("invalid proposal")
 	}
+	capped := *payload.Bitcoin
+	ancestors := *capped.Ancestors
+	capped.Ancestors = &ancestors
+	ancestors.FeeSats = 100_000 - capped.FeeSats
+	if err := market.ValidateBitcoinSettlement(f.Trade, d, capped); err != nil {
+		t.Fatal("exact combined fee limit rejected", err)
+	}
+	ancestors.FeeSats++
+	if market.ValidateBitcoinSettlement(f.Trade, d, capped) == nil {
+		t.Fatal("combined fees above the exit limit accepted")
+	}
+	changed := *payload.Bitcoin
+	changedParent, err := market.ParsePSBT(changed.Parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedParent.Inputs[0].TaprootLeafScript[0].LeafVersion += 2
+	changed.Parent, err = changedParent.B64Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if market.ValidateBitcoinSettlement(f.Trade, d, changed) == nil {
+		t.Fatal("changed Bitcoin settlement leaf version accepted")
+	}
 	weak := *payload.Bitcoin
 	weak.Child = f.Weak
 	weak.FeeSats += 10
@@ -142,7 +166,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 		t.Fatal("exact signing replay lost its original SQL receipt")
 	}
 	var reservations int
-	if err = db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM arket_v1.trade_bitcoin_inputs WHERE trade_id=$1`, f.Trade.Id).Scan(&reservations); err != nil || reservations != 4 {
+	if err = db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM arket_v1.trade_bitcoin_inputs WHERE trade_id=$1`, f.Trade.Id).Scan(&reservations); err != nil || reservations != market.EscrowLockCount+1 {
 		t.Fatal("exact escrow and fee inputs were not reserved")
 	}
 	packet, _ := market.ParsePSBT(signed.Bitcoin.Parent)

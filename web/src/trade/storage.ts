@@ -1,4 +1,4 @@
-import {COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
+import {APP_STORAGE,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import type { Trade } from "../protocol";
 import type { SignedTradeCommand } from "./model";
 function requireCommandDeployment(row:{signed?:{command?:{network?:string;coordinator?:string}}}){
@@ -11,7 +11,7 @@ export type TradeView=Pick<Trade,"id"|"revision"|"state">;
 let database: Promise<IDBDatabase> | undefined;
 function db() {
   return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(`arket.v2.market-operations:${DEPLOYMENT}`, 1);
+    const request = indexedDB.open(`${APP_STORAGE}.market-operations`, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore("members",{keyPath:"id"});
       request.result.createObjectStore("views",{keyPath:"id"});
@@ -81,7 +81,7 @@ export async function read<T>(
 // The durable accepted receipts one trade's saved commands earned, filtered
 // by status and participant before the bounded read. Admission reconciliation derives consumption from these exact
 // accepted records, never from a memory of what a pass used to be.
-export async function commandReceipts<T>(scope: { trade: string; action: string; actor: string; limit?: number }): Promise<T[]> {
+export async function commandReceipts<T>(scope: { trade: string; action: string; actor: string; payload?: string; limit?: number }): Promise<T[]> {
   const database = await db(), limit = scope.limit ?? 8;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 32) throw new Error("Invalid command receipt page size.");
   return new Promise((resolve, reject) => {
@@ -92,21 +92,11 @@ export async function commandReceipts<T>(scope: { trade: string; action: string;
     request.onsuccess=()=>{
       const cursor=request.result;
       if(!cursor){resolve(receipts);return;}
-      const row=cursor.value as {receipt?:T};
-      if(row.receipt!==undefined)receipts.push(row.receipt);
+      const row=cursor.value as {signed:SignedTradeCommand;receipt?:T};
+      if(row.receipt!==undefined&&(scope.payload===undefined||row.signed.command.payload===scope.payload))receipts.push(row.receipt);
       if(receipts.length===limit)resolve(receipts);else cursor.continue();
     };
     request.onerror=()=>reject(request.error);
-  });
-}
-export async function rejectedJoin(scope:{trade:string;actor:string;action:string}):Promise<boolean>{
-  const database=await db();const prefix=["rejected",scope.action,scope.trade,scope.actor];
-  return new Promise((resolve,reject)=>{
-    const tx=database.transaction("commands"),index=tx.objectStore("commands").index("pendingAction");
-    const rejected=index.count(IDBKeyRange.bound([...prefix,""],[...prefix,"\uffff"]));
-    const pending=index.count(IDBKeyRange.bound(["pending",scope.action,scope.trade,scope.actor,""],["pending",scope.action,scope.trade,scope.actor,"\uffff"]));
-    tx.oncomplete=()=>resolve(rejected.result>0&&pending.result===0);
-    tx.onabort=tx.onerror=()=>reject(tx.error);
   });
 }
 export function writeMember(value: unknown): Promise<void> {

@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -13,9 +13,13 @@ export function artifactRoot() {
   const location = resolve(repo, process.env.ARKET_ARTIFACTS || '.local/artifacts');
   const mount = process.env.ARKET_ARTIFACT_MOUNT;
   if (mount) execFileSync('mountpoint', ['-q', resolve(repo, mount)]);
+  if (!process.env.ARKET_ARTIFACTS) mkdirSync(location, { recursive: true });
   try {
     const root = realpathSync(location);
-    if (statSync(root).isDirectory()) return root;
+    if (statSync(root).isDirectory()) {
+      mkdirSync(resolve(root, 'tmp'), { recursive: true });
+      return root;
+    }
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
   }

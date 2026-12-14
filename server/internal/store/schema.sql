@@ -10,11 +10,13 @@ CREATE TABLE IF NOT EXISTS arket_v1.trades (
  maker_role text NOT NULL CHECK (maker_role IN ('buyer','seller')),
  maker text NOT NULL,
  taker text,
- -- Match the signed trade policy range and the browser review.
- principal_sats bigint NOT NULL CHECK (principal_sats BETWEEN 15000 AND 5000000),
+ -- Protocol envelope only. New offers must also satisfy the signed schedule.
+ principal_sats bigint NOT NULL CHECK (principal_sats BETWEEN 990 AND 1000000000),
+ -- NULL selects the default fee and deposit schedule.
+ economics jsonb,
  fiat_currency text NOT NULL CHECK (fiat_currency ~ '^[A-Z]{3}$'),
  fiat_minor bigint NOT NULL CHECK (fiat_minor > 0),
- policy_id text NOT NULL,
+ policy_id text NOT NULL CHECK (policy_id='arket-market-v5'),
  fixture boolean NOT NULL,
  details text,
  minimum_sats bigint,
@@ -23,10 +25,22 @@ CREATE TABLE IF NOT EXISTS arket_v1.trades (
  trade_window bigint,
  CHECK (taker IS NULL OR taker <> maker)
 );
+CREATE TABLE IF NOT EXISTS arket_v1.treasury (
+ descriptor text PRIMARY KEY,
+ last_index integer NOT NULL CHECK (last_index>=0)
+);
 CREATE INDEX IF NOT EXISTS trades_listed ON arket_v1.trades(id) WHERE state = 'listed';
 CREATE INDEX IF NOT EXISTS trades_refunding ON arket_v1.trades(id) WHERE state = 'refunding';
 CREATE INDEX IF NOT EXISTS trades_taker ON arket_v1.trades(taker, id);
 CREATE INDEX IF NOT EXISTS trades_maker ON arket_v1.trades(maker, id);
+CREATE TABLE IF NOT EXISTS arket_v1.offer_cycles (
+ trade_id text NOT NULL REFERENCES arket_v1.trades(id),
+ generation text NOT NULL,
+ maker text NOT NULL,
+ standing_window text,
+ snapshot jsonb NOT NULL,
+ PRIMARY KEY(trade_id,generation)
+);
 CREATE TABLE IF NOT EXISTS arket_v1.commands (
  actor text NOT NULL,
  command_id text NOT NULL,

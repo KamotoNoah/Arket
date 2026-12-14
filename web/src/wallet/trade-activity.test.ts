@@ -186,7 +186,10 @@ for(const maker of ["buyer","seller"] as const)test(`trade activity uses exact n
    assert.equal(rows[0].breakdown!.returned,5000-Number(role===maker?f.trade.maker_fee_sats:f.trade.taker_fee_sats));
    assert.equal(rows[0].createdAt,Date.parse(f.trade.event_at));
   }
-  const bindings=tradeActivityBindings([f.trade]);assert.ok(bindings.covered.has(txid));assert.equal(bindings.spends[0].inputs.length,3);
+  const unknown={...f.trade,details:JSON.stringify({...f.data,locks:[...f.data.locks,{role:"principal"}]})};
+  const unsupported=tradeActivity([unknown],()=>f.buyerMember.actor,[{id:txid}]);
+  assert.deepEqual(unsupported.rows,[]);assert.equal(unsupported.covered.size,0);
+  const bindings=tradeActivityBindings([f.trade]);assert.ok(bindings.covered.has(txid));assert.equal(bindings.spends[0].inputs.length,2);
   assert.equal(tradeActivity([f.trade],()=>undefined,[{id:txid}]).covered.size,0,"another account cannot hide unrelated SDK rows");
   assert.equal(tradeActivity([f.trade],()=>undefined,[{id:txid}]).rows.length,0,"a replacement account sees none of the old account's trades");
  }finally{f.close();}
@@ -194,7 +197,7 @@ for(const maker of ["buyer","seller"] as const)test(`trade activity uses exact n
 
 for(const maker of ["buyer","seller"] as const)test(`dispute returns unequal contributions exactly and preserves zero-award observations: ${maker}`,async()=>{
  const f=await disputeCryptoFixture(maker);try{
-  f.data.locks.find(lock=>lock.role==="maker_bond")!.value=10000;f.trade.maximum_sats="200000";f.trade.maximum_fiat_minor="20000";f.trade.maker_bond_sats="10000";
+  f.data.locks.find(lock=>lock.role==="maker_bond")!.value=maker==="seller"?110000:10000;f.trade.maximum_sats="200000";f.trade.maximum_fiat_minor="20000";f.trade.maker_bond_sats="10000";
   await ruleFixture(f,returnContributions(maker),"either","seller");
   const txid=JSON.parse(f.data.ruling!.command.payload).bundles.seller.signedArkTx;
   f.data.released=JSON.parse(f.data.ruling!.command.payload).bundles.seller;f.trade.details=JSON.stringify(f.data);f.trade.state="resolved";
