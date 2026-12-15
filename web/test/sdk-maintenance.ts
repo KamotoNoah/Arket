@@ -588,11 +588,48 @@ for(const loseSecond of [false,true])test(`new paid conversion preserves an olde
   const next=deferred();h.session.settled=next.resolve;await h.owner.conversion("send",review.id);await next.promise;
   const result=h.session.states.at(-1)!;assert.equal(result.phase,loseSecond?"paused":"completed");const newID=result.id!;assert.notEqual(newID,oldID);
   await h.owner.conversion("inspect",oldID);assert.equal(h.session.states.at(-1)!.id,oldID);assert.equal(h.session.states.at(-1)!.review?.gross,"42000");
-  if(loseSecond){await h.owner.conversion("inspect",newID);assert.equal(h.session.states.at(-1)!.id,newID);}
+  if(loseSecond){
+   await h.owner.conversion("inspect",newID);await h.owner.conversion("inspect");
+   assert.equal(h.session.states.at(-1)!.id,newID,"a background lookup keeps the selected receipt");
+  }
   assert.deepEqual((await collectIntents(h.stored)).find(row=>row.proofTxId===oldID),old);
   assert.ok((await h.intents.getLockedVtxoOutpoints()).some(point=>point.txid===h.deposit.txid));
   assert.equal(h.f.calls.register,2);assert.equal(h.f.calls.finalize,loseSecond?0:1);assert.equal(h.f.calls.abort,0);
  }finally{await h.close();}
+});
+
+for(const timing of ["before lookup","during lookup","cancelled","newer review"] as const)
+test(`opening a saved conversion during an automatic fee check: ${timing}`,{timeout:45000},async t=>{
+ const h=await conversionFixture(),entered=deferred(),gate=deferred(),checked=deferred();
+ const reading=deferred(),resume=deferred();
+ try{
+  await h.owner.conversion("review");h.f.loseRegisterReply(true);
+  await h.owner.conversion("send",h.session.states.at(-1)!.review!.id);await h.done.promise;
+  const oldID=h.session.states.at(-1)!.id!;
+  assert.ok(oldID);
+  await h.f.deposit(h.address,5000);await h.owner.conversion("review");
+  assert.equal(h.session.states.at(-1)!.review?.gross,"5000");
+  h.session.queued=async()=>{entered.resolve();await gate.promise;};
+  h.session.settled=checked.resolve;
+  if(timing==="during lookup"){
+   const read=h.intents.getBatchRegistrationsPage.bind(h.intents);
+   t.mock.method(h.intents,"getBatchRegistrationsPage",async(...args:Parameters<typeof read>)=>{
+    const result=await read(...args);reading.resolve();await resume.promise;return result;
+   },{times:1});
+  }else{h.owner.start();await entered.promise;}
+  await h.owner.conversion("cancel");
+  const opening=h.owner.conversion("inspect",oldID);
+  if(timing==="during lookup"){await reading.promise;h.owner.start();await entered.promise;resume.resolve();}
+  if(timing==="cancelled")await h.owner.conversion("cancel");
+  const newer=timing==="newer review"?h.owner.conversion("review"):undefined;
+  gate.resolve();await checked.promise;await opening;await newer;
+  const selected=h.session.states.at(-1)!;
+  if(timing==="cancelled")assert.equal(selected.phase,"needs_review");
+  else if(timing==="newer review"){assert.equal(selected.phase,"review");assert.equal(selected.review?.gross,"5000");}
+  else{assert.equal(selected.id,oldID);assert.equal(selected.phase,"paused");assert.equal(selected.review?.gross,"42000");}
+  assert.ok((await h.intents.getLockedVtxoOutpoints()).some(p=>p.txid===h.deposit.txid));
+  assert.equal(h.f.calls.register,1);assert.equal(h.f.calls.finalize,0);assert.equal(h.f.calls.abort,0);
+ }finally{resume.resolve();gate.resolve();await h.close();}
 });
 
 test("conversion review waits for the existing automatic fee check without losing the action",async()=>{

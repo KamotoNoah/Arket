@@ -500,12 +500,27 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     }
   }
   async function inspectConversion(id?:string){
-    guard();if(work||conversionReview)return;
-    const version=++reviewVersion;
-    const [intents,contracts]=await Promise.all([
-      collectIntents(repository,{states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]}),
-      collectContracts(wallet.contractRepository,{type:[...ownedContractTypes,"boarding"]}),
-    ]);guard();if(version!==reviewVersion||work||conversionReview)return;
+    const selection=conversionSelection;
+    // A background lookup can yield to maintenance. Keep an explicit selection
+    // until we can read a stable snapshot or the user moves on.
+    let intents,contracts;
+    for(;;){
+      guard();
+      if(selection!==conversionSelection||conversionReview)return;
+      if(work){
+        if(!id)return;
+        await work.catch(()=>{});
+        continue;
+      }
+      const version=++reviewVersion;
+      [intents,contracts]=await Promise.all([
+        collectIntents(repository,{states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]}),
+        collectContracts(wallet.contractRepository,{type:[...ownedContractTypes,"boarding"]}),
+      ]);
+      guard();
+      if(version===reviewVersion&&!work&&selection===conversionSelection)break;
+      if(!id)return;
+    }
     const views:NonNullable<WalletState["conversion"]>[]=[];
     for(const saved of intents){
       const proof=Transaction.fromPSBT(fromBase64(saved.registerProof));
@@ -521,7 +536,8 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
         review:{id:saved.proofTxId,address:destination.address,gross:String(gross),fee:String(fee),net:String(output.amount),
           inputs:inputs.map(input=>({outpoint:`${hex(input.txid!)}:${input.index}`,value:String(input.witnessUtxo!.amount)}))}});
     }
-    const selected=id?views.find(view=>view.id===id):views[0];
+    const preferred=id??conversionView?.value.id;
+    const selected=views.find(view=>view.id===preferred)??(id?undefined:views[0]);
     if(selected)publishConversion({...selected,pending:views.map(view=>({id:view.id!,gross:view.review!.gross}))});
     else if(id)throw new FinancialPending("Financial this saved conversion is not available in the pending view. Its records were not changed.");
   }
