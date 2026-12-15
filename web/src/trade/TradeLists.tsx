@@ -1,5 +1,6 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from "react";
-import {ArrowDownLeft,ArrowUpRight,ChevronDown,ChevronRight,Clock3,Handshake,Settings2} from "lucide-react";
+import {ChevronDown,ChevronRight,Clock3,Handshake,Settings2} from "lucide-react";
+import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import type {Trade} from "../protocol";
 import {fiat,sats} from "../protocol";
 import {activeSignerAfter} from "../deployment";
@@ -174,7 +175,7 @@ export function MarketOffers({
         (method && !view.methods.includes(method)) || (view.premiumBps ?? 0) > ceiling) return [];
     const actor = actorFor(trade);
     const title = tradeTitle(trade, actor);
-    const side = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
+    const side: "buy" | "sell" | "manage" = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
     if (direction !== "all" && side !== direction) return [];
     return [{trade, view, side, own:actor === trade.maker}];
   });
@@ -265,12 +266,16 @@ export function MarketOffers({
           <span className="market-number">Listing time</span>
         </div>
         {shown.map(({trade,view,side,range,own}) => {
-          const DirectionIcon = side === "buy" ? ArrowDownLeft : side === "sell" ? ArrowUpRight : Settings2;
           const amount = `${range?(range.minimum===range.maximum?fiat(range.maximum,trade.fiat_currency):fiat(range.minimum,trade.fiat_currency)+"–"+fiat(range.maximum,trade.fiat_currency)):offerFiat(trade)} ${trade.fiat_currency}`;
           const methods = method && view.methods.includes(method) ? [method, ...view.methods.filter(id => id !== method)] : view.methods;
           return <article key={trade.id} data-offer-id={trade.id}>
-            <button type="button" className="market-row" data-side={side} onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>
-              <span className="market-side"><DirectionIcon aria-hidden="true" />{side === "manage" ? "Manage" : side === "buy" ? "Buy" : "Sell"}<span className="sr-only">{side === "manage" ? " offer" : " Bitcoin"}</span></span>
+            <button type="button" className="market-row" data-side={side} {...(side !== "manage" && marketArrowPress)}
+              onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>
+              <span className="market-side">
+                {side === "manage" ? <Settings2 aria-hidden="true" /> : <MarketArrow side={side} />}
+                {side === "manage" ? "Manage" : side === "buy" ? "Buy" : "Sell"}
+                <span className="sr-only">{side === "manage" ? " offer" : " Bitcoin"}</span>
+              </span>
               <span className="market-price">
                 <strong className="market-amount">{amount}</strong>
                 <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>

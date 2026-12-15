@@ -2,7 +2,8 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEve
 import {makerFundingPolicy,methodAvailable,type SWIFTProfile} from "./payment-timing";
 import type {OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
-import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
+import {ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
+import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {PersonaChoice} from "./PersonaChoice";
 import {freshPersonaAppearance} from "../ui/Persona";
@@ -328,9 +329,9 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           <fieldset className="offer-side">
             <legend className="sr-only">Your offer</legend>
             {(["buyer","seller"] as const).map(value=>(
-              <label className="choice-option" key={value}>
+              <label className="choice-option" key={value} {...marketArrowPress}>
                 <input type="radio" name="side" value={value} checked={role===value} onChange={()=>setRole(value)}/>
-                {value==="buyer"?<ArrowDownLeft aria-hidden="true"/>:<ArrowUpRight aria-hidden="true"/>}
+                <MarketArrow side={value==="buyer"?"buy":"sell"}/>
                 <span>
                   <strong>{value==="buyer"?"Buy Bitcoin":"Sell Bitcoin"}</strong>
                   <small>{value==="buyer"?"Pay in your chosen currency":"Receive your chosen currency"}</small>

@@ -949,12 +949,12 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   flex-shrink: 0;
 }
 .balance-loading {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
   gap: var(--s2);
   width: 80px;
-  height: 64px;
+  height: 1lh;
 }
 .amount-large .balance-loading { font-size: inherit; color: var(--text); }
 .balance-loading i {
@@ -1367,16 +1367,27 @@ body:has(dialog[open]) {
 .market-expiry { grid-area: expiry; color: var(--muted); font-size: var(--type-size-meta); }
 .market-review { grid-area: review; color: var(--faint); }
 .market-row:is(:hover,:focus-visible) .market-review { color: var(--text); }
+/* Travel along the shaft, leaving the coin and label in place. A transition
+   can reverse smoothly even when the pointer moves quickly between offers. */
+.market-arrow-buy { color: var(--positive); --arrow-x: -3px; }
+.market-arrow-sell { color: var(--negative); --arrow-x: 3px; }
+.market-arrow circle { opacity: .15; }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.market-row, .home-market-action)[data-side="buy"] { --market-nudge: -2px, 2px; --market-tilt: -10deg; }
-  :is(.market-row, .home-market-action)[data-side="sell"] { --market-nudge: 2px, -2px; --market-tilt: 10deg; }
-  .market-row:not([data-side="manage"]):is(:hover,:focus-visible,:active) .market-side > svg,
-  .home-market-action:is(:hover,:focus-visible,:active) > svg {
-    animation: market-side-nudge 340ms ease-out;
+  [data-arrow-pressed],
+  :is(.market-row, .home-market-action):focus-visible,
+  .offer-side .choice-option:has(input:focus-visible) { --arrow-active: 1; }
+  [data-arrow-pressed] { --arrow-time: 100ms; }
+  @media (hover: hover) {
+    :is(.market-row, .home-market-action, .offer-side .choice-option):is(:hover, :active) { --arrow-active: 1; }
   }
-  @keyframes market-side-nudge {
-    38% { transform: translate(var(--market-nudge)) rotate(var(--market-tilt)); }
-    72% { transform: rotate(calc(var(--market-tilt) * -.4)); }
+  .market-arrow path {
+    --shift: calc(var(--arrow-x) * var(--arrow-active, 0));
+    transform: translate(var(--shift), calc(-1 * var(--shift)));
+    transition: transform var(--arrow-time, var(--move)) var(--ease);
+  }
+  .market-arrow circle {
+    opacity: calc(.15 + .1 * var(--arrow-active, 0));
+    transition: opacity var(--arrow-time, var(--move)) var(--ease);
   }
 }
 @container (min-width: 600px) {

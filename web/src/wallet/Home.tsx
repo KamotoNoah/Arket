@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { ArrowDownLeft, ArrowUpRight, BookOpen, ChevronRight, Eye, EyeOff, Plus } from "lucide-react";
+import { BookOpen, ChevronRight, Eye, EyeOff, Plus } from "lucide-react";
+import { MarketArrow, marketArrowPress } from "../ui/MarketArrow";
 import { sats, type Trade } from "../protocol";
 import type { Attention } from "../trade/attention";
 import { TradeListRow } from "../trade/TradeLists";
@@ -53,7 +54,7 @@ export function HomeBalance({
         </div>
       </div>
       {children}
-      {note && <p className="balance-note">{note}</p>}
+      {(checking || note) && <p className="balance-note" aria-hidden={!note}>{note}</p>}
       <dl className="balance-details">
         {BigInt(state.reservedSats ?? "0") > 0n && !state.marketRecoveryRequired &&
           <div><dt>Reserved</dt><dd>{display(state.reservedSats!)} sats</dd></div>}
@@ -118,15 +119,15 @@ export function HomeMarket({
         {onCreateOffer && <Button onClick={onCreateOffer}><Plus aria-hidden="true" />Create offer</Button>}
       </header>
       <div className="wallet-market-actions">
-        <Button variant="quiet" className="home-market-action" data-side="buy" onClick={() => onMarket("buy")}
+        <Button variant="quiet" className="home-market-action" data-side="buy" {...marketArrowPress} onClick={() => onMarket("buy")}
           aria-labelledby="home-market-buy" aria-describedby="home-market-sellers">
-          <ArrowDownLeft className="home-market-buy" aria-hidden="true" />
+          <MarketArrow side="buy" />
           <span id="home-market-buy">Buy Bitcoin</span>
           <small id="home-market-sellers">Find a seller</small>
         </Button>
-        <Button variant="quiet" className="home-market-action" data-side="sell" onClick={() => onMarket("sell")}
+        <Button variant="quiet" className="home-market-action" data-side="sell" {...marketArrowPress} onClick={() => onMarket("sell")}
           aria-labelledby="home-market-sell" aria-describedby="home-market-buyers">
-          <ArrowUpRight className="home-market-sell" aria-hidden="true" />
+          <MarketArrow side="sell" />
           <span id="home-market-sell">Sell Bitcoin</span>
           <small id="home-market-buyers">Find a buyer</small>
         </Button>

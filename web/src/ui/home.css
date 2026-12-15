@@ -24,7 +24,8 @@
   display: grid;
   align-content: center;
   justify-items: center;
-  min-height: 112px;
+  /* Keep Send and Receive in place while the balance and artwork load. */
+  min-height: clamp(140px, 46cqi, 212px);
   padding-block: var(--s2) var(--s4);
   border-radius: var(--r3);
 }
@@ -34,9 +35,8 @@
               url("/assets/brand/boat.webp") center 47% / cover;
   justify-items: start;
   padding-inline: 5%;
-  min-height: clamp(140px, 46cqi, 212px);
 }
-.wallet-overview[data-has-trades="true"] .home-balance[data-illustrated="true"] {
+.wallet-overview[data-has-trades="true"] .home-balance {
   min-height: clamp(116px, 37cqi, 180px);
 }
 .balance-heading {
@@ -70,7 +70,7 @@
 }
 .balance-overview .action-row { margin-top: var(--s3); }
 .balance-overview .action-row .button { min-height: 50px; font-size: var(--type-size-reading); }
-.balance-note { margin-top: var(--s3); text-wrap: pretty; font-size: var(--type-size-label); }
+.balance-note { min-height: 1lh; margin-top: var(--s3); text-wrap: pretty; font-size: var(--type-size-label); }
 .balance-details:not(:empty) { margin-block-start: var(--s3); }
 .balance-details > div {
   display: flex;
@@ -133,8 +133,16 @@
   font-size: var(--type-size-label);
   font-weight: var(--type-weight-regular);
 }
-.home-market-buy { color: var(--positive); }
-.home-market-sell { color: var(--negative); }
+.home-market-action .market-arrow { grid-row: 1 / span 2; width: 32px; height: 32px; }
+.wallet-market-actions { container-type: inline-size; }
+@container (max-width: 329px) {
+  .home-market-action.button { padding-inline: var(--s2); column-gap: 6px; }
+  .home-market-action .market-arrow { width: 26px; height: 26px; }
+}
+@container (max-width: 266px) {
+  .home-market-action.button { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+  .home-market-action .market-arrow, .home-market-action small { grid-area: auto; }
+}
 .home-guide {
   display: flex;
   align-items: center;
@@ -186,7 +194,7 @@
     margin-inline-start: var(--nav);
   }
   .wallet-overview[data-has-trades="true"] { column-gap: var(--s4); }
-  .home-balance[data-illustrated="true"], .wallet-overview[data-has-trades="true"] .home-balance[data-illustrated="true"] { min-height: 108px; }
+  .home-balance, .wallet-overview[data-has-trades="true"] .home-balance { min-height: 108px; }
   .home-balance .amount-large { font-size: 2rem; }
   .balance-details > div { min-height: 24px; }
   .wallet-overview[data-has-trades="true"] .wallet-market-entry { margin-top: var(--s3); }

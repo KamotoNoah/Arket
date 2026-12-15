@@ -534,6 +534,30 @@ for(const width of [390,1440])test(`shared ruling review, linked trade activity 
  }finally{await context.close();}
 });
 
+test("Buy and Sell arrows follow a touch and reset when a scroll cancels it",async({browser,baseURL})=>{
+ const context=await browser.newContext({baseURL,viewport:{width:390,height:844},hasTouch:true,isMobile:true,reducedMotion:"no-preference"});
+ const check=await isolate(context),page=await context.newPage();
+ try{
+  await page.goto('/__dev/trade-lab?frame=1&surface=market&count=50&seed=methods');
+  for(const side of ["buy","sell"]){
+   const row=page.locator(`.market-row[data-side="${side}"]`).first(),arrow=row.locator('.market-arrow path');
+   await row.scrollIntoViewIfNeeded();
+   const start=(await arrow.boundingBox())!,box=await row.boundingBox();
+   const touch={pointerType:"touch",isPrimary:true};
+   await row.dispatchEvent("pointerdown",touch);
+   const sign=side==="buy"?-1:1;
+   await expect.poll(async()=>{
+    const {x,y}=(await arrow.boundingBox())!;
+    return sign*(x-start.x)>0 && sign*(y-start.y)<0;
+   }).toBe(true);
+   expect(await row.boundingBox()).toEqual(box);
+   await row.dispatchEvent("pointercancel",touch);
+   await expect.poll(()=>arrow.boundingBox()).toEqual(start);
+  }
+  expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
+ }finally{await context.close();}
+});
+
 for(const width of [1440,390])test(`market filters, sorting and compact fiat rows survive navigation at ${width}px`,async({browser,baseURL})=>{
  const context=await browser.newContext({baseURL,viewport:{width,height:900},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
  try{
@@ -579,7 +603,9 @@ for(const width of [1440,390])test(`market filters, sorting and compact fiat row
   const offered=rows.first(),id=await offered.getAttribute('data-offer-id');
   const rowButton=offered.getByRole('button');
   await rowButton.focus();
-  await expect(rowButton.locator('.market-side svg')).toHaveCSS('animation-name','none');
+  const arrow=rowButton.locator('.market-side svg');
+  await expect(arrow).toHaveAttribute('aria-hidden','true');
+  expect(await arrow.evaluate(svg=>svg.getAnimations({subtree:true}).length)).toBe(0);
   await rowButton.press('Enter');
   await page.getByRole('button',{name:'Back to your trades',exact:true}).click();
   await page.getByRole('navigation',{name:'Sample screens'}).getByRole('button',{name:'Market',exact:true}).click();

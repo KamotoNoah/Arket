@@ -108,6 +108,7 @@
 .market-results .caption, .market-columns { font-size: var(--type-size-label); }
 .market-row { min-height: 66px; }
 .market-side > svg { width: 17px; height: 17px; }
+.market-side .market-arrow { width: 20px; height: 20px; }
 .market-method .payment-method-label { gap: 6px; }
 .market-amount { font-size: var(--type-size-reading); }
 .market-method, .market-expiry { font-size: var(--type-size-label); }
@@ -176,10 +177,9 @@
 .offer-progress > span { display: flex; flex: 1; gap: var(--s1); }
 .offer-progress > span > span { height: 3px; flex: 1; border-radius: 2px; background: var(--border); }
 .offer-progress .is-reached { background: var(--text); }
-.offer-side .choice-option { border-radius: var(--r2); padding: var(--s4); }
+.offer-side .choice-option { border-radius: var(--r2); padding: var(--s4) var(--s3); }
 .offer-side .choice-option:has(:checked) { border-color: var(--text); }
-.offer-side .choice-option:first-of-type svg { color: var(--positive); }
-.offer-side .choice-option:last-of-type svg { color: var(--negative); }
+.offer-side .choice-option .market-arrow { width: 30px; height: 30px; }
 .offer-side .choice-option strong { font-size: var(--type-size-reading); }
 .offer-side .choice-option small { font-size: var(--type-size-label); }
 .offer-review-heading .icon-button, .offer-duration-presets button { min-height: 44px; min-width: 44px; }
