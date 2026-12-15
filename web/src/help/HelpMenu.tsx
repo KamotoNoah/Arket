@@ -2,14 +2,17 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, CircleHelp } from "lucide-react";
 import { Button, positionPopover } from "../ui/controls";
 
-export function HelpMenu() {
+export function HelpMenu({ above = false }: { above?: boolean }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     if (!open) return;
-    const position = () => positionPopover(trigger.current, panel.current);
+    const position = () => {
+      if (!trigger.current?.getClientRects().length) panel.current?.hidePopover();
+      else positionPopover(trigger.current, panel.current, above);
+    };
     position();
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
@@ -17,7 +20,7 @@ export function HelpMenu() {
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open]);
+  }, [open, above]);
 
   return <>
     <Button ref={trigger} variant="quiet" className="help-menu-trigger" data-help-trigger=""

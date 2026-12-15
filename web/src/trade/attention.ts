@@ -3,7 +3,7 @@ import {escrowRenewalAt,makerFundingDeadline,participantRole,readTradeDetails,ro
 import type {TradeDetails} from "./model";
 
 export type TradeReminder={
-  kind:"funding_due"|"payment_due"|"recover"|"offer_due"|"escrow_due";
+  kind:"funding_due"|"payment_due"|"statement_due"|"recover"|"offer_due"|"escrow_due";
   trade_id:string;
   state:Trade["state"];
   at:number;
@@ -67,7 +67,13 @@ export function tradeAttention(trade:Trade,actor:string|undefined,now:number,d:T
     case "disputed":
       if(d.ruling&&!d.executor&&(d.approvers==="either"||d.approvers===role)&&
          (!d.priorRulingConsent||d.priorRulingConsent.command.actor===actor))return {rank:1,label:"Review ruling"};
-      if(!d.ruling&&!d.evidence?.[actor])return {rank:3,label:"Review dispute"};
+      if(!d.ruling&&!d.priorRuling&&!d.evidence?.[actor]){
+        const end=d.statementDeadline;
+        if(!d.dispute||!end)return {rank:3,label:"Review dispute"};
+        if(now>=end)return {rank:3,label:"Statement deadline passed"};
+        return {rank:1,label:"Statement due",deadline:end,
+          reminder:{...row,kind:"statement_due",at:end-7200,until:end}};
+      }
   }
 }
 

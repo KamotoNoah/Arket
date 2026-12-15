@@ -318,3 +318,80 @@ func TestLockedDisputeFundingDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestDisputeStatementWindowAtCommit(t *testing.T) {
+	const opened int64 = 1800000000
+	const deadline = opened + 86400
+	taker := "taker"
+	current := wire.Trade{State: "funded", Maker: "maker", Taker: &taker, MakerRole: "buyer"}
+	next := current
+	next.State = "disputed"
+	d := TradeDetails{
+		Maker: Participant{Actor: current.Maker}, Taker: &Participant{Actor: taker},
+		Dispute: &wire.SignedTradeCommand{Command: wire.TradeCommand{Action: "dispute", CommandId: "open"}},
+	}
+	PutDetails(&next, d)
+	if failure, err := CommitLockedTrade(current, TradeDetails{}, d.Dispute.Command, &next, time.Time{}, nil, opened); err != nil || failure.Code != "" {
+		t.Fatalf("opening failed: %v %v", failure, err)
+	}
+	d, err := ReadDetails(next)
+	if err != nil || d.StatementDeadline != deadline || !StatementsPending(d, deadline-1) || StatementsPending(d, deadline) {
+		t.Fatalf("wrong statement window: %d %v", d.StatementDeadline, err)
+	}
+	if failure, err := CommitLockedTrade(next, d, d.Dispute.Command, &next, time.Time{}, nil, deadline); err != nil || failure.Code != "trade_state" {
+		t.Fatalf("opening could restart the clock: %v %v", failure, err)
+	}
+	check := func(at int64, command wire.TradeCommand, want string) {
+		t.Helper()
+		if f := CheckLockedTrade(next, next, d, command, false, at); f.Code != want {
+			t.Fatalf("%s at %d with %d statements: %v, want %q", command.Action, at, len(d.Evidence), f, want)
+		}
+	}
+	ruling := func(ids []string, noStatementsAt int64) wire.TradeCommand {
+		raw, _ := json.Marshal(map[string]any{"reviewed": true, "evidenceIDs": ids, "noStatementsAt": noStatementsAt})
+		return wire.TradeCommand{Action: "ruling", Payload: string(raw)}
+	}
+	check(deadline-1, ruling([]string{}, deadline), "statements_pending")
+	check(deadline, ruling([]string{}, deadline), "")
+	check(deadline, ruling(nil, deadline), "trade_state")
+	check(deadline, ruling([]string{}, deadline-1), "trade_state")
+	check(deadline, ruling([]string{}, 0), "trade_state")
+	check(deadline, ruling([]string{"invented"}, 0), "trade_state")
+	if RulingStatementsValid(d, TradePayload{EvidenceIDs: []string{}, NoStatementsAt: deadline}, deadline) {
+		t.Fatal("accepted an unreviewed timeout")
+	}
+	legacy := d
+	legacy.StatementDeadline = 0
+	if StatementsPending(legacy, opened) || RulingStatementsValid(legacy, TradePayload{Reviewed: true, EvidenceIDs: []string{}, NoStatementsAt: deadline}, deadline) {
+		t.Fatal("changed legacy rules for cases without a deadline")
+	}
+	statement := wire.SignedTradeCommand{Command: wire.TradeCommand{Action: "evidence", CommandId: "first", Actor: "maker"}}
+	p := TradePayload{Dispute: "open", ChatDisclosure: "none", Ciphers: []string{strings.Repeat("a", 100)}}
+	check(deadline-1, statement.Command, "")
+	check(deadline, statement.Command, "statement_closed")
+	if ApplyRecordedCommand(&next, &d, statement, p, deadline) == nil || len(d.Evidence) != 0 {
+		t.Fatal("late evidence was admitted")
+	}
+	if err := ApplyRecordedCommand(&next, &d, statement, p, deadline-1); err != nil {
+		t.Fatal(err)
+	}
+	check(deadline-1, ruling([]string{"first"}, 0), "statements_pending")
+	check(deadline, ruling([]string{}, deadline), "trade_state")
+	check(deadline, ruling([]string{"first"}, deadline), "trade_state")
+	check(deadline, ruling([]string{"first"}, 0), "")
+	legacy.Evidence = d.Evidence
+	if !RulingStatementsValid(legacy, TradePayload{Reviewed: true, EvidenceIDs: []string{"first"}}, opened) {
+		t.Fatal("blocked legacy review of one statement")
+	}
+	statement.Command.Actor, statement.Command.CommandId = "outsider", "second"
+	if ApplyRecordedCommand(&next, &d, statement, p, deadline-1) == nil {
+		t.Fatal("outsider submitted a statement")
+	}
+	statement.Command.Actor = taker
+	if err := ApplyRecordedCommand(&next, &d, statement, p, deadline-1); err != nil {
+		t.Fatal(err)
+	}
+	check(deadline-1, ruling([]string{"first", "second"}, 0), "")
+	check(deadline-1, ruling([]string{"second", "first"}, 0), "trade_state")
+	check(deadline, ruling([]string{"first"}, 0), "trade_state")
+}

@@ -1,19 +1,32 @@
 import {walletSnapshotWriter} from "./storage";
 import {toAtomicDecimal} from "@arkade-os/swap";
 import type {WalletActivity} from "./activity";
-import {celebratable,markPaymentSeen} from "./activity-presentation";
+import {activitySign,celebratable,markPaymentSeen,mergeActivityPage} from "./activity-presentation";
 import {fixtureSwap} from "../../test/swap-record";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {ArkAddress,TxType,Transaction,type Wallet,type ArkTransaction} from "@arkade-os/sdk";
 import {arkHistory,walletActivity,activityPage,walletActivityReader,observeWallet} from "./activity";
-import {mergeActivityPage} from "./WalletActivity";
 import type {FinancialOperation} from "./financial";
 import "fake-indexeddb/auto";
 import {emptyArkBalance} from "../../test/ark-fixture";
 import {InMemoryAssetSwapRepository,type CorridorSwapRecord} from "@arkade-os/swap";
 import {saveRecovery,saveDispatch,type SavedRecord} from "./recovery-store";
 import {lightningAttemptStatus} from "./types";
+
+test("activity signs distinguish settled payments and observed trade movements from plans or locked funds",()=>{
+  const payment:WalletActivity={id:"transfer",amount:10000,direction:"in",status:"observed",kind:"Ark transfer"};
+  assert.equal(activitySign(payment),"+");
+  assert.equal(activitySign({...payment,kind:"Lightning send",direction:"out",status:"completed"}),"−");
+  assert.equal(activitySign({...payment,kind:"Bitcoin withdrawal",direction:"out",status:"confirmed"}),"−");
+  assert.equal(activitySign({...payment,kind:"Bitcoin withdrawal",direction:"out"}),"");
+  for(const status of ["prepared","submitted","waiting","cancelled","expired","refunded","broadcast"] as const)
+    assert.equal(activitySign({...payment,status}),"");
+  for(const kind of ["Trade lock","Trade","Ark renewal"] as const)
+    assert.equal(activitySign({...payment,kind}),"");
+  for(const net of [0,1500,-1500])
+    assert.equal(activitySign({...payment,kind:"Trade",amount:Math.abs(net),status:"submitted",net}),net===0?"":net>0?"+":"−");
+});
 
 const tx=(id:string,time=1):ArkTransaction=>({key:{arkTxid:id,boardingTxid:"",commitmentTxid:""},type:TxType.TxReceived,amount:1000,settled:false,createdAt:time});
 test("later claim fragments and refund attempts retain their own unverified display status",()=>{

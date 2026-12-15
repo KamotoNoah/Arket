@@ -222,6 +222,7 @@ export type WalletCommand =
   | {method:"tradeStart";terms:import("../trade/catalog").OfferTerms}
   | {method:"tradeAction";trade:import("../protocol").Trade;action:"renew_offer"|"pause"|"resume"|"discard"|"publish"|"match"|"lock"|"paid"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"decline"|"retract"|"refund"|"dispute"|"renew_escrow"|"accept_ruling"|"sync";appearance?:string;fiat?:string;rate?:import("../trade/catalog").ExchangeRate;paymentMethod?:string;fundingClosure?:boolean;acceptedDescription?:string}
   | {method:"tradeEvidence";trade:import("../protocol").Trade;statement:string;chatDisclosure:"all"|"none"}
+  | {method:"caseChat";trade:import("../protocol").Trade;after?:string;message?:{id:string;text:string}}
   | {method:"tradeChat";admissionOnly?:boolean;after?:string;trade:import("../protocol").Trade;text?:string}
   | {method:"tradeObserved";trade:import("../protocol").Trade}
   | {method:"bitcoinDisputeDelivery";trade:import("../protocol").Trade;delivery:import("./bitcoin-dispute").BitcoinDisputeDelivery}
@@ -235,7 +236,10 @@ export type WalletCommand =
       sessionActor: string;
     };
 export type ChatResult={id:string;trade:string}&({status:"delivered"}|{status:"refused";message:string});
+export type CaseChatEntry={id:string;author:"trader"|"arbiter";text:string;createdAt:string};
+export type CaseChatPage={messages:CaseChatEntry[];closed:boolean};
 export type WalletReply = {
+  caseChat?:CaseChatPage;
   renewalFeeReview?:{id:string;fee:number;change:number};
   lightningInvoiceID?:string;
   receiverLnurl?:string;

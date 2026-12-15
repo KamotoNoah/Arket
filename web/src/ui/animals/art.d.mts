@@ -8,7 +8,7 @@ export function hallmarkSvg(
   persona: AnimalPersona,
   size?: number,
 ): string;
-export function portraitArt(persona: AnimalPersona): {
+export function portraitArt(persona: AnimalPersona, from?: AnimalPersona): {
   frame: string;
   seal: string;
   angle: number;

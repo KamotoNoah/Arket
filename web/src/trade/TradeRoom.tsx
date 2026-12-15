@@ -4,7 +4,7 @@ import {activeSignerAfter,CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,reviewAfterRenewalApproval,sameReviewTerms,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft} from "../ui/time";
-import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProps,type ReactNode} from "react";
@@ -33,8 +33,11 @@ import {chatDeadline} from "./payment-timing";
 import {DeadlineChip,TradeWorking} from "./TradeNavigation";
 import {useNow} from "../ui/time";
 import { Button, Dialog, Disclosure, Empty, Field, HelpTip, Notice } from "../ui/controls";
-import { Check, Copy, MessageSquare } from "lucide-react";
-import {mobileShell} from "../installed";
+import { ArrowDown, Check, Copy, MessageSquare } from "lucide-react";
+import {appVisible,mobileShell} from "../installed";
+import {TradeExchange} from "./TradeExchange";
+import {ArbiterChat} from "./CaseChat";
+import {StatementDeadline} from "./StatementDeadline";
 import {useBankingReturn} from "./useBankingReturn";
 import { feedbackCue, feedbackHaptic } from "../ui/feedback";
 import {DisputePayouts} from "./DisputeAllocation";
@@ -44,7 +47,7 @@ import {TradeSigningReview} from "./SigningReview";
 import {PaymentTerms,MethodChoices} from "./PaymentMethod";
 
 export type TradeRoomActions = Pick<typeof import("../wallet/client").wallet,
-  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "tradeChat" | "sendTradeChat" | "tradeEvidence" | "bitcoinDisputeDelivery" | "bitcoinDisputeState" | "bitcoinDispute">;
+  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "tradeChat" | "sendTradeChat" | "caseChat" | "tradeEvidence" | "bitcoinDisputeDelivery" | "bitcoinDisputeState" | "bitcoinDispute">;
 
 type ChatMessage=NonNullable<import("../wallet/types").WalletReply["messages"]>[number];
 export type ChatHistoryCache=Map<string,{rows:ChatMessage[];cursor:string;scope:string}>;
@@ -108,6 +111,7 @@ function ReadyTradeRoom({
   onRecovery,
   onEditOfferTiming,
   chatRevision,
+  caseReply,
   chatDraft,
   chatHistory,
   updateChatDraft,
@@ -136,6 +140,7 @@ function ReadyTradeRoom({
   onRecovery: () => void;
   onEditOfferTiming?:(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>)=>void;
   chatRevision: number;
+  caseReply?:string;
   chatDraft?:ChatDraft;
   chatHistory?:ChatHistoryCache;
   updateChatDraft?:(update:(old:ChatDraft)=>ChatDraft)=>void;
@@ -150,10 +155,10 @@ function ReadyTradeRoom({
   renderBitcoinDispute?:(props:ComponentProps<typeof import("../wallet/BitcoinDispute").BitcoinDisputeImport>)=>ReactNode;
 }) {
   const chatClosesAt=chatDeadline(d);
-  const upcoming=[d.fundingDeadline,d.deadline,chatClosesAt].filter((time):time is number=>!!time&&time*1000>Date.now());
+  const upcoming=[d.fundingDeadline,d.deadline,chatClosesAt,d.statementDeadline].filter((time):time is number=>!!time&&time*1000>Date.now());
   const deadline=trade.state==="draft"?d.draftExpiresAt:["listed","paused"].includes(trade.state)?d.publicUntil:
     upcoming.length?Math.min(...upcoming):d.deadline??d.fundingDeadline;
-  const clock=useNow(at===undefined&&(deadline||d.publicUntil||d.draftExpiresAt)?30_000:0,
+  const clock=useNow(at===undefined&&(deadline||d.statementDeadline||d.publicUntil||d.draftExpiresAt)?30_000:0,
     at===undefined?((deadline?deadline*1000:undefined)):undefined);
   const now=at??clock;
   const chatReadOnly = !!chatClosesAt && now>=chatClosesAt*1000;
@@ -163,6 +168,8 @@ function ReadyTradeRoom({
   const actor = ownActor ?? "";
   const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
   const evidenceSubmitted = !!d.evidence?.[actor];
+  const statementExpired = !!d.statementDeadline && now>=d.statementDeadline*1000;
+  const statementField = useRef<HTMLTextAreaElement>(null);
   const [renewalFeeReview,setRenewalFeeReview]=useState<{id:string;fee:number;change:number;trade:Trade;actor:string;session?:string}>();
   const currentRenewal=renewalFeeReview&&renewalFeeReview.actor===actor&&renewalFeeReview.session===state.sessionActor&&
     sameReviewTerms(renewalFeeReview.trade,trade);
@@ -293,6 +300,7 @@ function ReadyTradeRoom({
   const actionArea = useRef<HTMLDivElement>(null);
   const observedAfterClick = useRef<Record<string, number>>({}),
     phaseAt = useRef<Record<string, number>>({});
+  const peerPortrait = useRef<HTMLDivElement>(null);
   const messageList = useRef<HTMLDivElement>(null),
     atBottom = useRef(true);
   useLayoutEffect(() => {
@@ -468,6 +476,7 @@ function ReadyTradeRoom({
         chatWork.attempt=0;
         if(!showing())return;
         if(admissionOnly){setChatEpoch(chatScope);setChatError("");return;}
+        const liveRefresh=history.revision>=0&&chatView==="live";
         history.revision=chatRevision;history.tick=chatTick;history.connected=state.connected;
         const rows=reply.messages??[],confirmed=new Set(rows.map(row=>row.id));
         const append=history.loaded&&!d.dispute;
@@ -475,6 +484,13 @@ function ReadyTradeRoom({
         if(rows.length)history.cursor=rows[rows.length-1].id;
         const seen=new Set(transcript.map(row=>row.id));
         const next=!append?rows:rows.length?[...transcript,...rows.filter(row=>!seen.has(row.id))]:transcript;
+        if(liveRefresh && rows.some(row=>row.actor!==actor && !row.pending && !seen.has(row.id))
+          && appVisible() && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+          peerPortrait.current?.querySelector(".identity-portrait")?.animate([
+            {outline:"2px solid var(--accent)",outlineOffset:"0"},
+            {outline:"1px solid transparent",outlineOffset:"6px"},
+          ],{duration:380,easing:"ease-out"});
+        }
         setTranscript(next);
         if(chatHistory){
           chatHistory.delete(trade.id);
@@ -581,6 +597,7 @@ function ReadyTradeRoom({
     }
   }
   async function shareEvidence() {
+    if(d.statementDeadline&&(at??Date.now())>=d.statementDeadline*1000)return;
     clickStart.current = performance.now();
     observedAfterClick.current = {};
     setWorking("Sending your statement...");
@@ -600,7 +617,7 @@ function ReadyTradeRoom({
       setEvidenceError(
         e instanceof Error
           ? e.message
-          : "Your statement is saved. Try sending it again.",
+          : "Your statement could not be confirmed. Check the dispute and try again.",
       );
       feedbackCue("reject");
     } finally {
@@ -1035,39 +1052,41 @@ function ReadyTradeRoom({
       <p className="contract-description-text">{d.contractDescription}</p>
     </section>
   );
+  const paymentWindow = (id:string) => {
+    const seconds=d.paymentOptions?.find(option=>option.method===id)?.seconds ?? d.window;
+    return seconds ? formatWindow(seconds) : "";
+  };
+  const fixedMethod=taking && d.paymentMethods.length===1 && selectedMethod===d.paymentMethods[0];
+  const buying = ownRole==="buyer";
+  const bitcoinLabel = taking ? (buying ? "You receive" : "You give") : (buying ? "You buy" : "You sell");
+  const fiatLabel = buying ? (taking ? "You give" : "You pay") : "You receive";
+  const bitcoinAmount = (
+    <div>
+      <span>{terminalOutcome ? "Trade amount" : bitcoinLabel}</span>
+      <strong>
+        {taking&&!quote?"—":`${estimatedAmount?"≈ ":""}${sats(taking?quote!.principal_sats:trade.principal_sats)}`}
+        <small> sats</small>
+      </strong>
+      {estimatedAmount && <span className="trade-estimate-note">Fixed when someone accepts.</span>}
+    </div>
+  );
+  const fiatAmount = (
+    <div>
+      <span>{terminalOutcome ? "Agreed payment" : fiatLabel}</span>
+      <strong>
+        {taking?selectedFiat?fiat(selectedFiat,trade.fiat_currency):"—":fiat(trade.fiat_minor,trade.fiat_currency)}
+        <small> {trade.fiat_currency}</small>
+      </strong>
+    </div>
+  );
   const amounts = (
-    <section className={`trade-terms ${chatReady || d.dispute ? "is-compact" : ""}`} aria-label="Trade amounts and platform fees">
+    <section className={`trade-terms ${chatReady || d.dispute ? "is-compact" : ""}${taking ? " offer-exchange" : ""}`} aria-label="Trade amounts and platform fees">
       <div className="trade-principal">
-        <div>
-          <span>
-            {terminalOutcome
-              ? "Trade amount"
-              : ownRole === "buyer"
-                ? "You buy"
-                : "You sell"}
-          </span>
-          <strong>
-            {taking&&!quote?"—":`${estimatedAmount?"≈ ":""}${sats(taking?quote!.principal_sats:trade.principal_sats)}`}
-            <small> sats</small>
-          </strong>
-          {estimatedAmount && <span className="trade-estimate-note">Fixed when someone accepts.</span>}
-        </div>
-        <div>
-          <span>
-            {terminalOutcome
-              ? "Agreed payment"
-              : ownRole === "buyer"
-                ? "You pay"
-                : "You receive"}
-          </span>
-          <strong>
-            {taking?selectedFiat?fiat(selectedFiat,trade.fiat_currency):"—":fiat(trade.fiat_minor,trade.fiat_currency)}
-            <small> {trade.fiat_currency}</small>
-          </strong>
-        </div>
+        {taking && buying ? <>{fiatAmount}{bitcoinAmount}</> : <>{bitcoinAmount}{fiatAmount}</>}
       </div>
       <PaymentTerms methods={!d.taker&&!taking?d.paymentMethods:undefined}
-        method={d.taker?d.paymentMethod:selectedMethod} premiumBps={d.premiumBps}/>
+        method={d.taker?d.paymentMethod:selectedMethod} premiumBps={d.premiumBps} explain={taking}
+        windowLabel={fixedMethod?paymentWindow(selectedMethod):undefined}/>
       {!securing && !closed && !["draft", "listed", "paused", "matched"].includes(trade.state) ? (
         <Disclosure title="Deposits and platform fees">{depositTerms}</Disclosure>
       ) : (
@@ -1232,11 +1251,28 @@ function ReadyTradeRoom({
     </div></section>;
   }
   if(d.rollover)return <section role="status"><h2>Renewing offer…</h2></section>;
+  if (!role && trade.state==="completed") {
+    return <Empty title="This offer is no longer available">Return to Market to choose another offer.</Empty>;
+  }
+  const selfPortrait = (
+    <div className="trade-persona is-own">
+      <span>{role?`You · ${role}`:"You · reviewing offer"}</span>
+      <Persona
+        publicKey={actor || trade.maker}
+        preview={!role}
+        appearance={role ? ownPerson?.appearance : candidateAppearance}
+        facing={shownPeer ? "right" : undefined}
+        mood={closed || trade.state==="listed" && !!role ? "serene" : myTurn ? "attentive" : "curious"}
+        tint
+      />
+    </div>
+  );
+  const completedAt = trade.state==="completed" && trade.event_at ? new Date(trade.event_at) : undefined;
   return (
     <>
       {!!helpActions && !d.dispute && !closed && !!d.followUpAt && now>=d.followUpAt*1000 && <Notice tone="caution">If payment is still unresolved, use the trade options to get help.</Notice>}
       <header className={`trade-introduction ${conversation ? "is-conversation" : ""}`}>
-        {!conversation && !exceptional && !expiredOffer(trade,now,d) && (!closed || trade.state==="completed") && (
+        {!conversation && !exceptional && !expiredOffer(trade,now,d) && !closed && !taking && (
           <ol className="progress-rail" aria-label="Trade progress">
             {["Offer", "Public", "Match", "Pay", "Finish"].map((label, i) => (
               <li
@@ -1252,35 +1288,22 @@ function ReadyTradeRoom({
             ))}
           </ol>
         )}
-        <div className={`trade-personas ${waitingForMatch ? "is-waiting" : !shownPeer ? "is-single" : ""}`} role="group" aria-label="You and your trading partner">
-          <div className="trade-persona is-own">
-            <span>{role?`You · ${role}`:"You · reviewing offer"}</span>
-            <Persona
-              key={`${actor ?? "candidate"}:${role ? "locked" : candidateAppearance}`}
-              publicKey={actor || trade.maker}
-              appearance={role ? ownPerson?.appearance : candidateAppearance}
-              facing={shownPeer ? "right" : undefined}
-              mood={closed || trade.state==="listed" && !!role ? "serene" : myTurn ? "attentive" : "curious"}
-              tint
-            />
-          </div>
-          {shownPeer ? (
-            <div className="trade-persona">
-              <span>
-                {role === "buyer" || (!role && trade.maker_role === "seller") ? "Seller" : "Buyer"}
-              </span>
-              <Persona
-                publicKey={shownPeer.actor}
-                appearance={shownPeer.appearance}
-                facing="left"
-                mood={closed ? "serene" : myTurn ? "curious" : "attentive"}
-                tint
-              />
+        {shownPeer ? (
+          <TradeExchange state={trade.state} disputed={!!d.dispute} reported={!!d.paymentReport}
+            buyer={ownRole==="buyer"} visible={visible}>
+            {selfPortrait}
+            <div className="trade-persona" ref={peerPortrait}>
+              <span>{ownRole==="buyer" ? "Seller" : "Buyer"}</span>
+              <Persona publicKey={shownPeer.actor} appearance={shownPeer.appearance} facing="left"
+                mood={closed ? "serene" : myTurn ? "curious" : "attentive"} tint/>
             </div>
-          ) : waitingForMatch && (
-            <p className="trade-taker-waiting" role="status">Waiting for a taker</p>
-          )}
-        </div>
+          </TradeExchange>
+        ) : (
+          <div className={`trade-personas ${waitingForMatch ? "is-waiting" : "is-single"}`} role="group" aria-label="You and your trading partner">
+            {selfPortrait}
+            {waitingForMatch && <p className="trade-taker-waiting" role="status">Waiting for a taker</p>}
+          </div>
+        )}
         {headerWaiting && <p className="trade-presence trade-status-line" role="status">
           {statusText(headerWaiting)}
         </p>}
@@ -1308,8 +1331,8 @@ function ReadyTradeRoom({
         {!role&&!savedTake&&(!available||trade.state==="listed"&&!fundingTermsAvailable)&&<p role="status">This offer is no longer available. Return to the market to choose another.</p>}
         {taking && !(savedTake&&progress.pending) && (
           <>
-          <MethodChoices methods={d.paymentMethods} selected={selectedMethod} onSelect={setSelectedMethod} disabled={busy}
-            timing={id=>formatWindow(d.paymentOptions?.find(o=>o.method===id)?.seconds??d.window??0)}/>
+          {!fixedMethod && <MethodChoices receiving={ownRole==="seller"} methods={d.paymentMethods} selected={selectedMethod}
+            onSelect={setSelectedMethod} disabled={busy} timing={paymentWindow}/>}
           {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`} help="The person who accepts this offer chooses one amount within this range." hint={`Choose ${fiat(liveRange?.minimum??d.minimumFiat,trade.fiat_currency)}–${fiat(liveRange?.maximum??trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}><input inputMode="decimal" value={enteredAmount} onChange={event=>setSelectedAmount(event.target.value)} disabled={busy} /></Field>}
           <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>1 BTC = {Number(adjustedRate(marketRate,d.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {trade.fiat_currency}</strong><small>{premiumLabel(d.premiumBps)} · rate set when you accept</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
           {taking&&rangeOffer&&quote&&<p className="caption">Maker deposit at risk: {sats(String(makerPenalty(quote)))} sats</p>}
@@ -1387,27 +1410,18 @@ function ReadyTradeRoom({
           </>
         ))}
         {trade.state === "completed" && (
-          <div className="receipt" role="status">
-            <Check aria-hidden="true" />
+          <div className="receipt exchange-receipt" role="status">
             <h3>{statusText(role==="buyer"?"Bitcoin received.":"Trade complete.")}</h3>
-            <p>
-              {role === "buyer"
-                ? "Your Bitcoin is ready to spend."
-                : "The buyer received the Bitcoin. Your deposit was returned minus your fee."}
-            </p>
+            <strong className="receipt-principal">{role==="buyer"?"+":"−"}{sats(trade.principal_sats)} <small>sats</small></strong>
+            <p>{role==="buyer" ? "Your Bitcoin is ready to spend." : "The buyer received the Bitcoin."} Your fee came out of the deposit.</p>
             <dl className="value-list">
-              <div>
-                <dt>Bitcoin {role === "buyer" ? "received" : "released"}</dt>
-                <dd>{sats(trade.principal_sats)} sats</dd>
-              </div>
-              <div>
-                <dt>Deposit returned after fee</dt>
-                <dd>{sats(String(deposit - myFee))} sats</dd>
-              </div>
-              <div>
-                <dt>Platform fee</dt>
-                <dd>{["draft","listed","paused"].includes(trade.state)?"≈ ":""}{sats(String(myFee))} sats</dd>
-              </div>
+              <div><dt>Agreed payment</dt><dd>{fiat(trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}</dd></div>
+              <div><dt>Payment method</dt><dd>{paymentMethod(d.paymentMethod)?.name ?? d.paymentMethod}</dd></div>
+              <div><dt>Premium</dt><dd>{premiumPercent(d.premiumBps??0)}</dd></div>
+              <div><dt>Platform fee</dt><dd>{sats(String(myFee))} sats</dd></div>
+              <div><dt>Deposit returned after fee</dt><dd>{sats(String(deposit - myFee))} sats</dd></div>
+              {completedAt && Number.isFinite(completedAt.getTime()) &&
+                <div><dt>Completed</dt><dd><time dateTime={completedAt.toISOString()}>{completedAt.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}</time></dd></div>}
             </dl>
             <Button variant="primary" onClick={onWallet}>Open wallet</Button>
           </div>
@@ -1538,11 +1552,19 @@ function ReadyTradeRoom({
         <section className="dispute-evidence" aria-label="Dispute">
           {!d.ruling&&!evidenceSubmitted&&!d.priorRuling&&<div className="dispute-opener">
             <h3>{disputeOpener === actor ? "You opened this dispute" : `The ${disputeOpenerRole ?? "other trader"} asked for arbitration`}</h3>
-            <p>Chat is closed. Funds stay in escrow during review.</p>
+            <p>The chat with the other trader is frozen. Funds stay in escrow during review.</p>
+            {d.statementDeadline&&<StatementDeadline end={d.statementDeadline} now={now} urgent>
+              {statementExpired?<p>The 24-hour window has closed. The arbiter can rule without your statement. You risk losing the settlement.</p>:
+                <><p>Each trader has 24 hours from the start of the dispute. Submit your statement by the deadline or you risk losing the settlement.</p>
+                <Button variant="quiet" onClick={()=>statementField.current?.focus()}>Write your statement <ArrowDown aria-hidden="true" size={16}/></Button></>}
+            </StatementDeadline>}
           </div>}
           {currentRenewal&&!showRenewalReview&&!needsRulingConsent&&
             <Button disabled={busy} onClick={()=>setShowRenewalReview(true)}>Review required escrow renewal</Button>}
           {renewalNotice}
+          {d.dispute&&<ArbiterChat key={`${state.sessionActor}:${actor}:${trade.id}:${d.dispute.command.command_id}`}
+            active={visible} reply={caseReply} closed={trade.state!=="disputed"||!!d.ruling||!!d.priorRuling}
+            exchange={(after,message)=>wallet.caseChat(trade,after,message)}/>}
           {!d.ruling ? (
             d.priorRuling ? <p>The award is saved. The platform will prepare the payment using the renewed escrow.</p> : evidenceSubmitted ? (
               <div className="dispute-review-gate" role="status">
@@ -1558,13 +1580,18 @@ function ReadyTradeRoom({
                     : "You shared no chat messages."}
                   {Object.keys(d.evidence ?? {}).length > 1
                     ? " Both statements have arrived."
-                    : " Waiting for their statement."}
+                    : statementExpired?" The other trader’s time to submit has ended.":" Waiting for their statement."}
                 </p>
+                {d.statementDeadline&&!statementExpired&&Object.keys(d.evidence??{}).length<2&&
+                  <StatementDeadline end={d.statementDeadline} now={now}><p>The arbiter can rule once both statements arrive or the 24 hours end.</p></StatementDeadline>}
               </div>
+            ) : statementExpired ? (
+              statement&&<Disclosure title="Your unsent statement"><p dir="auto">{statement}</p></Disclosure>
             ) : (
               <div className="dispute-statement">
                 <Field label="Statement for the platform" hint="Include the amount, timing and what went wrong. You can send this only once.">
                   <textarea
+                    ref={statementField}
                     maxLength={4000}
                     rows={4}
                     value={statement}
@@ -1572,7 +1599,7 @@ function ReadyTradeRoom({
                   />
                 </Field>
                 <fieldset className="evidence-choice">
-                  <legend>Share chat with the platform</legend>
+                  <legend>Include the frozen trade chat in your statement?</legend>
                   <label>
                     <input
                       type="radio"
@@ -1583,7 +1610,7 @@ function ReadyTradeRoom({
                     <span>
                       <strong>Share the complete chat</strong>
                       <small>
-                        Include every saved message.
+                        Include every message saved when the dispute opened.
                       </small>
                     </span>
                   </label>
@@ -1637,6 +1664,9 @@ function ReadyTradeRoom({
           )}
         </section>
       )}
+      {trade.state==="resolved"&&role&&d.dispute&&<div className="dispute-evidence">
+        <ArbiterChat key={`${actor}:${trade.id}`} active={visible} closed exchange={after=>wallet.caseChat(trade,after)}/>
+      </div>}
       {(conversation || d.dispute) && amounts}
       {!conversation && chatView && !chatReady && chatError && !securing && !membershipBlocked && <Notice tone="caution" role="status">{chatError}</Notice>}
       {active && role && !chatReady && !chatError && !d.dispute && trade.state !== "funded" &&
@@ -1740,7 +1770,8 @@ function ReadyTradeRoom({
             <p>Return your contribution without a fee. The other trader's compensation payment is separate.</p>
           </>:confirmation?.action==="dispute"?
             <ul className="dialog-consequences">
-              <li>Chat closes. Each trader can send one statement with the full saved chat or no chat.</li>
+              <li>Each trader has 24 hours from opening to send one statement. Miss the deadline and you risk losing the settlement.</li>
+              <li>The trade chat freezes. You can share all of it or none. Private messages with the arbiter do not count as your statement.</li>
               <li>You authorize one free escrow renewal, even while offline.</li>
               <li>Arket sets both payouts and its dispute fee from escrow. Neither trader is guaranteed a payout. No separate trade fee applies.</li>
             </ul>

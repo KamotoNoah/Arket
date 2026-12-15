@@ -46,9 +46,12 @@ func ApplyRecordedCommand(t *wire.Trade, d *TradeDetails, signed wire.SignedTrad
 		d.Cancellation = nil
 		d.CancellationState = ""
 	case "evidence":
+		if d.StatementDeadline > 0 && now >= d.StatementDeadline {
+			return errors.New("the 24-hour statement window has closed.")
+		}
 		allChat := p.ChatDisclosure == "all" && slices.Equal(p.ChatIDs, d.DisputeTranscript)
 		noChat := p.ChatDisclosure == "none" && len(p.ChatIDs) == 0
-		if t.State != "disputed" || d.Ruling != nil || d.PriorRuling != nil || d.Dispute == nil || d.Evidence[c.Actor].Command.CommandId != "" ||
+		if t.State != "disputed" || Role(*t, c.Actor) == "" || d.Ruling != nil || d.PriorRuling != nil || d.Dispute == nil || d.Evidence[c.Actor].Command.CommandId != "" ||
 			p.Generation != d.Generation || p.Dispute != d.Dispute.Command.CommandId || (!allChat && !noChat) || !validEvidenceParts(p.Ciphers) {
 			return errors.New("one complete statement must share either the frozen chat or no chat.")
 		}
@@ -261,6 +264,19 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "renewal_pending", Message: "The deposit renewal is awaiting Ark confirmation."}
 	}
 
+	if c.Action == "evidence" && currentDetails.StatementDeadline > 0 && lockedAt >= currentDetails.StatementDeadline {
+		return wire.Failure{Code: "statement_closed", Message: "The 24-hour statement window has closed."}
+	}
+	if c.Action == "ruling" {
+		if StatementsPending(currentDetails, lockedAt) {
+			return wire.Failure{Code: "statements_pending", Message: "Wait for both statements or the end of the 24-hour window."}
+		}
+		p, err := DecodeTradePayload(c.Payload)
+		if err != nil || !RulingStatementsValid(currentDetails, p, lockedAt) {
+			return wire.Failure{Code: "trade_state", Message: "Review the current dispute statements before ruling."}
+		}
+	}
+
 	if c.Action == "dispute" && !DisputeWindowOpen(currentDetails, lockedAt) {
 		return wire.Failure{Code: "dispute_too_early", Message: "A dispute can open after the maker funding window ends."}
 	} else if (c.Action == "funding" || c.Action == "publish") && DraftInactive(current, currentDetails, lockedAt) {
@@ -365,6 +381,12 @@ func CommitLockedTrade(
 		if err != nil {
 			return wire.Failure{}, err
 		}
+		// Stamp only the first opening under the same lock that freezes chat.
+		// Escrow renewal, review and exact receipt retries never restart it.
+		if currentDetails.Dispute != nil {
+			return wire.Failure{Code: "trade_state", Message: "This dispute is already open."}, nil
+		}
+		d.StatementDeadline = lockedAt + 24*60*60
 		d.DisputeTranscript = ids
 		d.DisputeTranscriptDigest = digest
 		PutDetails(next, d)

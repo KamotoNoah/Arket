@@ -16,6 +16,7 @@ export function notificationKind({action,state,source,viewer_role}:TradeUpdate){
     case "cancel_early":
     case "refund":return peer&&state==="refunding"?"cancelled":undefined;
     case "dispute":return peer&&state==="disputed"?"dispute":undefined;
+    case "case_reply":return source==="platform"&&state==="disputed"?"case_reply":undefined;
     case "ruling":return source==="platform"&&state==="disputed"?"ruling":undefined;
     case "escrow_follow_up":return source==="platform"?"follow_up":undefined;
     case "complete":
@@ -26,7 +27,7 @@ export function notificationKind({action,state,source,viewer_role}:TradeUpdate){
 
 type Kind=NonNullable<ReturnType<typeof notificationKind>>|TradeReminder["kind"];
 const priority={
-  message:1,accepted:2,completed:2,cancelled:2,resolved:2,declined:2,cancel:2,
+  message:1,case_reply:2,statement_due:4,accepted:2,completed:2,cancelled:2,resolved:2,declined:2,cancel:2,
   ready:3,reported:3,funding_due:4,payment_due:4,recover:4,dispute:4,ruling:4,follow_up:4,offer_due:2,escrow_due:4,
 } satisfies Record<Kind,number>;
 type Single={kind:Kind;event:TradeUpdate|TradeReminder};
@@ -67,7 +68,7 @@ export function tradeNotifications(){
         if(previous&&previous.event.state!==event.state)candidates.delete(id);
         const kind="kind" in event?event.kind:notificationKind(event);
         if(!kind)continue;
-        if(kind==="message"&&(chatSent||now-lastChat<60_000||now-lastAt<15_000))continue;
+        if((kind==="message"||kind==="case_reply")&&(chatSent||now-lastChat<60_000||now-lastAt<15_000))continue;
         if(kind==="cancel"&&now-(cancellationAt.get(id)??-Infinity)<60_000)continue;
         const current=candidates.get(id);
         if(!current||priority[kind]>=priority[current.kind])candidates.set(id,{kind,event});
@@ -85,7 +86,7 @@ export function tradeNotifications(){
       shown=candidates.size>1||anotherTrade?{kind:"multiple"}:first;
       lastAt=now;
       for(const {kind,event} of candidates.values()){
-        if(kind==="message"){chatSent=true;lastChat=now;}
+        if(kind==="message"||kind==="case_reply"){chatSent=true;lastChat=now;}
         if(kind==="cancel")cancellationAt.set(event.trade_id,now);
       }
       return shown;

@@ -98,7 +98,17 @@ const glints = [
   "M17 38h.3M17 32v2m0 8v2M11 38h2m8 0h2M14 35l-1-1m7 7 1 1m-7-1-1 1m7-7 1-1",
 ];
 
-export function paperDisc(persona, p) {
+// Same four Bézier segments for every cut, so the chooser can interpolate
+// the outline directly. The portrait itself always keeps its original aspect.
+const cuts = [
+  "M49 7 C79 3 94 25 96 49 C99 81 75 95 52 95 C21 95 5 79 4 54 C3 28 25 10 49 7Z",
+  "M47 7 C71 8 95 21 95 49 C95 75 72 94 51 96 C22 98 4 78 5 49 C6 24 22 6 47 7Z",
+  "M54 7 C84 5 94 26 95 54 C96 82 72 95 49 95 C25 95 2 79 4 55 C6 31 23 9 54 7Z",
+  "M49 7 C76 6 94 32 96 52 C99 78 78 95 50 95 C23 95 4 81 5 49 C6 18 20 8 49 7Z",
+];
+const cut = person => cuts[person.emblemIndex % cuts.length];
+
+export function paperDisc(persona, p, from) {
   const { backgroundIndex, patternIndex, accentIndex, paletteIndex } = persona;
   const [sun, shade] = paper[paletteIndex].split(" ");
   const [mirror, lift] = [
@@ -109,15 +119,25 @@ export function paperDisc(persona, p) {
   ][backgroundIndex >> 3];
   const line = patternIndex === 0 ? 1.3 : 0.65;
   const light = 12 + backgroundIndex;
+  // Animated SVG is used only when the user chooses a new, uncommitted
+  // appearance. All stored identities and notification icons stay still.
+  const tween = (name, start, end) => from && start !== end
+    ? `<animate attributeName="${name}" from="${start}" to="${end}" dur=".4s" calcMode="spline" keySplines=".22 .1 .2 1" fill="freeze"/>`
+    : "";
+  const [oldSun, oldShade] = from ? paper[from.paletteIndex].split(" ") : [];
   return `<defs>
-    <linearGradient id="paper" x1="${light}%" y1="0" x2="${100 - light}%" y2="100%"><stop stop-color="#${sun}"/><stop offset="1" stop-color="#${shade}"/></linearGradient>
+    <path id="cut" d="${cut(persona)}">${tween("d", from && cut(from), cut(persona))}</path>
+    <linearGradient id="paper" x1="${light}%" y1="0" x2="${100 - light}%" y2="100%"><stop stop-color="#${sun}">${tween("stop-color", "#"+oldSun, "#"+sun)}</stop><stop offset="1" stop-color="#${shade}">${tween("stop-color", "#"+oldShade, "#"+shade)}</stop></linearGradient>
     <pattern id="grain" width="8" height="8" patternUnits="userSpaceOnUse"><path d="${textures[patternIndex]}" fill="none" stroke="${p.base}" stroke-width="${line}" stroke-linecap="round"/></pattern>
-    <clipPath id="edge"><circle cx="50" cy="52" r="44"/></clipPath></defs>
+    <clipPath id="edge"><use href="#cut"/></clipPath></defs>
+    <use href="#cut" transform="rotate(${mirror ? -21 : 21} 50 52) translate(0 3)" fill="${p.accent}" opacity=".32"/>
     <g clip-path="url(#edge)">
       <path fill="url(#paper)" d="M0 0h100v100H0z"/>
       <path fill="url(#grain)" opacity=".14" d="M0 0h100v100H0z"/>
       <g transform="translate(${mirror ? 100 : 0} ${lift}) scale(${mirror ? -1 : 1} 1)" fill="#fffdf4" opacity=".44">${scenes[backgroundIndex % 8]}</g>
       <path fill="${p.base}" opacity=".09" d="M-2 70Q24 49 65 68T102 50V100H-2Z"/>
+      <ellipse cx="50" cy="91" rx="30" ry="6" fill="${p.ink}" opacity=".13"/>
+      <path d="M11 52Q14 23 43 13M20 72Q32 88 46 89" stroke="#fff9e6" fill="none" opacity=".42" stroke-linecap="round"/>
       <path d="${glints[accentIndex]}" transform="${mirror ? "translate(100) scale(-1 1)" : "translate(0)"}" stroke="#fffdf4" stroke-width="1.35" stroke-linecap="round" fill="${[4, 6, 7, 8, 9, 10, 11, 13].includes(accentIndex) ? "#fffdf4" : "none"}" opacity=".74"/>
     </g>`;
 }

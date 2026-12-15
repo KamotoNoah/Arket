@@ -1,7 +1,7 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {receiveArkAddress, reviewFundedTake,confirmFundedTake} from "./helpers";
 import {reviewRuling} from "../../scripts/live-browser";
-import {confirmOffer,prepareOfferReview} from "./helpers";
+import {confirmOffer,prepareOfferReview,submitStatementWithoutChat} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress } from "@arkade-os/sdk";
 import { boardingFixture } from "./boarding-fixture";
@@ -47,6 +47,26 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
     const offer = taker.locator(`[data-offer-id="${id}"]`);
     await expect(offer).toContainText("$100.00–$200.00");
+    if(outcome==="release"){
+      const filters=taker.getByRole("button",{name:"Filters",exact:true});
+      await filters.click();
+      await taker.getByLabel("Filter currency",{exact:true}).selectOption("USD");
+      const open=offer.getByRole("button");
+      // The fixture has just one offer. Use a short phone viewport so returning
+      // to the top by mistake can't pass the scroll restoration check.
+      const original=taker.viewportSize()!;
+      if(width===390)await taker.setViewportSize({width,height:360});
+      await open.evaluate(button=>button.scrollIntoView({block:"center",behavior:"instant"}));
+      await open.focus();
+      const top=await taker.evaluate(()=>window.scrollY);
+      if(width===390)expect(top).toBeGreaterThan(0);
+      await open.press("Enter");
+      await taker.getByRole("button",{name:"Back to Market",exact:true}).click();
+      await expect(open).toBeFocused();
+      await expect(taker.getByLabel("Filter currency",{exact:true})).toHaveValue("USD");
+      await expect.poll(()=>taker.evaluate(()=>window.scrollY)).toBe(top);
+      if(width===390)await taker.setViewportSize(original);
+    }
     await offer.click();
     // The review panel's own rows carry the money a taker approves; they must
     // render integer sats, never an uninterpolated expression.
@@ -111,6 +131,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await buyer.getByLabel("Statement for the platform").fill("Please review the complete locked pool and the selected range amount.");
       await buyer.getByRole("button", { name: "Send my statement", exact: true }).click();
       await expect(buyer.getByRole("heading", { name: "The platform is reviewing the case", exact: true })).toBeVisible();
+      await submitStatementWithoutChat(seller,"Please review the amount I locked for this sale.");
       // The losing maker supplies neither a ruling signature nor a recovery
       // acknowledgement. Locking terminates its SDK worker before the ruling.
       await maker.getByRole("button",{name:"Lock wallet",exact:true}).first().click();

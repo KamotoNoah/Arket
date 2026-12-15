@@ -110,3 +110,22 @@ test("a renewed escrow replaces its warning and a settled escrow cancels it",()=
  assert.equal(plan({escrowExpiresAt:500000})[0].at,413600);
  for(const change of [{released:true},{outcome:{}},{bitcoin:{}},{locks:[]},{preparation:{}}])assert.deepEqual(plan(change),[]);
 });
+
+test("only the trader who still owes a statement gets a two-hour reminder until the cutoff",()=>{
+  const end=87400,details={dispute:{},statementDeadline:end,evidence:{taker:{}}};
+  const active=[row("case","disputed",details)];
+  const start=prioritizeTrades(active,own,1000);
+  assert.equal(start.priorities.get("case")?.deadline,end);
+  assert.equal(start.next,end-7200);
+  assert.equal(start.reminders.length,0);
+  const soon=prioritizeTrades(active,own,end-7200);
+  assert.equal(soon.next,end);
+  assert.equal(soon.reminders[0].kind,"statement_due");
+  assert.equal(prioritizeTrades(active,()=>"taker",end-3600).deadlines.length,0);
+  const expired=prioritizeTrades(active,own,end);
+  assert.equal(expired.deadlines.length,0);
+  assert.equal(expired.priorities.get("case")?.label,"Statement deadline passed");
+  for(const override of [{statementDeadline:undefined},{priorRuling:{}},{ruling:{}}]){
+    assert.equal(prioritizeTrades([row("case","disputed",{...details,...override})],own,end-1).deadlines.length,0);
+  }
+});

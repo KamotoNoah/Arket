@@ -30,6 +30,9 @@ var followUpSchema string
 //go:embed pending_takes.sql
 var pendingTakesSchema string
 
+//go:embed case_chat.sql
+var caseChatSchema string
+
 type Store struct {
 	Pool     *pgxpool.Pool
 	Treasury *market.Treasury
@@ -90,8 +93,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	// Initialize all required tables and indexes in one transaction. Opening
 	// an existing store checks the schema without modifying financial tables.
-	var initialized bool
-	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL`).Scan(&initialized); err != nil {
+	var initialized, hasCaseChat bool
+	if err = tx.QueryRow(ctx, `SELECT to_regclass('arket_v1.trades') IS NOT NULL, to_regclass('arket_v1.case_chat') IS NOT NULL`).Scan(&initialized, &hasCaseChat); err != nil {
 		return err
 	}
 	if !initialized {
@@ -99,6 +102,13 @@ func (s *Store) Migrate(ctx context.Context) error {
 			if _, err = tx.Exec(ctx, ddl); err != nil {
 				return err
 			}
+		}
+	}
+	// Add the private message table to existing installations once. No
+	// financial record, frozen transcript or evidence is rewritten.
+	if !hasCaseChat {
+		if _, err = tx.Exec(ctx, caseChatSchema); err != nil {
+			return err
 		}
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -114,6 +124,7 @@ SELECT descriptor,last_index FROM arket_v1.treasury LIMIT 0;
 SELECT listing FROM arket_v1.events LIMIT 0;
 SELECT trade_id,generation,maker,standing_window,snapshot FROM arket_v1.offer_cycles LIMIT 0;
 SELECT trade_id,revision,operation FROM arket_v1.pending_takes LIMIT 0;
+SELECT trade_id,dispute_id,participant,ordinal,message_id,author,cipher,signature,created_at FROM arket_v1.case_chat LIMIT 0;
 SELECT arket_v1.escrow_follow_up_due(details) FROM arket_v1.trades LIMIT 0;
 SELECT point,trade_id,generation,operation_id FROM arket_v1.trade_bitcoin_inputs LIMIT 0;
 SELECT trade_id,due_at FROM arket_v1.bitcoin_handoffs LIMIT 0;
@@ -408,7 +419,7 @@ func (s *Store) Events(ctx context.Context, sessionHash string, after, through i
 // Only roles leave SQL. Audience is captured at commit, so a later taker grant
 // never grants access to the maker's earlier private events.
 const updateColumns = `e.action,e.state,e.occurred_at,
- CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.action IN ('ruling','escrow_follow_up') THEN 'platform' ELSE 'peer' END,
+ CASE WHEN e.actor=ANY(e.actors) THEN 'you' WHEN e.action IN ('ruling','escrow_follow_up','case_reply') THEN 'platform' ELSE 'peer' END,
  CASE WHEN t.maker=ANY(e.audience) AND t.maker=ANY(e.actors) THEN t.maker_role
  WHEN t.taker=ANY(e.audience) AND t.taker=ANY(e.actors) THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END END`
 

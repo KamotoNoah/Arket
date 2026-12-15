@@ -1,0 +1,53 @@
+/* Keep every quote and payment method in its usual column, including when
+   the viewer can manage an offer. */
+.market-direction {
+  grid-area: side;
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+}
+.market-owner {
+  color: var(--accent);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+  white-space: nowrap;
+}
+.market-row[data-own]:not(:hover, :focus-visible, :active) {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.market-row .market-amount {
+  font-size: 1.125rem;
+  font-weight: var(--type-weight-semibold);
+  letter-spacing: var(--type-tracking-heading);
+}
+.market-currency {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  letter-spacing: normal;
+}
+.market-row .market-premium { color: var(--muted); }
+.market-expiry[data-ending-soon] .listing-clock { color: var(--caution); }
+
+/* One explanation for the column, with a full touch target. */
+.market-columns .help-tip { margin-block: -12px; }
+.market-columns .help-trigger {
+  display: inline-flex;
+  gap: var(--s1);
+  width: auto;
+  white-space: nowrap;
+}
+.market-columns .help-trigger:focus-visible { outline-offset: -1px; }
+.market-columns .help-content { text-align: start; }
+@container (min-width: 600px) {
+  .market-book :is(.market-row, .market-columns) {
+    grid-template-columns: 64px minmax(158px, 1fr) 76px minmax(0, 1.6fr) 92px 14px;
+  }
+}
+@container (max-width: 344px) {
+  .market-row .market-price { min-width: 0; gap: var(--s2); }
+  .market-row .market-amount { font-size: 1.0625rem; }
+}
+@container (max-width: 279px) {
+  .market-row .market-amount { font-size: var(--type-size-reading); }
+  .market-currency { font-size: var(--type-size-meta); }
+}

@@ -18,6 +18,7 @@ export const mobileAlerts=mobileShell&&native?
 const away=()=>!appVisible()||!document.hasFocus();
 
 async function icon(trade:Trade,event:TradeUpdate){
+  if(event.action==="case_reply")return;
   const actor=event.viewer_role===trade.maker_role?trade.maker:trade.taker;
   const {own,peer}=tradePeople(trade,actor);
   if(!own||!peer)return;

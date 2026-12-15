@@ -152,6 +152,12 @@ export async function setupParticipants(pages: Page[], setup:(page:Page)=>Promis
   const results=await Promise.allSettled(pages.map(setup));
   for(const result of results)if(result.status==="rejected")throw result.reason;
 }
+export async function submitStatementWithoutChat(page:Page, text:string) {
+  await page.getByLabel("Statement for the platform").fill(text);
+  await page.getByRole("radio",{name:/Share no chat/}).check();
+  await page.getByRole("button",{name:"Send my statement",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();
+}
 export async function unlockWallet(page: Page, settings=true) {
   const unlocked=page.locator("[data-application].is-unlocked");
   const field=page.getByLabel("Wallet password",{exact:true});

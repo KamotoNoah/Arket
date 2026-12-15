@@ -64,4 +64,6 @@ Tap **Request** in the review to see both permissions. You’re asking Arket to 
 
 ![The buyer signs a dispute request and allows Arket to co-sign a free escrow renewal if needed.](../../../../public/assets/help/screens/dispute-signing-permission.webp "“Automatic co-sign” covers renewal. The Bitcoin stays locked while the arbitrator reviews the evidence.")
 
+Rabbit and Owl each have **24 hours from the opening of the dispute** to submit a statement. Each can talk privately with the arbiter. Messages don’t replace a statement. Missing the deadline puts their settlement at risk.
+
 The ruling names who can approve. Check both payouts and the platform dispute fee before choosing **Approve dispute payment**. One eligible trader can approve even if the other disagrees.

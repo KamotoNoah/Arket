@@ -1,0 +1,140 @@
+/* The frozen trade transcript, private questions and formal statement are
+   separate records. Keep the recipient visible next to the composer. */
+.case-chat {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  border-block: 1px solid var(--border);
+  padding-block: var(--s2);
+}
+.case-chat summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: 44px;
+  font-size: var(--type-size-reading);
+  font-weight: var(--type-weight-semibold);
+  cursor: pointer;
+  list-style: none;
+}
+.case-chat summary::-webkit-details-marker { display: none; }
+.case-chat summary :is(svg:first-child, small) { color: var(--accent); }
+.case-chat summary svg:last-child { margin-left: auto; color: var(--muted); }
+.case-chat details[open] summary svg:last-child { transform: rotate(180deg); }
+.case-chat .case-privacy, .case-thread > p, .case-thread > .case-retry {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  line-height: var(--type-leading-reading);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.case-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  padding-block: var(--s2);
+}
+.case-thread > .button { justify-self: center; }
+.case-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  max-height: clamp(144px, 32dvh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.case-line {
+  align-self: flex-start;
+  flex-shrink: 0;
+  max-width: min(92%, 52ch);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+.case-inbox .case-line { background: var(--raised); }
+.case-chat .case-line.is-own { align-self: flex-end; background: var(--accent-soft); }
+.case-line > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+  color: var(--muted);
+  font-size: var(--type-size-meta);
+}
+.case-line strong { font-weight: var(--type-weight-semibold); font-size: var(--type-size-label); color: var(--text); }
+.case-line time { margin-left: auto; font-variant-numeric: var(--type-figures-data); }
+.case-line p {
+  margin: var(--s1) 0 0;
+  font-size: var(--type-size-reading);
+  line-height: var(--type-leading-reading);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.case-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--s2);
+}
+.case-compose textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 64px;
+  max-height: 160px;
+  font-size: 1rem;
+  resize: vertical;
+}
+.case-compose .button { min-height: 48px; padding-inline: var(--s3); }
+.case-compose > :is(p, small) {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  line-height: var(--type-leading-reading);
+  margin: 0;
+}
+.case-compose :is(.is-error, [role="alert"]) { color: var(--caution); }
+.case-retry { display: flex; justify-content: space-between; align-items: center; gap: var(--s1); }
+.case-inbox { gap: var(--s2); padding-block: var(--s4); }
+.case-inbox h3 { margin: 0; }
+.admin-trade-row .admin-reply-needed { color: var(--accent); font-weight: var(--type-weight-medium); }
+.case-parties {
+  display: flex;
+  gap: var(--s4);
+  border-bottom: 1px solid var(--border);
+}
+.case-parties button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  padding: var(--s2) 0;
+  min-height: 44px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-weight: var(--type-weight-medium);
+}
+.case-parties button[aria-pressed="true"] { border-bottom-color: var(--text); color: var(--text); }
+.case-parties span { font-size: var(--type-size-label); color: var(--accent); }
+.statement-time {
+  display: grid;
+  gap: var(--s1);
+  font-size: var(--type-size-label);
+  color: var(--muted);
+  line-height: var(--type-leading-reading);
+}
+.statement-time strong { color: var(--text); font-size: var(--type-size-reading); }
+.statement-time time { font-variant-numeric: var(--type-figures-data); }
+.statement-time p { margin: 0; color: var(--text); }
+.statement-time[data-urgent] strong { color: var(--caution); }
+.statement-time .button { color: var(--accent); justify-self: start; margin-inline-start: calc(-1 * var(--s3)); }
+@container (max-width: 360px) {
+  .case-compose .button { padding-inline: var(--s2); }
+  .case-compose .button svg { display: none; }
+  .case-line { max-width: 100%; }
+}

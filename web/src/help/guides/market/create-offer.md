@@ -48,4 +48,4 @@ Expiry stops new matches. **Renew offer** can reuse a deposit that still covers 
 
 ## No matching offers?
 
-In Market, choose **More offers** if available or **Clear filters** to check what your filters excluded.
+In Market, choose **All offers** to see both sides. Open **Filters** to check the currency, payment method and maximum premium. Close **Filters** and tap the × beside a selection to remove it. Choose **More offers** if available to check the next listings.

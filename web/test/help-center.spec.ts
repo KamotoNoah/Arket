@@ -117,6 +117,7 @@ test("returning from a Help shortcut keeps the unlocked market and its filters",
   await page.goto("/");
   await createWallet(page);
   await navigate(page, "Market");
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   const premium = page.getByRole("spinbutton", { name: "Maximum premium (%)" });
   await premium.fill("3.5");
   await page.getByRole("button", { name: "Help", exact: true }).click();
@@ -128,6 +129,40 @@ test("returning from a Help shortcut keeps the unlocked market and its filters",
   await expect(page.getByRole("dialog", { name: "Arket Help Center" })).toHaveCount(0);
   await expect(page.getByRole("main", { name: "Market", exact: true })).toBeVisible();
   await expect(premium).toHaveValue("3.5");
+});
+
+test("mobile navigation keeps wallet actions in reach and Help in Settings", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/");
+  await createWallet(page, false);
+  const header = page.locator(".shell-topbar");
+  await expect(header.getByRole("button", { name: "Trade updates" })).toBeInViewport();
+  await expect(header.getByRole("button", { name: "Lock wallet" })).toBeInViewport();
+  await expect(header.getByRole("button", { name: "Help" })).toHaveCount(0);
+
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const settings = nav.getByRole("button", { name: "Settings" });
+  // Sample immediately on activation so a short animation cannot finish between assertions.
+  const activate = () => settings.evaluate(button => {
+    (button as HTMLButtonElement).click();
+    return button.querySelector("svg")!.getAnimations().length;
+  });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  expect(await activate()).toBe(1);
+  const help = page.getByRole("button", { name: "Help", exact: true });
+  await expect(page.locator(".settings-page").getByRole("button", { name: "Help" })).toBeVisible();
+  await help.click();
+  await page.getByRole("link", { name: "Your first trade", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Arket Help Center" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(help).toBeFocused();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await activate()).toBe(0);
+
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await expect(page.locator(".shell-sidebar").getByRole("button", { name: "Help" })).toBeInViewport();
+  await help.click();
+  await expect(page.getByRole("link", { name: "Help Center", exact: true })).toBeInViewport();
 });
 
 test("payment shortcuts open the right section and keep it on reload", async ({ page }) => {

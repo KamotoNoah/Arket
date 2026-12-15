@@ -52,6 +52,7 @@ const confirmed:Record<string,string> = {
 export function presentTradeUpdate(event:TradeCue){
   if("kind" in event)return {title:{
     funding_due:"Funding deadline soon. Check your trade.",
+    statement_due:"Time is running out to submit your dispute statement.",
     payment_due:"Your payment window is ending soon.",
     recover:"Your locked funds are ready to return.",
     offer_due:"Your offer is ending soon.",
@@ -71,6 +72,9 @@ export function presentTradeUpdate(event:TradeCue){
     case "paid":
       if(other)title="The buyer reported payment";
       attention=other;
+      break;
+    case "case_reply":
+      if(source==="platform"&&state==="disputed"){title="The arbiter replied to you";attention=true;}
       break;
     case "chat":
       if(other)title="New message in your trade";

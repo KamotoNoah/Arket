@@ -396,7 +396,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
             else void refresh<Trade>({kind:"listing",id:change.trade_id},listing,remove,BigInt(change.revision));
           }
           else if(change.kind==="chat_changed"){
-            if(change.trade_id===visibleChat())chatHint=change.trade_id;
+            if(change.update?.action!=="case_reply"&&change.trade_id===visibleChat())chatHint=change.trade_id;
           }
           else {
             if(owned.has(change.trade_id)&&closedTrade(views.current.get(change.trade_id)??{state:"matched"})&&!hasRevision("detail",change.trade_id)){

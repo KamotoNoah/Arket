@@ -45,7 +45,7 @@ components:
         id: { type: string }
         operation:
           type: string
-          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, changes, telegram, admin, arbiter]
+          enum: [configuration, rates, challenge, authenticate, authorize, snapshot, listing, trade, command, take, receipt, writer, execute, chat, case_chat, changes, telegram, admin, arbiter]
         digest: { type: string }
         reply: { type: string }
         expires: { type: integer, format: int64 }
@@ -118,6 +118,12 @@ components:
       required: [trades, activity, logs, captured_at, logs_started_at]
       properties:
         inspection: { $ref: "#/components/schemas/AdminTrade" }
+        awaiting_replies:
+          description: Open disputes on this page where the last message in a private conversation came from a trader, by role.
+          type: object
+          additionalProperties:
+            type: array
+            items: { type: string }
         counts:
           type: object
           additionalProperties: { type: string }

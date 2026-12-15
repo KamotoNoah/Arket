@@ -214,6 +214,17 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     await expect(peer.getByText("Another device may control these saved operations. Check before enabling this device.",{exact:true})).toBeVisible();
     await expect(peer.getByRole("button",{name:"Enable saved-operation access",exact:true})).toHaveCount(0);
     await uiCapture(peer,"settings","another-device");
+    await navigate(peer,"Home");
+    const restoredNotice=peer.locator(".restore-arrival");
+    await expect(restoredNotice.getByRole("status")).toHaveText("Wallet restored",{timeout:30000});
+    await expect(restoredNotice.locator("img,svg:not(button svg)")).toHaveCount(0);
+    await restoredNotice.getByRole("button",{name:"Dismiss"}).click();
+    await expect(restoredNotice).toHaveCount(0);
+    await restored.setOffline(true);
+    const offline=peer.getByRole("status").filter({hasText:"You’re offline."});
+    await expect(offline).toBeVisible();
+    await restored.setOffline(false);
+    await expect(offline).toHaveCount(0);
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();await uiCapture(page,"onboarding","locked");
     await page.getByLabel("Wallet password",{exact:true}).fill("incorrect-device-password");await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();
     await expect(page.getByRole("alert")).toBeVisible();await uiCapture(page,"onboarding","wrong-password");

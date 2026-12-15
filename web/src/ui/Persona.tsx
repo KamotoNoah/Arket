@@ -15,8 +15,8 @@ export const freshPersonaAppearance = () => bytesToHex(crypto.getRandomValues(ne
 
 // Only the two small SVG layers depend on the identity. Original animal
 // images share the same 48 URLs across every trade, list and expression.
-function faceArt(persona: AnimalPersona) {
-  const { frame, seal, angle, width } = portraitArt(persona);
+function faceArt(persona: AnimalPersona, from?: AnimalPersona) {
+  const { frame, seal, angle, width } = portraitArt(persona, from);
   return {
     persona,
     style: {
@@ -52,21 +52,35 @@ function cached<K, V>(limit: number, load: (key: K) => Promise<V>) {
 }
 const faces = cached(128, (key: string) => createPersona(key).then(faceArt));
 
-function useFace(key: string) {
-  const [face, setFace] = useState(() => faces.peek(key));
+type Face = ReturnType<typeof faceArt>;
+
+function useFace(key: string, preview = false) {
+  const [{ current, previous }, setFace] = useState<{ current?: Face; previous?: Face }>(
+    () => ({ current: faces.peek(key) }),
+  );
   useEffect(() => {
     let live = true;
     void faces.get(key).then(
       (value) => {
-        if (live) setFace(value);
+        if (!live) return;
+        const blend = preview && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+        setFace(old => old.current === value ? old : {
+          current: value,
+          previous: blend ? old.current : undefined,
+        });
       },
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [key]);
-  return face?.persona.identifier === key ? face : faces.peek(key);
+  }, [key, preview]);
+  const ready = current?.persona.identifier === key;
+  return {
+    face: ready ? current : preview ? undefined : faces.peek(key),
+    previous: preview ? (ready ? previous : current) : undefined,
+    finish: () => setFace({ current }),
+  };
 }
 
 // Rasterize the same bundled artwork for system notification icons. Only the
@@ -155,6 +169,7 @@ function Expression({ index, facing }: { index: number; facing?: Facing }) {
 export function Persona({
   publicKey,
   appearance,
+  preview,
   name = true,
   mood,
   tint = false,
@@ -163,6 +178,7 @@ export function Persona({
 }: {
   publicKey: string;
   appearance?: string;
+  preview?: boolean;
   name?: boolean | "short";
   mood?: Mood;
   tint?: boolean;
@@ -170,8 +186,13 @@ export function Persona({
   facing?: Facing;
 }) {
   const visual = appearance ?? publicKey;
-  const face = useFace(visual);
+  // A regeneration belongs to one editable preview. Actual trade and
+  // list identities never blend, even when React reuses the row.
+  const { face, previous, finish } = useFace(visual, preview);
+  const prior = previous?.persona;
+  const priorDrawing = prior && drawings.peek(moodPortraitIndex(prior.portraitIndex, prior.expressionIndex, mood));
   const person = face?.persona;
+  const style = person && priorDrawing ? faceArt(person, prior).style : (face ?? previous)?.style;
   return (
     <span
       className={tint ? "identity is-tinted" : "identity"}
@@ -182,7 +203,12 @@ export function Persona({
         } as CSSProperties
       }
     >
-      <span className="identity-portrait" style={face?.style} aria-hidden="true">
+      <span className="identity-portrait" style={style} aria-hidden="true">
+        {priorDrawing && previous && (
+          <span key={"from-" + visual} className={person ? "persona-impression is-fading" : "persona-impression"}
+            onAnimationEnd={finish}
+            style={{ ...previous.style, ...expressionStyle(priorDrawing.index, facing), backgroundImage: `url("${priorDrawing.src}")` }}/>
+        )}
         {person && (
           <Expression
             key={visual}
@@ -202,7 +228,7 @@ export function Persona({
 
 // The same identifier-derived print, presented on its own as a receipt seal.
 export function PersonaHallmark({ publicKey, label }: { publicKey: string; label: string }) {
-  const face = useFace(publicKey);
+  const { face } = useFace(publicKey);
   return (
     <span
       className="persona-seal"

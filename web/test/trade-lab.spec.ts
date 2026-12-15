@@ -30,6 +30,7 @@ for(const surface of ["market","offers"])test(`create and publish a custom lab o
  const context=await browser.newContext({baseURL}),check=await isolate(context),page=await context.newPage();
  try{
   await page.goto(`/__dev/trade-lab?frame=1&surface=${surface}&count=0&scenario=empty`);
+  if(surface==="market")await expect(page.getByRole("heading",{name:"No open offers",exact:true})).toBeVisible();
   await page.getByRole("button",{name:"Create offer",exact:true}).first().click();
   await prepareOfferReview(page,{role:"seller",minimum:"80",maximum:"125",method:"Wise",contractDescription:"Use the agreed reference."});
   await confirmOffer(page);
@@ -141,6 +142,13 @@ test("expanded lab shares bounded lists, availability and receipts without live 
    await expect(page.getByRole("heading",{name:surface==="market"?"Market":surface==="offers"?"Your offers":surface==="progress"?"In progress":surface==="history"?"Trade history":"Wallet activity",exact:true}).first()).toBeVisible();
    const rows=page.locator(surface==="market"?"[data-offer-id]":surface==="offers"?"[data-owned-offer]":surface==="wallet"?"[data-wallet-activity-id]":"[data-activity-trade]");
    await expect(rows).toHaveCount(25);
+   if(surface==="history"){
+    for(const [action,sign] of [["Buy Bitcoin","+"],["Sell Bitcoin","−"]]){
+     const completed=rows.filter({hasText:action}).filter({hasText:"Completed"}).first();
+     await expect(completed.locator(".trade-row-amount small")).toHaveText(`${sign}100,000 sats`);
+    }
+    await expect(rows.filter({hasText:"Withdrawn"}).first().locator(".trade-row-amount small")).toHaveText("100,000 sats");
+   }
    await page.getByRole("button",{name:/^More (offers|trades|history|wallet activity)$/}).click();await expect(rows).toHaveCount(50);
    expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   }
@@ -558,33 +566,62 @@ test("Buy and Sell arrows follow a touch and reset when a scroll cancels it",asy
  }finally{await context.close();}
 });
 
-for(const width of [1440,390])test(`market filters, sorting and compact fiat rows survive navigation at ${width}px`,async({browser,baseURL})=>{
- const context=await browser.newContext({baseURL,viewport:{width,height:900},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
+for(const width of [1440,390,320])test(`market filters, sorting and compact fiat rows survive navigation at ${width}px`,async({browser,baseURL})=>{
+ const context=await browser.newContext({baseURL,viewport:{width,height:width===320?568:900},reducedMotion:"reduce"}),check=await isolate(context),page=await context.newPage();
  try{
   await page.goto('/__dev/trade-lab?frame=1&surface=market&count=50&seed=methods');
   const rows=page.locator('[data-offer-id]');
   await expect(rows).toHaveCount(25);
   const first=rows.first();
   await expect(first.getByRole('button')).toHaveAccessibleName(/USD Premium 0% Cash in person/);
+  await expect(first.getByText('Your offer',{exact:true})).toBeVisible();
+  await expect(rows.nth(1).getByText('Your offer',{exact:true})).toHaveCount(0);
+  await expect(rows.locator('[data-ending-soon]')).toHaveCount(0);
+  await expect(rows.locator('button button')).toHaveCount(0);
   const amount=(await first.locator('.market-amount').boundingBox())!;
   const premium=(await first.locator('.market-premium').boundingBox())!;
   expect(amount.x+amount.width).toBeLessThan(premium.x);
   const methods=first.locator('.market-method');
   const methodBox=(await methods.boundingBox())!;
+  const clock=(await first.locator('.market-expiry svg').boundingBox())!;
+  const singleClock=(await rows.filter({has:page.locator('.payment-method-label:only-child')}).first().locator('.market-expiry svg').boundingBox())!;
+  expect(clock.x).toBeCloseTo(singleClock.x,0);
   if(width===1440){
-    await expect(page.locator('.market-columns > span')).toHaveText(['Side','Fiat amount','Premium','Payment method','Listing time']);
+    await expect(page.locator('.market-columns > span')).toHaveText(['Side','Fiat amount','Premium','Payment method','Listing time'],{useInnerText:true});
+    const premiumHelp=page.getByRole('button',{name:'Premium. About premium',exact:true});
+    await premiumHelp.focus();
+    await expect(page.getByRole('tooltip')).toContainText('2% above the market rate');
+    await premiumHelp.press('Escape');
+    await expect(premiumHelp).toBeFocused();
     expect(premium.x+premium.width).toBeLessThan(methodBox.x);
   }else{
     expect(premium.x-(amount.x+amount.width)).toBeLessThan(24);
     expect(premium.y+premium.height).toBeLessThan(methodBox.y);
+    const firstMethod=(await methods.locator('.payment-method-label').first().boundingBox())!;
+    expect(Math.abs(clock.y+clock.height/2-firstMethod.y-firstMethod.height/2)).toBeLessThan(1);
   }
   await expect(methods).toContainText('Cash in person');
   await expect(methods).toContainText('Wise');
   await expect(methods.locator('.payment-method-label')).toHaveCount(4);
   await expect(rows.first()).not.toContainText(/sats/i);
+  const filters=page.getByRole('button',{name:/^Filters/});
   const currency=page.getByLabel('Filter currency',{exact:true});
+  await expect(filters).toHaveAttribute('aria-expanded','false');
+  await expect(currency).toBeHidden();
+  const direction=page.getByRole('group',{name:'Trade direction'});
+  const start=(await direction.boundingBox())!;
+  const controls=(await filters.boundingBox())!;
+  expect(controls.y+controls.height-start.y).toBeLessThanOrEqual(width===1440?50:100);
+  await filters.click();
+  await expect(filters).toHaveAttribute('aria-expanded','true');
+  const help=page.getByRole('button',{name:'About maximum premium'});
+  await help.focus();
+  await expect(page.getByRole('tooltip')).toContainText('At 0%');
+  await help.press('Escape');
+  await expect(currency).toBeVisible();
   await currency.selectOption('EUR');
   await expect(page.getByRole('heading',{name:'No matching offers',exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"No open offers",exact:true})).toHaveCount(0);
   await currency.selectOption('USD');
   await page.getByRole('button',{name:'Buy BTC',exact:true}).click();
   await expect(rows.first().getByRole('button')).toHaveAccessibleName(/^Buy Bitcoin/);
@@ -596,7 +633,16 @@ for(const width of [1440,390])test(`market filters, sorting and compact fiat row
   await sort.selectOption('premiumHigh');
   await expect(rows.first()).toContainText('+2.5%');
   await page.getByLabel('Filter payment method',{exact:true}).selectOption('cash');
-  await page.getByLabel('Maximum premium (%)',{exact:true}).fill('0');
+  const maximum=page.getByLabel('Maximum premium (%)',{exact:true});
+  await maximum.fill('0');
+  await expect(filters).toHaveAccessibleName('Filters (3)');
+  await maximum.press('Escape');
+  await expect(filters).toBeFocused();
+  await expect(filters).toHaveAttribute('aria-expanded','false');
+  const applied=page.getByRole('group',{name:'Active filters'});
+  await expect(applied.getByRole('button',{name:'Remove USD filter'})).toBeVisible();
+  await expect(applied.getByRole('button',{name:'Remove Cash in person filter'})).toBeVisible();
+  await expect(applied.getByRole('button',{name:'Remove Max 0% filter'})).toBeVisible();
   await expect(rows).toHaveCount(2);
   await expect(rows.first()).toContainText('0%');
   await expect(rows.first()).toContainText('Cash in person');
@@ -607,16 +653,25 @@ for(const width of [1440,390])test(`market filters, sorting and compact fiat row
   await expect(arrow).toHaveAttribute('aria-hidden','true');
   expect(await arrow.evaluate(svg=>svg.getAnimations({subtree:true}).length)).toBe(0);
   await rowButton.press('Enter');
-  await page.getByRole('button',{name:'Back to your trades',exact:true}).click();
-  await page.getByRole('navigation',{name:'Sample screens'}).getByRole('button',{name:'Market',exact:true}).click();
+  await page.getByRole('button',{name:'Back to Market',exact:true}).click();
+  await expect(applied).toBeVisible();
+  await filters.click();
   await expect(currency).toHaveValue('USD');
   await expect(sort).toHaveValue('premiumHigh');
   await expect(page.getByLabel('Filter payment method',{exact:true})).toHaveValue('cash');
   await expect(page.getByLabel('Maximum premium (%)',{exact:true})).toHaveValue('0');
   await expect(page.locator(`[data-offer-id="${id}"]`)).toBeVisible();
   await uiCapture(page,`offer-controls/${width}`,'market-filtered',true);
+  await filters.click();
+  await applied.getByRole('button',{name:'Remove Cash in person filter'}).click();
+  await expect(filters).toHaveAccessibleName('Filters (2)');
+  await expect(applied).not.toContainText('Cash in person');
+  await expect(rows.first()).toContainText('0%');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
+  await expect(applied).toBeHidden();
+  await expect(filters).toHaveAccessibleName('Filters');
   await expect(rows).toHaveCount(25);
+  await filters.click();
   await expect(currency).toHaveValue('');
   await expect(sort).toHaveValue('premiumHigh');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
@@ -786,4 +841,100 @@ test("funding early leaves the original dispute deadline in force",async({page})
   await expect(page.getByRole("button",{name:/Dispute available at/})).toBeDisabled();
   await page.getByRole("button",{name:"Advance to funding deadline"}).click();
   await expect(page.getByRole("button",{name:"Open dispute",exact:true})).toBeEnabled();
+});
+
+test("offer reviews show what each trader gives, the payment direction and the unchanged full trade ID", async ({page,context}) => {
+  await context.grantPermissions(["clipboard-read","clipboard-write"]);
+  await page.setViewportSize({width:320,height:700});
+  for (const maker of ["buyer","seller"] as const) {
+    const viewer=maker==="buyer"?"seller":"buyer";
+    await page.goto(`/__dev/trade-lab?frame=1&state=mixed-offer&maker=${maker}&viewer=${viewer}`);
+    await expect(page.locator(".trade-exchange")).toHaveAttribute("data-scene","review");
+    const values=page.locator(".trade-principal > div");
+    await expect(values.first()).toContainText("You give");
+    await expect(values.last()).toContainText("You receive");
+    await expect(values.first()).toContainText(viewer==="buyer"?"EUR":"sats");
+    await expect(values.last()).toContainText(viewer==="buyer"?"sats":"EUR");
+    await expect(page.getByRole("group",{name:viewer==="buyer"?"Pay with":"Receive payment via"})).toBeVisible();
+    await expect(page.getByRole("list",{name:"Trade progress"})).toHaveCount(0);
+    await page.getByRole("button",{name:"Copy trade ID 334772"}).click();
+    await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe("lab-only-334772");
+    await expect(page.getByText("Trade ID copied",{exact:true})).toHaveCount(1);
+  }
+});
+
+test("the exchange distinguishes a report from a release and never replays delivery on a saved receipt",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  for(const [state,scene] of [
+    ["matched","match"],["funded","escrow"],["payment_sent","report"],["releasing","release"],
+    ["disputed","dispute"],["refunded","inactive"],["completed","complete"]
+  ]){
+    await page.goto(`/__dev/trade-lab?frame=1&state=${state}&viewer=buyer&maker=seller`);
+    const pair=page.locator(".trade-exchange");
+    await expect(pair).toHaveAttribute("data-scene",scene);
+    const hasBitcoin=scene!=="dispute"&&scene!=="inactive";
+    await expect(pair.locator(".exchange-bitcoin")).toHaveCount(hasBitcoin?1:0);
+    await expect(pair.locator(".exchange-link svg")).toHaveCount(scene==="inactive"?0:1);
+    if(hasBitcoin){
+      await expect(pair.locator(".exchange-bitcoin > *")).toHaveCount(1);
+      const [left,right,mark]=await Promise.all([pair.locator(".identity-portrait").first(),
+        pair.locator(".identity-portrait").last(),pair.locator(".exchange-bitcoin")].map(el=>el.boundingBox()));
+      expect(Math.abs(mark!.x+mark!.width/2-(left!.x+left!.width+right!.x)/2)).toBeLessThan(1);
+      expect(Math.abs(mark!.y+mark!.height/2-(left!.y+left!.height/2))).toBeLessThan(1);
+    }
+    expect(await pair.evaluate(node=>node.getAnimations({subtree:true}).length)).toBe(0);
+  }
+  const receipt=page.locator(".exchange-receipt");
+  await expect(receipt.locator(".receipt-principal")).toHaveText("+100,000 sats");
+  await expect(receipt).toContainText("Deposit returned after fee");
+  await expect(receipt).toContainText("ACH transfer");
+  await expect(receipt.locator("time")).toHaveCount(1);
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await page.reload();
+  await expect(receipt).toBeVisible();
+  expect(await page.locator(".trade-exchange").evaluate(node=>node.getAnimations({subtree:true}).length)).toBe(0);
+});
+
+test("private arbiter messages keep the formal statement separate on a small phone",async({page})=>{
+  await page.setViewportSize({width:320,height:740});
+  await page.goto("/__dev/trade-lab?frame=1&state=disputed&maker=buyer&viewer=seller");
+  const dispute=page.getByRole("region",{name:"Dispute",exact:true});
+  await expect(dispute.locator(".statement-time")).toContainText("23h 42m left");
+  await expect(dispute.locator(".statement-time")).toContainText("risk losing the settlement");
+  const chat=dispute.getByRole("region",{name:"Arbiter chat"});
+  await expect(chat).toContainText("don’t count as your statement");
+  const field=chat.getByLabel("Message the arbiter"),submit=chat.getByRole("button",{name:"Send message"});
+  await field.fill("€".repeat(667));
+  await expect(submit).toBeDisabled();
+  await expect(field).toHaveAttribute("aria-invalid","true");
+  await field.fill("I checked the transfer at noon.");
+  await chat.locator("summary").click();
+  await expect(field).toHaveCount(0);
+  await dispute.getByRole("button",{name:"Write your statement"}).click();
+  const statement=dispute.getByLabel("Statement for the platform");
+  await expect(statement).toBeFocused();
+  await statement.fill("Formal statement draft");
+  await chat.locator("summary").click();
+  await expect(field).toHaveValue("I checked the transfer at noon.");
+  await field.press("Control+Enter");
+  await expect(chat.getByRole("log")).toContainText("I checked the transfer at noon.");
+  await expect(field).toHaveValue("");
+  await expect(statement).toHaveValue("Formal statement draft");
+  await expect(dispute.getByText("Statement received",{exact:true})).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test("the deadline closes statements while a ruling closes the private conversation",async({page})=>{
+  await page.goto("/__dev/trade-lab?frame=1&state=disputed&scenario=stale&maker=seller&viewer=buyer");
+  await expect(page.locator(".statement-time")).toContainText("Passed");
+  await expect(page.locator(".statement-time")).toContainText("can rule without your statement");
+  await expect(page.getByLabel("Statement for the platform")).toHaveCount(0);
+  await expect(page.getByLabel("Message the arbiter")).toBeVisible();
+  await page.goto("/__dev/trade-lab?frame=1&state=ruling-buyer&maker=seller&viewer=buyer");
+  const chat=page.getByRole("region",{name:"Arbiter chat"});
+  await chat.locator("summary").click();
+  await expect(chat.getByRole("log")).toContainText("What time");
+  await expect(chat).toContainText("Read-only");
+  await expect(chat.getByRole("textbox")).toHaveCount(0);
 });

@@ -76,7 +76,7 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
   expiryReturn?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};
   earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   paymentReport?:SignedTradeCommand;renewedRelease?:true;
-  renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeRotations?:SignedTradeCommand[];disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
+  renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeRotations?:SignedTradeCommand[];statementDeadline?:number;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
   retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
   cancellationState?:"matched"|"funded"|"payment_sent";
@@ -243,7 +243,7 @@ export function checkpointTrade(value:TradeInput):Trade{
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,latestMatchAt:d.latestMatchAt,paymentOptions:d.paymentOptions,paymentMethods:d.paymentMethods,swift:d.swift,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
     operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,feeKey:d.feeKey,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
     cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,paymentReport:d.paymentReport,renewedRelease:d.renewedRelease,releaseConsent:d.renewedRelease?d.releaseConsent:undefined,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,disputeRotations:d.disputeRotations,
-    disputeTranscriptDigest:d.disputeTranscriptDigest,
+    disputeTranscriptDigest:d.disputeTranscriptDigest,statementDeadline:d.statementDeadline,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
     ruling:d.ruling,approvers:d.approvers,rulingSelection:d.rulingSelection,executor:d.executor,allocation:d.allocation,rulingConsents:d.rulingConsents,bitcoin:d.bitcoin})};
 }
@@ -1132,14 +1132,14 @@ export function verifyDispute(value:TradeInput,parsed?:TradeDetails){
  }
 }
 
-function verifyPriorRuling(trade:Trade,d:TradeDetails,evidenceIDs:unknown){
+function verifyPriorRuling(trade:Trade,d:TradeDetails,evidenceIDs:unknown,noStatementsAt:unknown){
  if(!d.priorRulingSelection&&!d.priorRulingConsent)return;
  const consent=d.priorRulingConsent,prior=d.priorRuling;
  const actor=consent?.command.actor,executor=actor&&roleOf(trade,actor);
  if(!actor||!consent||!prior||!executor||!d.priorRulingSelection)
   throw new Error("The previously accepted ruling proof is incomplete.");
  const terms=JSON.parse(prior.command.payload);
- if(!Array.isArray(terms.evidenceIDs)||JSON.stringify(evidenceIDs)!==JSON.stringify(terms.evidenceIDs))
+ if(terms.noStatementsAt!==noStatementsAt||!Array.isArray(terms.evidenceIDs)||JSON.stringify(evidenceIDs)!==JSON.stringify(terms.evidenceIDs))
   throw new Error("The renewed ruling changes the accepted evidence.");
  const original={...d,ruling:prior,approvers:terms.approvers,executor,rulingSelection:d.priorRulingSelection,rulingConsents:{[actor]:consent}};
  if(!rulingConsent(trade,actor,original)||rulingUsesBitcoin(trade,original)||d.executor&&d.executor!==executor||
@@ -1154,9 +1154,18 @@ export function verifyRuling(value:TradeInput,payout?:Payout,parsed?:TradeDetail
  if(!c||c.action!=="ruling"||c.actor!==d.arbiter||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||
   !schnorr.verify(consentBytes(s.signature),sha256(tradeCommandBytes(c)),consentBytes(d.arbiter)))throw new Error("The platform's ruling signature is invalid.");
  const p=JSON.parse(c.payload);
- verifyPriorRuling(trade,d,p.evidenceIDs);
+ verifyPriorRuling(trade,d,p.evidenceIDs,p.noStatementsAt);
+ // A recovery checkpoint omits the evidence ciphertexts. When we have
+ // the full records, the signed review must also match their exact IDs.
+ const ids=Object.values(d.evidence??{}).map(entry=>entry.command.command_id).sort();
+ const end=d.statementDeadline;
+ const elapsed=!!end&&Number.isSafeInteger(end)&&end>0&&end*1000<=Date.now();
+ const reviewed=Array.isArray(p.evidenceIDs)&&(p.evidenceIDs.length
+   ? p.noStatementsAt===undefined&&(!ids.length||JSON.stringify(ids)===JSON.stringify(p.evidenceIDs))&&
+     (!end||elapsed||p.evidenceIDs.length===2&&p.evidenceIDs[0]!==p.evidenceIDs[1])
+   : !ids.length&&elapsed&&p.noStatementsAt===end);
  if(trade.policy_id!==POLICY||!d.makerBondPaired||d.locks.length!==2||d.outcome!=="dispute"||p.generation!==d.generation||p.dispute!==d.dispute!.command.command_id||
-  p.executor!==undefined||p.payout!==undefined||p.penaltySats!=="0"||p.reviewed!==true||!Array.isArray(p.evidenceIDs)||!p.evidenceIDs.length||!p.bundles)
+  p.executor!==undefined||p.payout!==undefined||p.penaltySats!=="0"||p.reviewed!==true||!reviewed||!p.bundles)
   throw new Error("Financial ruling changes its allocation, fees, penalties or evidence.");
  const roles=approverRoles(p.approvers);
  if(!roles.length||p.approvers!==d.approvers||Object.keys(p.bundles).length!==roles.length||roles.some(role=>!p.bundles[role]))throw new Error("Financial ruling changes its permitted trader signatures.");

@@ -47,7 +47,7 @@ func validServiceRequest(in wire.ServiceRequest, author, service nostr.PubKey) b
 		return false
 	}
 	switch in.Operation {
-	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "changes", "telegram", "admin", "arbiter":
+	case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "command", "take", "receipt", "writer", "execute", "chat", "case_chat", "changes", "telegram", "admin", "arbiter":
 	default:
 		return false
 	}
@@ -172,6 +172,12 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 				if e == nil {
 					respond(v)
 				}
+			}
+		case "case_chat":
+			v, e := a.caseChatCall(ctx, session, in.Payload)
+			failure = e
+			if e == nil {
+				respond(v)
 			}
 		case "listing", "trade", "chat":
 			var p struct {

@@ -216,7 +216,7 @@ test("native tray controls and biometric credentials are isolated by platform", 
 
 test("every scheduled alert uses a packaged title and body", () => {
   const catalog = JSON.parse(readFileSync(new URL("../native/notice-content.json", import.meta.url), "utf8"));
-  for (const name of ["funding_due", "payment_due", "recover_due", "offer_due", "escrow_due", "private"]) {
+  for (const name of ["funding_due", "payment_due", "statement_due", "recover_due", "offer_due", "escrow_due", "private"]) {
     assert.equal(catalog[name].length, 2);
     for (const text of catalog[name]) assert.ok(typeof text === "string" && text.length && text.length < 130);
   }

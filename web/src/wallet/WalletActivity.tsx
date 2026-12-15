@@ -2,49 +2,19 @@ import {showReceiveReceipts} from "./receive-observations";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { wallet } from "./client";
-import {ActivityRow,ActivityReceipt,type Confirmation} from "./ActivityView";
+import {ActivityRow,ActivityReceipt,PaymentHistory,type Confirmation} from "./ActivityView";
 import {LightningReceipt} from "./LightningReceipt";
-import { Button, Empty, Notice } from "../ui/controls";
+import { Button, Notice } from "../ui/controls";
 import { SuccessSplash } from "../ui/SuccessSplash";
 import { feedbackHaptic } from "../ui/feedback";
 import type { WalletState } from "./types";
 import type {Trade} from "../protocol";
 import {participantRole} from "../trade/lifecycle";
-import {celebratable,activityOrder,markPaymentSeen} from "./activity-presentation";
+import {celebratable,activityOrder,markPaymentSeen,mergeActivityPage} from "./activity-presentation";
 import type {
   WalletActivity as Entry,
   ActivityList,
-  WalletActivityPage,
 } from "./activity";
-
-function sameEntry(a: Entry, b: Entry) {
-  const keys = Object.keys(a) as (keyof Entry)[];
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => a[key] === b[key])
-  );
-}
-
-export function mergeActivityPage(
-  current: ActivityList,
-  page: WalletActivityPage,
-): ActivityList {
-  const changed = new Map(
-    [...page.items, ...page.updates].map((row) => [row.id, row]),
-  );
-  const removed = new Set(page.removed);
-  const items = current.items.filter((row) => !removed.has(row.id)).map((row) => {
-    const update = changed.get(row.id);
-    return update && !sameEntry(row, update) ? update : row;
-  });
-  const known = new Set(items.map((row) => row.id));
-  for (const row of page.items)
-    if (!known.has(row.id)) {
-      items.push(row);
-      known.add(row.id);
-    }
-  return { items, next: page.next };
-}
 
 const noTrades:Trade[]=[];
 const noActor=()=>undefined;
@@ -246,9 +216,14 @@ export function WalletActivity({
     {visible && homeReceipt && <ActivityReceipt row={homeReceipt} onClose={()=>setSelected(undefined)}/>}
     {list && <section aria-label="Wallet activity" aria-busy={loading} hidden={!visible}>
       <div className="activity-toolbar">
-        <p className="caption">
-          Wallet payments, locked trade funds and completed trade movements.
-        </p>
+        <div className="activity-copy">
+          <p className="caption" style={{visibility:loading ? "hidden" : "visible"}}>
+            Payments, locked funds and settled trades
+          </p>
+          <p className="loading-status" role="status" style={{visibility:loading ? "visible" : "hidden"}}>
+            Updating wallet activity…
+          </p>
+        </div>
         <Button
           variant="quiet"
           aria-label="Refresh wallet activity"
@@ -262,16 +237,9 @@ export function WalletActivity({
       {!state.connected && (
         <Button onClick={() => openWallet()}>Open wallet to connect</Button>
       )}
-      <p
-        className="loading-status activity-progress-slot"
-        role="status"
-        style={{ visibility: loading ? "visible" : "hidden" }}
-      >
-        Updating wallet activity…
-      </p>
-      <div className="payment-history">
-        {items.map(row => (
-          <ActivityRow key={row.id}
+      <PaymentHistory items={items} showEmpty={loaded && !waitingForProjection && !error && !loading && !next}>
+        {row => (
+          <ActivityRow
             row={row}
             openWallet={openSaved}
             onMovementReceipt={setSelected}
@@ -284,13 +252,8 @@ export function WalletActivity({
                   onClose={()=>setSelected(undefined)} onSettings={onSettings}/>
               : <ActivityReceipt row={row} onClose={()=>setSelected(undefined)}/>)}
           </ActivityRow>
-        ))}
-      </div>
-      {loaded && !waitingForProjection && !items.length && !error && (
-        <Empty title="No wallet payments yet.">
-          Send or receive Bitcoin to get started.
-        </Empty>
-      )}
+        )}
+      </PaymentHistory>
       {visible&&needsProjection&&projectionError&&(
         <Notice tone="caution" role="status">Trade activity could not load. <Button onClick={()=>retryProjection(value=>value+1)}>Retry trade activity</Button></Notice>
       )}

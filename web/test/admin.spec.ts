@@ -40,7 +40,9 @@ for (const width of [1440, 768, 390]) test(`admin dashboard: private access, dis
     await expect(caseButton).toBeVisible();
     await caseButton.click();
     await expect(page.getByRole("heading", { name: "Review the submissions", exact: true })).toBeVisible();
-    await expect(page.locator(".evidence-statement")).toHaveText("I sent the agreed payment.\nPlease review the exact trade.");
+    const statements = page.locator(".evidence-statement");
+    await expect(statements.filter({hasText:"I sent the agreed payment."})).toHaveText("I sent the agreed payment.\nPlease review the exact trade.");
+    await expect(statements.filter({hasText:"The payment has not arrived."})).toBeVisible();
     await expect(page.getByRole("button", { name: "Review ruling", exact: true })).toBeDisabled();
     await uiCapture(page, `admin/${width}`, "case-evidence", true);
     await reviewRuling(page,{buyer:0,seller:90,arbiter:10},"either");

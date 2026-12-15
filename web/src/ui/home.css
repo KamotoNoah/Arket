@@ -206,3 +206,6 @@
 @container (max-width: 260px) {
   .home-balance[data-illustrated="true"] { background: var(--surface); justify-items: center; }
 }
+
+.wallet-security-line.restore-arrival { flex-wrap: nowrap; }
+.restore-arrival .button { padding-inline: var(--s2); width: auto; }

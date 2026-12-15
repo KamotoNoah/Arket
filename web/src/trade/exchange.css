@@ -1,0 +1,126 @@
+/* Each portrait centers on its half of the row.
+   Keep the artwork independent of the names and their line breaks. */
+.trade-introduction .trade-exchange {
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 0;
+  margin-block: 0;
+}
+.trade-exchange .trade-persona {
+  align-items: center;
+  justify-content: start;
+  padding: 0 var(--s1);
+  gap: 2px;
+  text-align: center;
+}
+.trade-exchange .trade-persona .identity-portrait {
+  position: relative;
+  top: auto;
+  left: auto;
+  transform: none;
+  order: -1;
+  margin-bottom: var(--s1);
+  border-radius: 50%;
+}
+.trade-exchange .trade-persona .identity-name {
+  text-align: center;
+  text-wrap: balance;
+  max-width: 100%;
+}
+.trade-exchange .trade-persona > span:not(.identity) { color: var(--muted); }
+.exchange-link {
+  position: absolute;
+  top: 0;
+  inset-inline: calc(25% + var(--trade-portrait) / 2 + var(--s2));
+  height: var(--trade-portrait);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--brand-tail) 45%, var(--caution));
+}
+.exchange-link svg { width: 20px; height: 20px; }
+.exchange-link .exchange-bitcoin {
+  width: clamp(21px, calc(var(--trade-portrait) * .45), 30px);
+  height: auto;
+}
+.trade-exchange[data-scene="dispute"] .exchange-link { color: var(--caution); }
+.trade-exchange[data-scene="complete"] { --trade-portrait: 86px; }
+.trade-introduction:has([data-scene="complete"]) { border: 0; }
+.trade-introduction .trade-personas.is-waiting { align-items: center; }
+
+.offer-exchange .trade-principal > div strong {
+  font-size: clamp(1.25rem, 6.7cqw, 1.8rem);
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-leading-heading);
+}
+.offer-exchange .trade-principal { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.offer-exchange .trade-principal .trade-estimate-note { margin-top: 0; }
+.offer-exchange .trade-payment-terms { padding-block: 0; }
+.offer-exchange .trade-payment-terms .help-label { margin-block: -4px; }
+.offer-exchange .value-list { border-top: 1px solid var(--border); padding-top: var(--s2); }
+.offer-exchange .value-list dt { color: var(--muted); }
+.offer-exchange .value-list dd { font-variant-numeric: var(--type-figures-data); }
+.trade-actions > .exchange-receipt { padding-top: 0; gap: var(--s2); }
+.exchange-receipt > p { color: var(--muted); margin: 0; max-width: 42ch; text-wrap: balance; }
+.exchange-receipt .receipt-principal {
+  font-size: var(--type-size-amount);
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-leading-display);
+  font-variant-numeric: var(--type-figures-data);
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.receipt-principal small { font-size: var(--type-size-reading); font-weight: var(--type-weight-regular); }
+.trade-actions .exchange-receipt .value-list {
+  border-block: 1px solid var(--border);
+  margin: var(--s3) 0 0;
+  padding-block: var(--s4);
+  row-gap: var(--s3);
+}
+@container (max-width: 580px) {
+  .trade-introduction .trade-exchange { --trade-portrait: 58px; }
+  .trade-introduction.is-conversation { padding-block: var(--s2); gap: var(--s1); }
+  .trade-introduction.is-conversation .trade-exchange { --trade-portrait: 42px; }
+  .trade-introduction.is-conversation .identity-portrait { margin-bottom: 0; }
+  .trade-introduction .trade-exchange[data-scene="complete"] { --trade-portrait: 68px; }
+  .trade-exchange .trade-persona .identity-name { font-size: var(--type-size-label); }
+}
+@container (max-width: 340px) {
+  .trade-introduction .trade-exchange { --trade-portrait: 50px; }
+  .trade-introduction .trade-exchange[data-scene="complete"] { --trade-portrait: 58px; }
+  .trade-exchange .trade-persona .identity-name { font-size: .8125rem; }
+  .offer-exchange .trade-principal > div:last-child { text-align: end; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trade-exchange[data-scene="review"] .identity-portrait { animation: exchange-arrive 240ms var(--ease); }
+  .trade-exchange[data-scene="match"] .trade-persona { animation: exchange-approach 240ms var(--ease); }
+  .trade-exchange[data-scene="match"] .trade-persona:not(.is-own) { --from-side: 5px; }
+  @keyframes exchange-arrive { from { transform: translateY(3px) scale(.96); } }
+  @keyframes exchange-approach { from { transform: translateX(var(--from-side,-5px)); } }
+}
+
+button.trade-number {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+button.trade-number:hover { color: var(--text); }
+.trade-number svg { width: 14px; height: 14px; }
+.trade-number .lucide-check { color: var(--positive); }
+@media (prefers-reduced-motion: no-preference) {
+  .trade-number .lucide-check path {
+    stroke-dasharray: 24;
+    animation: trade-id-check 220ms ease-out;
+  }
+  @keyframes trade-id-check { from { stroke-dashoffset: 24; } }
+}
+.offer-exchange .method-window { color: var(--muted); font-variant-numeric: var(--type-figures-data); white-space: nowrap; }
+.offer-exchange .method-window::before { content: "· "; }
+@container (max-width: 340px) {
+  .offer-exchange .trade-payment-terms { font-size: .8125rem; column-gap: var(--s2); }
+  .offer-exchange .trade-payment-method { gap: var(--s1); }
+}

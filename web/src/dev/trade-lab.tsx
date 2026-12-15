@@ -5,7 +5,7 @@ import {Button,Field} from "../ui/controls";
 import {TradeRoom,type TradeRoomActions} from "../trade/TradeRoom";
 import {TradeNavigation} from "../trade/TradeNavigation";
 import {details, selectTradeAmount, type RulingApprovers} from "../trade/model";
-import {FinancialPending,type WalletReply} from "../wallet/types";
+import {FinancialPending,type CaseChatEntry,type WalletReply} from "../wallet/types";
 import {LAB_SCENES,VIEWPORTS,LAB_SURFACES,LAB_SCENARIOS,LAB_TIME,labFixture,labRate,labCommand,labMessages,readSelection,normalizeSelection,selectionQuery,sceneInfo,type LabSelection,type SceneID,type TraderRole,type Viewport} from "./trade-scenes";
 import type {Trade} from "../protocol";
 import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "../trade/TradeLists";
@@ -17,7 +17,7 @@ import {OfferPresets} from "../trade/OfferPresets";
 import type {OfferPreset} from "../trade/presets";
 import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
 import type {BackupStatus} from "../wallet/backup-status";
-import {ActivityRow,ActivityReceipt} from "../wallet/ActivityView";
+import {ActivityRow,ActivityReceipt,PaymentHistory} from "../wallet/ActivityView";
 import {marketDataset,labMove,labTrades,labDraft,labOfferPolicy} from "./market-scenes";
 import "../ui/screens.css";
 import {Brand} from "../ui/Brand";
@@ -70,9 +70,11 @@ function TradePreview() {
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const actorFor=(current:Trade)=>actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
+  const caseMessages=useMemo(()=>new Map<string,CaseChatEntry[]>(),[]);
   const onTrade=(current:Trade)=>{
     setTrades(old=>old.some(value=>value.id===current.id)?old.map(value=>value.id===current.id?current:value):[...old,current]);
     setTrade(old=>old?.id===current.id?current:old);
+    if(surface==="market" && current.taker)setSurface("progress");
   };
   const actions:TradeRoomActions={
     tradeIdentity:async id=>({actor:actors[id]??fixture.actor,chatPublicKey:actors[id]??fixture.actor}),
@@ -92,6 +94,19 @@ function TradePreview() {
       messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending:false}]);
       setTimeout(()=>notify({id,trade:current.id,status:"delivered"}),0);
       return {id};
+    },
+    caseChat:async(current,after,message)=>{
+      const d=details(current);
+      const closed=current.state!=="disputed"||!!d.ruling||!!d.priorRuling;
+      const rows:CaseChatEntry[]=caseMessages.get(current.id)??(initial.scenario==="empty"?[]:[
+        {id:"lab-arbiter",author:"arbiter",createdAt:new Date(LAB_TIME-60000).toISOString(),
+          text:"What time did you last check the transfer? Please include your time zone."},
+      ]);
+      if(message&&!closed&&!rows.some(row=>row.id===message.id)){
+        rows.push({...message,author:"trader",createdAt:new Date(clock).toISOString()});
+        caseMessages.set(current.id,rows);
+      }
+      return {messages:rows.slice(after?rows.findIndex(row=>row.id===after)+1:0),closed};
     },
     tradeEvidence:async(current,statement,chatDisclosure)=>{
       await pause();const d=details(current);
@@ -143,7 +158,7 @@ function TradePreview() {
   const all=labTrades(trades,surface,actors),limit=limits[surface]??25;
   const loading=initial.scenario==="loading",page={loaded:!loading,loading,next:all.length>limit?String(limit):undefined,error:""};
   const more=()=>setLimits(old=>({...old,[surface]:limit+25}));
-  const open=(current:Trade,method?:string)=>{setPreferredMethod(method);setCloseReview(undefined);setTrade(current);if(surface==="market")setSurface(current.maker===actorFor(current)?"offers":"progress");};
+  const open=(current:Trade,method?:string)=>{setPreferredMethod(method);setCloseReview(undefined);setTrade(current);};
   const create=()=>setCreating(true);
   const nav=(next:typeof surface)=>{setTrade(undefined);setSurface(next);setReceipt(undefined);};
   if(surface==="backups")return <main className="lab-frame-page" data-lab-preview><BackupPreview/></main>;
@@ -175,7 +190,7 @@ function TradePreview() {
         const at=roomTerms.earlyCancellation!.penalty!.at*1000;
         setClock(at);onTrade(labMove(trade,"bond-settled",at));
       }}>Advance to bond settlement</Button>}
-      <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel="Back to your trades" onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
+      <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel={surface==="market"?"Back to Market":"Back to your trades"} onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
       <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
         available={initial.scenario!=="stale"} confirmed={initial.scenario!=="stale"&&initial.scene!=="verifying"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
         onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
@@ -194,11 +209,10 @@ function TradePreview() {
       initialSelection="sample-template" apply={()=>{}}/>
       <p className="caption">Sample editable terms. No wallet access, saved quote or spending approval.</p>
     </section>:surface==="wallet"?<section aria-label="Wallet activity">
-      {loading?<p role="status">Updating wallet activity...</p>:<div className="payment-history">{dataset.activity.slice(0,limit).map(row=><ActivityRow key={row.id} row={row} selected={receipt===row.id}
+      {loading?<p role="status">Updating wallet activity...</p>:<PaymentHistory items={dataset.activity.slice(0,limit)} showEmpty>{row=><ActivityRow row={row} selected={receipt===row.id}
         onMovementReceipt={setReceipt} openWallet={()=>row.tradeID?open(trades.find(trade=>trade.id===row.tradeID)!):setReceipt(row.id)} checkBitcoin={async()=>setNote("Sample receipt is already observed; no provider was contacted.")}>
         {receipt===row.id&&<ActivityReceipt row={row} onClose={()=>setReceipt(undefined)}/>}
-      </ActivityRow>)}</div>}
-      {!dataset.activity.length&&<p>No wallet payments yet.</p>}
+      </ActivityRow>}</PaymentHistory>}
       {dataset.activity.length>limit&&<Button onClick={more}>More wallet activity</Button>}
     </section>:<TradeList trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more} history={surface==="history"}/>
     }

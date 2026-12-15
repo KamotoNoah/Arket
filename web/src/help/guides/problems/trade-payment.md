@@ -4,7 +4,7 @@ If you already paid, check the original transfer. Don’t pay twice or agree to 
 
 ## I didn’t get a notification
 
-Open **Trade updates** using the inbox icon. On Android or iPhone, choose **Allow notifications** if it appears. Then choose **Send test** and look for **Arket test**. Use the notification settings beside it if nothing appears. On Android, check **Trade updates** and **Trade sync**. Turn on **Pop on screen** if you want banners and your device offers it.
+Tap the bell in the top bar to open **Trade updates**. On Android or iPhone, choose **Allow notifications** if it appears. Then choose **Send test** and look for **Arket test**. Use the notification settings beside it if nothing appears. On Android, check **Trade updates** and **Trade sync**. Turn on **Pop on screen** if you want banners and your device offers it.
 
 In a supported browser, choose **Allow browser notifications**.
 

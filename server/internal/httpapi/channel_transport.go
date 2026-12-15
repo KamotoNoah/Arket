@@ -429,7 +429,7 @@ func (s *ServiceChannel) run(ctx context.Context) {
 			// worker needed by configuration, session renewal, receipts or cursor reads.
 			lane := s.active
 			switch request.Operation {
-			case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "chat", "telegram", "admin":
+			case "configuration", "rates", "challenge", "authenticate", "authorize", "snapshot", "listing", "trade", "receipt", "changes", "chat", "case_chat", "telegram", "admin":
 				lane = s.reads
 			}
 			if !execute {

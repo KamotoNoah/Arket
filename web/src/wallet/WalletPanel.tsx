@@ -2,6 +2,7 @@ import {missingSats,type FundingRequest} from "../trade/funding-request";
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
 import {ConnectionSettings} from "../ConnectionChoice";
+import {HelpMenu} from "../help/HelpMenu";
 import {InstalledSettings} from "../ui/InstalledSettings";
 import {appVisible,installed,mobileShell,copyPrivate} from "../installed";
 import {BackupDetails} from "./BackupStatus";
@@ -148,6 +149,7 @@ export function WalletPanel({
 }) {
   const [mode, setMode] = useState<SetupMode>("choose");
   const [restoreKind,setRestoreKind]=useState<"arket"|"ordinary">("arket");
+  const [restoredSession,setRestoredSession]=useState<string>();
   const [ordinaryImportConfirmed,setOrdinaryImportConfirmed]=useState(false);
   const setupPanel = useRef<HTMLElement>(null);
   const focusSetup = useRef(false);
@@ -386,6 +388,7 @@ export function WalletPanel({
     setSaved(false);
     setOrdinaryImportConfirmed(false);
     setRestoreKind("arket");
+    setRestoredSession(undefined);
     setPhraseCopied(false);
     setReceive(false);
     resetReceiveInvoice();
@@ -583,7 +586,8 @@ export function WalletPanel({
         if (state.status === "locked") await wallet.unlock(password);
         else if (mode === "restore-password") {
           if(restoreKind==="ordinary"&&!ordinaryImportConfirmed)throw new Error("Confirm that Arket trade recovery is not included.");
-          await wallet.restore(phrase, password,restoreKind==="ordinary");
+          const restored=await wallet.restore(phrase, password,restoreKind==="ordinary");
+          if(restoreKind==="arket")setRestoredSession(restored.state?.sessionActor);
         }
         else {
           await wallet.protect(password);
@@ -918,6 +922,12 @@ export function WalletPanel({
             </Button>
           </div>
         </HomeBalance>
+        {restoredSession && restoredSession===state.sessionActor && state.connected &&
+          state.preparation?.phase==="ready" && !state.discoveryRequired && !state.marketRecoveryRequired &&
+          <div className="wallet-security-line restore-arrival">
+            <span role="status">Wallet restored</span>
+            <Button variant="quiet" onClick={()=>setRestoredSession(undefined)}>Dismiss</Button>
+          </div>}
         {state.marketRecoveryRequired && <section className="home-recovery" aria-label="Trade recovery">
           <h2>{state.preparation?.phase === "paused" ? "Account recovery needs attention" : "Checking trade records"}</h2>
           <p>{state.preparation?.phase === "paused" ? state.preparation.message : "You can browse while Arket checks saved trades, payments and reservations. Keep your old device until you’ve checked them."}</p>
@@ -1010,7 +1020,10 @@ export function WalletPanel({
       </div>
       <div hidden={view !== "settings"} className="settings-page">
         {settingsTab!=="menu"&&<Button variant="quiet" className="settings-back" onClick={()=>onSettings("menu")}><ArrowLeft aria-hidden="true"/> Settings</Button>}
-        <header className="page-title"><h1>{settingsTab==="menu"?"Settings":settingsLabels[settingsTab]}</h1></header>
+        <header className="page-title">
+          <h1>{settingsTab==="menu"?"Settings":settingsLabels[settingsTab]}</h1>
+          {view==="settings" && settingsTab==="menu" && <HelpMenu/>}
+        </header>
         {settingsTab==="menu"&&<nav aria-label="Settings sections">
           {settingsGroups.map(({title,items})=><section className="settings-menu" key={title}>
             <h2>{title}</h2>

@@ -1,0 +1,26 @@
+/* Keep one cutout as a separate layer while the new paper shape settles.
+   Names and the selected appearance change without waiting for animation. */
+.persona-impression {
+  position: absolute;
+  inset: 0;
+  background: center / contain no-repeat;
+  transform: var(--pose) var(--facing);
+}
+.persona-impression.is-fading {
+  animation: fade-impression 400ms ease-in-out both;
+}
+.persona-impression.is-fading + .identity-expression {
+  animation: change-drawing 400ms ease-in-out both;
+}
+@keyframes fade-impression {
+  0% { opacity: 1; }
+  65%, 100% { opacity: 0; transform: var(--pose) var(--facing) scale(.95); }
+}
+@keyframes change-drawing {
+  0%, 18% { opacity: 0; transform: var(--pose) scale(.97); }
+  78%, 100% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .persona-impression { display: none; }
+  .persona-impression.is-fading + .identity-expression { animation: none; }
+}

@@ -139,6 +139,7 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   }
   if(["disputed","adjudicating","resolved"].includes(scene.state)){
     d.dispute=labCommand("dispute",LAB_PEOPLE.buyer.actor);d.outcome="dispute";
+    d.statementDeadline=Math.floor(now/1000)+(selection.scenario==="stale"?-60:23*3600+42*60);
     if(selection.scene!=="disputed")d.evidence={[actor]:labCommand("evidence",actor,{chatDisclosure:"all"})};
     if(["ruling-buyer","ruling-seller","adjudicating","resolved"].includes(selection.scene)){
       const signer=selection.scene==="ruling-seller"?"seller":"buyer";d.approvers=signer;
@@ -148,6 +149,7 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
     }
   }
   const trade:Trade={id:"lab-only-334772",revision:"1",state:scene.state,maker_role:selection.maker,maker:maker.actor,...(!unmatched?{taker:taker.actor}:{}),principal_sats:"100000",minimum_sats:"100000",maximum_sats:"100000",maximum_fiat_minor:"10000",trade_window:window,fiat_currency:rate.currency,fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify(d)};
+  if(scene.state==="completed") trade.event_at=new Date(now).toISOString();
   const roles:TradeDetails["locks"][number]["role"][]=scene.state==="draft"?[]:unmatched?["maker_bond"]:["maker_bond","taker_bond"];
   d.locks=roles.map((role,i)=>({role,txid:String(i+1).repeat(64),vout:0,value:lockValue(trade,d,role),script:"00"}));
   const retired=unmatched&&selection.scenario==="retired";

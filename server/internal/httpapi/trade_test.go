@@ -1159,12 +1159,17 @@ func TestConcurrentChatIsIncludedOrRejectedAtDisputeBoundary(t *testing.T) {
 
 func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
-		for _, recipient := range []string{"buyer", "seller"} {
-			t.Run(role+"/"+recipient, func(t *testing.T) {
+		for _, variant := range []string{"buyer", "seller", "timeout"} {
+			t.Run(role+"/"+variant, func(t *testing.T) {
+				recipient := variant
+				if variant == "timeout" {
+					recipient = "buyer"
+				}
 				f := fundedCancellation(t, role, "payment_sent")
 				d, _ := market.ReadDetails(f.trade)
 				opening := tradeSigned(f.buyer, f.trade, "dispute", market.TradePayload{Generation: d.Generation, PreviousState: string(f.trade.State), Refresh: f.refresh, Locks: d.Locks})
 				var receipt wire.Receipt
+				started := time.Now().Unix()
 				f.buyer.call(t, "command", opening, 200, &receipt)
 				original := f.buyer.call(t, "command", opening, 200, nil)
 				again := f.buyer.call(t, "command", opening, 200, nil)
@@ -1173,10 +1178,17 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 				}
 				current := f.current()
 				d, _ = market.ReadDetails(current)
+				if d.StatementDeadline < started+86400 || d.StatementDeadline > time.Now().Unix()+86400 {
+					t.Fatalf("unexpected statement deadline: %d", d.StatementDeadline)
+				}
 				f.seller.call(t, "command", tradeSigned(f.seller, current, "release", releaseApproval(t, f.release)), 409, nil)
 				f.seller.call(t, "command", tradeSigned(f.seller, current, "cancel", market.TradePayload{PreviousState: "disputed", Payout: &f.refund}), 409, nil)
 				evidence := tradeSigned(f.buyer, current, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "none", ChatIDs: []string{}, Ciphers: []string{strings.Repeat("a", 100)}})
-				f.buyer.call(t, "command", evidence, 200, nil)
+				// Exercise both ways the deadline can pass, with zero or one statement.
+				empty := variant == "timeout" && role == "buyer"
+				if !empty {
+					f.buyer.call(t, "command", evidence, 200, nil)
+				}
 				current = f.current()
 				d, _ = market.ReadDetails(current)
 				f.buyer.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, nil)
@@ -1226,6 +1238,34 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 				}
 				payout := bundles[recipient]
 				payload := market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, Approvers: "either", Bundles: bundles, Allocation: d.Allocation, FeeSats: "0", PenaltySats: "0", Reviewed: true, EvidenceIDs: market.EvidenceIDs(d)}
+				signRuling := func(p market.TradePayload) wire.SignedTradeCommand {
+					return arbiterSigned(t, f.authority, current, "ruling", p)
+				}
+				if empty {
+					payload.NoStatementsAt = d.StatementDeadline
+				}
+				f.buyer.call(t, "arbiter", signRuling(payload), 409, nil)
+				if variant == "timeout" {
+					expired, _ := market.ReadDetails(current)
+					expired.StatementDeadline = time.Now().Unix()
+					settleDetails(t, f.db, current.Id, &expired)
+					if empty {
+						payload.NoStatementsAt = expired.StatementDeadline
+						omitted := payload
+						omitted.EvidenceIDs = nil
+						f.buyer.call(t, "arbiter", signRuling(omitted), 409, nil)
+					} else {
+						f.buyer.call(t, "command", evidence, 200, nil) // Exact retry after the cutoff.
+					}
+				}
+				status := 200
+				if variant == "timeout" {
+					status = 409
+				}
+				f.seller.call(t, "command", tradeSigned(f.seller, current, "evidence", market.TradePayload{Generation: d.Generation, Dispute: d.Dispute.Command.CommandId, ChatDisclosure: "none", Ciphers: []string{strings.Repeat("b", 100)}}), status, nil)
+				current = f.current()
+				latest, _ := market.ReadDetails(current)
+				payload.EvidenceIDs = market.EvidenceIDs(latest)
 				for _, bad := range []string{"penalty", "fee", "recipient", "evidence"} {
 					changed := payload
 					switch bad {
@@ -1238,9 +1278,9 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 					case "evidence":
 						changed.EvidenceIDs = []string{randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12]}
 					}
-					f.buyer.call(t, "arbiter", arbiterSigned(t, f.authority, current, "ruling", changed), 409, nil)
+					f.buyer.call(t, "arbiter", signRuling(changed), 409, nil)
 				}
-				ruling := arbiterSigned(t, f.authority, current, "ruling", payload)
+				ruling := signRuling(payload)
 				first := f.buyer.call(t, "arbiter", ruling, 200, nil)
 				retry := f.buyer.call(t, "arbiter", ruling, 200, nil)
 				if string(first) != string(retry) {
@@ -1250,6 +1290,25 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 				d, _ = market.ReadDetails(current)
 				if current.State != "disputed" || d.Released != nil {
 					t.Fatal("arbiter alone started spending")
+				}
+				if variant == "timeout" {
+					checkpoint := d
+					checkpoint.Evidence, checkpoint.Executor = nil, recipient
+					checkpoint.PriorRuling = &ruling
+					if err := market.RulingApproved(current, checkpoint, payout); err != nil {
+						t.Fatalf("lost the reviewed timeout in the financial checkpoint: %v", err)
+					}
+					changed := payload
+					if empty {
+						changed.NoStatementsAt--
+					} else {
+						changed.EvidenceIDs = []string{opening.Command.CommandId}
+					}
+					prior := signRuling(changed)
+					checkpoint.PriorRuling = &prior
+					if market.RulingApproved(current, checkpoint, payout) == nil {
+						t.Fatal("renewed ruling changed the original timeout review")
+					}
 				}
 				peer := f.buyer
 				if recipient == "buyer" {

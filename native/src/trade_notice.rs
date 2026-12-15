@@ -45,6 +45,7 @@ pub fn validate(items: &[Reminder]) -> Result<(), &'static str> {
                     item.kind.as_str(),
                     "funding_due"
                         | "payment_due"
+                        | "statement_due"
                         | "offer_due"
                         | "recover_due"
                         | "escrow_due"
@@ -92,6 +93,7 @@ mod tests {
         for kind in [
             "funding_due",
             "payment_due",
+            "statement_due",
             "offer_due",
             "recover_due",
             "escrow_due",

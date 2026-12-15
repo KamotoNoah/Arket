@@ -75,3 +75,13 @@ test("superseded requests disappear, and several trades share one alert without 
   assert.deepEqual(alerts.ingest([report("16"),{...report("17"),trade_id:"two"}],true,4),{kind:"multiple"});
   assert.equal(alerts.ingest([{...report("18"),trade_id:"three"}],true,5),undefined);
 });
+
+test("only platform replies in a dispute generate arbiter alerts and bursts stay quiet",()=>{
+  const reply=event("11","case_reply","disputed",{source:"platform"});
+  assert.equal(notificationKind({...reply,source:"peer"}),undefined);
+  assert.equal(notificationKind({...reply,state:"resolved"}),undefined);
+  assert.deepEqual(presentTradeUpdate(reply),{title:"The arbiter replied to you",attention:true});
+  const alerts=watch();
+  assert.deepEqual(alerts.ingest([reply],true,0),{kind:"case_reply",event:reply});
+  assert.equal(alerts.ingest([{...reply,seq:"12"}],true,1000),undefined);
+});

@@ -2,4 +2,7 @@
 @import "./onboarding.css";
 @import "./home.css";
 @import "./trading.css";
+@import "./market-refinements.css";
 @import "./wallet.css";
+@import "../trade/exchange.css";
+@import "../trade/case-chat.css";

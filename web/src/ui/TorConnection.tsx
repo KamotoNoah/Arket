@@ -37,6 +37,7 @@ export function TorConnection({ route, online }: {
         <path d="M12 2v4m0 0c1 4 7 5 7 10a7 7 0 0 1-14 0c0-5 6-6 7-10Z" />
         <path d="M12 6c0 4-3.5 6-3.5 10.2 0 3 1.5 5.3 3.5 6.8m0-17c0 4 3.5 6 3.5 10.2 0 3-1.5 5.3-3.5 6.8m0-12v9" />
       </svg>
+      <span>Tor</span>
     </Button>
     <Dialog title="Tor connection" open={open} onClose={() => { if (!resetting) setOpen(false); }}>
       <p role="status"><strong>{labels[route]}</strong></p>

@@ -195,6 +195,11 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
         await buyer.getByLabel("Statement for the platform").fill('No fiat changed hands. Please review the payment agreement in the conversation.');
         await step('dispute statement',buyer,'Send my statement',()=>expect(buyer.getByRole('heading',{name:"The platform is reviewing the case",exact:true})).toBeVisible({timeout:30000}));
       }
+      if(details(disputed).statementDeadline&&!details(disputed).evidence?.[participant(disputed,"seller").actor]){
+        await seller.getByLabel("Statement for the platform").fill("Please review the agreed payment and the seller’s deposit.");
+        await seller.getByRole("radio",{name:/Share no chat/}).check();
+        await step('seller dispute statement',seller,'Send my statement',()=>expect(seller.getByRole('heading',{name:"The platform is reviewing the case",exact:true})).toBeVisible({timeout:30000}));
+      }
       if(stopBeforeReview){
         const prepared=await snapshot(),d=details(prepared);
         verifyDispute(prepared,d);

@@ -27,7 +27,7 @@ const actions: Record<string, string> = {
   funding: "Funding prepared", lock: "Funds locked", payout: "Payout approved", replace_payout: "Renewed payout approved", paid: "Payment reported",
   release: "Release authorized", withdraw: "Offer withdrawn", cancel: "Cancellation requested", cancel_early:"Early cancellation approved", return_cancelled:"Independent return approved",
   decline: "Cancellation declined", retract: "Cancellation retracted", refund: "Refund approved",
-  prepared: "Payout preparation saved", complete: "Outcome observed", chat: "Message sent",
+  prepared: "Payout preparation saved", complete: "Outcome observed", chat: "Message sent", case_reply: "Arbiter replied",
   dispute: "Dispute opened", renew_escrow: "Escrow renewal approved", evidence: "Statement submitted", accept_ruling: "Ruling accepted",
   bitcoin: "Unilateral exit authorized", handoff_bitcoin: "Coordinator received the unilateral exit payout",
   review: "Case reviewed", ruling: "Ruling issued", admin: "Dashboard queried",
@@ -35,6 +35,13 @@ const actions: Record<string, string> = {
 const time = (value: string) => new Date(value).toLocaleString();
 const short = (value: string) => `${value.slice(0, 8)}…${value.slice(-6)}`;
 const defaults = (view: View): BoardQuery => ({ view, after: "", filter: view === "disputes" ? "open" : "" });
+function AwaitingReplies({roles}:{roles?:string[]}) {
+  if(!roles?.length)return null;
+  const both=roles.includes("buyer")&&roles.includes("seller");
+  return <p className="caption admin-reply-needed">
+    {both?"Buyer and seller awaiting replies":roles.includes("buyer")?"Buyer awaiting reply":"Seller awaiting reply"}
+  </p>;
+}
 function dayBoundary(day: string, end = false) {
   if (!day) return "";
   const date = new Date(`${day}T00:00:00`);
@@ -63,6 +70,7 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
       const result = await query({ ...selected, after });
       if (current === version.current) setSnapshot(previous => after && previous ? {
         ...result, trades: [...previous.trades, ...result.trades],
+        awaiting_replies:{...previous.awaiting_replies,...result.awaiting_replies},
         activity: [...previous.activity, ...result.activity], logs: [...previous.logs, ...result.logs],
       } : result);
     } catch (e) {
@@ -70,6 +78,25 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
     } finally { if (current === version.current) setBusy(false); }
   }
   useEffect(() => { void load(applied); return () => { version.current++; }; }, [applied, revision]);
+  // Refresh the visible first page quietly. Preserve expanded pagination,
+  // pending filters and the case being reviewed. No conversation text is read.
+  useEffect(()=>{
+    if(view!=="disputes"||disabled||busy||selected||!snapshot||snapshot.trades.length>50)return;
+    const current=version.current;
+    let stopped=false,reading=false;
+    async function refresh(){
+      if(stopped||reading||current!==version.current||document.visibilityState!=="visible")return;
+      reading=true;
+      try{
+        const result=await query(applied);
+        if(!stopped&&current===version.current)setSnapshot(result);
+      }catch{/* Keep the last page until the next refresh. */}
+      finally{reading=false;}
+    }
+    const timer=setInterval(refresh,30000);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{stopped=true;clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[view,disabled,busy,selected,snapshot,query,applied]);
   function select(value: BoardQuery) {
     version.current++; setSnapshot(undefined); setError(""); setDraft(value); setApplied(value); setDates({ from: "", until: "" });
   }
@@ -125,7 +152,8 @@ export function AdminBoard({ query, onSelect, disabled, revision }: {
       <p className="caption admin-result-count" role="status">{rows} {rows === 1 ? "record" : "records"} loaded{snapshot.next ? " · More available" : ""}{applied.search && draft.search !== applied.search ? ` · "${applied.search}"` : ""}</p>
       {(view === "disputes" || view === "trades") && <div className="admin-records">
         {snapshot.trades.length === 0 ? <p className="admin-empty">No trades match these filters.</p> : snapshot.trades.map(trade => <article className="admin-trade-row" key={trade.id}>
-          <div><Button variant="quiet" className="admin-trade-link" onClick={()=>inspect(trade.id)}>Trade {trade.id.slice(-6)}<ArrowUpRight aria-hidden="true" /></Button><p className="caption">{trade.maker_role === "buyer" ? "Buy" : "Sell"} offer · Revision {trade.revision}</p><span className="admin-reference">{trade.id}</span></div>
+          <div><Button variant="quiet" className="admin-trade-link" onClick={()=>inspect(trade.id)}>Trade {trade.id.slice(-6)}<ArrowUpRight aria-hidden="true" /></Button><p className="caption">{trade.maker_role === "buyer" ? "Buy" : "Sell"} offer · Revision {trade.revision}</p><span className="admin-reference">{trade.id}</span>
+            <AwaitingReplies roles={snapshot.awaiting_replies?.[trade.id]}/></div>
           <div className="admin-amount"><strong>{Number(trade.principal_sats).toLocaleString()} sats</strong><p className="caption">{stateLabel(trade.state)}</p></div>
           <div className="admin-row-actions">
             {onSelect&&["disputed", "adjudicating", "resolved"].includes(trade.state) && <Button disabled={disabled} onClick={() => onSelect(trade.id)}>Review case<ArrowUpRight aria-hidden="true" /></Button>}

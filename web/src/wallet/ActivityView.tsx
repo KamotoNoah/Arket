@@ -1,7 +1,9 @@
-import {memo,type ReactNode} from "react";
-import {Button,Dialog,Disclosure} from "../ui/controls";
-import {ArrowDownLeft,ArrowUpRight,RefreshCw,LockKeyhole,Clock3} from "lucide-react";
+import {memo,useId,type ReactNode} from "react";
+import {Button,Dialog,Disclosure,Empty} from "../ui/controls";
+import {ArrowDownLeft,ArrowUpRight,RefreshCw,LockKeyhole,Clock3,Undo2,Handshake,ChevronRight} from "lucide-react";
 import {sats} from "../protocol";
+import {ActivityDays,ActivityTime} from "../ui/ActivityDates";
+import {activitySign} from "./activity-presentation";
 import type {WalletActivity as Entry} from "./activity";
 
 export type Confirmation = { id: string; pending: boolean; error?: string };
@@ -27,6 +29,23 @@ function activityStatus(row: Entry) {
       ? "Ark withdrawal complete. Bitcoin confirmation pending."
       : status[row.status];
 }
+const recordedAt = (row: Entry) => row.createdAt;
+
+export function PaymentHistory({ items, showEmpty, children }: {
+  items: Entry[];
+  showEmpty: boolean;
+  children: (entry: Entry) => ReactNode;
+}) {
+  if (!items.length && showEmpty) return (
+    <Empty title="No wallet payments yet.">
+      Send or receive Bitcoin to get started.
+    </Empty>
+  );
+  return <div className="payment-history">
+    <ActivityDays items={items} timestamp={recordedAt}>{children}</ActivityDays>
+  </div>;
+}
+
 // Wallet state/progress updates keep this list mounted. Unchanged presentation
 // rows retain identity at the merge above, so React need not format/reconcile a
 // thousand hidden rows during chat or a financial effect.
@@ -47,55 +66,63 @@ export const ActivityRow = memo(function ActivityRow({
   children?:ReactNode;
   checkBitcoin?: (id: string) => Promise<void>;
 }) {
-  const pendingTrade = row.kind==="Trade" && row.net===undefined;
+  const description = useId();
+  const pendingTrade = row.kind === "Trade" && row.net === undefined;
   const title = row.kind === "Trade lock" ? `Locked for trade ${row.tradeID!.slice(-6)}`
     : row.kind === "Trade" ? `Trade ${row.tradeID!.slice(-6)}` : row.kind;
-  const sign = !row.net ? "" : row.net > 0 ? "+" : "−";
   const direction = pendingTrade ? "pending" : row.kind === "Trade lock" ? "locked"
     : row.kind === "Ark renewal" ? "renewal" : row.direction;
   const label = direction === "locked" ? "Locked" : row.net === 0 ? "No net change"
     : direction === "renewal" ? "Renewal" : direction === "in" ? "Incoming" : "Outgoing";
-  const Direction =
-    pendingTrade ? Clock3 : direction === "locked" ? LockKeyhole : direction === "renewal"
-      ? RefreshCw
-      : row.direction === "in"
-        ? ArrowDownLeft
-        : ArrowUpRight;
+  const sign = activitySign(row);
+  const Direction = row.status === "refunded" ? Undo2 : direction === "locked" ? LockKeyhole
+    : direction === "renewal" ? RefreshCw : pendingTrade ? Clock3 : row.kind === "Trade" ? Handshake
+    : row.direction === "in" ? ArrowDownLeft : ArrowUpRight;
+  const saved = !row.tradeID && !row.lightningReceiptID && !row.nativeIntent && ["prepared", "submitted"].includes(row.status);
+  const action = row.tradeID ? "Open trade"
+    : row.lightningReceiptID ? selected ? "Close Lightning details"
+      : ["completed", "refunded", "expired"].includes(row.status) ? "View Lightning receipt" : "View Lightning details"
+    : saved ? "View saved operation in wallet" : "View receipt";
+  const canCheck = row.kind === "Bitcoin withdrawal" &&
+    (row.nativeIntent || ["observed", "broadcast", "confirmed"].includes(row.status));
+  const statusText = activityStatus(row);
   return (
     <article
       className="payment-history-row"
       data-wallet-activity-id={row.id}
       data-status={row.status}
       data-direction={direction}
+      data-sign={sign}
     >
       <Direction aria-hidden="true" />
-      <div className="payment-history-detail">
-        <strong className="payment-history-title">
-          <span>{title}</span>
-          <span className="sr-only"> · </span>
-          <span>{pendingTrade ? "Pending" : `${sign}${sats(String(row.amount))} sats`}</span>
-        </strong>
-        <small className="payment-history-meta">
-          {row.createdAt !== undefined && (
-            <time dateTime={new Date(row.createdAt).toISOString()}>
-              {new Date(row.createdAt).toLocaleString()}
-            </time>
-          )}
-          {!pendingTrade && <span className="status-label">{label}</span>}
-        </small>
-        <div className="payment-history-info">
-          <small>
-            {activityStatus(row)}
-            {row.backupPending
-              ? ["completed", "observed", "broadcast", "confirmed"].includes(
-                  row.status,
-                )
-                ? " · completion backup pending"
-                : " · backup pending"
-              : ""}
-          </small>
-          {row.fee !== undefined && (
-            <small>{row.kind==="Bitcoin withdrawal"?"Fee":"Quoted fee"}: {sats(String(row.fee))} sats{row.kind==="Bitcoin withdrawal"?` · Total ${sats(String(row.amount+row.fee))} sats`:""}</small>
+      <button type="button" className="payment-entry" aria-label={action} aria-describedby={description}
+        aria-expanded={row.lightningReceiptID ? selected : undefined}
+        aria-haspopup={!row.tradeID && !saved ? "dialog" : undefined}
+        onClick={() => openWallet(row)}>
+        <span id={description} className="payment-history-detail">
+          <strong className="payment-history-title">
+            <span>{title}</span>
+            <span className="sr-only"> · </span>
+            <span className="payment-value">
+              {pendingTrade ? "Pending" : <>
+                <span aria-hidden="true" data-sign={sign}/>{sats(String(row.amount))} sats
+              </>}
+            </span>
+          </strong>
+          <span className="payment-history-info">
+            <span>
+              {statusText}
+              {row.backupPending
+                ? ["completed", "observed", "broadcast", "confirmed"].includes(row.status)
+                  ? " · completion backup pending"
+                  : " · backup pending"
+                : ""}
+            </span>
+            <ActivityTime at={row.createdAt}/>
+          </span>
+          {!pendingTrade && <span className="status-label sr-only">{label}</span>}
+          {row.fee !== undefined && (row.fee !== 0 || row.kind === "Bitcoin withdrawal") && (
+            <small>{row.kind==="Bitcoin withdrawal"?"Fee":"Quoted fee"}: {sats(String(row.fee))} sats{row.kind==="Bitcoin withdrawal" ? ` · Total ${sats(String(row.amount+row.fee))} sats` : ""}</small>
           )}
           {row.refundedAmount !== undefined && (
             <small>Returned: {sats(String(row.refundedAmount))} sats</small>
@@ -106,42 +133,21 @@ export const ActivityRow = memo(function ActivityRow({
               {row.txid}
             </span>
           )}
-        </div>
-        <div className="payment-history-actions">
-          {checkBitcoin && row.kind === "Bitcoin withdrawal" &&
-            (row.nativeIntent||["observed", "broadcast", "confirmed"].includes(row.status)) && (
-                <Button
-                  variant="quiet"
-                  disabled={confirmation?.id === row.id && confirmation.pending}
-                  onClick={() => void checkBitcoin(row.id)}
-                >
-                  {confirmation?.id === row.id && confirmation.pending
-                    ? "Checking Bitcoin confirmation…"
-                    : "Check Bitcoin confirmation"}
-                </Button>
-            )}
-          {confirmation?.id === row.id && confirmation.error && (
-            <small role="status">{confirmation.error}</small>
-          )}
-          {row.tradeID ? (<Button variant="quiet" onClick={()=>openWallet(row)}>Open trade</Button>) : row.lightningReceiptID ? (
-            <Button variant="quiet" aria-expanded={selected} onClick={() => openWallet(row)}>
-              {selected?"Close Lightning details":["completed","refunded","expired"].includes(row.status)?"View Lightning receipt":"View Lightning details"}
-            </Button>
-          ) : !row.nativeIntent && ["prepared", "submitted"].includes(row.status) ? (
-            <Button variant="quiet" onClick={() => void openWallet(row)}>
-              View saved operation in wallet →
-            </Button>
-          ) : (
-            <Button variant="quiet" aria-haspopup="dialog" onClick={() => openWallet(row)}>
-              View receipt
-            </Button>
-          )}
-          {row.tradeID && row.breakdown && (
-            <Button variant="quiet" onClick={() => onMovementReceipt(row.id)}>View movement receipt</Button>
-          )}
-        </div>
-        {children}
-      </div>
+        </span>
+        <ChevronRight aria-hidden="true" />
+      </button>
+      {checkBitcoin && canCheck && (
+        <Button variant="quiet" className="payment-history-action"
+          disabled={confirmation?.pending}
+          onClick={() => void checkBitcoin(row.id)}>
+          {confirmation?.pending ? "Checking Bitcoin confirmation…" : "Check Bitcoin confirmation"}
+        </Button>
+      )}
+      {confirmation?.error && <small role="status">{confirmation.error}</small>}
+      {row.tradeID && row.breakdown && (
+        <Button variant="quiet" className="payment-history-action" onClick={() => onMovementReceipt(row.id)}>View movement receipt</Button>
+      )}
+      {children}
     </article>
   );
 });

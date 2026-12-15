@@ -8,7 +8,7 @@ export function PersonaChoice({appearance,disabled,onChange,offer}:{
 }){
   return <section className="offer-persona-choice" aria-label={offer?"Your name and picture for this offer":"Your name and picture for this trade"}>
     <span className="persona-preview" aria-live="polite" aria-atomic="true">
-      <Persona publicKey={appearance} appearance={appearance} tint/>
+      <Persona publicKey={appearance} preview tint/>
     </span>
     <Button variant="quiet" disabled={disabled} onClick={()=>{
       onChange(freshPersonaAppearance());

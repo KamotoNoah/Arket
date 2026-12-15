@@ -5,14 +5,14 @@ export { hallmarkSvg };
 
 // Common coordinates for the live portrait and the system notification icon.
 // SVG layers are generated once per identity and stay still across expressions.
-export function portraitArt(persona) {
+export function portraitArt(persona, from) {
   check(persona.paletteIndex, PALETTES.length);
   check(persona.framingIndex, FRAMINGS.length);
   check(persona.backgroundIndex, BACKGROUNDS.length);
   check(persona.accentIndex, ACCENTS.length);
   check(persona.patternIndex, PATTERNS.length);
   const p = PALETTES[persona.paletteIndex];
-  const frame = paperDisc(persona, p);
+  const frame = paperDisc(persona, p, from);
   const seal = `<g data-persona-badge="${persona.mark ? "fingerprint" : "artwork"}" opacity=".18" transform="translate(10 63)">${hallmarkSvg(persona, 15)}</g>`;
   const angle = [0, 0, -4, 4][persona.framingIndex];
   const width = persona.framingIndex === 1 ? 100 : 95;

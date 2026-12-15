@@ -10,7 +10,9 @@ Nostr is how your wallet sends messages through servers called **relays**. Who c
 
 Anyone browsing Market can read **Public instructions**. Owl can use that space to ask for a bank transfer in US dollars. Once the trade is secure, Owl sends Rabbit the account number in chat.
 
-If either trader [opens a dispute](../problems/cancel-dispute.md), Arket closes the chat. Under **Share chat with the platform**, each trader can send the complete conversation to the arbitrator or choose **Share no chat**. You can’t pick individual messages. Your partner decides whether to share their copy.
+If either trader [opens a dispute](../problems/cancel-dispute.md), Arket freezes the trade chat. Each trader can send the complete conversation to the arbiter with their statement or choose **Share no chat**. You can’t pick individual messages. Your partner decides whether to share their copy.
+
+Each trader also has a separate, private **Arbiter chat**. The platform arbiter can read your messages. The other trader can’t.
 
 ### Inspect: How does chat stay private?
 

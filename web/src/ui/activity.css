@@ -1,0 +1,138 @@
+/* The date and amount columns share the same rhythm across both Activity tabs. */
+.activity-day {
+  margin: var(--s6) 0 var(--s1);
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  font-weight: var(--type-weight-semibold);
+  letter-spacing: normal;
+}
+.activity-day:first-child { margin-top: var(--s3); }
+.activity-time {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  white-space: nowrap;
+}
+.trade-history-status {
+  display: flex;
+  gap: 0 var(--s2);
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+.trade-history-status .activity-time { color: var(--faint); }
+
+.activity-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+.activity-toolbar p { font-size: var(--type-size-label); color: var(--muted); }
+.activity-toolbar button { padding-inline: var(--s2); }
+/* Use one shared slot, so refresh cannot move a payment under the pointer. */
+.activity-copy { display: grid; align-items: center; }
+.activity-copy p { grid-area: 1 / 1; }
+.payment-history {
+  container: payments / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.payment-history-row {
+  --entry-inset: 32px;
+  position: relative;
+  border-block-end: 1px solid var(--border);
+}
+.payment-history-row > svg {
+  position: absolute;
+  top: var(--s4);
+  width: 20px;
+  height: 20px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.payment-history-row[data-sign="+"] > svg,
+.payment-history-row[data-sign="+"] .payment-value { color: var(--positive); }
+.payment-history-row[data-sign="−"] > svg { color: var(--negative); }
+.payment-history-row[data-direction="locked"] > svg { color: var(--caution); }
+.payment-history-row[data-status="refunded"] > svg { color: var(--accent); }
+.payment-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: center;
+  width: 100%;
+  min-height: 72px;
+  padding: var(--s4) 0 var(--s4) var(--entry-inset);
+  background: transparent;
+  text-align: start;
+  border: 0;
+  border-radius: 0;
+  outline-offset: -2px;
+  transition: background-color var(--fast) var(--ease);
+}
+.payment-entry:is(:hover,:focus-visible) { background: var(--surface); }
+.payment-entry:active { background: var(--raised); }
+.payment-entry > svg { color: var(--faint); width: 15px; height: 15px; }
+.payment-history-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.payment-history-title, .payment-history-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+  align-items: baseline;
+  column-gap: var(--s2);
+  overflow-wrap: anywhere;
+}
+.payment-history-title { font-size: var(--type-size-reading); }
+.payment-value { text-align: end; }
+.payment-value > [data-sign]::before { content: attr(data-sign); }
+.payment-history-detail small, .payment-history-info {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  overflow-wrap: anywhere;
+}
+.payment-history-info .activity-time { text-align: end; }
+.payment-reference {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--faint);
+  font-size: var(--type-size-meta);
+}
+.payment-entry:has(+ .payment-history-action) { padding-bottom: var(--s1); }
+.payment-history-action.button {
+  margin-inline-start: var(--entry-inset);
+  max-width: calc(100% - var(--entry-inset));
+  padding-inline: 0;
+  color: var(--accent);
+  text-align: start;
+}
+.payment-history-row > small[role="status"] { display: block; padding-bottom: var(--s3); }
+
+@container payments (max-width: 359px) {
+  .payment-history-row { --entry-inset: 26px; }
+  .payment-history-title { font-size: var(--type-size-body); }
+  .payment-entry { gap: var(--s1); }
+  .payment-history-info, .payment-history-info .activity-time { font-size: .8125rem; }
+}
+@container payments (min-width: 700px) {
+  .payment-history-detail {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(11rem, auto);
+    column-gap: var(--s4);
+    align-items: baseline;
+  }
+  .payment-history-title {
+    grid-area: 1 / 1 / 2 / -1;
+    grid-template-columns: subgrid;
+    column-gap: inherit;
+  }
+  .payment-history-info { display: contents; }
+  .payment-history-info > span { grid-area: 1 / 2; }
+  .payment-value { grid-area: 1 / 3; }
+  .payment-history-info .activity-time { grid-area: 2 / 1; text-align: start; }
+  .payment-history-detail > :is(small,.payment-reference) { grid-column: 2 / -1; }
+}
+@container (min-width: 700px) {
+  .trade-history-status { justify-content: space-between; }
+}

@@ -150,10 +150,10 @@ func (a *API) applyTradeCall(ctx context.Context, session authSession, signed wi
 		failure = &applicationError{403, "trade_signature", "Financial trade command is invalid for this persona."}
 		return
 	}
-	return a.applyAuthenticatedTrade(ctx, signed, arbiter)
+	return a.applyAuthenticatedTrade(ctx, signed, arbiter, nil)
 }
 
-func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTradeCommand, arbiter bool) (result applicationResult, failure *applicationError) {
+func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTradeCommand, arbiter bool, reviewed map[string]string) (result applicationResult, failure *applicationError) {
 	start := time.Now()
 	c := signed.Command
 	var recoveryAccount string
@@ -657,7 +657,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			d.FollowUpAt = max(d.FollowUpAt, d.EscrowExpiresAt-int64(ark.DisputeRefreshWindow/(2*time.Second)))
 		}
 	case "ruling":
-		if !arbiter || t.State != "disputed" || d.Ruling != nil || d.Dispute == nil || len(d.Funding) > 0 || !slices.Equal(p.EvidenceIDs, market.EvidenceIDs(d)) {
+		if !arbiter || t.State != "disputed" || d.Ruling != nil || d.Dispute == nil || len(d.Funding) > 0 || !market.RulingStatementsValid(d, p, time.Now().Unix()) {
 			reject("ruling must cover the current dispute statements and frozen transcript disclosures.")
 			return
 		}
@@ -1090,7 +1090,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	if c.Action == "chat" {
 		chat = &signed
 	}
-	out, e := a.Store.ApplyTrade(ctx, c, t, chat, observedExpiry, window, commit)
+	var out store.Result
+	if c.Action == "ruling" {
+		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, reviewed)
+	} else {
+		out, e = a.Store.ApplyTrade(ctx, c, t, chat, observedExpiry, window, commit)
+	}
 	if e != nil {
 		failure = internalError(e)
 		return

@@ -10,6 +10,7 @@ test("metadata and reads do not inherit the trade funding gate",()=>{
   for(const action of ["pause","resume","discard"] as const)
     assert.deepEqual(commandContention({method:"tradeAction",trade,action}),{});
   assert.deepEqual(commandContention({method:"tradeChat",trade}),{});
+  assert.deepEqual(commandContention({method:"caseChat",trade}),{});
   assert.equal(commandContention({method:"tradeAction",trade,action:"match"}).sdk,undefined);
   assert.equal(commandContention({method:"tradeAction",trade,action:"release"}).sdk,"tradeFunding");
   assert.deepEqual(commandContention({method:"tradeAction",trade,action:"sync"}),{deferTradeSync:true});
@@ -19,6 +20,7 @@ test("handover distinguishes posted effects, worker-owned work and interruptible
   assert.equal(handoverAdmission("tradeAction"),"posted");
   assert.equal(handoverAdmission("discover"),"worker");
   assert.equal(handoverAdmission("cacheTrades"),"worker");
+  assert.equal(handoverAdmission("caseChat"),"worker");
   assert.equal(handoverAdmission("connect"),"interruptible");
   assert.equal(handoverAdmission("configure"),"interruptible");
 });

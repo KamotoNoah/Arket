@@ -208,6 +208,40 @@ async function pagedWallet(browser:Browser,count:number,rows = pending(count)){
   };
 }
 
+test("wallet activity groups local dates and keeps the full receipt row operable",async({browser})=>{
+  const rows=pending(4).map((row,i):Entry=>({...row,status:i===3?"cancelled":"completed",direction:i?"out":"in"}));
+  const f=await pagedWallet(browser,rows.length,rows);
+  try {
+    const [today,yesterday]=await f.page.evaluate(()=>{
+      const date=new Date();
+      const current=date.setHours(12,0,0,0);
+      return [current,date.setDate(date.getDate()-1)];
+    });
+    f.fixture.rows=rows.map((row,i)=>({...row,createdAt:[today,today-60000,yesterday,undefined][i]}));
+    await f.hint();
+    await expect(f.activity.getByRole("heading")).toHaveText(["Today","Yesterday","Date unavailable"]);
+    await expect(f.row("entry-0").locator("time")).toHaveAttribute("datetime",new Date(today).toISOString());
+    await expect(f.row("entry-0")).toHaveAttribute("data-sign","+");
+    await expect(f.row("entry-1")).toHaveAttribute("data-sign","−");
+    await expect(f.row("entry-3")).toHaveAttribute("data-sign","");
+    await expect(f.row("entry-3").locator("time")).toHaveCount(0);
+    for(const width of [320,390,1440]){
+      await f.page.setViewportSize({width,height:760});
+      const row=f.row("entry-0"),button=row.getByRole("button",{name:"View receipt",exact:true});
+      const target=(await button.boundingBox())!,bounds=(await row.boundingBox())!;
+      expect(target.width).toBeCloseTo(bounds.width,0);
+      expect(target.height).toBeGreaterThanOrEqual(44);
+      if(width===320)await row.locator(".payment-value").click();
+      else await button.press("Enter");
+      const dialog=f.page.getByRole("dialog",{name:"Bitcoin received"});
+      await expect(dialog).toBeVisible();
+      await f.page.keyboard.press("Escape");
+      await expect(button).toBeFocused();
+    }
+    await f.unchanged();
+  }finally{await f.close();}
+});
+
 test("a completion crossing the first page boundary updates in place without losing scroll or trade selection",async({browser})=>{
   const f=await pagedWallet(browser,51);try{
     const first=await f.row("entry-0").elementHandle();

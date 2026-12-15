@@ -1,4 +1,5 @@
 @import "./typography.css";
+@import "./persona-choice.css";
 
 /* One presentation system. Desktop: 224px navigation + 64px gutters leaves
    1152px at 1440; selected trades use a 304px index + 24px gap + fluid detail. */
@@ -517,6 +518,15 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   font-size: var(--type-size-meta);
   flex-shrink: 0;
 }
+.tor-connection-indicator > span, .wallet-lock > span, .trade-updates-label { display: none; }
+.shell-topbar > .tor-connection-indicator {
+  width: auto;
+  min-width: 44px;
+  padding-inline: var(--s1);
+}
+@media (min-width: 381px) {
+  .shell-topbar > .tor-connection-indicator > span { display: inline; }
+}
 .tor-connection-indicator[data-route="ready"] { color: var(--positive); }
 .tor-connection-indicator:is([data-route="connecting"], [data-route="reconnecting"]) svg {
   animation: onion-connect 1.4s ease-in-out infinite alternate;
@@ -560,8 +570,6 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
 .help-menu svg { width: 17px; height: 17px; }
 @media (max-width: 700px) {
   .account-controls { gap: 0; }
-  .is-unlocked .help-menu-trigger { width: 44px; padding: 0; margin: 0; }
-  .is-unlocked .help-menu-trigger span { display: none; }
 }
 .shell-sidebar {
   position: fixed;
@@ -576,12 +584,12 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   background: var(--background);
   z-index: 10;
 }
-.shell-sidebar nav {
+.shell-sidebar > nav {
   position: relative;
   display: grid;
   gap: var(--s1);
 }
-.shell-sidebar nav button {
+.shell-sidebar > nav button {
   border: 0;
   background: transparent;
   display: flex;
@@ -596,21 +604,22 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   font-size: var(--type-size-reading);
   transition: color var(--fast), background-color var(--fast);
 }
-.shell-sidebar nav button[aria-current] {
+.shell-sidebar > nav button[aria-current] {
   color: var(--text);
   font-weight: var(--type-weight-semibold);
 }
-.shell-sidebar nav button[aria-current] svg { stroke-width: 2.25; }
+.shell-sidebar > nav button[aria-current] svg { stroke-width: 2.25; }
 @media (hover: hover) {
-  .shell-sidebar nav button:hover { background: var(--surface); color: var(--text); }
+  .shell-sidebar > nav button:hover { background: var(--surface); color: var(--text); }
 }
-.shell-sidebar nav button svg {
+.shell-sidebar > nav button svg {
+  transform-origin: 50% 60%;
   width: 18px;
   height: 18px;
   position: relative;
   z-index: 1;
 }
-.shell-sidebar nav button > span {
+.shell-sidebar > nav button > span {
   position: relative;
   z-index: 1;
 }
@@ -627,23 +636,33 @@ input[inputmode="decimal"], input[inputmode="numeric"] {
   position: relative;
   z-index: 1;
 }
-.shell-sidebar nav button[aria-current] .nav-count {
+.shell-sidebar > nav button[aria-current] .nav-count {
   color: var(--text);
   border-color: var(--control);
 }
 .sidebar-footnote {
   margin-top: auto;
-  padding: var(--s3);
-  font-size: var(--type-size-meta);
-  color: var(--muted);
-  line-height: var(--type-leading-reading);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
-.sidebar-footnote .connection-dot {
-  margin-right: var(--s2);
-}
-.sidebar-footnote small {
-  display: block;
-  margin-top: var(--s2);
+.sidebar-footnote .connection-dot { margin-inline: var(--s3); }
+.sidebar-footnote .help-menu-trigger { display: none; }
+.settings-page .help-menu-trigger { margin: 0; padding-inline: var(--s2); }
+@media (min-width: 881px) and (min-height: 541px) {
+  .sidebar-footnote .help-menu-trigger {
+    display: inline-flex;
+    gap: var(--s3);
+    padding-inline: var(--s3);
+    font-size: var(--type-size-reading);
+    font-weight: var(--type-weight-medium);
+  }
+  .settings-page .help-menu-trigger { display: none; }
+  .account-controls :is(.wallet-lock, .trade-updates-trigger) {
+    width: auto;
+    padding-inline: var(--s3);
+  }
+  .wallet-lock > span, .trade-updates-label { display: inline; }
 }
 .shell-content {
   max-width: calc(var(--content) + 64px);
@@ -1364,7 +1383,8 @@ body:has(dialog[open]) {
   font-variant-numeric: var(--type-figures-data);
 }
 .market-premium { grid-area: premium; font-size: var(--type-size-label); }
-.market-expiry { grid-area: expiry; color: var(--muted); font-size: var(--type-size-meta); }
+.market-expiry { grid-area: expiry; display: flex; align-items: center; color: var(--muted); font-size: var(--type-size-meta); }
+.market-expiry .listing-clock { flex-direction: row-reverse; }
 .market-review { grid-area: review; color: var(--faint); }
 .market-row:is(:hover,:focus-visible) .market-review { color: var(--text); }
 /* Travel along the shaft, leaving the coin and label in place. A transition
@@ -2080,6 +2100,11 @@ body:has(dialog[open]) {
   .environment-label span {
     display: none;
   }
+  .is-unlocked button.environment-label {
+    padding: 0;
+    line-height: 1.15;
+    min-width: 60px;
+  }
   .shell-sidebar {
     inset: auto 0 0;
     width: 100%;
@@ -2091,12 +2116,12 @@ body:has(dialog[open]) {
   .sidebar-footnote {
     display: none;
   }
-  .shell-sidebar nav {
+  .shell-sidebar > nav {
     display: flex;
     justify-content: space-around;
     gap: 0;
   }
-  .shell-sidebar nav button {
+  .shell-sidebar > nav button {
     flex: 1;
     min-width: 0;
     flex-direction: column;
@@ -2106,11 +2131,11 @@ body:has(dialog[open]) {
     padding: var(--s1);
     min-height: 52px;
   }
-  .shell-sidebar nav button svg {
-    width: 18px;
-    height: 18px;
+  .shell-sidebar > nav button svg {
+    width: 20px;
+    height: 20px;
   }
-  .shell-sidebar nav button > .nav-count {
+  .shell-sidebar > nav button > .nav-count {
     position: absolute;
     inset-block-start: var(--s1);
     inset-inline-start: calc(50% + var(--s2));
@@ -2493,7 +2518,7 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 .backup-indicator { width:44px; height:44px; flex:none; }
 .backup-indicator > button { color:var(--muted); }
 .backup-indicator > button svg { width:18px; height:18px; }
-.backup-indicator[data-visible="false"] > button { visibility:hidden; }
+.backup-indicator[data-visible="false"] { display:none; }
 .backup-indicator[data-active="true"] > button svg { animation:backup-breathe 2.4s ease-in-out infinite; }
 .backup-popover { margin:0; padding:var(--s5); width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:var(--r1); box-shadow:0 8px 24px #0003; }
 .backup-details { display:grid; gap:var(--s3); font-size:var(--type-size-label); }
@@ -2608,7 +2633,7 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 .trade-updates-trigger { position:relative; flex:none; }
 .trade-updates-trigger svg { width:18px; height:18px; }
 .trade-update-dot { display:block; width:6px; height:6px; border-radius:50%; background:var(--text); }
-.trade-updates-trigger .trade-update-dot { position:absolute; top:10px; right:10px; box-shadow:0 0 0 2px var(--background); }
+.trade-updates-trigger .trade-update-dot { position:absolute; top:10px; inset-inline-start:25px; box-shadow:0 0 0 2px var(--raised); }
 .trade-updates-panel { width:min(360px,calc(100vw - 32px)); max-height:min(550px,calc(100dvh - 32px)); padding:var(--s3) var(--s4); }
 .trade-updates-heading,.trade-updates-footer { display:flex; align-items:center; justify-content:space-between; gap:var(--s2); }
 .trade-updates-heading h2 { font-size:var(--type-size-body); margin:0; }
@@ -2681,8 +2706,8 @@ button.receive-symbol { appearance:none; padding:0; border:0; border-radius:16px
   .market-row { grid-template-columns: auto minmax(0,1fr) auto; grid-template-areas: "side price price" "method method expiry"; row-gap: var(--s2); padding-block: var(--s3); }
   .market-price { grid-area: price; display: flex; align-items: center; gap: var(--s3); }
   .market-review { display: none; }
-  .market-row:has(.payment-method-label:nth-child(3)) { grid-template-areas: "side price price" "method method method" "expiry expiry expiry"; }
-  .market-row:has(.payment-method-label:nth-child(3)) .market-expiry { justify-self: start; }
+  /* Keep the clock beside the first payment method as additional methods wrap. */
+  .market-expiry { align-self: start; min-height: 1lh; }
 }
 
 .exit-funding, .exit-funding .payment-code {
@@ -2729,8 +2754,8 @@ button.receive-symbol { appearance:none; padding:0; border:0; border-radius:16px
     border: 0;
     border-inline-end: 1px solid var(--border);
   }
-  .shell-sidebar nav { display: grid; gap: var(--s1); }
-  .shell-sidebar nav button {
+  .shell-sidebar > nav { display: grid; gap: var(--s1); }
+  .shell-sidebar > nav button {
     flex-direction: column;
     justify-content: center;
     gap: var(--s1);
@@ -2738,7 +2763,7 @@ button.receive-symbol { appearance:none; padding:0; border:0; border-radius:16px
     font-size: var(--type-size-meta);
     min-height: 50px;
   }
-  .shell-sidebar nav button > .nav-count {
+  .shell-sidebar > nav button > .nav-count {
     position: absolute;
     inset-block-start: 0;
     inset-inline-start: calc(50% + var(--s2));
@@ -2762,13 +2787,5 @@ button.receive-symbol { appearance:none; padding:0; border:0; border-radius:16px
 @media (max-width: 380px) {
   .is-unlocked .shell-topbar { padding-inline: var(--s3) var(--s1); gap: var(--s2); }
   .is-unlocked .environment-label { flex-shrink: 0; max-width: 70px; }
-  .is-unlocked .shell-topbar:has(.tor-connection-indicator) { padding-inline: var(--s2) 0; gap: var(--s1); }
-  .is-unlocked .shell-topbar:has(.tor-connection-indicator):has(.environment-label) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0;
-  }
-  .is-unlocked .shell-topbar:has(.tor-connection-indicator) .brand { min-height: 30px; }
-  .is-unlocked .shell-topbar:has(.tor-connection-indicator) .brand-wordmark { max-height: 30px; }
-  .is-unlocked .shell-topbar:has(.tor-connection-indicator) .account-controls { grid-area: 1 / 2 / 3; }
+  .is-unlocked .shell-topbar:has(.tor-connection-indicator) { gap: var(--s1); }
 }

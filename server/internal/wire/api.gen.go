@@ -34,6 +34,7 @@ const (
 	ServiceRequestOperationArbiter       ServiceRequestOperation = "arbiter"
 	ServiceRequestOperationAuthenticate  ServiceRequestOperation = "authenticate"
 	ServiceRequestOperationAuthorize     ServiceRequestOperation = "authorize"
+	ServiceRequestOperationCaseChat      ServiceRequestOperation = "case_chat"
 	ServiceRequestOperationChallenge     ServiceRequestOperation = "challenge"
 	ServiceRequestOperationChanges       ServiceRequestOperation = "changes"
 	ServiceRequestOperationChat          ServiceRequestOperation = "chat"
@@ -247,14 +248,17 @@ type AdminSignature struct {
 
 // AdminSnapshot defines model for AdminSnapshot.
 type AdminSnapshot struct {
-	Activity      []AdminEvent       `json:"activity"`
-	CapturedAt    string             `json:"captured_at"`
-	Counts        *map[string]string `json:"counts,omitempty"`
-	Inspection    *AdminTrade        `json:"inspection,omitempty"`
-	Logs          []AdminLog         `json:"logs"`
-	LogsStartedAt string             `json:"logs_started_at"`
-	Next          *string            `json:"next,omitempty"`
-	Trades        []Trade            `json:"trades"`
+	Activity []AdminEvent `json:"activity"`
+
+	// AwaitingReplies Open disputes on this page where the last message in a private conversation came from a trader, by role.
+	AwaitingReplies *map[string][]string `json:"awaiting_replies,omitempty"`
+	CapturedAt      string               `json:"captured_at"`
+	Counts          *map[string]string   `json:"counts,omitempty"`
+	Inspection      *AdminTrade          `json:"inspection,omitempty"`
+	Logs            []AdminLog           `json:"logs"`
+	LogsStartedAt   string               `json:"logs_started_at"`
+	Next            *string              `json:"next,omitempty"`
+	Trades          []Trade              `json:"trades"`
 }
 
 // AdminTrade defines model for AdminTrade.

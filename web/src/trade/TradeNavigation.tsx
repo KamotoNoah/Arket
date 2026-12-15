@@ -1,6 +1,8 @@
 import {chatDeadline} from "./payment-timing";
 import {formatWindow} from "../ui/time";
-import {ArrowLeft,Clock3} from "lucide-react";
+import {ArrowLeft,Check,Clock3,Copy} from "lucide-react";
+import {useEffect, useState} from "react";
+import {copyPrivate} from "../installed";
 import type {Trade} from "../protocol";
 import {Button} from "../ui/controls";
 import {tradeTitle,closedTrade,tradeStatus} from "./view";
@@ -48,6 +50,26 @@ export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<
   </span>;
 }
 
+function TradeNumber({id}:{id:string}) {
+  const [result,setResult]=useState<"copied"|"failed">();
+  useEffect(()=>{
+    if(!result)return;
+    const timer=setTimeout(()=>setResult(undefined),2000);
+    return ()=>clearTimeout(timer);
+  },[result]);
+  async function copyID() {
+    try { await copyPrivate(id); setResult("copied"); }
+    catch { setResult("failed"); }
+  }
+  return <>
+    <button type="button" className="trade-number" title={id} aria-label={`Copy trade ID ${id.slice(-6)}`} onClick={copyID}>
+      <span>Trade ID: {id.slice(-6)}</span>
+      {result==="copied"?<Check aria-hidden="true"/>:<Copy aria-hidden="true"/>}
+    </button>
+    <span role="status" className={result==="failed"?"caption":"sr-only"}>{result==="copied"?"Trade ID copied":result==="failed"?"Copy failed":""}</span>
+  </>;
+}
+
 export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;actor?:string;onBack:()=>void;backLabel:string}) {
   const terms=trade?.details?readTradeDetails(trade):undefined;
   // A matched trade keeps the advertised range in its signed terms. Only the
@@ -68,7 +90,7 @@ export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;act
       </div>
     </div>
     <div className="detail-context">
-      {trade&&<span className="trade-number" title={trade.id}>Trade ID: {trade.id.slice(-6)}</span>}
+      {trade&&<TradeNumber key={trade.id} id={trade.id}/>}
       {!trade?.details&&(!trade||!closedTrade(trade))&&<span className="status-label">{trade?tradeStatus(trade):"Review first"}</span>}
     </div>
   </header>;

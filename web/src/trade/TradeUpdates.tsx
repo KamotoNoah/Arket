@@ -1,6 +1,6 @@
 import {useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "react";
 import {androidShell} from "../installed";
-import {Bell, Inbox, X} from "lucide-react";
+import {Bell, X} from "lucide-react";
 import {Button,positionPopover} from "../ui/controls";
 import {newerSequence,presentTradeUpdate,type TradeCue,type TradeUpdate,type TradeUpdatePage} from "./update-view";
 
@@ -189,10 +189,11 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
     ?cues.length>=30?"New trade updates":`${cues.length} trade updates`:"";
   const showNotice=!!notice&&!blocked&&!open;
   return <>
-    <Button ref={trigger} variant="quiet" className="icon-button trade-updates-trigger"
+    <Button ref={trigger} variant="quiet" className="icon-button trade-updates-trigger" title="Trade updates"
       aria-label={hasUnread?"Trade updates, unread":"Trade updates"} aria-expanded={open}
       aria-controls={id} aria-haspopup="dialog" popoverTarget={id}>
-      <Inbox aria-hidden="true"/>{hasUnread&&<span className="trade-update-dot" aria-hidden="true"/>}
+      <Bell aria-hidden="true"/><span className="trade-updates-label">Updates</span>
+      {hasUnread&&<span className="trade-update-dot" aria-hidden="true"/>}
     </Button>
     <div ref={panel} id={id} className="backup-popover trade-updates-panel" popover="auto"
       role="dialog" aria-labelledby={id+"-title"}

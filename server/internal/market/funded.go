@@ -275,6 +275,7 @@ type TradeDetails struct {
 	DisputeRotations        []wire.SignedTradeCommand          `json:"disputeRotations,omitempty"`
 	DisputeTranscript       []string                           `json:"disputeTranscript,omitempty"`
 	DisputeTranscriptDigest string                             `json:"disputeTranscriptDigest,omitempty"`
+	StatementDeadline       int64                              `json:"statementDeadline,omitempty"`
 	Evidence                map[string]wire.SignedTradeCommand `json:"evidence,omitempty"`
 	Ruling                  *wire.SignedTradeCommand           `json:"ruling,omitempty"`
 	RulingConsents          map[string]wire.SignedTradeCommand `json:"rulingConsents,omitempty"`
@@ -349,7 +350,8 @@ type TradePayload struct {
 	FeeSats          string                   `json:"feeSats,omitempty"`
 	PenaltySats      string                   `json:"penaltySats,omitempty"`
 	Reviewed         bool                     `json:"reviewed,omitempty"`
-	EvidenceIDs      []string                 `json:"evidenceIDs,omitempty"`
+	EvidenceIDs      []string                 `json:"evidenceIDs,omitzero"` // Preserve [] for an explicit timeout review.
+	NoStatementsAt   int64                    `json:"noStatementsAt,omitempty"`
 	ChatDisclosure   string                   `json:"chatDisclosure,omitempty"`
 	ChatIDs          []string                 `json:"chatIDs,omitempty"`
 	PreviousState    string                   `json:"previousState,omitempty"`

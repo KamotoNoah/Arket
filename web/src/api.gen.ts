@@ -58,7 +58,7 @@ export interface components {
             service: string;
             id: string;
             /** @enum {string} */
-            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "changes" | "telegram" | "admin" | "arbiter";
+            operation: "configuration" | "rates" | "challenge" | "authenticate" | "authorize" | "snapshot" | "listing" | "trade" | "command" | "take" | "receipt" | "writer" | "execute" | "chat" | "case_chat" | "changes" | "telegram" | "admin" | "arbiter";
             digest: string;
             reply: string;
             /** Format: int64 */
@@ -124,6 +124,10 @@ export interface components {
         };
         AdminSnapshot: {
             inspection?: components["schemas"]["AdminTrade"];
+            /** @description Open disputes on this page where the last message in a private conversation came from a trader, by role. */
+            awaiting_replies?: {
+                [key: string]: string[];
+            };
             counts?: {
                 [key: string]: string;
             };

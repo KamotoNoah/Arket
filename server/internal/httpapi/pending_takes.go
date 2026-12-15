@@ -47,7 +47,7 @@ func (a *API) checkPendingTake(ctx context.Context) (bool, error) {
 		if c.Action != "match" || !market.ValidateTradeCommand(c) || !market.Verify(c.Actor, signed.Signature, market.TradeCommandBytes(c)) || signed.Recovery.RequestDigest != market.TradeDigest(c) {
 			return true, errors.New("invalid stored Take consent")
 		}
-		result, failure := a.applyAuthenticatedTrade(ctx, signed, false)
+		result, failure := a.applyAuthenticatedTrade(ctx, signed, false, nil)
 		if (failure != nil && failure.Code != "take_expired") || (failure == nil && result.Status != 200) {
 			return true, nil
 		}

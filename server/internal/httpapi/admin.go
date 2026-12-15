@@ -90,7 +90,7 @@ func (l *requestLog) page(after uint64, q store.AdminQuery) ([]wire.AdminLog, *s
 
 type requestMetadata struct{ actor, trade, action, code string }
 
-var adminActions = []string{"", "draft", "publish", "match", "pair_bond", "funding", "payout", "replace_payout", "paid", "release", "withdraw", "cancel_early", "return_cancelled", "cancel", "decline", "retract", "refund", "prepared", "complete", "chat", "dispute", "renew_escrow", "evidence", "accept_ruling", "review", "ruling", "admin"}
+var adminActions = []string{"", "draft", "publish", "match", "pair_bond", "funding", "payout", "replace_payout", "paid", "release", "withdraw", "cancel_early", "return_cancelled", "cancel", "decline", "retract", "refund", "prepared", "complete", "chat", "case_reply", "dispute", "renew_escrow", "evidence", "accept_ruling", "review", "ruling", "admin"}
 
 // Only call after authenticating the signed command. Never retain its payload.
 

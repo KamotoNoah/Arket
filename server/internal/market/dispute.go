@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"arket/server/internal/wire"
 	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
@@ -74,6 +75,51 @@ func EvidenceIDs(d TradeDetails) []string {
 	sort.Strings(ids)
 	return ids
 }
+
+// StatementsPending applies only to disputes opened with a response window.
+// Each participant can close their own side by submitting one statement.
+func StatementsPending(d TradeDetails, now int64) bool {
+	if d.StatementDeadline <= 0 || now >= d.StatementDeadline {
+		return false
+	}
+	return d.Taker == nil || d.Maker.Actor == d.Taker.Actor ||
+		d.Evidence[d.Maker.Actor].Command.CommandId == "" || d.Evidence[d.Taker.Actor].Command.CommandId == ""
+}
+
+// Financial checkpoints deliberately omit evidence ciphertext. The signed
+// list still binds the review, including an explicit empty list and the exact
+// elapsed deadline if neither trader submitted a statement.
+func validStatementRecord(d TradeDetails, p TradePayload, now int64) bool {
+	if !p.Reviewed || p.EvidenceIDs == nil {
+		return false
+	}
+	if len(p.EvidenceIDs) == 0 {
+		return len(d.Evidence) == 0 && d.StatementDeadline > 0 &&
+			p.NoStatementsAt == d.StatementDeadline && now >= d.StatementDeadline
+	}
+	return p.NoStatementsAt == 0 && (len(d.Evidence) == 0 || slices.Equal(p.EvidenceIDs, EvidenceIDs(d))) &&
+		(d.StatementDeadline <= now || len(p.EvidenceIDs) == 2 && p.EvidenceIDs[0] != p.EvidenceIDs[1])
+}
+
+// RulingStatementsValid checks a new decision against the complete live case.
+// The store repeats this check after locking the trade and sampling its clock.
+func RulingStatementsValid(d TradeDetails, p TradePayload, now int64) bool {
+	return !StatementsPending(d, now) && len(d.Evidence) == len(p.EvidenceIDs) && validStatementRecord(d, p, now)
+}
+
+// A renewed escrow keeps the same dispute and statement review. Check the
+// original signed decision even when only the financial checkpoint survives.
+func priorRulingReview(t wire.Trade, d TradeDetails, now int64) (TradePayload, bool) {
+	var p TradePayload
+	if d.Dispute == nil || d.PriorRuling == nil || !VerifyArbiter(*d.PriorRuling, d.Arbiter) {
+		return p, false
+	}
+	c := d.PriorRuling.Command
+	valid := c.Action == "ruling" && c.TradeId == t.Id && json.Unmarshal([]byte(c.Payload), &p) == nil &&
+		p.Generation == d.Generation && p.Dispute == d.Dispute.Command.CommandId && validStatementRecord(d, p, now)
+	return p, valid
+}
+
 func Executor(d TradeDetails) string {
 	if d.Outcome == "dispute" || d.Outcome == "early_refund" {
 		return d.Executor
@@ -110,8 +156,15 @@ func RulingApproved(t wire.Trade, d TradeDetails, s Submission) error {
 	}
 	c := d.Ruling.Command
 	var p TradePayload
-	if c.Action != "ruling" || c.TradeId != t.Id || json.Unmarshal([]byte(c.Payload), &p) != nil || p.Executor != "" || p.Payout != nil || p.Generation != d.Generation || p.Dispute != d.Dispute.Command.CommandId || p.PenaltySats != "0" || !p.Reviewed || len(p.EvidenceIDs) == 0 {
+	now := time.Now().Unix()
+	if c.Action != "ruling" || c.TradeId != t.Id || json.Unmarshal([]byte(c.Payload), &p) != nil || p.Executor != "" || p.Payout != nil || p.Generation != d.Generation || p.Dispute != d.Dispute.Command.CommandId || p.PenaltySats != "0" || !validStatementRecord(d, p, now) {
 		return errors.New("ruling changes trade, generation, allocation, fee or evidence")
+	}
+	if d.PriorRuling != nil {
+		prior, ok := priorRulingReview(t, d, now)
+		if !ok || prior.NoStatementsAt != p.NoStatementsAt || !slices.Equal(prior.EvidenceIDs, p.EvidenceIDs) {
+			return errors.New("renewed ruling changed the original statement review")
+		}
 	}
 	if t.PolicyId != PolicyID || !d.MakerBondPaired || !PermittedApprover(p.Approvers, d.Executor) || p.Approvers != d.Approvers || d.Allocation == nil || p.Allocation == nil || !slices.Equal(*d.Allocation, *p.Allocation) {
 		return errors.New("ruling changes its contribution matrix or permitted traders")
@@ -513,8 +566,8 @@ func PriorRulingExecutor(t wire.Trade, d TradeDetails) (string, error) {
 	}
 	consent := *d.PriorRulingConsent
 	role := Role(t, consent.Command.Actor)
-	var prior TradePayload
-	if role == "" || json.Unmarshal([]byte(d.PriorRuling.Command.Payload), &prior) != nil {
+	prior, ok := priorRulingReview(t, d, time.Now().Unix())
+	if role == "" || !ok {
 		return "", errors.New("accepted prior ruling differs")
 	}
 	d.Ruling, d.Executor, d.Approvers = d.PriorRuling, role, prior.Approvers

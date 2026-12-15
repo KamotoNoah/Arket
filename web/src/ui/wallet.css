@@ -1,3 +1,5 @@
+@import "./activity.css";
+
 /* The wallet uses the same quiet, two-line choices as setup. */
 .settings-page .settings-back {
   padding-inline: var(--s2);
@@ -251,81 +253,7 @@
   max-width: 940px;
   margin-inline: auto;
 }
-.activity-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s3);
-}
-.activity-toolbar p { font-size: var(--type-size-label); color: var(--muted); }
-.activity-toolbar button { padding-inline: var(--s2); }
-.activity-progress-slot { min-height: 28px; }
-.payment-history {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  container-type: inline-size;
-}
-.payment-history-row {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  align-items: start;
-  gap: var(--s3);
-  padding: var(--s4) 0 var(--s2);
-  border-bottom: 1px solid var(--border);
-}
-.payment-history-row > svg { width: 20px; height: 20px; color: var(--muted); }
-.payment-history-row[data-direction="in"] > svg { color: var(--positive); }
-.payment-history-row[data-direction="out"] > svg { color: var(--negative); }
-.payment-history-detail, .payment-history-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
-.payment-history-info small, .payment-history-meta { font-size: var(--type-size-label); color: var(--muted); }
-.payment-history-title, .payment-history-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s1) var(--s3);
-}
-.payment-history-title { font-size: var(--type-size-reading); overflow-wrap: anywhere; }
-.payment-history-title > span:last-child { margin-inline-start: auto; text-align: end; }
-.payment-history-meta .status-label {
-  margin-inline-start: auto;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-}
-.payment-history-meta .status-label::before, .payment-history-meta:empty { display: none; }
-.payment-history-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--s4);
-}
-.payment-history-actions .button { padding-inline: 0; color: var(--accent); text-align: left; }
-.payment-reference { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--type-size-meta); color: var(--faint); }
-@container (min-width: 780px) {
-  .payment-history-row { padding-block: var(--s4); align-items: center; }
-  .payment-history-detail {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) 13rem 13rem;
-    column-gap: var(--s4);
-    align-items: center;
-  }
-  .payment-history-title, .payment-history-meta {
-    display: grid;
-    grid-column: 1 / 4;
-    grid-template-columns: subgrid;
-    column-gap: inherit;
-  }
-  .payment-history-title { grid-row: 1; align-self: end; }
-  .payment-history-meta { grid-row: 2; align-self: start; }
-  .payment-history-title > span:last-child, .payment-history-meta .status-label { grid-column: 3; }
-  .payment-history-info { grid-area: 1 / 2 / 3 / 3; }
-  .payment-history-actions { grid-area: 1 / 4 / 3 / 5; justify-content: end; }
-}
 @media (max-width: 360px) {
-  .payment-history-row { gap: var(--s2); }
-  .payment-history-title { font-size: var(--type-size-body); }
   .settings-menu button { gap: var(--s3); }
   .recipient-label .button { gap: var(--s1); padding-inline: var(--s1); }
 }

@@ -333,3 +333,26 @@ for(const paid of [false,true])test(`restored seller can approve an arbitration 
   verifyRuling(restored,signed);
  }finally{f.close();}
 });
+
+test("a ruling requires both statements before the deadline or an explicit elapsed cutoff for an empty review",async()=>{
+ const f=await disputeCryptoFixture();
+ try{
+  const past=Math.floor(Date.now()/1000)-60,future=past+86400;
+  const base=JSON.parse(f.data.ruling!.command.payload);
+  async function review(statementDeadline:number|undefined,evidenceIDs:string[]|undefined,noStatementsAt?:number){
+   const ruling=await arbiterCommand(f.arbiter,f.trade,"ruling",{...base,evidenceIDs,noStatementsAt});
+   return {...f.trade,details:JSON.stringify({...f.data,executor:undefined,rulingSelection:undefined,rulingConsents:undefined,
+     statementDeadline,ruling})};
+  }
+  const a=crypto.randomUUID(),b=crypto.randomUUID();
+  for(const trade of [await review(future,[a]),await review(future,[a,a]),await review(future,[],future),
+    await review(undefined,[]),await review(past,[]),await review(past,[],past-1),await review(past,undefined,past),
+    await review(past,[a],past)])assert.throws(()=>verifyRuling(trade),/evidence/);
+  for(const trade of [await review(future,[a,b].sort()),await review(past,[a]),await review(past,[],past)]){
+   verifyRuling(trade);
+   verifyRuling(checkpointTrade(trade));
+   assert.throws(()=>verifyRuling({...trade,details:JSON.stringify({...JSON.parse(trade.details!),
+     evidence:{[f.buyerMember.actor]:{command:{command_id:"substituted"}}}})}),/evidence/);
+  }
+ }finally{f.close();}
+});

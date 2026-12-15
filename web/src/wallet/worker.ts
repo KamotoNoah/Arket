@@ -5,6 +5,7 @@ import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
 import {PaymentAmountError,type Trade} from "../protocol";
 import {paymentDestinations} from "./destination";
+import {caseChat,CaseChatError} from "./case-chat";
 import {classifyCommandError,commandAdmission,handoverAdmission,offerAvailability,walletErrorMessage} from "./command-admission";
 import {maintenanceCommand} from "./sdk-maintenance";
 import {loadRetainedEscrowInputs,activeEscrowInputs,reservesWalletInputs,RENEWAL_WINDOW_MS} from "./boarding";
@@ -2033,6 +2034,17 @@ self.onmessage = (
     const owner=keys,session=state.sessionActor;
     return unlockedSessionIsCurrent(owner,session)?()=>requireUnlockedSession(owner,session,message):undefined;
   };
+  if(command.method==="caseChat"){
+    const owner=keys,session=state.sessionActor;
+    admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),async guard=>{
+      const channel=await coordinator();
+      guard();
+      const grant=()=>grantTrade(command.trade.id,owner!,session!,guard);
+      return {caseChat:await caseChat(channel,owner!,walletNetwork.arbiter,command,grant,guard)};
+    },error=>error instanceof CaseChatError?error.message:command.message?
+      "Message delivery is unconfirmed. Retry to check it.":"Could not verify the arbiter conversation. Reopen this dispute to try again.");
+    return;
+  }
   if(command.method==="telegram"){
     const owner=keys,observerID=state.sessionActor;
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),async guard=>{
@@ -2143,7 +2155,7 @@ self.onmessage = (
    const owner=keys,session=state.sessionActor;
    void (async()=>{
     if(command.operation!=="configuration"&&(!owner||state.status!=="unlocked"))throw new Error("Unlock your wallet first.");
-    if(["command","writer","execute","admin","arbiter"].includes(command.operation))throw new Error("Use the operation's existing approval owner.");
+    if(["command","writer","execute","admin","arbiter","case_chat"].includes(command.operation))throw new Error("Use the operation's existing approval owner.");
     const channel=await coordinator();let payload=command.payload;
     const guard=()=>{if(keys!==owner||state.sessionActor!==session)throw new Error("Wallet session changed.");};guard();
     if(command.operation==="snapshot"&&(payload as {recent?:boolean}).recent){

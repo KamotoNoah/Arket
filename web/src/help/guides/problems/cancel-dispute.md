@@ -29,13 +29,27 @@ If you get a cancellation request after paying, [check your transfer](trade-paym
 
 Once both traders have secured their funds, **Dispute available at** shows when you can ask Arket to decide. This follows the original funding deadline, even if the payment window is still open.
 
-Choosing **Open dispute** closes chat and [authorizes one free escrow renewal](../how/behind-a-trade.md#what-does-a-dispute-request-authorize). The Bitcoin stays locked.
+Choosing **Open dispute** freezes the conversation between the traders and [authorizes one free escrow renewal](../how/behind-a-trade.md#what-does-a-dispute-request-authorize). The Bitcoin stays locked.
+
+## How long do I have?
+
+**Each trader has 24 hours from the moment the dispute opens to submit a statement.** Check **Statement deadline** in the trade for the exact time. If you miss it, the arbiter can decide without your statement and **you risk losing the settlement**.
+
+If trade alerts are enabled, Arket can remind you in the last two hours if you still owe a statement. Check the deadline in the trade even if you haven’t received an alert.
+
+The arbiter can rule as soon as both statements arrive. Otherwise, the arbiter must wait for the deadline and review the available records. Missing the deadline doesn’t automatically decide who gets the Bitcoin.
+
+## Who can see my messages?
+
+Open **Arbiter chat** to ask a question or answer a follow-up. The buyer and seller each have a private conversation with the arbiter. Neither trader can read the other’s conversation. You can keep talking until the arbiter issues a ruling. After that, the messages are read-only.
+
+**Chat messages don’t count as your statement or extend the deadline.** Choose **Send my statement** and check for **Statement received**.
 
 ## What should I include?
 
 You can send **one statement**. Give the agreed amount and currency, when you sent or received the money and what’s missing. Leave out passwords and recovery words.
 
-Under **Share chat with the platform**, choose **Share the complete chat** or **Share no chat**. Either trader can share the entire saved conversation. Check your selection before choosing **Send my statement**.
+Choose **Share the complete chat** or **Share no chat**. This choice covers only the frozen conversation between the two traders. Either trader can share it in full. Check your selection before choosing **Send my statement**.
 
 ## Who approves the ruling?
 

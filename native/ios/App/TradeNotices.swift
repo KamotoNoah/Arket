@@ -97,7 +97,7 @@ final class TradeNotices: NSObject, UIApplicationDelegate, UNUserNotificationCen
         for item in events {
             guard let tag = item["tag"] as? String, valid(tag),
                   let kind = item["kind"] as? String,
-                  ["funding_due","payment_due","recover_due","offer_due","escrow_due","private"].contains(kind),
+                  ["funding_due","payment_due","statement_due","recover_due","offer_due","escrow_due","private"].contains(kind),
                   let at = item["at"] as? Int, let until = item["until"] as? Int,
                   at > 0, at < until, until <= now + 366 * 86400 else { throw CocoaError(.coderInvalidValue) }
             guard until > now else { continue }

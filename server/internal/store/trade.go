@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -35,6 +36,19 @@ func (s *Store) SavedTradeCommand(ctx context.Context, c wire.TradeCommand) (*Re
 // All network observations occur before entry; the expected revision binds them
 // to this locked row. No database transaction spans Ark or relay work.
 func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, release ...func(*market.TradeDetails) error) (Result, error) {
+	return s.applyTrade(ctx, c, next, chat, observedExpiry, window, nil, release...)
+}
+
+// Keep the private thread cursors out of the ruling, participant archives and
+// public trade revisions. Both writes take the same trade lock.
+func (s *Store) ApplyReviewedRuling(ctx context.Context, c wire.TradeCommand, next wire.Trade, observedExpiry time.Time, reviewed map[string]string) (Result, error) {
+	if c.Action != "ruling" {
+		return Result{}, errors.New("expected a ruling")
+	}
+	return s.applyTrade(ctx, c, next, nil, observedExpiry, nil, reviewed)
+}
+
+func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, reviewed map[string]string, release ...func(*market.TradeDetails) error) (Result, error) {
 	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
 		return Result{}, e
@@ -112,6 +126,15 @@ func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 			return Result{}, err
 		}
 		lockedAt := time.Now().Unix()
+		if c.Action == "ruling" && currentDetails.Dispute != nil {
+			heads, err := CaseChatHeads(ctx, tx, c.TradeId, currentDetails.Dispute.Command.CommandId)
+			if err != nil {
+				return Result{}, err
+			}
+			if !maps.Equal(heads, reviewed) {
+				return result(409, wire.Failure{Code: "case_chat_changed", Message: "New case messages arrived. Read them before confirming the ruling."}), nil
+			}
+		}
 		var chatBytes, incomingBytes int
 		var chatTime time.Time
 		if chat != nil {
@@ -662,10 +685,14 @@ func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, opera
 	return err
 }
 
-func (s *Store) DisputeRevision(ctx context.Context, id, arbiter string) (string, error) {
-	var revision string
-	err := s.Pool.QueryRow(ctx, `SELECT revision::text FROM arket_v1.trades WHERE id=$1 AND details::jsonb->>'arbiter'=$2 AND details::jsonb->'dispute' IS NOT NULL`, id, arbiter).Scan(&revision)
-	return revision, err
+func (s *Store) DisputeStatus(ctx context.Context, id, arbiter string) (string, map[string]string, error) {
+	var revision, dispute string
+	err := s.Pool.QueryRow(ctx, `SELECT revision::text,details::jsonb->'dispute'->'command'->>'command_id' FROM arket_v1.trades WHERE id=$1 AND details::jsonb->>'arbiter'=$2 AND details::jsonb->'dispute' IS NOT NULL`, id, arbiter).Scan(&revision, &dispute)
+	if err != nil {
+		return "", nil, err
+	}
+	heads, err := CaseChatHeads(ctx, s.Pool, id, dispute)
+	return revision, heads, err
 }
 
 func (s *Store) PublicTrade(ctx context.Context, id string) (wire.Trade, error) {

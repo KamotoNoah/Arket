@@ -113,7 +113,7 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 		w.WriteHeader(204)
 	})
 	slots := make(chan struct{}, 2)
-	for _, operation := range []string{"review", "case-status", "ruling", "delivery", "open-bitcoin"} {
+	for _, operation := range []string{"review", "case-status", "case-chat", "ruling", "delivery", "open-bitcoin"} {
 		mux.HandleFunc("POST "+base+operation, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Header.Get("Origin") != a.Origin || !valid(r, "amber_session", sessions, false) {
@@ -125,6 +125,10 @@ func (a *API) mountAmber(mux *http.ServeMux) {
 				defer func() { <-slots }()
 			default:
 				http.Error(w, "A case operation is in progress. Try again.", 429)
+				return
+			}
+			if operation == "case-chat" {
+				a.adminCaseChat(w, r)
 				return
 			}
 			a.adminCase(w, r, operation)

@@ -2,7 +2,7 @@ import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
 import {reviewRuling} from "../../scripts/live-browser";
 import {receiveArkAddress, spendRestoredBalance, reviewFundedTake,confirmFundedTake,takeOffer,confirmOffer,prepareOfferReview} from "./helpers";
-import {confirmTradeAction} from "./helpers";
+import {confirmTradeAction,submitStatementWithoutChat} from "./helpers";
 import { test, expect } from "@playwright/test";
 import { ArkAddress, Transaction } from "@arkade-os/sdk";
 import { boardingFixture,bitcoinRequestCounts } from "./boarding-fixture";
@@ -428,14 +428,11 @@ IDBObjectStore.prototype.put=function(value,...args){
       await expect(buyer.getByLabel("Statement for the platform")).toHaveCount(0);
       await expect(buyer.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
       await snapshots("statement-reviewing");
-      if(receiptProbe){
-        await openSavedTrade(seller,id);
-        await seller.getByLabel("Statement for the platform").fill("Please review the agreed payment.");
-        await seller.getByRole("radio",{name:/Share no chat/}).check();
-        const submitted=f.waitCommand("evidence");
-        await seller.getByRole("button",{name:"Send my statement",exact:true}).click();
+      await openSavedTrade(seller,id);
+      const submitted=receiptProbe?f.waitCommand("evidence"):undefined;
+      await submitStatementWithoutChat(seller,"Please review the agreed payment.");
+      if(submitted){
         const command=JSON.parse((await submitted).payload).command.command_id;
-        await expect(seller.getByRole("heading",{name:"The platform is reviewing the case"})).toBeVisible();
         await expect.poll(()=>terminalWrites.filter(row=>row.id===command)).toEqual([{id:command,transport:true,status:"done"}]);
       }
       const context=await browser.newContext();

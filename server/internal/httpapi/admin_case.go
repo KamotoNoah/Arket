@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 )
 
@@ -21,7 +23,8 @@ type caseRequest struct {
 	Revision    string             `json:"revision,omitempty"`
 	Generation  string             `json:"generation,omitempty"`
 	Ruling      string             `json:"ruling,omitempty"`
-	EvidenceIDs []string           `json:"evidenceIDs,omitempty"`
+	EvidenceIDs []string           `json:"evidenceIDs"`
+	ChatHeads   map[string]string  `json:"chatHeads,omitempty"`
 	Allocation  *market.Allocation `json:"allocation,omitempty"`
 	Approvers   string             `json:"approvers,omitempty"`
 	Role        string             `json:"role,omitempty"`
@@ -54,12 +57,12 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	if operation == "case-status" {
-		revision, err := a.Store.DisputeRevision(ctx, req.Trade, a.TradeAuthority.PublicKey)
+		revision, heads, err := a.Store.DisputeStatus(ctx, req.Trade, a.TradeAuthority.PublicKey)
 		if err != nil {
 			http.Error(w, "Case unavailable.", 404)
 			return
 		}
-		writeJSON(w, 200, map[string]string{"revision": revision})
+		writeJSON(w, 200, map[string]any{"revision": revision, "chatHeads": heads})
 		return
 	}
 	result, failure := a.reviewCase(ctx, req.Trade, operation)
@@ -113,6 +116,14 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 		w.Write(result.Body)
 		return
 	}
+	var heads map[string]string
+	if operation == "review" || operation == "ruling" {
+		heads, err = store.CaseChatHeads(ctx, a.Store.Pool, req.Trade, d.Dispute.Command.CommandId)
+		if err != nil {
+			http.Error(w, "Could not check case messages.", 503)
+			return
+		}
+	}
 	if operation == "ruling" {
 		if d.Ruling != nil && matchesCaseRuling(req, *d.Ruling) {
 			writeJSON(w, 200, wire.Receipt{CommandId: d.Ruling.Command.CommandId, Trade: reviewed.Trade})
@@ -122,7 +133,15 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 			http.Error(w, reviewed.RenewalStatus, http.StatusConflict)
 			return
 		}
-		if d.Ruling != nil || req.Revision != reviewed.Trade.Revision || req.Generation != d.Generation || req.Allocation == nil || !slices.Equal(req.EvidenceIDs, market.EvidenceIDs(d)) {
+		if !maps.Equal(req.ChatHeads, heads) {
+			http.Error(w, "New case messages arrived. Read them before confirming the ruling.", http.StatusConflict)
+			return
+		}
+		if market.StatementsPending(d, time.Now().Unix()) {
+			http.Error(w, "Wait for both statements or the 24-hour deadline before issuing a ruling.", http.StatusConflict)
+			return
+		}
+		if d.Ruling != nil || req.Revision != reviewed.Trade.Revision || req.Generation != d.Generation || req.Allocation == nil || req.EvidenceIDs == nil || !slices.Equal(req.EvidenceIDs, market.EvidenceIDs(d)) {
 			http.Error(w, "The case changed. Review the current submissions.", 409)
 			return
 		}
@@ -162,7 +181,7 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 	}
 	switch operation {
 	case "review":
-		writeJSON(w, 200, map[string]any{"trade": reviewed.Trade, "evidence": json.RawMessage(output), "renewalStatus": reviewed.RenewalStatus, "renewalPending": reviewed.RenewalStatus == escrowAwaitingArk})
+		writeJSON(w, 200, map[string]any{"trade": reviewed.Trade, "evidence": json.RawMessage(output), "chatHeads": heads, "renewalStatus": reviewed.RenewalStatus, "renewalPending": reviewed.RenewalStatus == escrowAwaitingArk})
 	case "delivery":
 		writeJSON(w, 200, json.RawMessage(output))
 	case "ruling":
@@ -171,7 +190,12 @@ func (a *API) adminCase(w http.ResponseWriter, r *http.Request, operation string
 			http.Error(w, "Invalid ruling.", 409)
 			return
 		}
-		res, failure := a.applyTradeCall(ctx, authSession{}, signed)
+		arbiter, authorized := a.tradeAuthorization(authSession{}, signed)
+		if !authorized || !arbiter {
+			http.Error(w, "Invalid ruling signature.", 403)
+			return
+		}
+		res, failure := a.applyAuthenticatedTrade(ctx, signed, arbiter, heads)
 		if failure != nil {
 			fail(w, failure.Status, failure.Code, failure.Message)
 			return

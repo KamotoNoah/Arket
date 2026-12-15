@@ -74,7 +74,7 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 			searchWhere = `e.actor=$2`
 		}
 		rows, err = tx.Query(ctx, `SELECT e.seq::text,e.kind,e.trade_id,e.revision::text,e.occurred_at,e.actor,e.action,e.command_id,e.state,
- CASE WHEN e.actor=t.maker THEN t.maker_role WHEN e.actor=t.taker THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END WHEN e.action='ruling' THEN 'arbiter' END
+ CASE WHEN e.actor=t.maker THEN t.maker_role WHEN e.actor=t.taker THEN CASE WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END WHEN e.action IN ('ruling','case_reply') THEN 'arbiter' END
  FROM arket_v1.events e JOIN arket_v1.trades t ON t.id=e.trade_id
  WHERE e.kind<>'listing_changed' AND ($1::bigint=0 OR e.seq<$1)
  AND `+searchWhere+`
@@ -133,6 +133,46 @@ func (s *Store) AdminSnapshot(ctx context.Context, q AdminQuery) (wire.AdminSnap
 		rows.Close()
 		if err = rows.Err(); err != nil {
 			return out, err
+		}
+	}
+	if q.View == "disputes" {
+		ids := make([]string, 0, len(out.Trades))
+		for _, t := range out.Trades {
+			if t.State == "disputed" {
+				ids = append(ids, t.Id)
+			}
+		}
+		if len(ids) > 0 {
+			// Only include roles for the current page. A trader's last message
+			// counts as awaiting a reply until the arbiter answers or rules.
+			rows, err = tx.Query(ctx, `WITH tails AS MATERIALIZED (
+ SELECT DISTINCT ON (trade_id,dispute_id,participant) trade_id,dispute_id,participant,author
+ FROM arket_v1.case_chat WHERE trade_id=ANY($1::text[])
+ ORDER BY trade_id,dispute_id,participant,ordinal DESC)
+ SELECT t.id, CASE WHEN c.participant=t.maker THEN t.maker_role
+   WHEN t.maker_role='buyer' THEN 'seller' ELSE 'buyer' END
+ FROM tails c JOIN arket_v1.trades t ON t.id=c.trade_id
+ WHERE c.author='trader' AND c.participant IN (t.maker,t.taker)
+ AND c.dispute_id=t.details::jsonb#>>'{dispute,command,command_id}'
+ AND NOT (t.details::jsonb ?| ARRAY['ruling','priorRuling'])`, ids)
+			if err != nil {
+				return out, err
+			}
+			defer rows.Close()
+			waiting := map[string][]string{}
+			for rows.Next() {
+				var id, role string
+				if err := rows.Scan(&id, &role); err != nil {
+					return out, err
+				}
+				waiting[id] = append(waiting[id], role)
+			}
+			if err := rows.Err(); err != nil {
+				return out, err
+			}
+			if len(waiting) > 0 {
+				out.AwaitingReplies = &waiting
+			}
 		}
 	}
 	return out, tx.Commit(ctx)

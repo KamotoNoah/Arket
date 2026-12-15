@@ -1,6 +1,6 @@
 import {loginFixtureAdmin} from "./amber-fixture";
 import {chooseReceiveFormat} from "../../scripts/live-browser";
-import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer} from "./helpers";
+import {receiveArkAddress, reviewFundedTake,confirmFundedTake,takeOffer,submitStatementWithoutChat} from "./helpers";
 import {test,expect,type Page,type BrowserContext} from "@playwright/test";
 import {ArkAddress,OnchainWallet,SingleKey} from "@arkade-os/sdk";
 import {arkOnly} from "../src/wallet/ark";
@@ -282,7 +282,9 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await expect.poll(async()=>(await f.trade(id)).state).toBe("disputed");
   await taker.getByLabel("Statement for the platform").fill("Please review the agreed payment and return each exact award.");
   await taker.getByRole("button",{name:"Send my statement",exact:true}).click();
-  await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();await (executor==="seller"?taker:maker).close();
+  await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();
+  await submitStatementWithoutChat(maker,"Please review the agreed payment before allocating the deposits.");
+  await (executor==="seller"?taker:maker).close();
   await arbiter.goto(f.url+"/#arbiter");await loginFixtureAdmin(arbiter,f.arbiterKey);
   await arbiter.getByLabel("Trade ID",{exact:true}).fill(id);await arbiter.getByRole("button",{name:"Review submissions",exact:true}).click();
   await reviewRuling(arbiter,{buyer:45,seller:50,arbiter:5},"either");await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();

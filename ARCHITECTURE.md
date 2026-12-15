@@ -465,7 +465,9 @@ The maker and buyer warnings start in the last fifth of the recorded funding
 and payment windows, capped at five and fifteen minutes. A listed maker can
 get an expiry warning up to thirty minutes before delisting. A taker can get
 a recovery reminder at the funding cutoff. An eligible escrow still awaiting
-renewal can trigger a check one day before expiry.
+renewal can trigger a check one day before expiry. A trader who still owes a
+statement can receive a reminder during the final two hours of a dispute’s
+response window. Submission retires that trader’s reminder independently.
 
 The wallet replaces up to 48 pending reminders when the plan changes. A
 successful schedule suppresses duplicate live reminders. A failed request
@@ -698,12 +700,35 @@ A ruling awaiting trader approval can be reissued after renewal with the origina
 allocation, permitted executors and evidence. Accepted payout recovery keeps
 its exact operation.
 
-Under the serialized `dispute` transition, chat freezes and closes. Each participant may
+Under the serialized `dispute` transition, trader-to-trader chat freezes. Each participant may
 submit one encrypted statement (`arket.dispute-evidence.v3`) with either the entire frozen
 conversation (including plaintext salt openings for `arket.chat-opening.v1` commitments,
 without disclosing the shared conversation key) or no chat. Chat admission caps the signed
 conversation at 512 KiB under the trade-row lock; evidence parts total at most 1.5 MiB
 within the 2 MiB command limit.
+
+For new disputes the server records `statementDeadline` at opening plus 86,400 seconds.
+The locked transition rejects late statements and waits for both submissions or that
+deadline before accepting a ruling. A missed statement does not decide the award.
+The arbiter reviews the available records and signs the sorted statement IDs. With no
+submissions, the signed ruling must include an empty list and the exact elapsed
+deadline in `noStatementsAt`. Renewals and financial checkpoints preserve that
+decision. Older disputes without a deadline retain their original submission rules.
+
+Each trader has a distinct encrypted conversation with the platform arbiter.
+The wallet worker exchanges signed NIP-44 envelopes over `case_chat`. The platform
+can decrypt them with the arbiter key. Only an authenticated Amber operator can
+use the administrative plaintext interface. Signatures bind the trade, dispute,
+participant, author, message ID and ciphertext. The separate `case_chat` table
+bounds each author to 100 messages of up to 2,000 UTF-8 bytes per thread. A new
+arbiter reply emits a content-free update addressed only to that trader.
+The disputes dashboard lists the roles awaiting a reply when a trader wrote
+the most recent message in an open thread. It never loads message text or
+identifiers into the list.
+Messages do not advance the trade revision, change the deadline or enter the
+frozen transcript. Appends and rulings lock the same trade. The server checks
+both reviewed conversation tails under that lock before committing a ruling.
+The first ruling closes both threads for writing, including during later renewal.
 
 Home and Activity trade entries are read projections of SDK/journal observations and
 authenticated trade context (`web/src/trade/activity.ts`). Account recovery selects at

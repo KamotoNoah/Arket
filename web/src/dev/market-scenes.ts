@@ -75,13 +75,14 @@ export function marketDataset(selection:LabSelection){
       if(d.dispute)d.dispute={...d.dispute,command:{...d.dispute.command,actor:own.actor,trade_id:id}};
       if(d.paymentReport)d.paymentReport.command={...d.paymentReport.command,actor:maker==="buyer"?d.maker.actor:d.taker!.actor,trade_id:id};
       trade.id=id;trade.maker=d.maker.actor;trade.taker=d.taker?.actor;trade.details=JSON.stringify(d);
+      if(group==="history")trade.event_at=new Date(LAB_TIME-index*4*3600000).toISOString();
       trades.push(trade);actors[id]=own.actor;
     }
     const id=`lab-payment-${hex(bytes(`${selection.seed}:payment:${index}`)).slice(0,24)}`;
     const kind:WalletActivity["kind"]=["Ark transfer","Bitcoin withdrawal","Lightning receive","Lightning send","Bitcoin boarding"][index%5] as WalletActivity["kind"];
     const incoming=kind==="Lightning receive"||kind==="Bitcoin boarding"||kind==="Ark transfer"&&index%2===0;
     payments.push({id,kind,direction:incoming?"in":"out",amount:10000+index*100,status:selection.scenario==="mixed"&&index%3===0?"waiting":kind==="Bitcoin withdrawal"?"confirmed":"completed",
-      createdAt:LAB_TIME-index*60000,fee:kind==="Bitcoin withdrawal"?214:index%5===3?111:0,txid:hex(bytes(id+":tx")),nativeIntent:kind==="Bitcoin withdrawal"});
+      createdAt:LAB_TIME-index*4*3600000,fee:kind==="Bitcoin withdrawal"?214:index%5===3?111:0,txid:hex(bytes(id+":tx")),nativeIntent:kind==="Bitcoin withdrawal"});
   }
   const linked=selection.surface==="wallet"?trades.filter(trade=>["funded","payment_sent","completed","resolved"].includes(trade.state)).slice(0,8):[];
   const observed:{id:string}[]=[];

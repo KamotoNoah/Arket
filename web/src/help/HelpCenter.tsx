@@ -156,7 +156,9 @@ export default function HelpCenter({ route }: { route: string }) {
     return () => {
       surface.close();
       document.title = priorTitle;
-      document.querySelector<HTMLElement>("[data-help-trigger]")?.focus({ preventScroll: true });
+      const trigger = Array.from(document.querySelectorAll<HTMLElement>("[data-help-trigger]"))
+        .find(button => button.getClientRects().length);
+      (trigger ?? document.getElementById("main-content"))?.focus({ preventScroll: true });
     };
   }, []);
   useLayoutEffect(() => {

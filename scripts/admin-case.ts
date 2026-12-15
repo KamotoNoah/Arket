@@ -34,7 +34,9 @@ async function run({operation,secret,trade,checkpointScript,chat,request}:Input)
     const evidence=submissions.map(s=>({actor:s.command.actor,value:decryptEvidence(key,trade,s,chat)}));
     if(operation==="review")return evidence;
     const ids=submissions.map(s=>s.command.command_id).sort(),{allocation,approvers}=request;
-    if(operation!=="ruling"||trade.state!=="disputed"||d.ruling||!evidence.length||trade.policy_id!==POLICY||
+    const elapsed=!!d.statementDeadline&&d.statementDeadline*1000<=Date.now();
+    const pending=d.statementDeadline?!elapsed&&evidence.length<2:!evidence.length;
+    if(operation!=="ruling"||trade.state!=="disputed"||d.ruling||pending||trade.policy_id!==POLICY||
       request.revision!==trade.revision||d.generation!==request.generation||JSON.stringify(ids)!==JSON.stringify(request.evidenceIDs)||
       !approverRoles(approvers).length)throw Error("Case changed");
     const awards=allocateContributions(trade,allocation);
@@ -48,7 +50,8 @@ async function run({operation,secret,trade,checkpointScript,chat,request}:Input)
       validatePayoutBundle(plan,payout,template,[d.arbiter]);bundles[executor]=payout;
     }
     return await arbiterCommand(identity,trade,"ruling",{generation:d.generation,dispute:d.dispute!.command.command_id,allocation,approvers,
-      feeSats:awards.arbiter.toString(),penaltySats:"0",reviewed:true,evidenceIDs:ids,bundles});
+      feeSats:awards.arbiter.toString(),penaltySats:"0",reviewed:true,evidenceIDs:ids,
+      ...(!ids.length?{noStatementsAt:d.statementDeadline}:{}),bundles});
   }finally{key.fill(0)}
 }
 async function main(){

@@ -347,7 +347,7 @@ export class CoordinatorChannel{
  }
  // Observation may repeat after an actual token replacement. Business effects
  // retain their signed-command/receipt owner and never use this read retry.
- async read(operation:"trade"|"snapshot"|"chat",payload:unknown,authorize:()=>Promise<unknown>,guard:()=>void=()=>{}){
+ async read(operation:"trade"|"snapshot"|"chat"|"case_chat",payload:unknown,authorize:()=>Promise<unknown>,guard:()=>void=()=>{}){
   for(let retry=0;retry<2;retry++){
    guard();if(this.identity)await this.authenticateSession();await authorize();guard();this.identity?.guard();const token=this.session;
    const response=await this.send(this.prepare(operation,payload));guard();this.identity?.guard();

@@ -142,8 +142,8 @@ test("web Settings opens on a short menu and keeps recovery and lock actions on 
   const state:WalletState={status:"unlocked",connected:true};
   const settings=(settingsSection:"menu"|"lock"|"recovery")=>renderToStaticMarkup(
     React.createElement(WalletPanel,{...homeControls,state,view:"settings",settingsSection,onSettings(){},onMarket(){}})
-  ).split('class="settings-page"')[1].split('</nav>')[0];
-  const menu=settings("menu");
+  ).split('class="settings-page"')[1];
+  const menu=settings("menu").split('<nav aria-label="Settings sections">')[1].split('</nav>')[0];
   assert.match(menu,/Backup &amp; recovery/);
   assert.match(menu,/Advanced tools/);
   assert.doesNotMatch(menu,/aria-label="Connection"|Remove saved sign-in|View recovery phrase/);
