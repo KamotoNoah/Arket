@@ -194,6 +194,9 @@ function TradePreview() {
       <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
         available={initial.scenario!=="stale"} confirmed={initial.scenario!=="stale"&&initial.scene!=="verifying"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
         onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
+      {trade.state==="releasing"&&<div className="lab-step-controls">
+        <Button onClick={()=>onTrade(labMove(trade,"completed",clock))}>Simulate Bitcoin arrival</Button>
+      </div>}
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
       soundUpdates([event]);

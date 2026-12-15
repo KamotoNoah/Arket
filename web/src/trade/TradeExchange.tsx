@@ -39,29 +39,79 @@ export function TradeExchange({state, disputed, reported, buyer, visible, childr
 }) {
   const scene = sceneFor(state, disputed, reported);
   const previous = useRef({scene, visible});
-  const link = useRef<HTMLDivElement>(null);
+  const pair = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const before = previous.current;
     previous.current = {scene, visible};
-    if (!link.current || !visible || !before.visible || scene !== "complete" ||
-      (before.scene !== "release" && before.scene !== "report") ||
+    const row = pair.current;
+    if (!row || !visible || !before.visible || scene === before.scene ||
       !appVisible() || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    // Move the single mark toward the buyer, then settle it on the receipt.
-    const towardBuyer = buyer ? "-50%" : "50%";
-    const delivery = link.current.animate([
-      {transform:"none", opacity:1},
-      {transform:`translateX(${towardBuyer}) scale(.65)`, opacity:0, offset:.58},
-      {transform:"scale(.85)", opacity:0, offset:.59},
-      {transform:"none", opacity:1},
-    ], {duration:480, easing:"ease-in-out"});
-    return () => delivery.cancel();
+
+    const funded = before.scene === "match" && scene === "escrow";
+    const report = before.scene === "escrow" && scene === "report";
+    const delivery = (before.scene === "release" || before.scene === "report") && scene === "complete";
+    if (!funded && !report && !delivery) return;
+
+    // The local trader is always on the left. Funding comes from both sides,
+    // a report comes from the buyer, and only delivery crosses the gap.
+    const link = row.querySelector(".exchange-link");
+    const coin = row.querySelector(".exchange-bitcoin");
+    if (!link || !coin) return;
+    const lines = row.querySelectorAll<HTMLElement>(".exchange-line");
+    const portraits = row.querySelectorAll<HTMLElement>(".identity-portrait");
+    const recipient = buyer ? 0 : 1;
+    const motion: Animation[] = [];
+    const deliveryMs = 620;
+    const direction = buyer ? -1 : 1;
+    const travel = delivery ? direction * (link.clientWidth - coin.clientWidth) / 2 : 0;
+    lines.forEach((line, i) => {
+      if (report && i !== recipient) return;
+      if (delivery) {
+        motion.push(line.animate([
+          {transform:"scaleX(1)", easing:"ease-in-out"}, {transform:"scaleX(0)", offset:.54},
+          {transform:"scaleX(0)", offset:.6, easing:"ease-out"}, {transform:"scaleX(1)"},
+        ], deliveryMs));
+      } else if (line.firstElementChild) {
+        motion.push(line.firstElementChild.animate([
+          {transform:"scaleX(0)", opacity:0},
+          {transform:"scaleX(1)", opacity:.86, offset:.6},
+          {transform:"scaleX(1)", opacity:0},
+        ], {duration:420, easing:"ease-in-out"}));
+      }
+      const portrait = portraits[i];
+      if (portrait && (!delivery || i === recipient)) {
+        const lean = i === 0 ? 2 : -2;
+        motion.push(portrait.animate([
+          {transform:"none"},
+          {transform:`translate(${lean}px,-1px) rotate(${lean}deg)`, offset:.4},
+          {transform:"none"},
+        ], {duration:360, delay:delivery ? 205 : 0, easing:"ease-in-out"}));
+      }
+    });
+    if (delivery) {
+      motion.push(coin.animate([
+        {transform:"none", opacity:1, easing:"ease-in"},
+        {transform:`translate(${travel / 2}px,-3px) rotate(${direction * 12}deg)`, opacity:1, offset:.27, easing:"ease-out"},
+        {transform:`translateX(${travel}px) scale(.68) rotate(${direction * 24}deg)`, opacity:0, offset:.54},
+        {transform:"scale(.78)", opacity:0, offset:.6, easing:"ease-out"},
+        {transform:"none", opacity:1},
+      ], {duration:deliveryMs}));
+    } else if (funded) {
+      motion.push(coin.animate([{transform:"none"}, {transform:"translateY(-2px) scale(1.06)"}, {transform:"none"}],
+        {duration:300, delay:150, easing:"ease-in-out"}));
+    }
+    return () => motion.forEach(animation => animation.cancel());
   }, [scene, buyer, visible]);
 
-  return <div className="trade-personas trade-exchange" data-scene={scene}
+  return <div ref={pair} className="trade-personas trade-exchange" data-scene={scene}
     role="group" aria-label="You and your trading partner">
     {children}
-    {scene !== "inactive" && <div ref={link} className="exchange-link" aria-hidden="true">
-      {scene === "dispute" ? <Scale/> : <BitcoinMark/>}
+    {scene !== "inactive" && <div className="exchange-link" aria-hidden="true">
+      {scene === "dispute" ? <Scale/> : <>
+        <span className="exchange-line"><span/></span>
+        <BitcoinMark/>
+        <span className="exchange-line"><span/></span>
+      </>}
     </div>}
   </div>;
 }

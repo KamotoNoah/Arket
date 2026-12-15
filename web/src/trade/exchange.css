@@ -33,12 +33,30 @@
   top: 0;
   inset-inline: calc(25% + var(--trade-portrait) / 2 + var(--s2));
   height: var(--trade-portrait);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   pointer-events: none;
   color: color-mix(in srgb, var(--brand-tail) 45%, var(--caution));
 }
-.exchange-link svg { width: 20px; height: 20px; }
+.exchange-link svg { width: 20px; height: 20px; flex: none; }
+.exchange-line {
+  flex: 1;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 24%, transparent);
+  transform-origin: left;
+}
+.exchange-line:last-child { transform-origin: right; }
+.exchange-line > span {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  border-radius: inherit;
+  transform-origin: inherit;
+  opacity: 0;
+}
 .exchange-link .exchange-bitcoin {
   width: clamp(21px, calc(var(--trade-portrait) * .45), 30px);
   height: auto;
@@ -93,8 +111,15 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .trade-exchange[data-scene="review"] .identity-portrait { animation: exchange-arrive 240ms var(--ease); }
-  .trade-exchange[data-scene="match"] .trade-persona { animation: exchange-approach 240ms var(--ease); }
+  .trade-exchange[data-scene="match"] .identity-portrait { animation: exchange-approach 300ms var(--ease); }
   .trade-exchange[data-scene="match"] .trade-persona:not(.is-own) { --from-side: 5px; }
+  .trade-exchange:is([data-scene="review"], [data-scene="match"]) .exchange-line {
+    animation: exchange-connect 280ms 60ms var(--ease) backwards;
+  }
+  .trade-exchange:is([data-scene="review"], [data-scene="match"]) .exchange-bitcoin {
+    animation: exchange-arrive 260ms 120ms var(--ease) backwards;
+  }
+  @keyframes exchange-connect { from { transform: scaleX(0); } }
   @keyframes exchange-arrive { from { transform: translateY(3px) scale(.96); } }
   @keyframes exchange-approach { from { transform: translateX(var(--from-side,-5px)); } }
 }

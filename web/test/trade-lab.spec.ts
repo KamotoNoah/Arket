@@ -875,6 +875,7 @@ test("the exchange distinguishes a report from a release and never replays deliv
     await expect(pair).toHaveAttribute("data-scene",scene);
     const hasBitcoin=scene!=="dispute"&&scene!=="inactive";
     await expect(pair.locator(".exchange-bitcoin")).toHaveCount(hasBitcoin?1:0);
+    await expect(pair.locator(".exchange-line")).toHaveCount(hasBitcoin?2:0);
     await expect(pair.locator(".exchange-link svg")).toHaveCount(scene==="inactive"?0:1);
     if(hasBitcoin){
       await expect(pair.locator(".exchange-bitcoin > *")).toHaveCount(1);
@@ -894,6 +895,41 @@ test("the exchange distinguishes a report from a release and never replays deliv
   await page.reload();
   await expect(receipt).toBeVisible();
   expect(await page.locator(".trade-exchange").evaluate(node=>node.getAnimations({subtree:true}).length)).toBe(0);
+});
+
+test("only live completion delivers the coin toward the buyer, from either perspective",async({page})=>{
+  // Hold the exchange at a reproducible point, independent of the browser's frame rate.
+  await page.addInitScript(()=>{
+    const animate=Element.prototype.animate;
+    Element.prototype.animate=function(...args){
+      const animation=animate.apply(this,args);
+      if(this.closest(".trade-exchange")){
+        animation.pause();
+        animation.currentTime=Number(animation.effect!.getTiming().duration)*.3;
+      }
+      return animation;
+    };
+  });
+  for(const viewer of ["buyer","seller"]){
+    await page.setViewportSize({width:viewer==="buyer"?320:768,height:844});
+    await page.goto(`/__dev/trade-lab?frame=1&state=releasing&viewer=${viewer}`);
+    const pair=page.locator(".trade-exchange");
+    await expect(pair).toHaveAttribute("data-scene","release");
+    await page.getByRole("button",{name:"Simulate Bitcoin arrival"}).click();
+    await expect(pair).toHaveAttribute("data-scene","complete");
+    const offset=()=>pair.evaluate(row=>{
+      const center=(el:Element)=>{const r=el.getBoundingClientRect();return r.x+r.width/2;};
+      return center(row.querySelector(".exchange-bitcoin")!)-center(row);
+    });
+    expect((await offset())*(viewer==="buyer"?-1:1)).toBeGreaterThan(4);
+    await pair.evaluate(row=>row.getAnimations({subtree:true}).forEach(animation=>animation.finish()));
+    expect(Math.abs(await offset())).toBeLessThan(1);
+  }
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.reload();
+  await page.getByRole("button",{name:"Simulate Bitcoin arrival"}).click();
+  const receipt=page.locator('.trade-exchange[data-scene="complete"]');
+  expect(await receipt.evaluate(row=>row.getAnimations({subtree:true}).length)).toBe(0);
 });
 
 test("private arbiter messages keep the formal statement separate on a small phone",async({page})=>{
