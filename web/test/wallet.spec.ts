@@ -1,4 +1,4 @@
-import {openSavedTrade} from "./helpers";
+import {openSavedTrade,enterRestorePhrase} from "./helpers";
 import { expect, test } from "@playwright/test";
 import { createWallet, unlockWallet, password, navigate, readRecoveryPhrase ,openSettingsSection,prepareOfferReview,confirmOffer} from "./helpers";
 import { boardingFixture } from "./boarding-fixture";
@@ -340,7 +340,7 @@ test("a fresh browser restores the same identity; plaintext is never sent to a s
   await peer
     .getByRole("button", { name: "Restore wallet", exact: true })
     .click();
-  await peer.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+  await enterRestorePhrase(peer, phrase);
   await peer.getByLabel("Choose a wallet password").fill(password);
   await peer.getByRole("button", { name: "Restore my wallet" }).click();
   await expect(peer.getByRole("region", { name: "Ark wallet" })).toBeVisible();

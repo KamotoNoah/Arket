@@ -1,10 +1,11 @@
+import {verifyRenewalQueue, type RenewalQueue} from "./renewal-queue";
 import {ed25519} from "@noble/curves/ed25519.js";
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {equalBytes} from "@noble/curves/utils.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
-  ArkAddress, DefaultVtxo, deriveDescriptorLeafPubKey,
-  Intent, OperatorKeyTweak, setArkPsbtField,
+  ArkAddress, DefaultVtxo, DelegateVtxo, deriveDescriptorLeafPubKey,
+  Intent, OperatorKeyTweak, VtxoTaprootTree, getArkPsbtFields, setArkPsbtField,
   MultisigTapscript,
   P2A,
   Transaction,
@@ -27,7 +28,7 @@ import {
 } from "../wallet/psbt";
 import {POLICY,NETWORK,COORDINATOR,hex,unhex,type Trade} from "../protocol";
 import {releaseIdentity} from "../release";
-import {CHAIN} from "../deployment";
+import {CHAIN,knownSigner,signerSuccessor} from "../deployment";
 import type {components} from "../api.gen";
 import {ESCROW_RESERVE,optionCoverage,paymentTiming,paymentWindowCap,type SWIFTProfile} from "./payment-timing";
 import {validListingDuration} from "./offer-limits";
@@ -35,7 +36,10 @@ import {allocateContributions,contributionAmount,contributionOwner,lockRoles,typ
 
 import {currencyInfo,paymentMethod,validPaymentMethods,validContractDescription,satsForFiat,type ExchangeRate} from "./catalog";
 import {verifyRate} from "./rates";
-import {hasBothEscrowLocks,participantRole,readTradeDetails,sellerFunded} from "./lifecycle";
+import {
+  completeLock,escrowSigner,currentEscrowRenewal,earlyCancellationOpen,hasBothEscrowLocks,makerFundingDeadline,
+  needsEscrowRenewal,participantRole,quietPaymentEscrow,readTradeDetails,sameEscrowLocks,sameSignedFields,sellerFunded,
+} from "./lifecycle";
 export {sellerFunded} from "./lifecycle";
 import {verifyMixedPayment} from "../wallet/mixed-pairing";
 export type TradeCommand=components["schemas"]["TradeCommand"];
@@ -47,27 +51,9 @@ export type RulingApprovers="buyer"|"seller"|"either";
 export const approverRoles=(choice?:RulingApprovers):("buyer"|"seller")[]=>choice==="either"?["buyer","seller"]:choice==="buyer"||choice==="seller"?[choice]:[];
 export type TradeMember={protocol:"arket.market.v1";coordinator:{network:typeof NETWORK;authority:string};
   id:string;generation:string;actor:string;address:string;type?:"default"|"delegate";descriptor:string;params:Record<string,string>};
-export type Participant={actor:string;key:string;chat:string;address:string;bitcoinAddress:string;appearance?:string};
-// Both records contain only scalar JSON fields. The signature covers the
-// original command bytes, while stored JSON objects can reorder their keys.
-export function sameSignedFields(left:unknown,right:unknown):boolean{
-  if(left===right)return true;
-  if(!left||!right||typeof left!=="object"||typeof right!=="object"||Array.isArray(left)||Array.isArray(right))return false;
-  const keys=Object.keys(left);
-  return keys.length===Object.keys(right).length&&keys.every(key=>
-    Object.hasOwn(right,key)&&Reflect.get(left,key)===Reflect.get(right,key));
-}
-
-export type LockedOutput={role:EscrowBinding["role"];txid:string;vout:number;value:number;script:string};
-const lockFields=["role","txid","vout","value","script"] as const;
-function completeLock(lock:LockedOutput){
-  return !!lock&&Object.keys(lock).length===lockFields.length&&lockFields.every(field=>Object.hasOwn(lock,field));
-}
-export function sameEscrowLocks(candidate: unknown, locks: readonly LockedOutput[]): boolean {
-  return Array.isArray(candidate) && Array.isArray(locks) && candidate.length === locks.length &&
-    locks.every((lock, index) => completeLock(lock) && sameSignedFields(lock,candidate[index]));
-}
-export type DisputeRefresh={proof:string;message:string;forfeits:string[];feeSats?:number};
+export type Participant={actor:string;key:string;chat:string;address:string;payoutKey:string;payoutDelegate?:string;bitcoinAddress:string;appearance?:string};
+export type LockedOutput={role:EscrowBinding["role"];txid:string;vout:number;value:number;script:string;signer?:string};
+export type DisputeRefresh={proof:string;message:string;forfeits:string[];feeSats?:number;queue?:RenewalQueue;nextSigner?:string};
 export type EscrowRenewalSponsor={coin:ExtendedVirtualCoin;script:string;feeSats:number};
 export type DisputeRefreshProof={commitmentTxid:string;locks:LockedOutput[];refreshedAt:number;signature:string};
 // The coordinator's JSON field names are checked against this recorded shape.
@@ -90,14 +76,14 @@ type RecordedTradeDetails={latestMatchAt?:number;paymentOptions?:import("./payme
   expiryReturn?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};
   earlyCancellation?:{penalty?:{at:number;operation:string;arkTx:string;checkpoint:string;observed?:boolean};consent:SignedTradeCommand;makerTimeout?:true;returns:Record<string,{batch?:true;consent:SignedTradeCommand;payout:Payout;preparation?:PayoutPreparation;observed?:string}>};
   paymentReport?:SignedTradeCommand;renewedRelease?:true;
-  renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
+  renewalHistory?:{consent:SignedTradeCommand;proof:DisputeRefreshProof}[];readinessProof?:DisputeRefreshProof;readinessRenewal?:SignedTradeCommand;dispute?:SignedTradeCommand;renewal?:SignedTradeCommand;refreshProof?:DisputeRefreshProof;disputeRotations?:SignedTradeCommand[];disputeTranscript?:string[];disputeTranscriptDigest?:string;evidence?:Record<string,SignedTradeCommand>;priorRuling?:SignedTradeCommand;priorRulingConsent?:SignedTradeCommand;priorRulingSelection?:TradeDetails["rulingSelection"];ruling?:SignedTradeCommand;
   bitcoinRecoveryRuling?:string;approvers?:RulingApprovers;rulingSelection?:{consentDigest:string;signature:string};executor?:"buyer"|"seller";allocation?:Allocation;rulingConsents?:Record<string,SignedTradeCommand>;
   retiredCancellation?:SignedTradeCommand;cancellation?:SignedTradeCommand;refundConsent?:SignedTradeCommand;
   cancellationState?:"matched"|"funded"|"payment_sent";
   funding?:Record<string,{operation:string;locks:LockedOutput[]|null}>;
   makerConsent:SignedTradeCommand;takerConsent?:SignedTradeCommand;
   releaseConsent?:SignedTradeCommand;
-  feeIndex?:number;feeAddress:string;delay:number;locks:LockedOutput[];payout?:Payout;released?:Payout;
+  feeIndex?:number;feeAddress:string;feeKey?:string;delay:number;locks:LockedOutput[];payout?:Payout;released?:Payout;
   preparation?:PayoutPreparation};
 export type TradeDetails=RecordedTradeDetails&{makerTimeout?:true};
 export type PayoutPreparation={response:PendingTx;checkpoints:string[]};
@@ -136,14 +122,6 @@ function tradeOf(value:TradeInput):Trade{
 }
 export const tradeMembershipRequired = "Financial trade membership must be recovered before continuing.";
 
-export function currentEscrowRenewal(d: TradeDetails): boolean {
-  if (!d.renewal) return false;
-  const {locks} = JSON.parse(d.renewal.command.payload);
-  return sameEscrowLocks(locks, d.locks);
-}
-export function quietPaymentEscrow(trade:Trade,d:TradeDetails){
-  return !!d.paymentReadyAt&&!!d.readinessRenewal&&!d.outcome&&!d.dispute&&["funded","payment_sent","cancelling"].includes(trade.state);
-}
 // A prompt only depends on the displayed trade. Signing additionally
 // requires verified executor consent and fresh wallet observations.
 export function escrowRenewalPolicy(trade:Trade,d:TradeDetails,actor:string){
@@ -156,32 +134,10 @@ export function escrowRenewalPolicy(trade:Trade,d:TradeDetails,actor:string){
     quiet,
     prompt:!!role&&!!d.dispute&&(disputed&&!d.ruling||selected),
     get automatic(){
-      return !currentEscrowRenewal(d)&&(disputed&&!!d.dispute&&!!d.refreshProof||quiet&&!!d.readinessProof);
+      return needsEscrowRenewal(trade,d);
     },
     get eligible(){return disputed||selected&&rulingConsent(trade,actor,d);},
   };
-}
-export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
-  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return false;
-  const d=parsed??details(trade);
-  return escrowRenewalPolicy(trade,d,"").automatic;
-}
-// Either trader can authorize another free renewal. Before the payment
-// report only the buyer can replace a payout bound to the old outpoints.
-export function needsRenewedPayout(trade:Trade,parsed?:TradeDetails){
-  if(trade.state!=="funded"||!trade.details)return false;
-  const d=parsed??details(trade);
-  return !!d.readinessProof&&!d.payout&&!d.paymentReport&&quietPaymentEscrow(trade,d)&&currentEscrowRenewal(d);
-}
-export const ESCROW_RENEWAL_WINDOW_MS=48*60*60*1000;
-// A deadline is a reminder to fetch the trade, never permission to sign.
-export function escrowRenewalAt(trade:Trade,parsed?:TradeDetails){
-  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return;
-  const d=parsed??details(trade);
-  if(!d.escrowExpiresAt||!Number.isSafeInteger(d.escrowExpiresAt)||d.escrowExpiresAt<=0||
-     d.executor||d.bitcoin||d.preparation||d.released||d.locks?.length!==2)return;
-  if(quietPaymentEscrow(trade,d)||trade.state==="disputed"&&d.dispute)
-    return d.escrowExpiresAt*1000-ESCROW_RENEWAL_WINDOW_MS;
 }
 export const details=(value:TradeInput):TradeDetails=>{
   if(isSettlementPlan(value))return value.details;
@@ -285,8 +241,8 @@ export function checkpointTrade(value:TradeInput):Trade{
   // display state and previous PSBT responses are reconstructible elsewhere;
   // copying them here also wastes the bounded recovery budget.
   return {...trade,details:JSON.stringify({contractDescription:d.contractDescription,minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,window:d.window,directFunding:d.directFunding,fundingDeadline:d.fundingDeadline,paymentReadyAt:d.paymentReadyAt,deadline:d.deadline,timingProof:d.timingProof,matchedAt:d.matchedAt,matchProof:d.matchProof,latestMatchAt:d.latestMatchAt,paymentOptions:d.paymentOptions,paymentMethods:d.paymentMethods,swift:d.swift,reserve:d.reserve,escrowExpiresAt:d.escrowExpiresAt,publicDuration:d.publicDuration,publicUntil:d.publicUntil,followUpAt:d.followUpAt,followUpFlaggedAt:d.followUpFlaggedAt,draftExpiresAt:d.draftExpiresAt,discardedAt:d.discardedAt,paymentMethod:d.paymentMethod,rate:d.rate,acceptedRate:d.acceptedRate,generation:d.generation,makerBondPaired:d.makerBondPaired,pairingConsent:d.pairingConsent,maker:d.maker,taker:d.taker,arbiter:d.arbiter,
-    operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
-    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,paymentReport:d.paymentReport,renewedRelease:d.renewedRelease,releaseConsent:d.renewedRelease?d.releaseConsent:undefined,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,
+    operator:d.operator,feeIndex:d.feeIndex,feeAddress:d.feeAddress,feeKey:d.feeKey,delay:d.delay,locks:d.locks,makerConsent:d.makerConsent,takerConsent:d.takerConsent,outcome:d.outcome,
+    cancellation:d.cancellation,cancellationState:d.cancellationState,refundConsent:d.refundConsent,expiryReturn:d.expiryReturn,rollover:d.rollover,earlyCancellation:d.earlyCancellation,paymentReport:d.paymentReport,renewedRelease:d.renewedRelease,releaseConsent:d.renewedRelease?d.releaseConsent:undefined,renewalHistory:d.renewalHistory,readinessProof:d.readinessProof,readinessRenewal:d.readinessRenewal,dispute:d.dispute,refreshProof:d.refreshProof,disputeRotations:d.disputeRotations,
     disputeTranscriptDigest:d.disputeTranscriptDigest,
     priorRuling:d.priorRulingConsent?d.priorRuling:undefined,priorRulingConsent:d.priorRulingConsent,priorRulingSelection:d.priorRulingSelection,
     ruling:d.ruling,approvers:d.approvers,rulingSelection:d.rulingSelection,executor:d.executor,allocation:d.allocation,rulingConsents:d.rulingConsents,bitcoin:d.bitcoin})};
@@ -380,7 +336,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
           : originalDisputeLocks(trade,d);
         const lock=locks[0];
         if(!/^[0-9a-f]{64}$/.test(p.operation)||locks.length!==1||!lock||lock.role!=="taker_bond"||
-          lock.txid!==p.operation||lock.vout!==0||!validLock(trade,d,lock)||
+          lock.txid!==p.operation||lock.vout!==0||lock.signer!==undefined||!validLock(trade,{...d,locks},lock)||
           !current?.some(c=>sameSignedFields(c,lock)))throw new Error("Financial trade changed the observed take output.");
       }
     }else if(p.directFunding!==undefined||p.take!==undefined||proof.take_observation!==undefined){
@@ -395,6 +351,8 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
     if(p.swift?.currency!==d.swift?.currency||p.swift?.route!==d.swift?.route||p.swift?.hours!==d.swift?.hours)
       throw new Error("The signed SWIFT route differs.");
     if(Number(p.window??0)!==Number(d.window??0))throw new Error("Financial trade changed its signed settlement policy.");
+    if(!person.payoutKey||receivingAddress(person.payoutKey,d.operator,person.payoutDelegate)!==person.address)
+      throw new Error("The receiving key does not match the signed payout address.");
     if(!person.bitcoinAddress||!sameSignedFields(p.person,person)||action==="draft"&&(p.generation!==d.generation||p.principal!==trade.maximum_sats||p.fiat!==trade.maximum_fiat_minor||p.makerRole!==trade.maker_role||p.minimum!==trade.minimum_sats||p.minimumFiat!==d.minimumFiat||!sameSignedFields(p.rate,d.rate))||
       action==="match"&&(p.principal!==trade.principal_sats||p.fiat!==trade.fiat_minor||!sameSignedFields(p.rate,d.acceptedRate)))
       throw new Error("Financial trade terms differ from signed participant consent.");
@@ -425,7 +383,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   // A paired trade can enter dispute before the buyer authorizes payment.
   // The signed opening below must name that state or its exact cancellation.
   const disputed=["disputed","adjudicating","resolved"].includes(trade.state);
-  const beforePayment=(()=>{
+  const earlyCancellationOpen=(()=>{
     if(d.outcome==="early_refund")return true;
     const openedFrom=disputed&&d.makerBondPaired&&d.dispute&&!d.paymentReport&&!d.readinessRenewal&&!d.readinessProof&&!d.payout
       ?JSON.parse(d.dispute.command.payload).previousState:undefined;
@@ -456,7 +414,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         proposed.checkpointTxs.every((cp:string,i:number)=>financialPSBT(cp).id===financialPSBT(approved.checkpointTxs[i]).id);
     }catch{return false;}
   })();
-  const funded=!beforePayment&&(disputed||["funded","payment_sent","releasing","cancelling","refunding","completed","refunded"].includes(trade.state));
+  const funded=!earlyCancellationOpen&&(disputed||["funded","payment_sent","releasing","cancelling","refunding","completed","refunded"].includes(trade.state));
   if(readyAt||deadline||timing||funded){
     const window=d.paymentOptions.find(o=>o.method===d.paymentMethod)!.seconds;
     if(window<MIN_WINDOW||window%3600!==0||!Number.isFinite(readyAt)||readyAt<=0||!Number.isSafeInteger(deadline))throw new Error("Financial trade payment window differs from its signed terms.");
@@ -470,10 +428,14 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
   if(d.feeIndex!==undefined){
     if(!descriptor || !Number.isSafeInteger(d.feeIndex) || d.feeIndex<0 || d.feeIndex>=0x80000000) throw new Error("Invalid treasury allocation.");
     const pubKey=deriveDescriptorLeafPubKey(descriptor.replace("/*)",`/${d.feeIndex})`));
-    const serverPubKey=unhex(CHAIN.signer.slice(2));
-    expectedFee=new DefaultVtxo.Script({pubKey,serverPubKey,csvTimelock:{type:"seconds",value:BigInt(CHAIN.exitDelay)}}).address(CHAIN.hrp,serverPubKey).encode();
-  } else if(descriptor) throw new Error("Missing treasury allocation.");
-  if((options?.operator!==undefined&&d.operator!==options.operator)||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||(expectedFee!==undefined&&d.feeAddress!==expectedFee)||(options?.delay!==undefined&&d.delay!==options.delay))
+    if(d.feeKey!==hex(pubKey))throw new Error("Invalid treasury receiving key.");
+    expectedFee=receivingAddress(d.feeKey,d.operator);
+  } else if(descriptor||d.feeKey!==undefined) throw new Error("Missing treasury allocation.");
+  else if(expectedFee!==undefined&&options?.operator&&d.operator!==options.operator){
+    if(expectedFee!==receivingAddress(d.arbiter,options.operator))throw new Error("The platform receiving key differs.");
+    expectedFee=receivingAddress(d.arbiter,d.operator);
+  }
+  if((options?.operator!==undefined&&!knownSigner(d.operator,options.operator))||(options?.arbiter!==undefined&&d.arbiter!==options.arbiter)||(expectedFee!==undefined&&d.feeAddress!==expectedFee)||(options?.delay!==undefined&&d.delay!==options.delay))
     throw new Error("The platform or fee terms differ from the saved trade.");
   if((d.makerBondPaired||d.outcome==="pairing")&&(options?.wallet!==undefined||d.pairingConsent!==undefined||d.outcome==="pairing")){
     const proof=d.pairingConsent,c=proof?.command;
@@ -489,7 +451,7 @@ export function verifyTradeConsent(value:TradeInput,parsed?:TradeDetails,options
         throw new Error("Financial paired deposit is missing its exact maker authorization.");
       const p=JSON.parse(c.payload);
       if(p.generation!==d.generation||!Array.isArray(p.locks)||p.locks.length!==1||p.locks[0]?.role!=="maker_bond"||
-        !validLock(trade,{...d,makerBondPaired:undefined},p.locks[0])||!lock||!validLock(trade,d,lock)||
+        p.locks[0].signer!==undefined||!validLock(trade,{...d,locks:p.locks,makerBondPaired:undefined},p.locks[0])||!lock||lock.signer!==undefined||!validLock(trade,{...d,locks:original},lock)||
         !d.makerBondPaired&&!sameEscrowLocks(p.locks,[lock]))
         throw new Error("Financial paired deposit changed its original generation or publication output.");
       let operation:string;
@@ -591,11 +553,14 @@ export const participant=(value:TradeInput,role:"buyer"|"seller",parsed?:TradeDe
 export function binding(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails):EscrowBinding {
   const trade=tradeOf(value),d=parsed??details(value),owner=contributionOwner(role,trade.maker_role);
   const unpaired=role==="maker_bond"&&!d.makerBondPaired;
+  const signer=d.locks?.[0]?.signer;
+  if(signer!==undefined&&(!d.makerBondPaired||!signerSuccessor(d.operator,signer))||d.locks?.some(lock=>lock.signer!==signer))
+    throw new Error("Financial escrow provider key differs between contributions.");
   if(unpaired&&(!d.latestMatchAt||!d.directFunding))throw new Error("The publication deposit is missing its signed deadline.");
   return {tradeID:trade.id,generation:d.generation,role,...(trade.economics?{economics:trade.economics}:{}),...(unpaired&&d.latestMatchAt&&d.directFunding?{penaltyAt:d.latestMatchAt+d.directFunding.fundingWindow}:{}),maker:trade.maker_role,owner,...(role==="maker_bond"&&d.makerBondPaired?{paired:true as const}:{}),
     keys:{buyer:unpaired?(trade.maker_role==="buyer"?d.maker.key:""):participant(trade,"buyer",d).key,
       seller:unpaired?(trade.maker_role==="seller"?d.maker.key:""):participant(trade,"seller",d).key,
-      arbiter:d.arbiter,operator:d.operator},delaySeconds:d.delay};
+      arbiter:d.arbiter,operator:escrowSigner(d)},delaySeconds:d.delay};
 }
 export function fundingContributions(value:TradeInput,actor:string,parsed?:TradeDetails,prospectiveTaker=false) {
   const trade=tradeOf(value),d=parsed??details(value);
@@ -623,6 +588,7 @@ function validLock(trade:Trade,d:TradeDetails,l:LockedOutput){
     Number.isSafeInteger(l.vout)&&l.vout>=0&&l.vout<=0xffffffff&&l.script===hex(escrowContract(binding(trade,l.role,d)).pkScript);
 }
 function validContributions(trade:Trade,d:TradeDetails,locks=d.locks){
+  if(d.locks!==locks)d={...d,locks};
   return locks.length===lockRoles.length&&lockRoles.every((role,i)=>locks[i]?.role===role&&validLock(trade,d,locks[i]))&&
     (locks[0].txid!==locks[1].txid||locks[0].vout!==locks[1].vout);
 }
@@ -670,8 +636,28 @@ function settlementValues(trade:Trade){
   return settlementOutputs(BigInt(trade.principal_sats),BigInt(trade.maker_bond_sats),BigInt(trade.taker_bond_sats),
     BigInt(trade.maker_fee_sats),BigInt(trade.taker_fee_sats),trade.maker_role==="seller");
 }
+export function receivingAddress(key:string,operator:string,delegate?:string){
+  if(!/^[0-9a-f]{64}$/.test(key)||key===operator||
+    delegate!==undefined&&(!/^[0-9a-f]{64}$/.test(delegate)||delegate===key||delegate===operator))
+    throw new Error("Invalid Ark receiving key.");
+  const params={pubKey:unhex(key),serverPubKey:unhex(operator),csvTimelock:{type:"seconds" as const,value:BigInt(CHAIN.exitDelay)}};
+  const script=delegate?new DelegateVtxo.Script({...params,delegatePubKey:unhex(delegate)}):new DefaultVtxo.Script(params);
+  return script.address(CHAIN.hrp,params.serverPubKey).encode();
+}
+
+// An Ark receiving contract commits to the provider too. Prove the original
+// owner and exit policy before rebuilding that same address under a new key.
+function settlementAddress(trade:Trade,d:TradeDetails,owner:string){
+  const person=owner==="buyer"||owner==="seller"?participant(trade,owner,d):undefined;
+  const original=person?person.address:d.feeAddress,signer=escrowSigner(d);
+  if(signer===d.operator)return original;
+  const key=person?person.payoutKey:d.feeIndex===undefined?d.arbiter:d.feeKey;
+  if(!key||!signerSuccessor(d.operator,signer)||receivingAddress(key,d.operator,person?.payoutDelegate)!==original)
+    throw new Error("Cannot verify the original Ark payout owner.");
+  return receivingAddress(key,signer,person?.payoutDelegate);
+}
 function payoutOutputs(trade:Trade,d:TradeDetails){
- return payoutValues(trade,d).map(({amount,owner})=>({amount,script:ArkAddress.decode(owner==="buyer"||owner==="seller"?participant(trade,owner,d).address:d.feeAddress).pkScript,owner:owner==="buyer"||owner==="seller"?owner:undefined}));
+ return payoutValues(trade,d).map(({amount,owner})=>({amount,script:ArkAddress.decode(settlementAddress(trade,d,owner)).pkScript,owner:owner==="buyer"||owner==="seller"?owner:undefined}));
 }
 export function payouts(value:TradeInput,parsed?:TradeDetails) {
   const trade=tradeOf(value),d=parsed??details(value);
@@ -724,7 +710,7 @@ export function ownedPayouts(value:TradeInput,role:"buyer"|"seller",parsed?:Trad
 }
 export const escrowAddress=(value:TradeInput,role:EscrowBinding["role"],parsed?:TradeDetails)=>{
   const trade=tradeOf(value),d=parsed??details(value);
-  return new ArkAddress(unhex(d.operator),escrowContract(binding(trade,role,d)).pkScript.slice(2),CHAIN.hrp).encode();
+  return new ArkAddress(unhex(escrowSigner(d)),escrowContract(binding(trade,role,d)).pkScript.slice(2),CHAIN.hrp).encode();
 };
 // Match Go encoding/json's escaping on the signed outer array only.
 export const tradeCommandBytes=(c:TradeCommand)=>new TextEncoder().encode(JSON.stringify([
@@ -741,21 +727,16 @@ export const payoutPeer=(value:TradeInput,parsed?:TradeDetails)=>payoutExecutor(
 
 export function canCancelEarly(value:TradeInput,actor:string,parsed?:TradeDetails){
  const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
- return !!role&&trade.state==="matched"&&!!d.taker&&!d.outcome&&!d.payout&&!d.released&&!d.earlyCancellation&&
-  !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&
-  hasBothEscrowLocks(d);
+ return !!role&&earlyCancellationOpen(trade,d);
 }
 export function disputeWindowOpen(d:Pick<TradeDetails,"fundingDeadline">,now:number){
  return !!d.fundingDeadline && d.fundingDeadline>0 && now>=d.fundingDeadline*1000;
 }
 // Local eligibility over recorded terms. The existing action verification and
 // the locked coordinator transition still authenticate the signed match.
-function fundingClosureDue(trade:Trade,actor:string,now:number,d:TradeDetails){
- return !!d.directFunding&&!!d.takerConsent&&!!d.matchedAt&&!!d.fundingDeadline&&
-  d.fundingDeadline===d.matchedAt+d.directFunding.fundingWindow&&now>=d.fundingDeadline*1000&&canCancelEarly(trade,actor,d);
-}
 export function canCloseMakerTimeout(trade:Trade,actor:string,now:number,d=details(trade)){
- return !d.makerBondPaired&&trade.taker===actor&&fundingClosureDue(trade,actor,now,d);
+ const deadline=makerFundingDeadline(trade,d);
+ return !!actor&&actor===trade.taker&&deadline!==undefined&&now>=deadline*1000;
 }
 export function fundingClosurePlan(trade:Trade,actor:string,now:number,d=details(trade)){
  if(canCloseMakerTimeout(trade,actor,now,d))return settlementPlan(trade,{outcome:"early_refund",actor,parsed:{...d,makerTimeout:true}});
@@ -905,10 +886,20 @@ export function rulingUsesBitcoin(value:TradeInput,parsed?:TradeDetails){
  catch{return false;}
 }
 
+export function renewalLocks(trade:Trade,d:TradeDetails,nextSigner?:string):LockedOutput[]{
+  if(nextSigner===undefined)return d.locks;
+  if(!d.makerBondPaired||d.locks.length!==2||!signerSuccessor(escrowSigner(d),nextSigner))
+    throw new Error("Financial renewal provider key is not a verified successor.");
+  const locks=d.locks.map(lock=>({...lock,signer:nextSigner}));
+  for(const owner of ["buyer","seller","coordinator"])settlementAddress(trade,{...d,locks},owner);
+  const script=hex(escrowContract(binding(trade,"maker_bond",{...d,locks})).pkScript);
+  return locks.map(lock=>({...lock,script}));
+}
+
 const defaultForfeitScript=unhex(CHAIN.forfeitScript);
 const verifiedDisputeRefreshes=new Set<string>();
 
-export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:TradeDetails,forfeitOutputScript=defaultForfeitScript,dust=330n,sponsor?:EscrowRenewalSponsor){
+export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:TradeDetails,forfeitOutputScript=defaultForfeitScript,dust=330n,sponsor?:EscrowRenewalSponsor,nextSigner?:string){
   const trade=tradeOf(value),d=parsed??details(value),role=roleOf(trade,actor);
   const withdrawal=d.outcome==="withdrawal";
   const early=d.earlyCancellation;
@@ -922,7 +913,8 @@ export function disputeRefreshTemplate(value:TradeInput,actor:string,parsed?:Tra
       throw new Error("Financial dispute refresh lock script differs from the trade policy.");
   }
   const plan=settlementPlan(trade,{outcome:independent?"early_refund":withdrawal?"withdrawal":"dispute",executor:role,parsed:d}),inputs=tradeInputs(plan,plan.details);
-  const outputs=independent?[{script:ArkAddress.decode(participant(trade,role,d).address).pkScript,amount:d.locks.reduce((sum,l)=>sum+BigInt(l.value),0n)}]:withdrawal?payouts(plan):d.locks.map(lock=>({amount:BigInt(lock.value),script:unhex(lock.script)}));
+  if((independent||withdrawal)&&nextSigner!==undefined)throw new Error("Returns cannot change provider keys.");
+  const outputs=independent?[{script:ArkAddress.decode(participant(trade,role,d).address).pkScript,amount:d.locks.reduce((sum,l)=>sum+BigInt(l.value),0n)}]:withdrawal?payouts(plan):renewalLocks(trade,d,nextSigner).map(lock=>({amount:BigInt(lock.value),script:unhex(lock.script)}));
   const messageObj={type:"register" as const,onchain_output_indexes:[] as number[],valid_at:0,expire_at:0,cosigners_public_keys:["02"+d.arbiter]};
   const message=Intent.encodeMessage(messageObj);
   const proofInputs=inputs.map(input=>({...input,createdAt:new Date(),isUnrolled:false,virtualStatus:{state:"settled" as const},
@@ -970,10 +962,10 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
   const count=locks.length+(sponsor?1:0);
   if(!role||!refresh||typeof refresh.proof!=="string"||typeof refresh.message!=="string"||!Array.isArray(refresh.forfeits)||d.outcome!=="early_refund"&&locks.length!==(d.outcome==="withdrawal"?1:2)||refresh.forfeits.length!==count||refresh.feeSats!==sponsor?.feeSats)
     throw new Error("Financial dispute refresh is incomplete.");
-  const cacheKey=!required&&!sponsor?JSON.stringify([trade.id,trade.maker,trade.taker,trade.maker_role,trade.principal_sats,trade.maker_bond_sats,trade.taker_bond_sats,d.generation,d.operator,d.arbiter,d.delay,d.makerBondPaired,d.outcome,d.maker.address,d.maker.key,d.taker?.address,d.taker?.key,d.executor,d.earlyCancellation?.consent.command.actor,d.earlyCancellation?.makerTimeout,d.makerTimeout,actor,locks,refresh]):undefined;
+  const cacheKey=!required&&!sponsor?JSON.stringify([trade.id,trade.maker,trade.taker,trade.maker_role,trade.principal_sats,trade.maker_bond_sats,trade.taker_bond_sats,d.generation,d.operator,d.arbiter,d.delay,d.makerBondPaired,d.outcome,d.maker.address,d.maker.key,d.maker.payoutKey,d.maker.payoutDelegate,d.taker?.address,d.taker?.key,d.taker?.payoutKey,d.taker?.payoutDelegate,d.feeAddress,d.feeKey,d.feeIndex,d.executor,d.earlyCancellation?.consent.command.actor,d.earlyCancellation?.makerTimeout,d.makerTimeout,actor,locks,refresh]):undefined;
   if(cacheKey&&verifiedDisputeRefreshes.has(cacheKey))return;
   const baseDetails:TradeDetails={...d,locks};
-  const template=disputeRefreshTemplate(trade,actor,baseDetails,undefined,undefined,sponsor);
+  const template=disputeRefreshTemplate(trade,actor,baseDetails,undefined,undefined,sponsor,refresh.nextSigner);
   if(refresh.message!==template.message)throw new Error("Financial dispute refresh message differs.");
   const proof=financialPSBT(refresh.proof);
   if(proof.id!==template.proof.id||proof.inputsLength!==count+1||proof.outputsLength!==template.proof.outputsLength)
@@ -991,6 +983,8 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
     inputBinding(forfeit,template.forfeits[i],0);
     if(signers.length||forfeit.getInput(0).tapScriptSig?.length)verifyTapscriptSignatures(forfeit,0,signers,[],[0x81]);
   }
+  if(locks.length===2)verifyRenewalQueue(proof,participant(trade,role,d).key,refresh.queue);
+  else if(refresh.queue!==undefined)throw new Error("Financial return cannot authorize renewal cleanup.");
   if(cacheKey){
     if(verifiedDisputeRefreshes.size>=256)verifiedDisputeRefreshes.clear();
     verifiedDisputeRefreshes.add(cacheKey);
@@ -1000,7 +994,7 @@ export function validateDisputeRefresh(value:TradeInput,parsed:TradeDetails|unde
 type RefreshFields=Pick<DisputeRefreshProof,"commitmentTxid"|"refreshedAt"|"locks">;
 function refreshProofBytes(domain:"arket.dispute-refresh.v1"|"arket.readiness-refresh.v1",trade:Trade,d:TradeDetails,consent:SignedTradeCommand,p:RefreshFields){
   // Recreate Go's Lock field order even if storage reordered JSON properties.
-  const locks=p.locks.map(({role,txid,vout,value,script})=>({role,txid,vout,value,script}));
+  const locks=p.locks.map(({role,txid,vout,value,script,signer})=>({role,txid,vout,value,script,signer}));
   return new TextEncoder().encode(JSON.stringify([
     domain,COORDINATOR,NETWORK,POLICY,trade.id,d.generation,
     consent.command.command_id,rulingDigest(consent),p.commitmentTxid,p.refreshedAt,locks,
@@ -1020,9 +1014,24 @@ export function verifyDisputeRefreshProof(value:TradeInput,parsed:TradeDetails|u
   const leafTxid=d.locks[0].txid;
   if(!/^[0-9a-f]{64}$/.test(leafTxid)||originalLocks.some(lock=>lock.txid===leafTxid))
     throw new Error("Financial dispute refresh output transaction is invalid.");
+  let next=refresh.nextSigner;
+  for(const [i,signed] of (d.disputeRotations??[]).entries()){
+    const c=signed.command;
+    if(!d.dispute||c.action!=="renew_escrow"||c.trade_id!==trade.id||c.network!==NETWORK||c.coordinator!==COORDINATOR||
+      !roleOf(trade,c.actor)||!ed25519.verify(consentBytes(signed.signature),tradeCommandBytes(c),consentBytes(c.actor)))
+      throw new Error("Invalid dispute renewal approval.");
+    const p=JSON.parse(c.payload);
+    if(p.generation!==d.generation||p.dispute!==d.dispute.command.command_id||!p.refresh?.nextSigner||
+      !Array.isArray(p.locks)||!validContributions(trade,d,p.locks)||
+      ((next??originalLocks[0].signer)!==p.locks[0].signer&&!(i===0&&sameEscrowLocks(p.locks,originalLocks))))
+      throw new Error("Invalid dispute provider key change.");
+    verifyRecordedRefresh(trade,d,p.locks,c.actor,p.refresh);
+    next=p.refresh.nextSigner;
+  }
+  const expected=renewalLocks(trade,{...d,locks:originalLocks},next);
   for(let i=0;i<d.locks.length;i++){
-    const orig=originalLocks[i],curr=d.locks[i];
-    if(!orig||curr.role!==orig.role||curr.value!==orig.value||curr.script!==orig.script||curr.txid!==leafTxid||curr.vout!==i)
+    const orig=expected[i],curr=d.locks[i];
+    if(!orig||curr.role!==orig.role||curr.value!==orig.value||curr.script!==orig.script||curr.signer!==orig.signer||curr.txid!==leafTxid||curr.vout!==i)
       throw new Error("Financial dispute refresh changes an escrow contribution.");
   }
   if(!schnorr.verify(consentBytes(proof.signature),sha256(disputeRefreshProofBytes(trade,d,proof)),consentBytes(d.arbiter)))
@@ -1070,29 +1079,42 @@ function verifyQuietRenewal(trade:Trade,d:TradeDetails,locks:LockedOutput[],cons
   const p=JSON.parse(c.payload);
   if(p.generation!==d.generation||!Array.isArray(p.locks)||!validContributions(trade,d,p.locks)||!p.refresh||
     !/^[0-9a-f]{64}$/.test(proof.commitmentTxid)||!Number.isSafeInteger(proof.refreshedAt)||proof.refreshedAt<=0||
-    !sameEscrowLocks(proof.locks,locks)||locks.length!==2||!/^[0-9a-f]{64}$/.test(locks[0].txid)||
-    locks.some((l,i)=>l.role!==p.locks[i].role||l.value!==p.locks[i].value||l.script!==p.locks[i].script||
+    !sameEscrowLocks(proof.locks,locks)||locks.length!==2||!/^[0-9a-f]{64}$/.test(locks[0].txid))
+    throw new Error("Renewal changed the secured contributions.");
+  const expected=renewalLocks(trade,{...d,locks:p.locks},p.refresh.nextSigner);
+  if(locks.some((l,i)=>l.role!==expected[i].role||l.value!==expected[i].value||l.script!==expected[i].script||l.signer!==expected[i].signer||
       l.vout!==i||l.txid!==locks[0].txid||p.locks.some((old:LockedOutput)=>old.txid===l.txid)))
     throw new Error("Renewal changed the secured contributions.");
   const message=refreshProofBytes("arket.readiness-refresh.v1",trade,d,consent,proof);
   if(!schnorr.verify(consentBytes(proof.signature),sha256(message),consentBytes(d.arbiter)))
     throw new Error("The renewed escrow has an invalid coordinator signature.");
-  if(p.refresh.feeSats){
-    // Replay the signed intent against the observed replacements. The sponsor
-    // was verified separately at admission. Only its input may pay the fee.
-    const tx=financialPSBT(p.refresh.proof),fee=p.refresh.feeSats;
-    const input=tx.getInput(locks.length+1),change=tx.getOutput(locks.length);
-    if(action!=="renew_escrow"||!Number.isSafeInteger(fee)||fee<=0||tx.inputsLength!==locks.length+2||tx.outputsLength!==locks.length+1||
-      !input.witnessUtxo||!change.script||hex(change.script)!==hex(input.witnessUtxo.script)||change.amount!==input.witnessUtxo.amount-BigInt(fee))
-      throw new Error("Invalid sponsored escrow renewal.");
-    for(const [i,lock] of (p.locks as LockedOutput[]).entries()){
-      const source=tx.getInput(i+1),out=tx.getOutput(i);
-      if(!source.txid||hex(source.txid)!==lock.txid||source.index!==lock.vout||!out.script||hex(out.script)!==lock.script||out.amount!==BigInt(lock.value))
-        throw new Error("Sponsored renewal changed an escrow contribution.");
-      verifyTapscriptSignatures(tx,i+1,[participant(trade,roleOf(trade,c.actor)!,d).key],[],[1]);
-    }
-  }else validateDisputeRefresh(trade,{...d,outcome:undefined},p.locks,c.actor,p.refresh);
+  if(action!=="renew_escrow"&&p.refresh.feeSats)throw new Error("A payment approval cannot fund a renewal fee.");
+  verifyRecordedRefresh(trade,{...d,outcome:undefined},p.locks,c.actor,p.refresh);
   return p.locks;
+}
+
+// Reconstruct the separate fee input from the signed intent. Replaying a
+// sponsored renewal checks the same intent, forfeits and queue proofs as
+// signing it locally, even when the fee was paid by the other participant.
+function verifyRecordedRefresh(trade:Trade,d:TradeDetails,locks:LockedOutput[],actor:string,refresh:DisputeRefresh){
+  if(!refresh.feeSats)return validateDisputeRefresh(trade,d,locks,actor,refresh);
+  const tx=financialPSBT(refresh.proof),idx=locks.length+1;
+  const input=tx.getInput(idx),leaf=input.tapLeafScript?.[0];
+  const [tapTree]=getArkPsbtFields(tx,idx,VtxoTaprootTree);
+  if(!tapTree||!leaf||!input.witnessUtxo||!input.txid||input.index===undefined||input.tapScriptSig?.length!==1)
+    throw new Error("Invalid sponsored escrow renewal.");
+  const ownerKey=hex(input.tapScriptSig[0][0].pubKey),operator=refresh.nextSigner??escrowSigner({...d,locks});
+  const keys=MultisigTapscript.decode(leaf[1].slice(0,-1)).params.pubkeys.map(hex);
+  if(ownerKey===operator||keys.length!==2||!keys.includes(ownerKey)||!keys.includes(operator))
+    throw new Error("Invalid renewal fee input owner.");
+  const script=hex(input.witnessUtxo.script);
+  validateDisputeRefresh(trade,d,locks,actor,refresh,undefined,{
+    script,ownerKey,feeSats:refresh.feeSats,coin:{
+      txid:hex(input.txid),vout:input.index,script,value:Number(input.witnessUtxo.amount),tapTree,
+      proofTapLeafScript:leaf,forfeitTapLeafScript:leaf,operatorKeyTweaks:getArkPsbtFields(tx,idx,OperatorKeyTweak)[0],
+      status:{confirmed:true},isUnrolled:false,createdAt:new Date()
+    }
+  });
 }
 
 export function verifyDispute(value:TradeInput,parsed?:TradeDetails){
@@ -1105,7 +1127,7 @@ export function verifyDispute(value:TradeInput,parsed?:TradeDetails){
  if(p.refresh!==undefined)validateDisputeRefresh(trade,d,p.locks,c.actor,p.refresh);
  if(d.refreshProof){
   verifyDisputeRefreshProof(trade,d,p.locks,p.refresh);
- }else if(!sameEscrowLocks(p.locks,d.locks)){
+ }else if(d.disputeRotations?.length||!sameEscrowLocks(p.locks,d.locks)){
   throw new Error("Financial dispute changed its funding generation or exact inputs.");
  }
 }
@@ -1174,11 +1196,11 @@ export function renewedReleaseDigest(trade:Trade,d:TradeDetails):string{
     d.locks.length!==2||(!d.readinessProof&&d.renewalHistory?.length))
     throw new Error("Renewed payment requires fully paired escrow.");
   const locks=originalDisputeLocks(trade,d);
-  if(!validContributions(trade,d,locks))
+  if(locks.some(lock=>lock.signer!==undefined)||!validContributions(trade,d,locks))
     throw new Error("Renewed payment changed the original contributions.");
   const terms=["arket.renewed-release.v1",NETWORK,COORDINATOR,POLICY,releasePolicy.codeHash,trade.id,d.generation,d.paymentReadyAt,participant(trade,"seller",d).actor,
     ...locks.map(l=>[l.role,l.txid,l.vout,l.value,l.script]),
-    ...payouts(trade,d).map(o=>[Number(o.amount),hex(o.script)])];
+    ...payouts(trade,{...d,locks}).map(o=>[Number(o.amount),hex(o.script)])];
   return hex(sha256(new TextEncoder().encode(JSON.stringify(terms))));
 }
 
@@ -1369,7 +1391,7 @@ export function verifyPayoutPreparation(wallet:Pick<Wallet,"serverUnrollScript">
   validatePayoutBundle(plan,d.released,payoutTemplate(wallet,plan),required);
   verifyReleaseConsent(plan,d.released,d);
   const request=withholdCheckpoints(d.released);
-  verifySubmissionResponse(request,preparation.response,d.operator);
+  verifySubmissionResponse(request,preparation.response,escrowSigner(d));
   const complete=(tx:Transaction,index:number)=>{
     const leaf=tx.getInput(index).tapLeafScript?.[0]?.[1];
     if(!leaf)throw new Error("Financial payout recovery leaf is missing.");

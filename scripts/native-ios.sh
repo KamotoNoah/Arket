@@ -8,6 +8,8 @@ cargo build --manifest-path tor-native/Cargo.toml --locked --release --target aa
 mkdir -p WebApp build
 stage=$(mktemp -d "$PWD/build/package.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
+swiftc -swift-version 5 Shared/PaymentInput.swift Tests/PaymentInboxTests.swift -o "$stage/test-inbox"
+"$stage/test-inbox"
 mkdir "$stage/Payload"
 cp ../icons/AppIcon.png App/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 rsync -a --delete ../../.local/native-web/ WebApp/
@@ -22,6 +24,10 @@ unzip -q "$ipa" -d "$stage/check"
 packed="$stage/check/Payload/Arket.app"
 diff -qr WebApp "$packed/WebApp"
 lipo -verify_arch arm64 "$packed/Arket"
+lipo -verify_arch arm64 "$packed/PlugIns/ArketShare.appex/ArketShare"
+cmp ../notice-content.json "$packed/notice-content.json"
+test -n "$(plutil -extract NSFaceIDUsageDescription raw "$packed/Info.plist")"
+test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$packed/PlugIns/ArketShare.appex/Info.plist")" = com.apple.share-services
 test ! -e "$packed/embedded.mobileprovision"
 test ! -d "$packed/_CodeSignature"
 mv "$ipa" build/Arket-unsigned.ipa

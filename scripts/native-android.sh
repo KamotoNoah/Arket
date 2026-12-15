@@ -44,9 +44,16 @@ if [[ ! -d gen/android ]]; then "$cli" android init --ci; fi
 # The npm CLI's generated Gradle task invokes `node tauri` from native/.
 ln -sfn "$(realpath "$cli")" tauri
 app=gen/android/app
+# Set both labels so the launcher and the share sheet identify the same
+# edition. Keep the Kotlin namespace stable across package IDs.
+app_id=org.arket.wallet
+app_label=Arket
 if [[ $(node -p 'require("../.local/native-service.json").network') == mainnet ]]; then
-  printf '\nandroid { defaultConfig { applicationId = "org.arket.mainnet" } }\n' >> "$app/build.gradle.kts"
+  app_id=org.arket.mainnet
+  app_label="Arket Mainnet"
 fi
+sed -i -E "s/(applicationId = \")org\\.arket\\.(wallet|mainnet)\"/\\1$app_id\"/g" "$app/build.gradle.kts"
+sed -i -E "s@(<string name=\"(app_name|main_activity_title)\">)[^<]*@\\1\"$app_label\"@" "$app/src/main/res/values/strings.xml"
 node ../scripts/native-icons.mjs android "$app/src/main/res"
 node ../scripts/native-android-manifest.mjs "$app/src/main/AndroidManifest.xml" ../.local/native-service.json "$relay_ca"
 # The private relay CA is trusted only for the configured host.
@@ -56,9 +63,11 @@ if [[ -n "$relay_ca" ]]; then
 else
   rm -f -- "$ca_resource"
 fi
-install -m 644 android/{MainActivity,ConnectionPlugin,DeviceVault,TradeNotifications}.kt "$app/src/main/java/org/arket/wallet/"
-if ! grep -q 'androidx.webkit:webkit:1.14.0' "$app/build.gradle.kts"; then
-  printf '\ndependencies { implementation("androidx.webkit:webkit:1.14.0") }\n' >> "$app/build.gradle.kts"
+install -m 644 android/*.kt "$app/src/main/java/org/arket/wallet/"
+# WebView's asynchronous startup API is stable from AndroidX WebKit 1.16.
+sed -i 's/androidx\.webkit:webkit:1\.14\.0"/androidx.webkit:webkit:1.16.0"/g' "$app/build.gradle.kts"
+if ! grep -Fq 'androidx.webkit:webkit:1.16.0"' "$app/build.gradle.kts"; then
+  printf '\ndependencies { implementation("androidx.webkit:webkit:1.16.0") }\n' >> "$app/build.gradle.kts"
 fi
 sidecar="$app/src/main/jniLibs/arm64-v8a/libarti_cli.so"
 readelf="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -90,6 +99,9 @@ mkdir -p "$(dirname "$out")"
 build_tools="$ANDROID_HOME/build-tools/36.0.0"
 stage=$(mktemp -d "$(dirname "$out")/.signing.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+"$build_tools/aapt" dump badging "$unsigned" >"$stage/badging"
+grep -Fq "package: name='$app_id'" "$stage/badging"
+grep -Fq "application-label:'$app_label'" "$stage/badging"
 apk="$stage/aligned.apk"
 "$build_tools/zipalign" -P 16 -f 4 "$unsigned" "$apk"
 if [[ -n "$signing" ]]; then

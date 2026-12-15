@@ -1,60 +1,123 @@
-const TAU = Math.PI * 2;
 export function escapeXml(text) {
   return String(text).replace(
     /[&<>"']/g,
-    (c) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&apos;",
-      })[c],
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c],
   );
 }
-export function backgroundLayer(index, p) {
-  const base = `<rect width="512" height="512" fill="${p.base}"/>`;
-  const patterns = [
-    `<circle cx="256" cy="239" r="174" fill="${p.soft}"/><circle cx="256" cy="239" r="151" fill="none" stroke="${p.light}" stroke-opacity=".22"/>`,
-    `<path d="M-70 130Q100 0 315 165T650 120V600H-70Z" fill="${p.soft}"/><path d="M-50 390Q170 240 340 390T650 350" stroke="${p.light}" opacity=".3" stroke-width="36" fill="none"/>`,
-    `<circle cx="256" cy="256" r="180" fill="${p.soft}"/><g fill="none" stroke="${p.light}" stroke-width="2" opacity=".35">${[0, 1, 2, 3, 4].map((i) => `<path d="M${20 + i * 16} 520Q${-25 + i * 16} 310 ${110 + i * 20} ${60 + i * 17}"/>`).join("")}${[0, 1, 2, 3].map((i) => `<ellipse cx="${55 + i * 15}" cy="${370 - i * 62}" rx="15" ry="38" transform="rotate(-35 ${55 + i * 15} ${370 - i * 62})"/>`).join("")}</g>`,
-    `<circle cx="368" cy="113" r="56" fill="${p.accent}" opacity=".65"/><path d="M0 310Q185 210 512 390V512H0Z" fill="${p.soft}"/><path d="M0 450Q220 315 512 485V512H0Z" fill="${p.light}" opacity=".22"/>`,
-    `<g fill="none" stroke="${p.light}" opacity=".32"><ellipse cx="256" cy="256" rx="211" ry="128" transform="rotate(-35 256 256)"/><ellipse cx="256" cy="256" rx="218" ry="145" transform="rotate(35 256 256)"/></g><circle cx="256" cy="256" r="148" fill="${p.soft}"/>`,
-    `<path d="M95 512V204A161 161 0 0 1 417 204V512Z" fill="${p.soft}"/><path d="M109 512V204A147 147 0 0 1 403 204" fill="none" stroke="${p.light}" stroke-opacity=".3"/>`,
-    `<circle cx="325" cy="157" r="124" fill="${p.light}" opacity=".4"/><circle cx="375" cy="124" r="111" fill="${p.base}"/><path d="M0 401Q256 290 512 401V512H0Z" fill="${p.soft}"/>`,
-    `<g fill="none" stroke="${p.light}" opacity=".23">${[62, 103, 144, 185, 226, 267, 308].map((r) => `<circle cx="256" cy="263" r="${r}"/>`).join("")}</g><circle cx="256" cy="263" r="155" fill="${p.soft}"/>`,
-  ];
-  return base + patterns[index];
+
+export function check(index, count) {
+  if (!Number.isInteger(index) || index < 0 || index >= count) throw new Error("Unknown artwork layer.");
 }
-export function accentLayer(index, p) {
-  const star = (x, y, s = 10) =>
-    `<path d="M${x} ${y - s}Q${x} ${y} ${x + s} ${y}Q${x} ${y} ${x} ${y + s}Q${x} ${y} ${x - s} ${y}Q${x} ${y} ${x} ${y - s}Z"/>`;
-  const patterns = [
-    `${star(79, 135, 13)}${star(432, 290, 9)}${star(385, 70, 6)}`,
-    `<g aria-label="Olive sprig" transform="rotate(12 456 326)">
-      <path d="M430 374C446 355 456 331 459 287" fill="none" stroke="${p.accent}" stroke-width="2.8" stroke-linecap="round"/>
-      <g fill="${p.accent}">
-        <path d="M440 360C426 354 420 343 421 335C434 337 442 346 440 360Z"/>
-        <path d="M447 346C455 332 468 329 476 332C471 343 459 349 447 346Z"/>
-        <path d="M454 329C440 323 436 312 438 305C450 309 456 316 454 329Z"/>
-        <path d="M457 312C465 299 475 296 482 298C479 309 468 314 457 312Z"/>
-        <path d="M459 292C449 283 450 272 455 266C463 274 465 282 459 292Z"/>
-      </g>
-      <g fill="none" stroke="${p.ink}" stroke-opacity=".28" stroke-width="1" stroke-linecap="round">
-        <path d="M439 357L426 342M451 343L471 335M453 325L442 311M460 308L477 301M459 286L456 273"/>
-      </g>
-    </g>`,
-    `<circle cx="73" cy="286" r="7"/><circle cx="421" cy="106" r="11"/><circle cx="441" cy="143" r="4"/>`,
-    `<g stroke="${p.accent}" stroke-width="3" stroke-linecap="round">${[
-      0, 1, 2, 3, 4, 5, 6,
-    ]
-      .map((i) => {
-        const a = (i * TAU) / 7;
-        return `<path d="M${80 + Math.cos(a) * 17} ${110 + Math.sin(a) * 17}L${80 + Math.cos(a) * 25} ${110 + Math.sin(a) * 25}"/>`;
-      })
-      .join("")}</g>`,
-    `<circle cx="425" cy="112" r="14"/><circle cx="83" cy="340" r="7"/>`,
-    `<path d="M65 192A211 211 0 0 1 421 131" fill="none" stroke="${p.accent}" stroke-width="2" stroke-dasharray="2 9" stroke-linecap="round"/>`,
-  ];
-  return `<g fill="${p.accent}" opacity=".82">${patterns[index]}</g>`;
+
+// Each existing palette has a sunlit and shaded paper tone. The ink and the
+// colour word still belong to the original palette. The outer wash is open
+// above the shoulders so ears, whiskers and antlers can cross its edge.
+const paper = [
+  "dfe8b7 91b38a",
+  "cadbea 809ac0",
+  "eed0e3 c78eba",
+  "c2efda 74b9b3",
+  "f3d6ac c18e6d",
+  "d4d9fe 8e97da",
+  "ffdbde ed9eaa",
+  "dedfdd 9babb1",
+  "c1ebf1 67b0c5",
+  "ffd3b2 dc8661",
+  "c0d1ef 7e92bb",
+  "dbedbe 90bf82",
+  "ffc9c6 df838e",
+  "f2e7cc d4b48b",
+  "bbefe2 63b6b4",
+  "ffe6ac e3b65f",
+  "e2ebf2 9cb8ca",
+  "ded4fa b19ada",
+  "d1e6ae 76ae87",
+  "d0dfe4 8ea9b4",
+  "fbd0db d893ad",
+  "f3d9c8 c6937b",
+  "c2e0ef 73a9cc",
+  "ecd4b6 b38c74",
+  "e9d5ff b59dde",
+  "e0ebc8 a4bd96",
+  "ffdfb0 e79560",
+  "d1e5fb 89afe2",
+  "cbecd6 89c19c",
+  "d8ddf9 999aca",
+  "ffeab6 efc171",
+  "dfe5e1 9dadad",
+];
+
+// One tile, one landscape and one small motif per portrait. The indices use
+// the existing recipe. Repeating SVG paths avoid noise filters and bitmaps.
+const textures = [
+  "M2 2h.3M6 6h.3",
+  "M2 1l1 1-1 1-1-1ZM6 5l1 1-1 1-1-1Z",
+  "M3 0l-2 4M7 4 5 8",
+  "M1 1l2 2m0-2L1 3m4 3h2m-1-1v2",
+  "M0 2q2-2 4 0t4 0M0 6q2 2 4 0t4 0",
+  "M0 4h4V0M4 8V4h4",
+  "M1 4a3 3 0 1 0 6 0a3 3 0 1 0-6 0",
+  "M0 0h8M0 4h8M2 0v4m4 0v4",
+  "M2 0v4M0 2h4m2 4h.2",
+  "M1 6Q0 2 6 1Q6 6 1 6Z",
+  "M0 4Q4-3 8 4Q4 11 0 4Z",
+  "M0 8a8 8 0 0 1 8-8M3 8a5 5 0 0 1 5-5",
+  "M-1 5l6-6M3 9l6-6",
+  "M0 6Q4-2 8 6",
+  "M1 1h3v3H1Z",
+  "M4 1v2m0 2v2M1 4h2m2 0h2",
+];
+
+const scenes = [
+  '<circle cx="49" cy="47" r="35" opacity=".3"/><circle cx="49" cy="47" r="39" fill="none" stroke="#fff"/>',
+  '<path d="M0 54Q16 40 42 54T100 50V104H0Z" opacity=".4"/><path d="M0 64Q22 47 54 64T100 57V104H0Z" opacity=".32"/><path d="M0 60Q18 45 44 60T100 56" fill="none" stroke="#fff"/>',
+  '<path d="M15 88Q34 51 13 26M85 90Q67 59 91 30" fill="none" stroke="#fff"/><path d="M21 59Q7 55 9 43Q21 48 21 59M21 50Q20 40 28 34Q30 45 21 50M21 73Q13 72 10 60Q19 62 21 73M79 62Q78 48 70 43Q68 54 79 62M81 53Q83 41 94 42Q91 51 81 53M79 76Q81 61 92 58Q91 70 79 76"/>',
+  '<circle cx="21" cy="36" r="8"/><path d="M0 62Q17 37 59 53T100 38V100H0Z" opacity=".6"/><path d="M0 53Q22 71 53 57T100 53V100H0Z" opacity=".5"/>',
+  '<g fill="none" stroke="#fff" transform="rotate(-32 50 50)"><ellipse cx="50" cy="50" rx="54" ry="26"/><ellipse cx="50" cy="50" rx="54" ry="22"/></g><circle cx="13" cy="52" r="2.6"/>',
+  '<path d="M17 96V47a33 33 0 0 1 66 0v49" opacity=".44"/><path d="M13 96V47a37 37 0 0 1 74 0v49" stroke="#fff" fill="none"/>',
+  '<path d="M23 24a12 12 0 1 0 8 20a13 13 0 0 1-8-20Z"/><path d="M0 61Q25 49 51 59T100 47V100H0Z" opacity=".44"/>',
+  '<g fill="none" stroke="#fff"><circle cx="50" cy="52" r="39"/><circle cx="50" cy="52" r="34"/><circle cx="50" cy="52" r="29"/></g>',
+];
+
+const glints = [
+  "M16 30Q16 36 11 36Q16 36 16 42Q16 36 21 36Q16 36 16 30M82 43v5m-2-3h4M78 27v4m-2-2h4",
+  "M13 49Q20 43 20 31M17 43Q9 40 14 37ZM19 38Q26 32 24 37Z",
+  "M16 40h2m-1-1v2m4-8h.6m-8 14h.5",
+  "M13 39l4 2m2-10 2 4m6-10v4",
+  "M19 32a4 4 0 1 0 1 7a5 5 0 0 1-1-7M16 43h.4",
+  "M11 56Q8 35 27 23",
+  "M16 37q-4-6 1-6t1 6q7-4 5 1t-5 1q3 7-2 5t0-5q-6 2-4-2Z",
+  "M17 42Q9 35 15 35L18 37Q24 32 22 37Z",
+  "M15 44Q10 35 21 31Q23 41 15 44",
+  "M14 46Q14 32 22 30L20 36L17 38H20Z",
+  "M13 45Q12 39 19 39ZM20 35Q17 29 24 28Z",
+  "M14 46Q11 44 16 39Q19 45 14 46M19 36l2-4",
+  "M13 47Q21 39 19 33M15 34l4 1 4-2m-4 1v-4",
+  "M18 33a5 5 0 1 0 3 9Q15 41 18 33",
+  "M11 43q3-3 6 0t6 0m-10 4q3-3 6 0",
+  "M17 38h.3M17 32v2m0 8v2M11 38h2m8 0h2M14 35l-1-1m7 7 1 1m-7-1-1 1m7-7 1-1",
+];
+
+export function paperDisc(persona, p) {
+  const { backgroundIndex, patternIndex, accentIndex, paletteIndex } = persona;
+  const [sun, shade] = paper[paletteIndex].split(" ");
+  const [mirror, lift] = [
+    [false, 0],
+    [true, 0],
+    [false, -5],
+    [false, 6],
+  ][backgroundIndex >> 3];
+  const line = patternIndex === 0 ? 1.3 : 0.65;
+  const light = 12 + backgroundIndex;
+  return `<defs>
+    <linearGradient id="paper" x1="${light}%" y1="0" x2="${100 - light}%" y2="100%"><stop stop-color="#${sun}"/><stop offset="1" stop-color="#${shade}"/></linearGradient>
+    <pattern id="grain" width="8" height="8" patternUnits="userSpaceOnUse"><path d="${textures[patternIndex]}" fill="none" stroke="${p.base}" stroke-width="${line}" stroke-linecap="round"/></pattern>
+    <clipPath id="edge"><circle cx="50" cy="52" r="44"/></clipPath></defs>
+    <g clip-path="url(#edge)">
+      <path fill="url(#paper)" d="M0 0h100v100H0z"/>
+      <path fill="url(#grain)" opacity=".14" d="M0 0h100v100H0z"/>
+      <g transform="translate(${mirror ? 100 : 0} ${lift}) scale(${mirror ? -1 : 1} 1)" fill="#fffdf4" opacity=".44">${scenes[backgroundIndex % 8]}</g>
+      <path fill="${p.base}" opacity=".09" d="M-2 70Q24 49 65 68T102 50V100H-2Z"/>
+      <path d="${glints[accentIndex]}" transform="${mirror ? "translate(100) scale(-1 1)" : "translate(0)"}" stroke="#fffdf4" stroke-width="1.35" stroke-linecap="round" fill="${[4, 6, 7, 8, 9, 10, 11, 13].includes(accentIndex) ? "#fffdf4" : "none"}" opacity=".74"/>
+    </g>`;
 }

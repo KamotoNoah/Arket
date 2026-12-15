@@ -77,7 +77,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     await confirmFundedTake(taker);
     if(makerRole==="buyer"){
       await heldFunding!.entered;
-      await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
+      await expect(seller.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
       const action=seller.getByRole("region",{name:"Next trade action"});
       await expect(action.getByRole("status")).toHaveText("Locking your funds…");
       await expect(action.getByRole("progressbar")).toBeVisible();
@@ -91,7 +91,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(room).toHaveAttribute("data-locked-outputs", "2",{timeout:30000});
       heldFunding=f.holdArkSubmit(133460);finishFunding=heldFunding.release;
       await confirmTradeAction(seller, "Lock 123,460 sats");
-      await heldFunding!.entered;await expect(seller.getByText("Add funds to continue",{exact:true})).toHaveCount(0);
+      await heldFunding!.entered;await expect(seller.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
       await expect(seller.getByRole("progressbar")).toBeVisible();heldFunding!.release();
     }
     for (const page of [buyer, seller]) await expect(page.getByRole("region", { name: "Chat", exact: true })).toBeVisible({ timeout: 30000 });

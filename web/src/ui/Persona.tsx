@@ -1,70 +1,80 @@
-import {bytesToHex} from "@noble/hashes/utils.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { useEffect, useState, type CSSProperties } from "react";
-import { createPersona } from "./animals/identity.mjs";
-import { composeSvg, hallmarkSvg } from "./animals/art.mjs";
-import { PALETTES } from "./animals/catalog.mjs";
+import { createPersona, type AnimalPersona } from "./animals/identity.mjs";
+import { composeSvg, hallmarkSvg, portraitArt, svgLayer } from "./animals/art.mjs";
+import { PALETTES, PORTRAIT_COUNT } from "./animals/catalog.mjs";
 import { createPortraitLoader } from "./animals/pack.mjs";
-import {
-  MOOD_EXPRESSION,
-  moodPortraitIndex,
-  shortName,
-  type Mood,
-} from "./animals/moods";
+import { moodPortraitIndex, pose, shortName, turn, type Facing, type Mood } from "./animals/moods";
 import packUrl from "../assets/animals-quality-v1.arkid?url";
+
 const portrait = createPortraitLoader(packUrl);
-type Face = {
-  name: string;
-  short: string;
-  src: string;
-  tint: string;
-  expression: number;
-};
-const cache = new Map<string, Promise<Face>>();
-const resolved = new Map<string, Face>();
-const hallmarks = new Map<string, string>();
-export const freshPersonaAppearance = () =>
-  bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-// One composed portrait per appearance and mood, so a face can change expression
-// without a second pack download. The cache cap bounds it at three per persona.
-function loadFace(key: string, mood?: Mood) {
-  const cacheKey = mood ? `${key}#${mood}` : key;
-  let pending = cache.get(cacheKey);
-  if (!pending) {
-    pending = createPersona(key).then(async (persona) => {
-      const value: Face = {
-        name: persona.name,
-        short: shortName(persona.name),
-        expression: persona.expressionIndex,
-        tint: PALETTES[persona.paletteIndex].accent as string,
-        src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-          composeSvg(
-            persona,
-            await portrait(
-              moodPortraitIndex(
-                persona.portraitIndex,
-                persona.expressionIndex,
-                mood,
-              ),
-            ),
-          ),
-        )}`,
-      };
-      if (resolved.size >= 128) resolved.delete(resolved.keys().next().value!);
-      resolved.set(cacheKey, value);
-      return value;
-    });
-    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
-    cache.set(cacheKey, pending);
-    void pending.catch(() => cache.delete(cacheKey));
-  }
-  return pending;
+const svgSrc = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+const layer = (content: string) => `url("${svgSrc(svgLayer(content))}")`;
+
+export const freshPersonaAppearance = () => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+
+// Only the two small SVG layers depend on the identity. Original animal
+// images share the same 48 URLs across every trade, list and expression.
+function faceArt(persona: AnimalPersona) {
+  const { frame, seal, angle, width } = portraitArt(persona);
+  return {
+    persona,
+    style: {
+      backgroundImage: layer(frame),
+      "--persona-seal": layer(seal),
+      "--pose": `rotate(${angle}deg) scale(${width / 100})`,
+    } as CSSProperties,
+  };
+}
+// Share in-flight work too, e.g. when a trade row and its room mount together.
+function cached<K, V>(limit: number, load: (key: K) => Promise<V>) {
+  type Entry = { pending: Promise<V>; value?: V };
+  const entries = new Map<K, Entry>();
+  return {
+    peek: (key: K) => entries.get(key)?.value,
+    get(key: K) {
+      const found = entries.get(key);
+      if (found) return found.pending;
+      const entry: Entry = { pending: load(key) };
+      if (entries.size >= limit) entries.delete(entries.keys().next().value!);
+      entries.set(key, entry);
+      entry.pending.then(
+        (value) => {
+          entry.value = value;
+        },
+        () => {
+          if (entries.get(key) === entry) entries.delete(key);
+        },
+      );
+      return entry.pending;
+    },
+  };
+}
+const faces = cached(128, (key: string) => createPersona(key).then(faceArt));
+
+function useFace(key: string) {
+  const [face, setFace] = useState(() => faces.peek(key));
+  useEffect(() => {
+    let live = true;
+    void faces.get(key).then(
+      (value) => {
+        if (live) setFace(value);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [key]);
+  return face?.persona.identifier === key ? face : faces.peek(key);
 }
 
 // Rasterize the same bundled artwork for system notification icons. Only the
 // pixels cross the native bridge, never the persona key or an image URL.
 export async function personaIcon(key: string) {
+  const { persona } = await faces.get(key);
   const image = new Image();
-  image.src = (await loadFace(key)).src;
+  image.src = svgSrc(composeSvg(persona, await portrait(persona.portraitIndex)));
   await image.decode();
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 96;
@@ -74,6 +84,74 @@ export async function personaIcon(key: string) {
   return canvas.toDataURL("image/png").split(",")[1];
 }
 
+type Drawing = { index: number; src: string };
+const drawings = cached(PORTRAIT_COUNT, async (index: number): Promise<Drawing> => {
+  const image = new Image();
+  image.src = `data:image/webp;base64,${await portrait(index)}`;
+  await image.decode();
+  return { index, src: image.src };
+});
+
+function expressionStyle(index: number, facing?: Facing, other?: Drawing) {
+  const eye = pose(index, facing);
+  const rest = {
+    transformOrigin: `${eye.x}% ${eye.y}%`,
+    "--facing": eye.flip ? `translateX(${100 - 2 * eye.x}%) scaleX(-1)` : "translateX(0) scaleX(1)",
+  };
+  if (!other) return rest as CSSProperties;
+  const move = turn(eye, pose(other.index, facing));
+  return {
+    ...rest,
+    "--turn": `translate(${move.x}%, ${move.y}%) rotate(${move.roll}deg) scale(.95)`,
+  } as CSSProperties;
+}
+
+// The parent keys this by appearance. Never animate one trader into another.
+// Finish an in-flight turn before reading the latest mood, so bursts of
+// updates cannot leave a stack of half-visible faces.
+function Expression({ index, facing }: { index: number; facing?: Facing }) {
+  const [current, setCurrent] = useState(() => drawings.peek(index));
+  const [previous, setPrevious] = useState<Drawing>();
+  useEffect(() => {
+    if (current?.index === index || previous) return;
+    let live = true;
+    void drawings.get(index).then(
+      (next) => {
+        if (!live) return;
+        if (current && !matchMedia("(prefers-reduced-motion: reduce)").matches) setPrevious(current);
+        setCurrent(next);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [index, current, previous]);
+  return (
+    <span className="identity-expression">
+      {previous && current && (
+        <img
+          key={previous.index}
+          className="is-leaving"
+          src={previous.src}
+          alt=""
+          style={expressionStyle(previous.index, facing, current)}
+        />
+      )}
+      {current && (
+        <img
+          key={current.index}
+          className={previous ? "is-arriving" : undefined}
+          src={current.src}
+          alt=""
+          style={expressionStyle(current.index, facing, previous)}
+          onAnimationEnd={previous ? () => setPrevious(undefined) : undefined}
+        />
+      )}
+    </span>
+  );
+}
+
 export function Persona({
   publicKey,
   appearance,
@@ -81,6 +159,7 @@ export function Persona({
   mood,
   tint = false,
   size,
+  facing,
 }: {
   publicKey: string;
   appearance?: string;
@@ -88,126 +167,48 @@ export function Persona({
   mood?: Mood;
   tint?: boolean;
   size?: number;
+  facing?: Facing;
 }) {
   const visual = appearance ?? publicKey;
-  const cachedFace = resolved.get(visual);
-  const [face, setFace] = useState<({ key: string } & Face) | undefined>(() =>
-    cachedFace ? { key: visual, ...cachedFace } : undefined,
-  );
-  const current = cachedFace
-    ? { key: visual, ...cachedFace }
-    : face?.key === visual
-      ? face
-      : undefined;
-  const needsMood = !!mood && !!current && current.expression !== MOOD_EXPRESSION[mood];
-  const cachedMood = needsMood ? resolved.get(`${visual}#${mood}`) : undefined;
-  const [moodFace, setMoodFace] = useState<{ key: string; mood: Mood; src: string }>();
-  useEffect(() => {
-    const existing = resolved.get(visual);
-    if (existing) {
-      setFace((old) => (old?.key === visual ? old : { key: visual, ...existing }));
-      return;
-    }
-    let live = true;
-    setFace(undefined);
-    void loadFace(visual).then(
-      (value) => live && setFace({ key: visual, ...value }),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [visual]);
-  // Only the mood the persona does not already wear costs a second portrait.
-  useEffect(() => {
-    if (!mood || !current || current.expression === MOOD_EXPRESSION[mood]) {
-      setMoodFace(undefined);
-      return;
-    }
-    const existing = resolved.get(`${visual}#${mood}`);
-    if (existing) {
-      setMoodFace((old) =>
-        old?.key === visual && old.mood === mood ? old : { key: visual, mood, src: existing.src },
-      );
-      return;
-    }
-    let live = true;
-    setMoodFace(undefined);
-    void loadFace(visual, mood).then(
-      (value) => live && setMoodFace({ key: visual, mood, src: value.src }),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [visual, mood, current?.expression]);
-  const shown =
-    cachedMood?.src ??
-    (needsMood && moodFace?.key === visual && moodFace.mood === mood ? moodFace.src : undefined);
+  const face = useFace(visual);
+  const person = face?.persona;
   return (
     <span
       className={tint ? "identity is-tinted" : "identity"}
-      style={{
-          ...(current ? { "--persona-tint": current.tint } : undefined),
+      style={
+        {
+          ...(person ? { "--persona-tint": PALETTES[person.paletteIndex].accent } : undefined),
           ...(size ? { "--portrait-size": `${size}px` } : undefined),
-        } as CSSProperties}
+        } as CSSProperties
+      }
     >
-      <span className="identity-portrait">
-        {current && <img src={current.src} alt="" />}
-        {shown && shown !== current?.src && (
-          <img className="identity-mood" src={shown} alt="" />
+      <span className="identity-portrait" style={face?.style} aria-hidden="true">
+        {person && (
+          <Expression
+            key={visual}
+            facing={facing}
+            index={moodPortraitIndex(person.portraitIndex, person.expressionIndex, mood)}
+          />
         )}
       </span>
       {name && (
-        <span className="identity-name" title={current?.name}>
-          {current
-            ? name === "short"
-              ? current.short
-              : current.name
-            : "Loading name..."}
+        <span className="identity-name" title={person?.name}>
+          {person ? (name === "short" ? shortName(person.name) : person.name) : "Loading name..."}
         </span>
       )}
     </span>
   );
 }
-// The fingerprint badge inside every portrait, shown alone as a settled seal.
-// It is derived from the counterpart's own identity, so it cannot be reused.
-export function PersonaHallmark({
-  publicKey,
-  label,
-}: {
-  publicKey: string;
-  label: string;
-}) {
-  const cached = hallmarks.get(publicKey);
-  const [value, setValue] = useState<{ key: string; svg: string } | undefined>(() =>
-    cached ? { key: publicKey, svg: cached } : undefined,
-  );
-  useEffect(() => {
-    const existing = hallmarks.get(publicKey);
-    if (existing) {
-      setValue((old) => (old?.key === publicKey ? old : { key: publicKey, svg: existing }));
-      return;
-    }
-    let live = true;
-    void createPersona(publicKey).then((persona) => {
-      const svg = hallmarkSvg(persona, 40);
-      if (hallmarks.size >= 128) hallmarks.delete(hallmarks.keys().next().value!);
-      hallmarks.set(publicKey, svg);
-      if (live) setValue({ key: publicKey, svg });
-    }, () => {});
-    return () => {
-      live = false;
-    };
-  }, [publicKey]);
+
+// The same identifier-derived print, presented on its own as a receipt seal.
+export function PersonaHallmark({ publicKey, label }: { publicKey: string; label: string }) {
+  const face = useFace(publicKey);
   return (
     <span
       className="persona-seal"
       role="img"
       aria-label={label}
-      dangerouslySetInnerHTML={{
-        __html: cached ?? (value?.key === publicKey ? value.svg : ""),
-      }}
+      dangerouslySetInnerHTML={{ __html: face ? hallmarkSvg(face.persona, 40) : "" }}
     />
   );
 }

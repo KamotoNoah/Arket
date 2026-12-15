@@ -159,6 +159,9 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(destination).toHaveValue(request);
     await send.getByRole("button",{name:"Review Bitcoin withdrawal",exact:true}).click();
     await expect(send.getByText("20,000 sats to recipient",{exact:false})).toBeVisible();
+    const signing=send.getByRole("figure",{name:"Signing overview"});
+    await expect(signing).toBeVisible();
+    await expect(signing.locator(".identity")).toHaveCount(0);
     receivingScan=f.holdBoardingReads();
     await receivingScan.entered;
     const afterBitcoinReview=f.calls.boardingProbes;
@@ -171,6 +174,7 @@ for(const width of [1440,390])test(`wallet maintenance and simple payment entry:
     await expect(send.getByLabel("Amount in sats",{exact:true})).toHaveValue("1000");
     await expect(send.getByLabel("Amount in sats",{exact:true})).toHaveAttribute("readonly","");
     await expect(send.getByRole("button",{name:"Review Lightning payment",exact:true})).toBeEnabled();
+    await expect(send.getByText("Shown at review",{exact:true})).toBeVisible();
     await expect(destination).toHaveValue(invoice);
     await uiCapture(page,"usability/send","lightning-detected",true);
     await destination.fill(`bitcoin:${btc}?ark=${address}`);

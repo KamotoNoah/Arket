@@ -422,7 +422,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 		t.Fatal("invalid fixture JSON")
 	}
 	forfeitPriv, _ := btcec.NewPrivateKey()
-	checkpoints := RefreshCheckpoints{Registered: func(context.Context, string) error { return nil }, BeforeRegistration: func(context.Context) error { return nil }, BeforeSigning: func(context.Context, string, string) error { return nil }}
+	checkpoints := RefreshCheckpoints{BeforeSignatures: func(ctx context.Context) error { return ctx.Err() }, Registered: func(context.Context, string) error { return nil }, BeforeRegistration: func(context.Context) error { return nil }, BeforeSigning: func(context.Context, string, string) error { return nil }}
 	for index, swept := range [][]bool{{false, false}, {true, true}, {false, true}, {true, true}, {false, false}, {true}, {false, false}, {false, false}, {true, true}, {false, false}} {
 		mock := &mockBatchClient{
 
@@ -449,7 +449,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 			coins[0].ExpiresAt = time.Now().Add(-time.Hour)
 		}
 		mock.info.Fees.IntentFees = arkfee.Config{IntentOffchainInputProgram: "inputType == 'vtxo' && expiry - now() > 518656.0 ? amount * 0.002 : 0.0"}
-		transport := &Transport{client: mock}
+		transport := &Transport{client: pinnedClient{mock}}
 		authorization := fixture.Refresh
 		if len(swept) == 1 {
 			authorization = fixture.Withdrawal
@@ -468,6 +468,17 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 		}
 		if coins[0].Amount != 5000 || len(coins) == 2 && coins[1].Amount != 105000 {
 			t.Fatal("unexpected deposit or combined seller contribution")
+		}
+		if index == 0 {
+			if err := transport.Ready(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			mock.info.SignerPubKey = hex.EncodeToString(mock.forfeitPub.SerializeCompressed())
+			_, _, err := transport.RefreshDispute(t.Context(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, checkpoints)
+			if err == nil || !strings.Contains(err.Error(), "network or signer") || mock.registrations != 0 {
+				t.Fatal("cached readiness allowed registration with a changed signer", err)
+			}
+			mock.info.SignerPubKey = deployment.Signer
 		}
 		if index == 6 {
 			// The provider accepted the registration. A failed durable handoff
@@ -493,7 +504,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 			mock.announceRegistration(reply)
 			// Ignore another batch's failure even after selecting our batch.
 			mock.events <- unrelated
-			resumed := RefreshCheckpoints{IntentID: reply, BeforeSigning: checkpoints.BeforeSigning}
+			resumed := RefreshCheckpoints{BeforeSignatures: func(ctx context.Context) error { return ctx.Err() }, IntentID: reply, BeforeSigning: checkpoints.BeforeSigning}
 			mock.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			commitment, leaf, err := transport.RefreshDispute(ctx, cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, resumed)
@@ -529,7 +540,7 @@ func TestRefreshEscrowBatchCeremonyAndConnectorForfeits(t *testing.T) {
 			mock.events = make(chan client.BatchEventChannel, 1)
 			mock.events <- client.BatchEventChannel{Event: client.BatchFailedEvent{Id: "batch-1", Reason: "nonce collection timed out"}}
 			close(mock.events)
-			resumed := RefreshCheckpoints{IntentID: receipt, BeforeSigning: interrupted.BeforeSigning}
+			resumed := RefreshCheckpoints{BeforeSignatures: func(ctx context.Context) error { return ctx.Err() }, IntentID: receipt, BeforeSigning: interrupted.BeforeSigning}
 			commitment, leaf, err := transport.RefreshDispute(context.Background(), cosigner, authorization.Proof, authorization.Message, authorization.Forfeits, coins, resumed)
 			if err == nil || err.Error() != "batch event stream closed" || commitment != "" || leaf != "" ||
 				mock.registrations != 1 || mock.confirmations != 1 || binds != 0 || mock.nonceSubmissions != 0 {
@@ -633,7 +644,7 @@ func TestEscrowRefreshPreservesBothContributions(t *testing.T) {
 			case "spent":
 				coins[1].Spent = true
 			}
-			if err := checkEscrowBatch(proof, coins, 0); (err == nil) != (scenario == "exact") {
+			if err := checkEscrowBatch(proof, coins, 0, nil); (err == nil) != (scenario == "exact") {
 				t.Fatalf("unexpected renewal verdict: %v", err)
 			}
 		})
@@ -709,7 +720,7 @@ func TestSponsoredEscrowBatch(t *testing.T) {
 			if scenario == "fee_unapproved" {
 				approved = 0
 			}
-			checkpoints := RefreshCheckpoints{
+			checkpoints := RefreshCheckpoints{BeforeSignatures: func(ctx context.Context) error { return ctx.Err() },
 				FeeSats: approved, BeforeRegistration: func(context.Context) error { return nil },
 				Registered:    func(context.Context, string) error { return nil },
 				BeforeSigning: func(context.Context, string, string) error { return nil },

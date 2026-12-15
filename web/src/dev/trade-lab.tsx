@@ -19,7 +19,7 @@ import {BackupIndicator,BackupDetails} from "../wallet/BackupStatus";
 import type {BackupStatus} from "../wallet/backup-status";
 import {ActivityRow,ActivityReceipt} from "../wallet/ActivityView";
 import {marketDataset,labMove,labTrades,labDraft,labOfferPolicy} from "./market-scenes";
-import "../ui/app.css";
+import "../ui/screens.css";
 import {Brand} from "../ui/Brand";
 import {TradeUpdates} from "../trade/TradeUpdates";
 import {listenForTradeSounds,playTradeUpdate} from "../ui/feedback";
@@ -177,7 +177,7 @@ function TradePreview() {
       }}>Advance to bond settlement</Button>}
       <TradeNavigation trade={trade} actor={actorFor(trade)} backLabel="Back to your trades" onBack={()=>initial.surface==="room"?setNote("This is a visual preview. Use the state picker to open another moment."):setTrade(undefined)}/>
       <TradeRoom trade={trade} preferredMethod={preferredMethod} state={fixture.state} ownActor={actorFor(trade)} wallet={actions} readRate={readRate} availability={availability}
-        available={initial.scenario!=="stale"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
+        available={initial.scenario!=="stale"} confirmed={initial.scenario!=="stale"&&initial.scene!=="verifying"} closeReview={closeReview} at={clock} chatRevision={0} receivedAt={0}
         onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};

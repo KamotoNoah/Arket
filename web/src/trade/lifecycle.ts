@@ -1,5 +1,6 @@
+import {activeSignerAfter} from "../deployment";
 import type {Trade} from "../protocol";
-import type {TradeDetails} from "./model";
+import type {LockedOutput,TradeDetails} from "./model";
 
 export function hasPayoutPreparation(d:TradeDetails):boolean {
   return !!d.preparation || Object.values(d.earlyCancellation?.returns ?? {}).some(leg => !!leg.preparation);
@@ -30,4 +31,97 @@ export function hasBothEscrowLocks(d:Pick<TradeDetails,"locks">){
 // that the buyer has authorized the payout. The worker still observes them.
 export function fullySecuredMatch(trade:Pick<Trade,"state">,d:Pick<TradeDetails,"makerBondPaired"|"locks"|"outcome"|"funding">){
   return trade.state==="matched"&&!!d.makerBondPaired&&hasBothEscrowLocks(d)&&d.outcome===undefined&&!Object.keys(d.funding??{}).length;
+}
+
+export function earlyCancellationOpen(trade:Trade,d:TradeDetails){
+  return trade.state==="matched"&&!!d.taker&&!d.outcome&&!d.payout&&!d.released&&!d.earlyCancellation&&
+    !d.paymentReadyAt&&!d.deadline&&!d.timingProof&&!Object.keys(d.funding??{}).length&&hasBothEscrowLocks(d);
+}
+
+// An outstanding funding attempt must resolve before either side acts on the clock.
+export function makerFundingDeadline(trade:Trade,d:TradeDetails){
+  if(!d.makerBondPaired&&d.directFunding&&d.takerConsent&&d.matchedAt&&d.fundingDeadline&&
+     d.fundingDeadline===d.matchedAt+d.directFunding.fundingWindow&&earlyCancellationOpen(trade,d))
+    return d.fundingDeadline;
+}
+
+// Both records contain only scalar JSON fields. The signature covers the
+// original command bytes, while stored JSON objects can reorder their keys.
+export function sameSignedFields(left:unknown,right:unknown):boolean{
+  if(left===right)return true;
+  if(!left||!right||typeof left!=="object"||typeof right!=="object"||Array.isArray(left)||Array.isArray(right))return false;
+  const keys=Object.keys(left);
+  return keys.length===Object.keys(right).length&&keys.every(key=>
+    Object.hasOwn(right,key)&&Reflect.get(left,key)===Reflect.get(right,key));
+}
+
+const lockFields=["role","txid","vout","value","script"] as const;
+export function completeLock(lock:LockedOutput){
+  if(!lock||!lockFields.every(field=>Object.hasOwn(lock,field)))return false;
+  const rotated=Object.hasOwn(lock,"signer");
+  return Object.keys(lock).length===lockFields.length+Number(rotated)&&(!rotated||typeof lock.signer==="string"&&/^[0-9a-f]{64}$/.test(lock.signer));
+}
+export function sameEscrowLocks(candidate: unknown, locks: readonly LockedOutput[]): boolean {
+  return Array.isArray(candidate) && Array.isArray(locks) && candidate.length === locks.length &&
+    locks.every((lock, index) => completeLock(lock) && sameSignedFields(lock,candidate[index]));
+}
+
+// The original addresses stay bound to the offer's provider key. Each pair
+// of replacement coins independently identifies its current spending key.
+export function escrowSigner(d:Pick<TradeDetails,"operator"|"locks">){
+  return d.locks?.[0]?.signer??d.operator;
+}
+export function rotationTarget(d:TradeDetails){
+  return d.makerBondPaired&&d.locks?.length===2?activeSignerAfter(escrowSigner(d)):undefined;
+}
+// Refresh only an authorization for these coins. A superseded paid
+// attempt must be reconciled before any new wallet input is reserved.
+export function needsFreshApproval(d:TradeDetails){
+  const target=rotationTarget(d),signed=d.renewal??d.dispute??d.readinessRenewal;
+  if(!signed?.command?.payload)return false;
+  const prior=JSON.parse(signed.command.payload);
+  if(!sameEscrowLocks(prior.locks,d.locks))return !!target;
+  const {queue,feeSats,nextSigner}=prior.refresh??{};
+  // The coordinator stops starting new batches ten minutes before expiry.
+  // Leave five minutes for skew between the wallet and provider clocks.
+  return Number.isSafeInteger(queue?.expiresAt)&&queue.expiresAt<=Math.floor(Date.now()/1000)+300||
+    !!target&&!feeSats&&nextSigner!==target;
+}
+
+export function currentEscrowRenewal(d: TradeDetails): boolean {
+  if (!d.renewal) return false;
+  const {locks} = JSON.parse(d.renewal.command.payload);
+  return sameEscrowLocks(locks, d.locks);
+}
+export function quietPaymentEscrow(trade:Trade,d:TradeDetails){
+  return !!d.paymentReadyAt&&!!d.readinessRenewal&&!d.outcome&&!d.dispute&&["funded","payment_sent","cancelling"].includes(trade.state);
+}
+
+export function needsEscrowRenewal(trade:Trade,parsed?:TradeDetails):boolean{
+  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return false;
+  const d=parsed??readTradeDetails(trade);
+  const quiet=quietPaymentEscrow(trade,d),disputed=trade.state==="disputed"&&!!d.dispute&&!d.executor;
+  if(!quiet&&!disputed)return false;
+  if(needsFreshApproval(d))return quiet||!d.ruling;
+  if(rotationTarget(d)||currentEscrowRenewal(d))return false;
+  return quiet?!!d.readinessProof:!!d.refreshProof;
+}
+// Either trader can authorize another free renewal. Before the payment
+// report only the buyer can replace a payout bound to the old outpoints.
+export function needsRenewedPayout(trade:Trade,parsed?:TradeDetails){
+  if(trade.state!=="funded"||!trade.details)return false;
+  const d=parsed??readTradeDetails(trade);
+  return !!d.readinessProof&&!d.payout&&!d.paymentReport&&!rotationTarget(d)&&quietPaymentEscrow(trade,d)&&currentEscrowRenewal(d)&&!needsFreshApproval(d);
+}
+export const ESCROW_RENEWAL_WINDOW_MS=48*60*60*1000;
+// A deadline is a reminder to fetch the trade, never permission to sign.
+export function escrowRenewalAt(trade:Trade,parsed?:TradeDetails){
+  if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state))return;
+  const d=parsed??readTradeDetails(trade);
+  if(d.executor||d.bitcoin||d.preparation||d.released||d.locks?.length!==2)return;
+  if(quietPaymentEscrow(trade,d)||trade.state==="disputed"&&d.dispute){
+    if(rotationTarget(d)||needsFreshApproval(d))return 0;
+    if(d.escrowExpiresAt&&Number.isSafeInteger(d.escrowExpiresAt)&&d.escrowExpiresAt>0)
+      return d.escrowExpiresAt*1000-ESCROW_RENEWAL_WINDOW_MS;
+  }
 }

@@ -18,6 +18,11 @@ test("pure presentation rejects indirect runtime owners without rejecting model 
  assert.deepEqual(checkBoundaries(sources(common)),[]);
  assert.match(checkBoundaries(sources({...common,"web/src/trade/view.ts":'import "./model"'}))[0],/Pure trade presentation imports a runtime owner/);
 });
+test("reading trade deadlines on Home keeps the transaction SDK lazy",()=>{
+ const modules={"web/src/trade/market-reads.ts":'import "./lifecycle"',"web/src/trade/lifecycle.ts":'import type {Transaction} from "@arkade-os/sdk"'};
+ assert.deepEqual(checkBoundaries(sources(modules)),[]);
+ assert.match(checkBoundaries(sources({...modules,"web/src/trade/lifecycle.ts":'import {Transaction} from "@arkade-os/sdk"'}))[0],/Pure trade presentation/);
+});
 test("TypeScript extension substitution and directory resolution preserve runtime boundaries",()=>{
  for(const [specifier,target] of [["./adapter.js","adapter.ts"],["./adapter.mjs","adapter.mts"],["./adapter.cjs","adapter.cts"],["./adapter","adapter/index.ts"]]){
   const common={"web/src/wallet/worker.ts":`import '${specifier}'`,["web/src/wallet/"+target]:"import 'react'"};

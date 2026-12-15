@@ -1,5 +1,6 @@
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
+import {PaymentFunds} from "./PaymentFunds";
 import { useEffect, useState } from "react";
 import { wallet } from "./client";
 import { sats } from "../protocol";
@@ -100,6 +101,7 @@ export function BitcoinWithdrawal({
               />
             </Field>
           )}
+          <PaymentFunds state={state} amount={all ? undefined : destination?.amount ?? amount} fee={busy ? "checking" : "unquoted"}/>
           <Button type="submit" variant="primary" disabled={busy || !canSend || !destination}>
             Review Bitcoin withdrawal
           </Button>
@@ -113,8 +115,9 @@ export function BitcoinWithdrawal({
             <small> sats to recipient</small>
           </strong>
           <code>{review.address}</code>
-          <WalletSigningReview account={state.accountID} inputs={review.inputs} effect="Withdraw to Bitcoin" outputs={[{label:"Bitcoin recipient",amount:review.amount,person:{label:"Recipient"}},...(BigInt(review.change)>0n?[{label:"Your Ark change",amount:review.change,person:{label:"You",publicKey:state.accountID}}]:[]),{label:"Network fee",amount:review.fee}]}/>
-          <dl className="value-list"><div><dt>Total cost</dt><dd>{sats(review.total)} sats</dd></div></dl>
+          <WalletSigningReview inputs={review.inputs} effect="Withdraw to Bitcoin" outputs={[{label:"Bitcoin recipient",amount:review.amount,person:{label:"Recipient"}},...(BigInt(review.change)>0n?[{label:"Your Ark change",amount:review.change,person:{label:"You"}}]:[]),{label:"Network fee",amount:review.fee}]}/>
+          <dl className="value-list payment-review"><div><dt>Total cost</dt><dd>{sats(review.total)} sats</dd></div></dl>
+          {!busy&&<PaymentFunds state={state} amount={review.total}/>}
           <Disclosure title={`${review.inputs.length} Ark inputs used`}>
             {review.inputs.map((input) => (
               <div key={input.outpoint}>

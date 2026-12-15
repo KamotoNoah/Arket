@@ -2,7 +2,7 @@ import {verifyWalletStartup} from "./release";
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { followHelpLink, helpRoute, watchHelp } from "./help/navigation";
-import "./ui/app.css";
+import "./ui/screens.css";
 
 const Arket = lazy(() => import("./main"));
 const HelpCenter = lazy(() => import("./help/HelpCenter"));

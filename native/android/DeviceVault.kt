@@ -33,11 +33,14 @@ class DeviceVault(private val activity: Activity) {
     private val slot = "arket.biometric.vault.v1"
     private val preferences = activity.getSharedPreferences(slot, Activity.MODE_PRIVATE)
     private var prompting = false
+    private var pending: android.os.CancellationSignal? = null
+    fun cancel() { pending?.cancel() }
 
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-    private fun canAuthenticate() = if (Build.VERSION.SDK_INT >= 30)
+    private var hardwareUnavailable = false
+    private fun canAuthenticate() = if (Build.VERSION.SDK_INT >= 30 && !hardwareUnavailable)
         activity.getSystemService(BiometricManager::class.java)?.canAuthenticate(BIOMETRIC_STRONG)
-        else BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
+        else BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
     private fun supported() = canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
     private fun noneEnrolled() = canAuthenticate() == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED
     private fun cipher() = Cipher.getInstance("AES/GCM/NoPadding")
@@ -97,7 +100,14 @@ class DeviceVault(private val activity: Activity) {
                             val info = SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
                                 .getKeySpec(key, KeyInfo::class.java) as KeyInfo
                             @Suppress("DEPRECATION")
-                            check(info.isInsideSecureHardware && info.isUserAuthenticationRequirementEnforcedBySecureHardware)
+                            if (!info.isInsideSecureHardware || !info.isUserAuthenticationRequirementEnforcedBySecureHardware) {
+                                // A strong sensor alone doesn't establish how this key is protected.
+                                hardwareUnavailable = true
+                                raw.fill(0)
+                                store().deleteEntry(slot)
+                                invoke.resolve(JSObject().put("hardwareUnavailable", true))
+                                return@runOnUiThread
+                            }
                             val encrypt = cipher().apply { init(Cipher.ENCRYPT_MODE, key) }
                             prompt(invoke, encrypt, raw) { authorized ->
                                 authorized.updateAAD(binding.toByteArray(Charsets.US_ASCII))
@@ -135,11 +145,13 @@ class DeviceVault(private val activity: Activity) {
         check(Build.VERSION.SDK_INT >= 30)
         prompting = true
         val cancel = android.os.CancellationSignal()
+        pending = cancel
         var awaiting = true
         fun complete(): Boolean {
             if (!awaiting) return false
             awaiting = false
             prompting = false
+            pending = null
             return true
         }
         fun declined() {
@@ -159,6 +171,7 @@ class DeviceVault(private val activity: Activity) {
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = declined()
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        if (cancel.isCanceled) { declined(); return }
                         if (!complete()) return
                         try {
                             invoke.resolve(finish(result.cryptoObject?.cipher ?: error("Missing authorized cipher")))

@@ -155,6 +155,8 @@ Trade updates come from the coordinator's committed event rows. The browser uses
 the encrypted Nostr `changes` call for live cursor reads and participant history.
 Original event audiences and current persona grants control visibility. The
 wallet retains read positions on this device in encrypted settings.
+The wallet also derives local deadline reminders from its private trade views.
+These reminders never create relay messages or advance a read position.
 [Event query](../server/internal/store/store.go)
 · [Market observer](../web/src/trade/useMarket.ts)
 · [Updates panel](../web/src/trade/TradeUpdates.tsx)

@@ -206,10 +206,36 @@ Each chat message commits to its plaintext with SHA-256 of
 At payment readiness the buyer's `payout` includes a zero-fee `refresh` over
 both current locks. Opening a dispute requires a fresh authorization from the
 trader opening it. Each `renew_escrow` binds the generation, both current locks
-and any applicable dispute. The trader signs the exact registration and partial
-forfeits. The arbitrator co-signs and the provider executes the batch.
+and any applicable dispute. The trader signs the exact registration, partial
+forfeits and two bounded queue proofs. The arbitrator co-signs and the provider
+executes the batch.
 
-After observing the original inputs retired and the same two values and scripts
+`refresh.queue` contains `expiresAt` in Unix seconds, `inspect` and `cancel`.
+The latter two are standard base64 encodings of three concatenated 64-byte
+Schnorr signatures in proof input order. The verifier restores the explicit
+`SIGHASH_ALL` byte and rebuilds Ark's `get-intent` and `delete` messages with
+that expiry. Both proofs cover the same two escrow inputs and exclude the
+sponsor. They cannot create a payment. See [proof construction](../web/src/trade/renewal-queue.ts)
+and [verification](../server/internal/market/renewal_queue.go).
+
+The wallet reads the two expiries from the Ark indexer. The grant ends 48
+hours after the earlier expiry or the signing time, whichever is later.
+Without an indexed expiry it uses 45 days from signing. The coordinator's
+displayed expiry cannot extend the grant.
+Admission checks that the grant covers the escrow and a ten-minute margin.
+Once less than ten minutes remain, a participant can sign again for the
+same two coins. Lookup must still match the original registered proof and
+message. The new signatures cannot supersede a batch that may have received
+signing shares.
+
+Ordinary renewal retains the scripts. During a provider migration the signed
+`refresh.nextSigner` is the new x-only key. Both outputs must use the approved
+successor with identical amounts, participant keys and exit rules. A trader's
+`payoutKey` and optional `payoutDelegate` must reconstruct the original Ark
+address before the wallet and coordinator can derive the new receiving script.
+Disputes retain each signer change in `disputeRotations` across later renewals.
+
+After observing the original inputs retired and the exact two replacements
 in the recorded batch, the coordinator signs SHA-256 of the UTF-8 JSON array
 
 ```text
@@ -219,8 +245,9 @@ in the recorded batch, the coordinator signs SHA-256 of the UTF-8 JSON array
 `arket.readiness-refresh.v1` binds the applicable payout or renewal consent.
 `arket.dispute-refresh.v1` binds the dispute-opening command. The consent
 digest hashes the command bytes followed by its raw signature. Each replacement
-lock is an object in field order `role,txid,vout,value,script`. The first
-output is the maker's and the second is the taker's.
+lock is an object in field order `role,txid,vout,value,script`, followed by
+`signer` only after migration. The first output is the maker's and the second
+is the taker's.
 [Proof encoding](../server/internal/market/dispute.go) · [Wallet verification](../web/src/trade/model.ts).
 
 One authorization can run with both traders offline. A subsequent renewal
@@ -228,7 +255,16 @@ requires a fresh participant signature on the replacement inputs. An unlocked
 wallet can supply eligible free approvals automatically. A paid renewal binds a
 separate sponsor input, exact fee and change. A verified fee change or unusable
 input before registration can retire that approval with `409 renewal_fee_changed`.
-An attempt that may have registered keeps its input reserved.
+A stale free approval presented after expiry or a signer change receives
+`409 renewal_expired`. The wallet can retire that exact command even when
+the refusal arrives through receipt lookup. A saved registration ID allows
+the coordinator to resume that registration.
+With a missing reply, [recovery](../server/internal/httpapi/renewal_recovery.go)
+keeps all inputs reserved, fences the previous worker after its deadline and
+checks the exact signed queue entry before cleanup. An empty queue alone
+cannot release inputs. Once a signing share may have been sent, recovery
+can only observe the recorded batch. Retiring a cleared, repriced approval
+releases its own sponsor reservation atomically with the refusal.
 
 The browser persists each exact signed trade command before dispatch. PostgreSQL
 stores accepted and semantic rejection results under `(actor, command_id)`.
@@ -467,7 +503,7 @@ If an accepted Ark payout needs renewed escrow and has no writer operation or
 payout preparation, the selected trader can sign `renew_escrow` for the current
 generation, dispute and both locks. The coordinator orders the renewal against
 writer admission and permanently retires the original payout operation before
-registration. Observed replacement locks retain the same scripts and values.
+registration. Both replacement locks follow the [renewal rules](#renewal-consent-and-replacement-proof).
 The prior ruling, consent and selection proof bind the original award and
 executor. The selected trader reviews and signs a fresh `accept_ruling`
 command for the replacement bundle.

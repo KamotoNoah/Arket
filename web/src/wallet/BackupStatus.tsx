@@ -16,8 +16,8 @@ export function BackupDetails({
 }) {
   const view = backupPresentation(status, admitted);
   return (
-    <div className="backup-details">
-      <h3>{onDetails ? "Recovery backups" : view.label}</h3>
+    <div className="backup-details" data-phase={status?.phase}>
+      <h3>{!onDetails&&view.complete&&<Check aria-hidden="true"/>}{onDetails ? "Recovery backups" : view.label}</h3>
       <p>
         {status?.pending
           ? `${status.pending === 1 ? "1 record needs" : status.pending + " records need"} more copies. Saved work retries automatically.`

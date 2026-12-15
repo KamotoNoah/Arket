@@ -8,7 +8,7 @@ In this example, each trader locks a [5% deposit](../market/deposits-fees.md) of
 
 1. Choose **Create wallet**, save your recovery phrase and set a password. If you’ve used Arket before, unlock your wallet or [restore it](../wallet/backups.md#move-to-a-new-device).
 2. Open **Receive** on Home. You can [fund your wallet](../wallet/receive.md) from another Ark wallet, over Lightning or with an on-chain deposit.
-3. Check your available balance before choosing an offer. Allow for any fees when adding funds.
+3. Check your available balance. If you’re short, you can also [add the missing sats from the offer](../wallet/receive.md#fund-a-trade). Allow for any fees.
 
 > Trading on **Mutinynet**? Use test sats and simulate the bank transfer. Never send real money.
 
@@ -24,7 +24,7 @@ Before you take an offer, check the price, currency, payment method and instruct
 
 Rabbit chooses **Lock 5,000 sats and accept offer**. In the review, you can tap **Sign** to [inspect the transaction](../how/behind-a-trade.md). If the maker included instructions, read them and tick the box if you agree.
 
-![A buyer reviews a 5,000-sat deposit and a 24-hour payment window.](../../../../public/assets/help/screens/buyer-lock-review.webp "Want a different name or portrait? Choose Change persona before you accept.")
+![A buyer reviews a 5,000-sat deposit and a 24-hour payment window.](../../../../public/assets/help/screens/buyer-lock-review.webp "You can change your name and portrait together before you accept.")
 
 The offer stays open to everyone during review. Rabbit confirms with **Lock 5,000 sats to escrow**. If someone else wins the match, Rabbit’s [signed return](../how/escrow-movements.md#what-does-each-signature-do) covers the full deposit.
 
@@ -33,7 +33,7 @@ When Rabbit matches, Owl’s funding clock starts.
 1. Owl opens **Your trades → In progress** and selects the trade with Rabbit.
 2. Owl chooses **Lock 100,000 sats**, then **Confirm and secure trade**. Arket moves the original deposit into escrow along with the Bitcoin for sale. Owl only puts down the deposit once.
 
-If Owl [set aside the sale amount](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically), the unlocked wallet can handle both steps. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
+If Owl [turned on automatic funding](../market/create-offer.md#can-my-wallet-fund-a-sale-automatically) before creating this fixed-amount offer, the unlocked wallet can handle both steps. Check that funding completes in time. [Missing the deadline](../problems/trade-payment.md#how-do-i-recover-locked-funds) can cost you your deposit.
 
 **What if the buyer posted the offer?** The seller locks the deposit and the Bitcoin for sale together when accepting. The buyer needs to open Arket before the deadline and leave it unlocked until the wallet secures the deposit automatically.
 
@@ -46,6 +46,8 @@ Rabbit keeps the wallet unlocked. It checks both deposits and the Bitcoin for sa
 1. Owl shares the bank details in the trade chat. Rabbit checks the amount, currency and account details.
 2. Rabbit sends $100 directly to Owl’s bank account.
 3. Back in Arket, Rabbit chooses **I’ve sent 100 USD** → **Confirm payment sent**. This also approves the same payout if [escrow renews](../how/behind-a-trade.md#what-happens-when-escrow-renews) while Rabbit is offline.
+
+On Android or iPhone, the buyer can copy the exact amount and the seller’s message from the payment chat. Check both in your bank app. Arket can reopen the same trade when you return. You still need to confirm that you sent the payment.
 
 Already sent the money? [Check what your trade room says](../problems/trade-payment.md#i-paid-wheres-my-bitcoin). Don’t pay twice.
 

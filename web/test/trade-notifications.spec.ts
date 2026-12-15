@@ -29,8 +29,10 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
   }));
   await page.goto(origin+"/wasm_exec.js");
   const probe=await page.evaluateHandle(async({shell,offer,tor})=>{
-    const calls:{kind:string;portrait?:string}[]=[];
-    let unavailable=false;
+    const calls:{kind:string;portrait?:string;tag?:string}[]=[];
+    let pending="",channel="enabled";
+    const schedules:import("../src/trade/installed-reminders").LocalReminder[][]=[];
+    let unavailable=false,scheduling=true;
     const notices:BrowserNotice[]=[];
     let prompts=0;
     class BrowserNotice extends EventTarget {
@@ -59,7 +61,14 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
       arketTorRoute:tor,
       ...(shell==="android"?{arketAndroidShell:true}:shell==="ios"?{arketMobileShell:true}:{}),
       __TAURI__:{core:{invoke:async(command:string,args:{kind:string;portrait?:string})=>{
+        if(command==="sync_reminders"){
+          if(!scheduling)throw Error("No alarms available");
+          schedules.push((args as unknown as {events:typeof schedules[number]}).events);
+          return;
+        }
         if(command==="trade_notification")calls.push(args);
+        if(args.kind==="activation"){const tag=pending;pending="";return {tag};}
+        if(args.kind==="status")return {status:channel};
         if(unavailable&&args.kind==="reported")throw Error("Local notifications unavailable");
       }}},
     });
@@ -68,9 +77,12 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
       visibilityState:{get:()=>hidden?"hidden":"visible"},hidden:{get:()=>hidden},hasFocus:{value:()=>focused},
     });
     const fixture:typeof import("./trade-notifications-browser")=await import(/* @vite-ignore */ "/test/"+"trade-notifications-browser.tsx");
-    return {...fixture.mountNotifications(offer),calls,notices,prompts:()=>prompts,
+    return {...fixture.mountNotifications(offer),calls,notices,schedules,prompts:()=>prompts,
+      noAlarms(disabled=true){scheduling=!disabled;},
       disableDelivery(){unavailable=true;},
-      alerts:()=>calls.filter(call=>!["prepare","clear","stop"].includes(call.kind)),
+      alerts:()=>calls.filter(call=>!["prepare","clear","stop","status","activation","test","settings"].includes(call.kind)),
+      tap(tag="inbox"){pending=tag;window.dispatchEvent(new Event("arket-notice-tap"));},
+      channel(value:string,event="focus"){channel=value;window.dispatchEvent(new Event(event));},
       view(mode:"hidden"|"blurred"|"focused"){
         focused=mode==="focused";hidden=mode==="hidden";
         document.dispatchEvent(new Event("visibilitychange"));
@@ -85,6 +97,9 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
 
 for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts respect focus, replay and the wallet lock`,async({page})=>{
   const probe=await mount(page,shell);
+  // The portrait check covers a cached peer. A slow first load has its own
+  // deadline test and must never delay the notification.
+  if(shell==="android")await probe.evaluate(p=>p.loadPortrait());
   const alerts=()=>probe.evaluate(p=>p.alerts().map(call=>call.kind));
   await expect.poll(()=>probe.evaluate(p=>p.calls.some(c=>c.kind==="prepare"))).toBe(true);
   await probe.evaluate(p=>p.emit(11,"chat"));
@@ -102,16 +117,22 @@ for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts re
   await expect.poll(alerts).toEqual(["message","reported"]);
   if(shell==="android"){
     const call=await probe.evaluate(p=>p.alerts()[1]);
-    expect(Object.keys(call).sort()).toEqual(["kind","portrait"]);
+    expect(Object.keys(call).sort()).toEqual(["kind","portrait","tag"]);
+    expect(call.tag).toMatch(/^[a-f0-9]{64}$/);
     expect(call.portrait).toMatch(/^iVBORw0KGgo/);
     expect(call.portrait!.length).toBeLessThanOrEqual(65536);
     const png=Buffer.from(call.portrait!,"base64");
     expect([png.readUInt32BE(16),png.readUInt32BE(20)]).toEqual([96,96]);
   }
   const before=await probe.evaluate(p=>p.calls.length);
-  await probe.evaluate(p=>{p.view("focused");window.dispatchEvent(new Event("arket-open-updates"));});
-  await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("The buyer reported payment");
+  await probe.evaluate((p,android)=>{
+    p.view("focused");
+    if(android)p.tap(p.alerts()[1].tag);else window.dispatchEvent(new Event("arket-open-updates"));
+  },shell==="android");
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([await probe.evaluate(p=>p.tradeID)]);
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toHaveCount(0);
   await expect.poll(()=>probe.evaluate((p,before)=>p.calls.slice(before).map(c=>c.kind),before)).toContain("clear");
+  expect(await probe.evaluate(p=>p.calls.filter(c=>c.kind==="prepare").length)).toBe(1);
   await probe.evaluate(p=>p.lock());
   await expect(page.getByRole("button",{name:/Trade updates/})).toHaveCount(0);
   if(shell==="android")await expect.poll(()=>probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("stop");
@@ -123,7 +144,103 @@ for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts re
 test("a hidden offer acceptance alerts Android before the new peer is available",async({page})=>{
   const probe=await mount(page,"android",true);
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
-  await expect.poll(()=>probe.evaluate(p=>p.alerts())).toEqual([{kind:"accepted"}]);
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(({kind,portrait})=>[kind,!!portrait]))).toEqual([["accepted",false]]);
+});
+
+test("Android consumes a queued tap once after unlock and a group tap opens the inbox",async({page})=>{
+  const probe=await mount(page,"android");
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().length)).toBe(1);
+  await probe.evaluate(p=>p.lock());
+  await expect(page.getByRole("button",{name:/Trade updates/})).toHaveCount(0);
+  await probe.evaluate(p=>{p.tap(p.alerts()[0].tag);p.view("focused");});
+  expect(await probe.evaluate(p=>p.opened.length)).toBe(0);
+  await probe.evaluate(p=>p.unlock());
+  await expect.poll(()=>probe.evaluate(p=>p.opened.length)).toBe(1);
+  await probe.evaluate(p=>{p.tap();});
+  const inbox=page.getByRole("dialog",{name:"Trade updates"});
+  await expect(inbox).toBeVisible();
+  await inbox.getByRole("button",{name:"Send test"}).click();
+  await expect(inbox).toContainText("Arket test");
+  await inbox.getByRole("button",{name:"Android notifications"}).click();
+  expect(await probe.evaluate(p=>p.calls.filter(c=>c.kind==="test"||c.kind==="settings").map(c=>c.kind))).toEqual(["test","settings"]);
+  expect(await probe.evaluate(p=>p.opened.length)).toBe(1);
+});
+
+test("requesting notification access in an idle Android inbox does not restart trade sync",async({page})=>{
+  const probe=await mount(page,"android");
+  await probe.evaluate(p=>p.emit(11,"complete"));
+  await expect.poll(()=>probe.evaluate(p=>p.calls.some(c=>c.kind==="stop"))).toBe(true);
+  await probe.evaluate(p=>p.channel("unknown"));
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  await page.getByRole("button",{name:"Allow notifications",exact:true}).click();
+  await expect.poll(()=>probe.evaluate(p=>p.calls.filter(c=>["prepare","stop","settings"].includes(c.kind)).map(c=>c.kind)))
+    .toEqual(["prepare","stop","settings"]);
+  await probe.evaluate(p=>p.channel("enabled"));
+  await expect(page.getByRole("button",{name:"Send test"})).toBeEnabled();
+});
+
+test("Android explains blocked alerts and checks both channels on return from settings",async({page})=>{
+  const probe=await mount(page,"android");
+  await probe.evaluate(p=>p.channel("blocked"));
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  const inbox=page.getByRole("dialog",{name:"Trade updates"});
+  await expect(inbox).toContainText("turned off in Android");
+  const send=inbox.getByRole("button",{name:"Send test"});
+  await expect(send).toHaveCount(0);
+  await inbox.getByRole("button",{name:"Android notifications"}).click();
+  await probe.evaluate(p=>p.channel("sync_blocked"));
+  await expect(inbox).toContainText("Turn on Trade sync");
+  await expect(send).toHaveCount(0);
+  // Returning from the Settings activity can restore visibility without
+  // dispatching window focus in Android's WebView.
+  await probe.evaluate(p=>{p.view("hidden");p.channel("enabled");p.view("blurred");});
+  await expect(send).toBeEnabled();
+  expect(await probe.evaluate(p=>p.calls.filter(c=>c.kind==="prepare"||c.kind==="test").map(c=>c.kind))).toEqual(["prepare"]);
+});
+
+test("a native wake alone refreshes permission and retries a failed schedule once",async({page})=>{
+  const probe=await mount(page,"android",true);
+  await probe.evaluate(p=>{p.noAlarms();p.channel("blocked");p.fundingClock(11,180);});
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("turned off in Android");
+  const count=()=>probe.evaluate(p=>p.schedules.filter(s=>s.length>0).length);
+  expect(await count()).toBe(0);
+  await probe.evaluate(p=>{p.noAlarms(false);p.channel("enabled","arket-wake");});
+  await expect(page.getByRole("button",{name:"Send test"})).toBeEnabled();
+  await expect.poll(count).toBe(1);
+  await probe.evaluate(p=>{p.channel("enabled","arket-wake");p.view("focused");});
+  expect(await count()).toBe(1);
+  expect(await probe.evaluate(p=>p.calls.filter(v=>v.kind==="prepare").length)).toBe(1);
+});
+
+test("a scheduled funding reminder stays local, suppresses a duplicate and clears at expiry",async({page})=>{
+  await page.clock.install();
+  const probe=await mount(page,"android",true);
+  await probe.evaluate(p=>{p.view("hidden");p.fundingClock(11,180);});
+  const scheduled=()=>probe.evaluate(p=>p.schedules.at(-1));
+  await expect.poll(scheduled).toEqual([{kind:"funding_due",at:expect.any(Number),until:expect.any(Number),tag:expect.stringMatching(/^[0-9a-f]{64}$/)}]);
+  const [entry]=(await scheduled())!;
+  expect(entry.until-entry.at).toBe(120);
+  await page.clock.fastForward(65_000);
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(c=>c.kind))).toEqual(["accepted"]);
+  await page.clock.fastForward(120_000);
+  await expect.poll(scheduled).toEqual([]);
+});
+
+test("if native scheduling fails the live funding reminder fires once and expires",async({page})=>{
+  await page.clock.install();
+  const probe=await mount(page,"android",true);
+  await probe.evaluate(p=>{p.noAlarms();p.view("hidden");p.fundingClock(11,180);});
+  const kinds=()=>probe.evaluate(p=>p.alerts().map(c=>c.kind));
+  await expect.poll(kinds).toEqual(["accepted"]);
+  await expect.poll(()=>probe.evaluate(p=>p.ready())).toBe(true);
+  await page.clock.fastForward(65_000);
+  await expect.poll(kinds).toEqual(["accepted","funding_due"]);
+  await probe.evaluate(p=>p.emit(12,"chat"));
+  await page.clock.fastForward(120_000);
+  await expect.poll(()=>probe.evaluate(p=>p.calls.at(-1)?.kind)).toBe("clear");
+  expect(await kinds()).toEqual(["accepted","funding_due"]);
 });
 
 test("Tor mode uses the same local bridge without another connection",async({page})=>{
@@ -161,6 +278,24 @@ test("a payment missed during reconnect alerts once when the live stream repeats
   await expect.poll(alerts).toEqual(["reported","message"]);
 });
 
+test("Android sends a single alert without a portrait when the artwork is slow",async({page})=>{
+  const now=Date.now();
+  await page.clock.install({time:now});
+  const probe=await mount(page,"android");
+  await page.clock.pauseAt(now+60_000);
+  const requested=page.waitForRequest("**/*.arkid");
+  const alerts=()=>probe.evaluate(p=>p.alerts().map(row=>[row.kind,!!row.portrait]));
+  await page.route("**/*.arkid",async route=>{
+    await page.clock.fastForward(501);
+    await expect.poll(alerts).toEqual([["message",false]]);
+    await route.abort();
+  });
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"chat");});
+  await (await requested).response();
+  await page.clock.fastForward(1000);
+  expect(await alerts()).toEqual([["message",false]]);
+});
+
 test("locking during a portrait read cancels the pending alert",async({page})=>{
   const now=Date.now();
   await page.clock.install({time:now});
@@ -178,11 +313,12 @@ test("locking during a portrait read cancels the pending alert",async({page})=>{
   expect(await probe.evaluate(p=>p.alerts())).toEqual([]);
 });
 
-test("iOS skips unsupported trade notifications",async({page})=>{
+test("iPhone arms alerts and posts a private, fixed notification for a new match",async({page})=>{
   const probe=await mount(page,"ios",true);
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});
   await expect(page.locator(".trade-updates-list")).toContainText("Your offer was accepted");
-  expect(await probe.evaluate(p=>p.calls)).toEqual([]);
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(({kind})=>kind))).toEqual(["accepted"]);
+  expect(await probe.evaluate(p=>p.calls.filter(item=>item.kind==="prepare").length)).toBe(1);
 });
 
 test("browser alerts ask permission from the inbox, then clear on lock",async({page})=>{
@@ -205,8 +341,9 @@ test("browser alerts ask permission from the inbox, then clear on lock",async({p
   expect(await probe.evaluate(p=>p.prompts())).toBe(1);
 });
 
-test("browser notifications stay quiet in focus and open the inbox from a private chat alert",async({page})=>{
+test("browser notifications stay quiet in focus and open the right trade from a private chat alert",async({page})=>{
   const probe=await mount(page,{browser:"granted"});
+  await probe.evaluate(p=>p.loadPortrait());
   await probe.evaluate(p=>p.emit(11,"chat"));
   await expect(page.getByRole("complementary",{name:"New trade update"})).toContainText("New message");
   expect(await probe.evaluate(p=>p.notices.length)).toBe(0);
@@ -223,7 +360,8 @@ test("browser notifications stay quiet in focus and open the inbox from a privat
     icon:expect.stringMatching(/^data:image\/png;base64,iVBORw0KGgo/),
   });
   await probe.evaluate(p=>{p.notices[0].click();p.view("focused");});
-  await expect(page.getByRole("dialog",{name:"Trade updates"})).toContainText("New message in your trade");
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([await probe.evaluate(p=>p.tradeID)]);
+  await expect(page.getByRole("dialog",{name:"Trade updates"})).toHaveCount(0);
   await expect.poll(()=>probe.evaluate(p=>p.notices[0].closed)).toBe(true);
   expect(await probe.evaluate(p=>p.prompts())).toBe(0);
 });
@@ -238,4 +376,20 @@ for(const browser of ["denied","unsupported"] as const)test(`the inbox still rec
   await expect(inbox).toContainText("Your offer was accepted");
   await expect(inbox.getByRole("button",{name:"Allow browser notifications"})).toHaveCount(0);
   expect(await probe.evaluate(p=>[p.prompts(),p.notices.length])).toEqual([0,0]);
+});
+
+test("the tray opens the unlocked inbox even if a previous alert targeted a room",async({page})=>{
+  const probe=await mount(page,"desktop");
+  await probe.evaluate(p=>{p.view("hidden");p.emit(11,"paid");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().length)).toBe(1);
+  await probe.evaluate(p=>{p.view("focused");window.dispatchEvent(new Event("arket-open-inbox"));});
+  const inbox=page.getByRole("dialog",{name:"Trade updates"});
+  await expect(inbox).toBeVisible();
+  expect(await probe.evaluate(p=>p.opened)).toEqual([]);
+  await probe.evaluate(p=>p.lock());
+  await expect(inbox).toHaveCount(0);
+  await probe.evaluate(()=>window.dispatchEvent(new Event("arket-open-inbox")));
+  await probe.evaluate(p=>p.unlock());
+  await expect(inbox).toBeVisible();
+  expect(await probe.evaluate(p=>p.opened)).toEqual([]);
 });

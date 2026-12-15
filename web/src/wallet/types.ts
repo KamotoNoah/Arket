@@ -112,6 +112,7 @@ export type WalletState = {
     funding?:import("./bitcoin-dispute-execution").ExitFunding;review?:import("./bitcoin-dispute-execution").BitcoinDisputeReview;packageID?:string};
   receivingEnabled?:boolean;
   delegationEnabled?:boolean;
+  automaticSaleFunding?:boolean;
   executorURL?:string;
   receiving?:{deposits?:{outpoint:string;value:number;confirmed:boolean}[];address?:string;pendingSats:string;stage:string;error?:string};
   conversion?:{phase:"needs_review"|"review"|"running"|"completed"|"paused";stage:string;id?:string;
@@ -147,7 +148,8 @@ export type WalletState = {
   renewal?:{phase:"checking"|"running"|"ready"|"paused";stage:string;error?:string;reason?:"provider"|"fee"|"recovery"|"outcome"};
   withdrawal?:{review?:import("./withdrawal").WithdrawalReview;id?:string;address?:string;amount?:string;fee?:string;txid?:string;confirmed?:boolean;source?:"sdk";
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
-  tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;blocked?:"funds"|"wallet-payment"|"wallet-read"};
+  tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;
+    takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read"};
   tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">>;
   tradeSync?:{id:string;revision:number};
   timings?:typeof import("./timings").timings;
@@ -176,7 +178,9 @@ export type WalletCommand =
  | {method:"service";operation:import("../service").ServiceOperation;payload:unknown}
   | { method: "inspect"; handoff?:{ticket:string;capsule:import("./reload-session").ReloadCapsule} }
   | { method: "networkChanged" }
+  | { method: "marketIdle"; idle:boolean }
   | { method: "resume" }
+  | { method: "receiveView";open:boolean }
   | { method: "retryTorRelay" }
   | {method:"destination";value:string}
   | { method: "create" }
@@ -195,6 +199,7 @@ export type WalletCommand =
   | ({ method:"activity" } & import("./activity").ActivityRequest)
   | { method:"receiveBitcoin";enabled?:boolean }
   | { method:"delegation";enabled:boolean }
+  | { method:"automaticSaleFunding";enabled:boolean }
   | { method:"retryDelegation" }
   | {method:"conversion";action:"review"|"send"|"cancel"|"inspect";id?:string}
   | { method:"receiveLightning";amount?:string;id?:string;reusable?:boolean }

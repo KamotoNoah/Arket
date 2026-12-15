@@ -1,6 +1,6 @@
 import {APP_STORAGE} from "../deployment";
 import {inactiveDraft} from "./catalog";
-import {useNow} from "../ui/time";
+import {prioritizeTrades} from "./attention";
 import { useCallback,useMemo,useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   request,
@@ -47,8 +47,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const owned=trades.find(row=>row.id===selection.id);
     return owned?mergeTrades([selection],[owned])[0]:selection;
   },[selection,trades]);
-  const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
-    session?.actor===actor?trades:[]);
   const [error, setError] = useState("");
   const [authenticationError,setAuthenticationError]=useState("");
   const [publicError,setPublicError]=useState(""),[privateError,setPrivateError]=useState("");
@@ -59,7 +57,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const [checking,setChecking]=useState(false);
   const [reconnect, setReconnect] = useState(0);
   const [chatUpdate,setChatUpdate]=useState<{id:string;revision:number}>();
-  const [,showActors]=useState(0);
+  const [actorVersion,showActors]=useState(0);
   const [pages,setPages]=useState(initialPages),[ownReady,setOwnReady]=useState(false),[openingTrade,setOpeningTrade]=useState<string>();
   const [pendingAvailability,setPendingAvailability]=useState<NonNullable<import("../wallet/types").WalletReply["pendingAvailability"]>>([]);
   const actors=useRef(new Map<string,string>());
@@ -163,20 +161,25 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const grantBatch=(ids:string[])=>{
       const work=grantTail.then(()=>Promise.allSettled(ids.map(async id=>{
         if(disposed)throw new Error("Observer closed.");
-        const identity=await wallet.authorizeTrade(id,actor);
-        if(!disposed)actors.current.set(id,identity);
-        return identity;
+        return wallet.authorizeTrade(id,actor);
       })));
-      if(updatesEnabled)void work.then(results=>{
+      void work.then(results=>{
         if(disposed||accountScope.current!==scope)return;
+        let changed=false;
         for(const [index,result] of results.entries()){
           const id=ids[index]!;
-          if(result.status==="fulfilled"&&!checkedUpdateHeads.has(id)){
+          if(result.status!=="fulfilled")continue;
+          if(actors.current.get(id)!==result.value){
+            actors.current.set(id,result.value);
+            changed=true;
+          }
+          if(updatesEnabled&&!checkedUpdateHeads.has(id)){
             checkedUpdateHeads.add(id);
             pendingUpdateHeads.add(id);
           }
         }
-        void checkUpdateHeads();
+        if(changed)showActors(n=>n+1);
+        if(updatesEnabled)void checkUpdateHeads();
       });
       grantTail=work.then(()=>{});return work;
     };
@@ -532,12 +535,46 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   // Locally known trades are displayable as soon as the device cache or the
   // saved membership is read; live reads and the stream still need the session.
   const scoped=!!actor&&previousActor.current===actor&&(currentSession||hydratedActor===actor);
-  const hasDraft=scoped&&trades.some(trade=>trade.state==="draft");
-  const now=useNow(hasDraft?30_000:0);
-  // Unfunded drafts produce no payment activity. Clock ticks change offer
-  // visibility only; preserve the history source identity until records change.
+  // The private queue has one alarm for the next deadline, reminder or draft
+  // expiry. Neither background waiting nor a wall-clock tick reloads history.
   const activityTrades=useMemo(()=>scoped?trades:[],[trades,scoped]);
-  const ownActor=useCallback((trade:Trade)=>actors.current.get(trade.id),[]);
+  // Grants can arrive after the display rows. Invalidate role-dependent lists
+  // once per changed batch, including when the trade revision stays the same.
+  const ownActor=useCallback((trade:Trade)=>accountScope.current===scope?actors.current.get(trade.id):undefined,[scope,actorVersion]);
+  const [clock,setClock]=useState(0);
+  const queue=useMemo(()=>{
+    const now=Date.now(),active:Trade[]=[],history:Trade[]=[];
+    let draftExpiry=Infinity;
+    for(const trade of activityTrades){
+      if(inactiveDraft(trade,now))continue;
+      if(closedTrade(trade,ownActor(trade))){history.push(trade);continue;}
+      active.push(trade);
+      if(trade.state==="draft"&&trade.details){
+        const expiry=JSON.parse(trade.details).draftExpiresAt;
+        if(expiry*1000>now)draftExpiry=Math.min(draftExpiry,expiry);
+      }
+    }
+    const queue=prioritizeTrades(active,ownActor,Math.floor(now/1000));
+    return {...queue,history,next:Math.min(queue.next,draftExpiry)};
+  },[activityTrades,ownActor,clock]);
+  useEffect(()=>{
+    const due=queue.next*1000;
+    if(!Number.isFinite(due))return;
+    const update=()=>setClock(n=>n+1);
+    const resume=()=>{if(document.visibilityState==="visible"&&Date.now()>=due)update();};
+    const timer=setTimeout(update,Math.min(2147483647,Math.max(0,due-Date.now())));
+    document.addEventListener("visibilitychange",resume);
+    return ()=>{clearTimeout(timer);document.removeEventListener("visibilitychange",resume);};
+  },[queue.next,clock]);
+  const canAlert=currentSession&&connected&&ownReady&&!checking;
+  const eligible=(item:{trade_id:string;state:Trade["state"]})=>{
+    const row=views.current.get(item.trade_id);
+    return row?.state===item.state&&hasRevision("detail",row.id,BigInt(row.revision));
+  };
+  const reminders=useMemo(()=>canAlert?queue.reminders.filter(eligible):[],[queue,canAlert,hasRevision]);
+  const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,hasRevision]);
+  const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
+    currentSession?trades:[],canAlert,reminders,deadlines);
   return {
     updates,
     readSavedTrade:async(id:string,through?:string)=>{
@@ -547,8 +584,9 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     session,
     activityTrades,
     listings:actor&&!pages.market.loaded?mergeTrades(savedListings,listings):listings,
-    trades:scoped?trades.filter(trade=>!inactiveDraft(trade,now)&&!closedTrade(trade,ownActor(trade))):[],
-    history:scoped?trades.filter(trade=>closedTrade(trade,ownActor(trade))):[],
+    trades:queue.trades,
+    priorities:queue.priorities,
+    history:queue.history,
     pages,
     pendingAvailability,
     listingAvailable:(id:string)=>pages.market.loaded&&listingAvailable(id),
@@ -559,6 +597,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     more:(scope:Scope)=>pageReader.current?.(scope),
     selected:scoped?selected:undefined,
     selectedReceivedAt:selected?receivedAt.current.get(selected)??0:0,
+    selectedConfirmed:!!selected&&canAlert&&views.current.get(selected.id)?.revision===selected.revision&&
+      eligible({trade_id:selected.id,state:selected.state}),
     select:(trade:Trade)=>{
       if(!alive.current||accountScope.current!==scope)return;
       const known=trades.find(value=>value.id===trade.id),chosen=mergeTrades([trade],known?[known]:[])[0];

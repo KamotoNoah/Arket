@@ -1,17 +1,22 @@
 import {useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "react";
+import {androidShell} from "../installed";
 import {Bell, Inbox, X} from "lucide-react";
 import {Button,positionPopover} from "../ui/controls";
-import {newerSequence,presentTradeUpdate,type TradeUpdate,type TradeUpdatePage} from "./update-view";
+import {newerSequence,presentTradeUpdate,type TradeCue,type TradeUpdate,type TradeUpdatePage} from "./update-view";
+
+type MobileAlerts=NonNullable<typeof import("./useTradeNotifications").mobileAlerts>;
 
 type Props = {
   recent:TradeUpdate[];
-  cues:TradeUpdate[];
+  cues:TradeCue[];
   hasUnread:boolean;
   unread:(event:TradeUpdate)=>boolean;
   history:(before?:string)=>Promise<TradeUpdatePage>;
   historyVersion?:number;
   requestNotifications?:()=>Promise<NotificationPermission>;
-  onOpen:(event:TradeUpdate,current:()=>boolean)=>Promise<void>;
+  onOpen:(event:TradeUpdate|{trade_id:string},current:()=>boolean)=>Promise<void>;
+  activation?:{consume:()=>void;trade_id?:string};
+  mobileAlerts?:MobileAlerts;
   dismiss:()=>void;
   error?:string;
 };
@@ -36,7 +41,59 @@ function BrowserPermission({request}:{request:()=>Promise<NotificationPermission
   </div>;
 }
 
-export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,requestNotifications,onOpen,dismiss,error}:Props){
+function MobileNotifications({request}:{request:MobileAlerts}){
+  const [status,setStatus]=useState<string>();
+  const [busy,setBusy]=useState(false);
+  const revision=useRef(0);
+  useEffect(()=>{
+    // The Android settings activity can hide and restore the WebView
+    // without moving focus between DOM elements.
+    const refresh=()=>{
+      if(document.visibilityState!=="visible")return;
+      const check=++revision.current;
+      void request("status").then(result=>result?.status,()=>"unavailable").then(value=>{
+        if(check===revision.current)setStatus(value);
+      });
+    };
+    refresh();
+    document.addEventListener("visibilitychange",refresh);
+    window.addEventListener("focus",refresh);
+    window.addEventListener("arket-wake",refresh);
+    return ()=>{
+      revision.current++;
+      document.removeEventListener("visibilitychange",refresh);
+      window.removeEventListener("focus",refresh);
+      window.removeEventListener("arket-wake",refresh);
+    };
+  },[request]);
+  async function run(action:"settings"|"test"|"prepare"){
+    const check=++revision.current;
+    setBusy(true);
+    try{
+      await request(action);
+      if(action==="settings")return;
+      const value=action==="test"?"sent":(await request("status"))?.status;
+      if(check===revision.current)setStatus(value);
+    }catch{if(check===revision.current)setStatus("unavailable");}
+    finally{setBusy(false);}
+  }
+  return <div className="trade-notification-permission">
+    <div className="action-row">
+      {status==="unknown"?<Button variant="quiet" disabled={busy} onClick={()=>void run(androidShell?"settings":"prepare")}>Allow notifications</Button>:
+        <Button variant="quiet" disabled={busy} onClick={()=>void run("settings")}>{androidShell?"Android":"iOS"} notifications</Button>}
+      {(status==="enabled"||status==="sent")&&<Button variant="quiet" disabled={busy} onClick={()=>void run("test")}>Send test</Button>}
+    </div>
+    {status&&<span className="caption" role="status">{
+      status==="blocked"?`Trade updates are turned off in ${androidShell?"Android":"iOS"}.`:
+      status==="sync_blocked"?"Turn on Trade sync to listen in the background.":
+      status==="unavailable"?"Couldn’t check alerts. Review notification settings.":
+      status==="sent"?"Look for “Arket test” in your notifications.":
+      "Known deadlines can alert you while locked. Live updates need an unlocked, connected wallet."
+    }</span>}
+  </div>;
+}
+
+export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersion,requestNotifications,mobileAlerts,activation,onOpen,dismiss,error}:Props){
   const id=useId(),trigger=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null),heading=useRef<HTMLHeadingElement>(null);
   const [open,setOpen]=useState(false);
   const [page,setPage]=useState<TradeUpdatePage>();
@@ -50,15 +107,13 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
   const requestedVersion=useRef(historyVersion);
 
   useLayoutEffect(()=>()=>{lifetime.current++;pageRequest.current++;},[]);
+  const openAlert=useEffectEvent((trade_id:string)=>void show({trade_id}));
   useEffect(()=>{
-    // The OS can only open the inbox. A tap never selects a trade, dismisses
-    // a wallet prompt or changes read positions.
-    const showInbox=()=>{
-      if(!document.querySelector("dialog[open]"))panel.current?.showPopover();
-    };
-    window.addEventListener("arket-open-updates",showInbox);
-    return ()=>window.removeEventListener("arket-open-updates",showInbox);
-  },[]);
+    if(!activation||blocked||opening||document.querySelector("dialog[open]"))return;
+    activation.consume();
+    if(activation.trade_id)openAlert(activation.trade_id);
+    else panel.current?.showPopover();
+  },[activation,blocked,opening]);
   useLayoutEffect(()=>{
     if(!open)return;
     const position=()=>positionPopover(trigger.current,panel.current);
@@ -105,7 +160,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
     const timer=setTimeout(refresh,150);
     return ()=>clearTimeout(timer);
   },[open,before,loading,historyVersion]);
-  async function show(row:TradeUpdate){
+  async function show(row:TradeUpdate|{trade_id:string}){
     if(opening)return;
     const generation=++lifetime.current;
     const current=()=>generation===lifetime.current&&(!open||!!panel.current?.matches(":popover-open"));
@@ -114,7 +169,10 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
       await onOpen(row,current);
       if(current()){panel.current?.hidePopover();dismiss();}
     }catch{
-      if(current())setProblem("Could not open this trade. Try again.");
+      if(current()){
+        if(!open&&!document.querySelector("dialog[open]"))panel.current?.showPopover();
+        setProblem("Could not open this trade. Try again.");
+      }
     }finally{
       if(current())setOpening(false);
     }
@@ -153,6 +211,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
         <Button variant="quiet" className="icon-button" aria-label="Close trade updates" onClick={()=>panel.current?.hidePopover()}><X aria-hidden="true"/></Button>
       </header>
       {open&&requestNotifications&&<BrowserPermission request={requestNotifications}/>}
+      {open&&mobileAlerts&&<MobileNotifications request={mobileAlerts}/>}
       {(problem||error)&&<p role="status" className="caption">{problem||error}</p>}
       {loading&&<p role="status" className="caption">Loading trade updates…</p>}
       {!loading&&!rows.length&&!problem&&<p className="caption">No trade updates yet.</p>}

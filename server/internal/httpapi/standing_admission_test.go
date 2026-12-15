@@ -4,10 +4,10 @@ import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"encoding/json"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"net/http/httptest"
-	"os/exec"
 	"testing"
 	"time"
 )
@@ -23,8 +23,7 @@ func TestStandingAdmissionIsMandatoryForBothRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK fixture failed")

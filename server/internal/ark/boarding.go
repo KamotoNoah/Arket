@@ -64,11 +64,13 @@ const (
 // The durable owner must claim the original authorization before registration and
 // retain the exact candidate before releasing any signing material.
 type RefreshCheckpoints struct {
+	Rotation           *SignerRotation
 	IntentID           string // Resume a saved registration before any signing checkpoint.
 	FeeSats            int64  // Exact approved fee, funded by a third input.
 	BeforeRegistration func(context.Context) error
 	Registered         func(context.Context, string) error
 	BeforeSigning      func(context.Context, string, string) error
+	BeforeSignatures   func(context.Context) error
 }
 
 // RefreshFeeRequired reports the operator's estimated minimum before registration.
@@ -107,24 +109,24 @@ func checkRefreshFee(config arkfee.Config, coins []types.Vtxo, recipients []*wir
 	return &RefreshFeeRequired{Sats: sats}
 }
 
-func (t *Transport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, approved int64) error {
-	if err := t.Ready(ctx); err != nil {
-		return err
-	}
-	return CheckSponsoredRenewalFee(ctx, t.client, proof, coins, approved)
+func (t *Transport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, approved int64, rotation *SignerRotation) error {
+	return CheckSponsoredRenewalFee(ctx, t.client, proof, coins, approved, rotation)
 }
 
 func CheckSponsoredRenewalFee(ctx context.Context, provider interface {
 	GetInfo(context.Context) (*client.Info, error)
-}, proof *psbt.Packet, coins []types.Vtxo, approved int64) error {
+}, proof *psbt.Packet, coins []types.Vtxo, approved int64, rotation *SignerRotation) error {
 	if approved <= 0 || len(coins) != escrowOutputCount+1 {
 		return errors.New("invalid sponsored renewal fee scope")
 	}
-	if err := checkEscrowBatch(proof, coins, approved); err != nil {
+	if err := checkEscrowBatch(proof, coins, approved, rotation); err != nil {
 		return err
 	}
 	info, err := provider.GetInfo(ctx)
 	if err != nil {
+		return err
+	}
+	if err := rotation.check(info, time.Now()); err != nil {
 		return err
 	}
 	return checkRegistrationFee(info.Fees.IntentFees, coins, proof.UnsignedTx.TxOut, approved)
@@ -148,8 +150,9 @@ func checkRegistrationFee(config arkfee.Config, coins []types.Vtxo, outputs []*w
 
 // Each contribution is preserved in full. For a single withdrawal or
 // independent return the caller verifies the wallet destination. Renewals
-// keep both scripts, with any approved fee coming only from sponsor change.
-func checkEscrowBatch(proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
+// keep both scripts or move them together to the compiled successor script.
+// Only sponsor change can pay an approved fee.
+func checkEscrowBatch(proof *psbt.Packet, coins []types.Vtxo, fee int64, rotation *SignerRotation) error {
 	count := escrowOutputCount
 	if fee > 0 {
 		count++
@@ -160,15 +163,22 @@ func checkEscrowBatch(proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
 		len(proof.Inputs) != count+1 || len(proof.UnsignedTx.TxIn) != count+1 || len(proof.UnsignedTx.TxOut) != count {
 		return errors.New("invalid escrow batch shape")
 	}
+	if rotation != nil && (count < escrowOutputCount || rotation.Script == "" || coins[0].Script != coins[1].Script || coins[0].Script == rotation.Script) {
+		return errors.New("invalid rotation of the paired escrow")
+	}
 	seen := make(map[wire.OutPoint]bool, len(coins))
 	for i, coin := range coins {
 		point := proof.UnsignedTx.TxIn[i+1].PreviousOutPoint
 		in := proof.Inputs[i+1].WitnessUtxo
 		out := proof.UnsignedTx.TxOut[i]
+		want := coin.Script
+		if rotation != nil && i < escrowOutputCount {
+			want = rotation.Script
+		}
 		if seen[point] || coin.Spent || coin.Unrolled || in == nil || in.Value <= 0 || uint64(in.Value) != coin.Amount ||
 			point.Hash.String() != coin.Txid || point.Index != coin.VOut ||
 			hex.EncodeToString(in.PkScript) != coin.Script || len(coin.Assets) != 0 ||
-			count > 1 && !bytes.Equal(out.PkScript, in.PkScript) {
+			count > 1 && hex.EncodeToString(out.PkScript) != want {
 			return errors.New("escrow batch differs from the observed inputs")
 		}
 		seen[point] = true
@@ -197,18 +207,21 @@ func RefreshEscrowBatch(
 		return "", "", err
 	}
 	if len(forfeits) != count ||
-		checkpoints.IntentID == "" && (checkpoints.BeforeRegistration == nil || checkpoints.Registered == nil) || checkpoints.BeforeSigning == nil {
+		checkpoints.IntentID == "" && (checkpoints.BeforeRegistration == nil || checkpoints.Registered == nil) || checkpoints.BeforeSigning == nil || checkpoints.BeforeSignatures == nil {
 		return "", "", errors.New("invalid escrow batch inputs or outputs")
 	}
 	// A withdrawal or independent return spends one contribution. Only
 	// renewals have two escrow inputs and optional sponsored change.
 	renewal := count != 1
-	if err := checkEscrowBatch(proofPacket, coins, checkpoints.FeeSats); err != nil {
+	if err := checkEscrowBatch(proofPacket, coins, checkpoints.FeeSats, checkpoints.Rotation); err != nil {
 		return "", "", err
 	}
 	outputs := proofPacket.UnsignedTx.TxOut
 	info, err := c.GetInfo(ctx)
 	if err != nil {
+		return "", "", err
+	}
+	if err := checkpoints.Rotation.check(info, time.Now()); err != nil {
 		return "", "", err
 	}
 	forfeitKeyBytes, err := hex.DecodeString(info.ForfeitPubKey)
@@ -248,6 +261,11 @@ func RefreshEscrowBatch(
 	intentID := checkpoints.IntentID
 	if intentID == "" {
 		if err := checkpoints.BeforeRegistration(ctx); err != nil {
+			return "", "", err
+		}
+		// A stale request can take several retries to clear. Recheck
+		// the remaining window before consuming this registration.
+		if err := checkpoints.Rotation.check(info, time.Now()); err != nil {
 			return "", "", err
 		}
 		intentID, err = c.RegisterIntent(ctx, proof, message)
@@ -405,6 +423,9 @@ func RefreshEscrowBatch(
 					sharesSent = true
 					sigs, err := signer.Sign()
 					if err != nil {
+						return "", "", err
+					}
+					if err := checkpoints.BeforeSignatures(ctx); err != nil {
 						return "", "", err
 					}
 					if err := c.SubmitTreeSignatures(ctx, e.Id, pubkey, sigs); err != nil {

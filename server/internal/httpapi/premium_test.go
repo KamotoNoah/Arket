@@ -4,11 +4,11 @@ import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os/exec"
 	"testing"
 	"time"
 
@@ -24,8 +24,7 @@ func TestPremiumSignedAdmissionAndExactRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
-				cmd.Dir = "../../.."
+				cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 				raw, err := cmd.Output()
 				if err != nil {
 					t.Fatal("SDK fixture", err)

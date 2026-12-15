@@ -32,7 +32,7 @@ If Rabbit posted the offer, Owl would lock 105,000 sats together when accepting.
 
 Rabbit’s wallet checks both escrow outputs, then signs one payout PSBT, two checkpoint PSBTs and a proof for looking up the transaction. The payout fixes the amounts and destinations. Once Arket verifies it, the payment clock starts.
 
-For [escrow renewal](behind-a-trade.md#what-happens-when-escrow-renews), the wallet also signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider replace both outputs once for free, with the same amounts and spending rules.
+For [escrow renewal](behind-a-trade.md#what-happens-when-escrow-renews), the wallet also signs a registration proof and two partial **forfeit PSBTs**. These let Arket and the provider renew both outputs once for free. The wallet also signs time-limited permissions to look up and cancel a stalled renewal request. Those permissions can’t transfer funds.
 
 ### Inspect: I’ve sent · Rabbit reports the payment
 
@@ -49,6 +49,8 @@ After renewal, if Rabbit has no signed payout for the new outputs, Owl’s walle
 The [Ark outputs](ark.md) hold 105,000 sats from Owl and 5,000 from Rabbit. Each checkpoint spends one of those outputs. The payout then spends the first output of each checkpoint, settling the sale and returning both deposits after fees in one transaction.
 
 ![One payout spends both checkpoint outputs together. Rabbit receives 104,000 sats, Owl gets 4,500 back and Arket receives 1,500 sats.](../../../../public/assets/help/diagrams/escrow-checkpoints.svg "Owl posted the offer and pays 500 sats. Rabbit took it and pays 1,000 sats. Both fees come out of the deposits.")
+
+[Compare the two ways to send checkpoint signatures](checkpoints.md) to see what the Ark provider can do before it signs the payout.
 
 ### Inspect: How can I tell the two deposits apart?
 

@@ -1,6 +1,6 @@
 import type {Trade} from "../protocol";
-import {checkpointTrade,details,escrowRenewalAt,needsEscrowRenewal,needsRenewedPayout,type TradeDetails} from "../trade/model";
-import {hasPayoutPreparation} from "../trade/lifecycle";
+import {checkpointTrade,details,type TradeDetails} from "../trade/model";
+import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal,needsRenewedPayout} from "../trade/lifecycle";
 import {closedTrade} from "../trade/view";
 import type {BackupStatus} from "./backup-status";
 import {RecoveryOutbox} from "./recovery-outbox";
@@ -22,7 +22,7 @@ export function tradeFollowUp(options:{
   syncBusy?:()=>boolean;
   enqueue:(work:()=>Promise<void>)=>void;
   sync:(trade:Trade)=>Promise<Trade>;
-  isBuyer?:(trade:Trade)=>boolean;
+  role?:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
   failed:(trade:Trade,error:unknown,failures:number)=>void;
   syncReady?:(id:string)=>void;
@@ -38,7 +38,7 @@ export function tradeFollowUp(options:{
       return false;
     }
     const d=details(trade);
-    const follow=needsEscrowRenewal(trade,d)||needsRenewedPayout(trade,d)&&!!options.isBuyer?.(trade);
+    const follow=needsEscrowRenewal(trade,d)||needsRenewedPayout(trade,d)&&options.role?.(trade)==="buyer";
     if(!options.checkRenewal)return follow;
     const prior=watches.get(trade.id),revision=BigInt(trade.revision);
     if(prior&&prior.revision>=revision)return prior.revision===revision&&follow;
@@ -57,7 +57,10 @@ export function tradeFollowUp(options:{
       watch.at=Date.now()+watch.delay;
       watch.delay=Math.min(3600000,watch.delay*2);
       const latest=await options.checkRenewal(id,watch.generation).catch(()=>undefined);
-      if(!latest||closed||watches.get(id)!==watch||latest.id!==id||BigInt(latest.revision)<=watch.revision)return;
+      if(!latest||closed||watches.get(id)!==watch||latest.id!==id||BigInt(latest.revision)<watch.revision)return;
+      // A long outage can consume the queue authorization without any
+      // change to the trade revision. Recheck on this existing timer.
+      if(BigInt(latest.revision)===watch.revision&&!needsEscrowRenewal(latest))return;
       observe(latest);
       return;
     }
@@ -65,6 +68,18 @@ export function tradeFollowUp(options:{
   let deferred:string|undefined;
   let queued=false,closed=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
+
+  // The maker submits completion as soon as the provider confirms pairing.
+  // Give that event a chance to arrive before the taker sends a competing
+  // completion. A newer state or the funding cutoff always wins the race.
+  function pairingFallback(trade:Trade){
+    if(trade.state!=="matched"||!trade.details)return 0;
+    const role=options.role?.(trade);
+    if(!role||role===trade.maker_role)return 0;
+    const d=details(trade);
+    if(d.outcome!=="pairing"||!d.pairingConsent||!d.fundingDeadline)return 0;
+    return Math.min(Date.now()+2000,d.fundingDeadline*1000);
+  }
 
   function wake(){
     if(closed)return;
@@ -98,7 +113,7 @@ export function tradeFollowUp(options:{
           const renew=trackRenewal(result);
           if((result.state==="matched"||renew)&&BigInt(result.revision)>BigInt(trade.revision)){
             item.trade=result;
-            item.retryAt=0;
+            item.retryAt=pairingFallback(result);
             item.failures=0;
           }else{
             pending.delete(trade.id);
@@ -130,14 +145,17 @@ export function tradeFollowUp(options:{
     if(old&&BigInt(trade.revision)<=BigInt(old.trade.revision)||watch&&BigInt(trade.revision)<watch.revision)return;
     const renew=trackRenewal(trade);
     if(old){
-      if(old.retryAt===Infinity||old.trade.state!==trade.state){old.retryAt=0;old.failures=0;}
+      if(!old.failures||old.retryAt===Infinity||old.trade.state!==trade.state){
+        old.retryAt=pairingFallback(trade);
+        old.failures=0;
+      }
       old.trade=trade;
     }else{
       if(existingOnly||trade.state!=="matched"&&trade.state!=="releasing"&&!renew){
         if(options.checkRenewal)wake();
         return;
       }
-      pending.set(trade.id,{trade,failures:0,retryAt:0});
+      pending.set(trade.id,{trade,failures:0,retryAt:pairingFallback(trade)});
     }
     wake();
   }

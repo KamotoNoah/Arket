@@ -18,6 +18,8 @@ const go = readFileSync(profile,"utf8");
 const pin = go.match(/ForfeitScript\s*=\s*"([0-9a-f]{44})"/)?.[1];
 const wallet = readFileSync("web/src/deployment.ts","utf8");
 assert.ok(pin && wallet.includes(pin), "Wallet and coordinator chain profiles differ");
+const delaySeconds=Number(info.unilateralExitDelay),pinDelay=go.match(/ExitDelay\s*=\s*(\d+)/)?.[1];
+assert.ok(Number.isSafeInteger(delaySeconds)&&delaySeconds>0&&pinDelay&&wallet.includes("exitDelay: "+pinDelay));
 
 // All journeys use the same isolated wallet. Check the balance between tests
 // so a missing return stops the sequence before any further funding.
@@ -31,10 +33,10 @@ assert.ok(Number.isSafeInteger(initial)&&initial>=25200,"Fund the disposable reg
 const env = {...process.env, ARKET_TEST_LOCAL_PAIRING:"1", ARKET_TEST_LOCAL_PENALTY:"1",
   GOCACHE:process.env.GOCACHE||join(artifacts,"go-build-cache"),GOMODCACHE:process.env.GOMODCACHE||join(artifacts,"go-mod-cache"),
   TMPDIR:join(artifacts,"tmp"),ARKET_REGTEST_ARK_CONTAINER:container,ARKET_REGTEST_ARK_DATADIR:dataDir,
-  ARKET_REGTEST_ARK_URL:"http://127.0.0.1:7070", ARKET_TEST_RENEWAL_ROOT:""};
-async function check(test,pkg,overlay,root){
+  ARKET_REGTEST_ARK_URL:"http://127.0.0.1:7070", ARKET_TEST_RENEWAL_ROOT:"", ARKET_TEST_FORFEIT_SCRIPT:""};
+async function check(test,pkg,overlay,root,renew=false){
   const run=spawnSync("go",["test","-p=1","-count=1",...(overlay?["-overlay="+overlay]:[]),"-run","^"+test+"$","-v",pkg],{
-    cwd:"server",encoding:"utf8",stdio:["ignore","pipe","inherit"],env:root?{...env,ARKET_TEST_RENEWAL_ROOT:root,ARKET_TEST_FORFEIT_SCRIPT:script}:env,
+    cwd:"server",encoding:"utf8",stdio:["ignore","pipe","inherit"],env:root?{...env,ARKET_TEST_RENEWAL_ROOT:root,ARKET_TEST_FORFEIT_SCRIPT:renew?script:""}:env,
   });
   if(run.error)throw run.error;
   process.stdout.write(run.stdout);
@@ -46,7 +48,6 @@ async function check(test,pkg,overlay,root){
   console.log("Verified return of all test funds. Wallet balance",total);
 }
 await check("TestMakerPenaltyRegtest","./internal/market");
-await check("TestSellerPairingRegtest","./internal/httpapi");
 
 const root = mkdtempSync(join(artifacts,"tmp","escrow-regtest-"));
 try {
@@ -57,11 +58,12 @@ try {
     const path = "web/test/"+name+".ts";
     cpSync(path,join(root,path));
   }
-  writeFileSync(join(root,"web/src/deployment.ts"), wallet.replace(pin,script));
+  writeFileSync(join(root,"web/src/deployment.ts"), wallet.replace(pin,script).replace("exitDelay: "+pinDelay,"exitDelay: "+delaySeconds));
   const replacement = join(root,"regtest.go"), overlay = join(root,"overlay.json");
-  writeFileSync(replacement,go.replace(pin,script));
+  writeFileSync(replacement,go.replace(pin,script).replace(/ExitDelay\s*=\s*\d+/,"ExitDelay = "+delaySeconds));
   writeFileSync(overlay,JSON.stringify({Replace:{[profile]:replacement}}));
   await check("TestSellerPairingRegtest","./internal/httpapi",overlay,root);
+  await check("TestSellerPairingRegtest","./internal/httpapi",overlay,root,true);
 } finally {
   rmSync(root,{recursive:true,force:true});
 }

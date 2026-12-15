@@ -178,7 +178,7 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 				if c.Phase == "submit" {
 					// The returning taker adds their signature after the coordinator commits this leg.
 					signed, err := market.ParsePSBT(submit.SignedArkTx)
-					if err != nil || market.VerifyPreparedTransaction(signed, tx, d.Operator) != nil ||
+					if err != nil || market.VerifyPreparedTransaction(signed, tx, d.EscrowSigner()) != nil ||
 						!sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs) {
 						return errors.New("the signed take return differs from the committed cancellation")
 					}

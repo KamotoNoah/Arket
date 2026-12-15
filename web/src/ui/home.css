@@ -1,0 +1,200 @@
+/* At 1440px the 224px rail leaves 1216px. A centered 1096px workspace
+   fits a 504px wallet, 72px gutter and 520px trade list. */
+.shell-content-home {
+  max-width: none;
+  padding-top: clamp(var(--s6), 6dvh, 76px);
+  margin-inline-start: var(--nav);
+}
+.shell-content-home > .wallet-security-line,
+.wallet-overview {
+  width: min(100%, 560px);
+  margin-inline: auto;
+}
+.wallet-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--s6);
+}
+.home-wallet {
+  container-type: inline-size;
+  min-width: 0;
+}
+.home-balance {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 112px;
+  padding-block: var(--s2) var(--s4);
+  border-radius: var(--r3);
+}
+.home-balance[data-illustrated="true"] {
+  /* The scrim keeps the value on dark water for all crops of the boat. */
+  background: linear-gradient(90deg, #071426db 0%, #071426ab 41%, transparent 76%),
+              url("/assets/brand/boat.webp") center 47% / cover;
+  justify-items: start;
+  padding-inline: 5%;
+  min-height: clamp(140px, 46cqi, 212px);
+}
+.wallet-overview[data-has-trades="true"] .home-balance[data-illustrated="true"] {
+  min-height: clamp(116px, 37cqi, 180px);
+}
+.balance-heading {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+}
+.balance-heading h1 {
+  font-size: var(--type-size-reading);
+  font-weight: var(--type-weight-medium);
+  letter-spacing: normal;
+}
+.balance-heading .icon-button { color: inherit; }
+.balance-heading .icon-button svg { width: 17px; height: 17px; }
+.home-balance .amount-large {
+  margin: 0;
+  line-height: var(--type-leading-display);
+  min-height: calc(1em * var(--type-leading-display));
+  font-size: clamp(2.125rem, 10.25cqi, 3.5rem);
+  letter-spacing: -.03em;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.home-balance .amount-large span { color: var(--muted); margin-left: .35em; }
+.home-balance[data-illustrated="true"] :is(.balance-heading, .amount-large span) { color: var(--text); }
+.home-balance[data-long="true"] .amount-large { font-size: clamp(1.35rem, 8cqi, 2.875rem); }
+.balance-overview .action-row, .wallet-market-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.balance-overview .action-row { margin-top: var(--s3); }
+.balance-overview .action-row .button { min-height: 50px; font-size: var(--type-size-reading); }
+.balance-note { margin-top: var(--s3); text-wrap: pretty; font-size: var(--type-size-label); }
+.balance-details:not(:empty) { margin-block-start: var(--s3); }
+.balance-details > div {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  min-height: 28px;
+}
+.balance-details dt { flex: 1; overflow-wrap: anywhere; }
+.balance-details dd {
+  max-width: 52%;
+  margin: 0;
+  text-align: end;
+  color: var(--text);
+  font-variant-numeric: var(--type-figures-data);
+  overflow-wrap: anywhere;
+}
+.balance-details .help-tip { margin-block: -6px; }
+.home-recovery {
+  margin-top: var(--s4);
+  padding: var(--s4);
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+.home-recovery h2 { font-size: var(--type-size-reading); }
+.home-recovery p { margin-block: var(--s2); text-wrap: pretty; }
+.home-recovery .button { padding-inline: 0; color: var(--accent); }
+.home-market-heading, .home-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-height: 44px;
+}
+.home-market-heading { margin-bottom: 10px; }
+.home-market-heading h2, .home-section-heading h2 { font-size: 1.125rem; }
+.home-market-heading .button {
+  padding-inline: var(--s3);
+  background: transparent;
+  border-color: var(--control);
+}
+.home-market-heading .button svg, .home-section-heading svg { width: 16px; height: 16px; }
+.home-market-action.button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  padding: var(--s4) clamp(var(--s3), 4vw, var(--s5));
+  background: var(--surface);
+  color: var(--text);
+  border-radius: var(--r2);
+  font-size: 1.0625rem;
+  text-align: start;
+}
+.home-market-action.button:hover:not(:disabled) { background: var(--raised); border-color: transparent; }
+.home-market-action small {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  font-weight: var(--type-weight-regular);
+}
+.home-market-buy { color: var(--positive); }
+.home-market-sell { color: var(--negative); }
+.home-guide {
+  display: flex;
+  align-items: center;
+  margin-top: var(--s6);
+  padding-block: var(--s4);
+  gap: var(--s2);
+  border-top: 1px solid var(--border);
+}
+.home-guide svg { width: 17px; height: 17px; color: var(--muted); }
+.home-guide svg:last-child { margin-inline-start: auto; }
+.home-guide:hover { text-decoration: underline; text-underline-offset: .2em; }
+.home-section-heading .button { padding-inline: var(--s2) 0; gap: var(--s1); }
+.home-priority .home-section-heading { margin-bottom: var(--s1); }
+.home-priority .home-section-heading:not(:has(button)) { display: none; }
+.home-trades > section + section { margin-top: var(--s4); }
+@media (max-width: 700px) {
+  .shell-content-home { margin-inline-start: 0; padding-top: var(--s4); }
+  .wallet-overview { gap: var(--s4); }
+  .balance-overview .action-row .button { min-height: 48px; }
+}
+@media (max-width: 360px) {
+  .shell-content-home { padding-inline: var(--s3); }
+  .home-market-heading .button, .home-market-action.button { padding-inline: var(--s2); gap: var(--s1); }
+  .home-market-action.button { font-size: var(--type-size-reading); }
+  .home-market-heading h2, .home-section-heading h2 { font-size: var(--type-size-reading); }
+}
+/* Preserve a single DOM and tab order. The wallet and the urgent trade
+   start at the same height. Neither list pushes down the other column. */
+@media (min-width: 1160px), (min-width: 568px) and (max-height: 540px) {
+  .wallet-overview[data-has-trades="true"] {
+    width: min(100%, 1096px);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.03fr);
+    grid-template-rows: auto auto 1fr;
+    gap: 0 clamp(42px, 5vw, 84px);
+  }
+  .wallet-overview[data-has-trades="true"] .home-wallet { grid-area: 1 / 1 / 3; }
+  .wallet-overview[data-has-trades="true"] .wallet-market-entry {
+    grid-area: 3 / 1;
+    margin-top: var(--s6);
+  }
+  .home-priority { grid-area: 1 / 2; }
+  .home-priority .home-section-heading:not(:has(button)) { display: flex; }
+  .home-trades { grid-area: 1 / 2 / 4; }
+  .home-priority ~ .home-trades { grid-area: 2 / 2 / 4; margin-top: var(--s4); }
+}
+@media (min-width: 568px) and (max-height: 540px) {
+  .shell-content-home {
+    padding: var(--s3);
+    margin-inline-start: var(--nav);
+  }
+  .wallet-overview[data-has-trades="true"] { column-gap: var(--s4); }
+  .home-balance[data-illustrated="true"], .wallet-overview[data-has-trades="true"] .home-balance[data-illustrated="true"] { min-height: 108px; }
+  .home-balance .amount-large { font-size: 2rem; }
+  .balance-details > div { min-height: 24px; }
+  .wallet-overview[data-has-trades="true"] .wallet-market-entry { margin-top: var(--s3); }
+  .home-market-action.button { padding: var(--s3) var(--s2); font-size: var(--type-size-body); gap: var(--s1); }
+  .home-market-heading h2, .home-section-heading h2 { font-size: var(--type-size-reading); }
+  .home-market-heading .button { padding-inline: var(--s2); }
+  .home-priority .home-section-heading:not(:has(button)) { display: none; }
+}
+@container (max-width: 260px) {
+  .home-balance[data-illustrated="true"] { background: var(--surface); justify-items: center; }
+}

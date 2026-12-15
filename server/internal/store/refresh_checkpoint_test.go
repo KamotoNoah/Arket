@@ -79,14 +79,15 @@ func TestEscrowRefreshCheckpointOwnership(t *testing.T) {
 		}
 	}
 	registered := read()
-	if registered.Owner != "" || registered.IntentID != "received" {
+	if registered.Owner != started.Owner || registered.IntentID != "received" {
 		t.Fatal("exact registration not saved for restart")
 	}
 	if err := db.SaveDisputeRefreshRegistration(ctx, trade, d, started, "different"); err == nil {
 		t.Fatal("overwrote the original registration")
 	}
 	race(func() error {
-		return db.BindDisputeRefreshBatch(ctx, trade, d, signed, "received", "commitment", "leaf")
+		_, err := db.BindDisputeRefreshBatch(ctx, trade, d, registered, "commitment", "leaf")
+		return err
 	})
 	bound := read()
 	if bound.Owner == "" || bound.Owner == started.Owner || bound.Commitment != "commitment" || bound.Leaf != "leaf" {
@@ -95,7 +96,12 @@ func TestEscrowRefreshCheckpointOwnership(t *testing.T) {
 	if err := db.saveRefreshCheckpoint(ctx, trade, d, &registered, bound); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.BindDisputeRefreshBatch(ctx, trade, d, signed, "received", "commitment", "leaf"); err == nil {
+	if _, err := db.BindDisputeRefreshBatch(ctx, trade, d, registered, "commitment", "leaf"); err == nil {
 		t.Fatal("a restarted signer acquired an already bound session")
+	}
+	race(func() error { return db.ReleaseRefreshSignatures(ctx, trade, d, bound) })
+	sent := read()
+	if !sent.SignaturesReleased || sent.Owner == bound.Owner || sent.CanRecover(1<<60) {
+		t.Fatal("released signatures must remain bound to one candidate")
 	}
 }

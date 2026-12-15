@@ -134,7 +134,7 @@ The coordinator's atomic commitment of one take, which fixes the accepted terms.
 The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
 
 **Sale reserve**:
-Sats a seller can set aside in their own wallet when posting a fixed-amount offer. After a match the unlocked wallet can use this reserve for automatic pairing within the signed limit.
+Sats held in the seller’s own wallet when **Fund sales automatically** is on for a new fixed-amount sell offer. The seller reviews the amount before publishing. After a match the unlocked wallet can use the reserve within the signed limit.
 
 **Funding window**:
 The maker-chosen time, counted from matching, within which funding should be complete.

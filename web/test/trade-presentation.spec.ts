@@ -18,10 +18,23 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
   await prepareOfferReview(page,{role:"buyer"});
   await expect(page.getByRole("dialog")).toContainText("0.5% of the trade amount");
-  await page.getByRole("button",{name:"Confirm offer terms",exact:true}).click();
   await page.locator(".offer-persona-choice img").evaluateAll(images=>Promise.all(images.map(i=>(i as HTMLImageElement).decode())));
   const name=page.locator(".offer-persona-choice .identity-name");
-  expect(await name.evaluate(el=>el.getBoundingClientRect().height<30)).toBe(true);
+  await expect(name).not.toHaveText("Loading name...");
+  const size=await name.evaluate(async el=>{
+    await document.fonts.ready;
+    // Measure a wide combination in the actual font, independent of the random persona.
+    const sample=document.createElement("span");
+    sample.textContent="Coach Purple Moonbeam Capybara";
+    sample.style.cssText="position:absolute;white-space:nowrap";
+    el.append(sample);
+    const required=sample.getBoundingClientRect().width;
+    sample.remove();
+    const {width,height}=el.getBoundingClientRect();
+    return {width,height,required};
+  });
+  expect(size.height).toBeLessThan(30);
+  expect(size.width).toBeGreaterThanOrEqual(size.required);
   await expect(page.getByRole("button",{name:"Change persona",exact:true})).toBeInViewport({ratio:1});
   await uiCapture(page,`annotations/${width}`,"offer-review",true);
   await page.getByRole("button",{name:"Create offer draft",exact:true}).click();

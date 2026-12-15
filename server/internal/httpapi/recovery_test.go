@@ -28,7 +28,7 @@ func TestCoordinatorRecoveryExactDurabilityAndAuthenticatedArchive(t *testing.T)
 	account := newWriter(t, nil)
 	payload := `{"event":{"content":"encrypted fixture material"}}`
 	h := sha256.Sum256([]byte(payload))
-	record := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: authority.PublicKey,
+	record := wire.CoordinatorRecovery{Network: market.Network, Coordinator: market.Coordinator, Authority: authority.PublicKey,
 		Account: account.key, Actor: account.key, TradeId: "00000001-0000-4000-8000-000000000001", Generation: "00000001-0000-4000-8000-000000000002",
 		OperationId: randomToken(), Phase: "submit", RequestDigest: randomToken(), Recipient: account.key, Payload: payload, Digest: hex.EncodeToString(h[:])}
 	record.Signature = hex.EncodeToString(ed25519.Sign(account.root, market.RecoveryBytes(record)))
@@ -305,7 +305,7 @@ func TestCoordinatorArchiveCursorResumesCommittedAppends(t *testing.T) {
 		t.Helper()
 		payload := `{"event":{"content":"public fixture ciphertext"}}`
 		h := sha256.Sum256([]byte(payload))
-		r := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: authority.PublicKey, Account: account.key, Actor: account.key,
+		r := wire.CoordinatorRecovery{Network: market.Network, Coordinator: market.Coordinator, Authority: authority.PublicKey, Account: account.key, Actor: account.key,
 			TradeId: "00000001-0000-4000-8000-000000000001", Generation: "00000001-0000-4000-8000-000000000002", OperationId: fmt.Sprintf("%064x", i+1),
 			Phase: "submit", RequestDigest: randomToken(), Recipient: account.key, Payload: payload, Digest: hex.EncodeToString(h[:])}
 		payloadDigest := sha256.Sum256([]byte(r.Payload))
@@ -385,7 +385,7 @@ func TestCoordinatorArchiveComposesBytePagesWithoutLosingRecords(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		payload, _ := json.Marshal(map[string]any{"event": map[string]string{"content": strings.Repeat("界", 350000)}})
 		h := sha256.Sum256(payload)
-		r := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: authority.PublicKey, Account: account.key, Actor: account.key, TradeId: "00000001-0000-4000-8000-000000000001", Generation: "00000001-0000-4000-8000-000000000002", OperationId: fmt.Sprintf("%064x", i+1), Phase: "submit", RequestDigest: randomToken(), Recipient: account.key, Payload: string(payload), Digest: hex.EncodeToString(h[:])}
+		r := wire.CoordinatorRecovery{Network: market.Network, Coordinator: market.Coordinator, Authority: authority.PublicKey, Account: account.key, Actor: account.key, TradeId: "00000001-0000-4000-8000-000000000001", Generation: "00000001-0000-4000-8000-000000000002", OperationId: fmt.Sprintf("%064x", i+1), Phase: "submit", RequestDigest: randomToken(), Recipient: account.key, Payload: string(payload), Digest: hex.EncodeToString(h[:])}
 		payloadDigest := sha256.Sum256([]byte(r.Payload))
 		r.Digest = hex.EncodeToString(payloadDigest[:])
 		r.Signature = hex.EncodeToString(ed25519.Sign(account.root, market.RecoveryBytes(r)))
@@ -531,7 +531,7 @@ func TestCoordinatorArchiveAdmissionCoverage(t *testing.T) {
 	check := func(complete bool) {
 		t.Helper()
 		page, err := db.CoordinatorArchive(ctx, account.key, "")
-		if err != nil || page.Complete != complete || page.Account != account.key || page.Network != "mutinynet" {
+		if err != nil || page.Complete != complete || page.Account != account.key || page.Network != market.Network {
 			t.Fatalf("coverage: %+v %v", page, err)
 		}
 	}

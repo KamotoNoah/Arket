@@ -7,6 +7,7 @@ import {hex,unhex,NETWORK,COORDINATOR,POLICY,type Trade} from "../src/protocol";
 import {CHAIN} from "../src/deployment";
 import {
   binding,
+  disputeRefreshTemplate,
   lockValue,
   details,
   fundingTargets,
@@ -25,6 +26,7 @@ import {
   type RulingApprovers,
   type Payout,
   renewedReleaseDigest,
+  renewalLocks,
   type SignedTradeCommand,
   type TradeCommand,
   type TradeDetails,
@@ -33,7 +35,8 @@ import {
 } from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {allocateContributions,contributionRoles,type Allocation} from "../src/trade/terms";
-import {signDisputeRefresh, signPayout} from "../src/wallet/trade";
+import {signRenewalQueue} from "../src/trade/renewal-queue";
+import {escrowSigner as memberSigner,signDisputeRefresh, signPayout} from "../src/wallet/trade";
 import {psbtString} from "../src/wallet/psbt";
 
 function fixtureAddress(owner:Uint8Array,operator:Uint8Array){
@@ -48,7 +51,7 @@ export async function tradeCryptoFixture(makerRole:"buyer"|"seller"="buyer",arbi
   const {buyer,seller}=owners;
   const op=await operator.xOnlyPublicKey(),id=crypto.randomUUID(),generation=crypto.randomUUID();
   async function person(keys:typeof buyer){const raw=escrowKey(keys,id,generation);try{return {actor:tradeIdentity(keys,id).actor,key:hex(await SingleKey.fromPrivateKey(raw).xOnlyPublicKey()),
-    chat:tradeIdentity(keys,id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),op)};}finally{raw.fill(0);}}
+    chat:tradeIdentity(keys,id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),payoutKey:hex(await keys.bitcoin.xOnlyPublicKey()),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),op)};}finally{raw.fill(0);}}
   const bp=await person(buyer),sp=await person(seller),a=arbiterKey??hex(await arbiter.xOnlyPublicKey());
   const rate={currency:"USD",rate:"100000",as_of:"2026-11-03T00:00:00Z",source:"Yadio",signature:""};
   rate.signature=hex(await arbiter.signMessage(sha256(rateBytes(rate))));
@@ -202,6 +205,17 @@ export function renewalConsent(f:RenewalFixture,role:"buyer"|"seller",action:Tra
   return {command,signature:signTrade(tradeCommandBytes(command),f[role],f.trade.id)};
 }
 
+// The buyer signed while the provider still used the old key.
+export async function originalRefresh(f:RenewalFixture){
+  const {signer,raw}=memberSigner(f.buyer,f.buyerMember);
+  try{
+    const t=disputeRefreshTemplate(f.trade,f.buyerMember.actor,f.data);
+    return {message:t.message,proof:psbtString(await signer.sign(t.proof)),
+      forfeits:await Promise.all(t.forfeits.map(async tx=>psbtString(await signer.sign(tx)))),
+      queue:await signRenewalQueue(t.proof,signer)};
+  }finally{raw.fill(0);}
+}
+
 export async function paymentCommandFixture(f:RenewalFixture){
   const d=f.data;
   f.trade.state="funded";
@@ -232,19 +246,19 @@ export async function paidTradeFixture(...args:Parameters<typeof tradeCryptoFixt
 }
 
 // Model the coordinator's receipt for a new set of synthetic outpoints.
-export async function renewEscrowFixture(f:RenewalFixture){
+export async function renewEscrowFixture(f:RenewalFixture,signed?:SignedTradeCommand){
   const d=f.data;
-  const approval=d.readinessProof?renewalConsent(f,"seller","renew_escrow",{
+  const approval=signed??(d.readinessProof?renewalConsent(f,"seller","renew_escrow",{
     generation:d.generation,locks:d.locks,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade),
-  }):d.readinessRenewal!;
+  }):d.readinessRenewal!);
   const txid=hex(crypto.getRandomValues(new Uint8Array(32)));
-  const locks=d.locks.map((lock,vout)=>({...lock,txid,vout}));
+  const locks=renewalLocks(f.trade,d,JSON.parse(approval.command.payload).refresh.nextSigner).map((lock,vout)=>({...lock,txid,vout}));
   const proof={locks,commitmentTxid:hex(crypto.getRandomValues(new Uint8Array(32))),refreshedAt:Math.floor(Date.now()/1000),signature:""};
   const message=JSON.stringify(["arket.readiness-refresh.v1",COORDINATOR,NETWORK,f.trade.policy_id,f.trade.id,d.generation,
     approval.command.command_id,rulingDigest(approval),proof.commitmentTxid,proof.refreshedAt,locks]);
   proof.signature=hex(await f.arbiter.signMessage(sha256(new TextEncoder().encode(message))));
   if(d.readinessProof)(d.renewalHistory??=[]).push({consent:approval,proof});
-  else d.readinessProof=proof;
+  else {d.readinessProof=proof;d.readinessRenewal=approval;}
   d.locks=locks;
   delete d.payout;
   f.trade.revision=String(BigInt(f.trade.revision)+1n);
@@ -274,7 +288,7 @@ export async function takeReturnFixture(offer:Trade, actor:string, operation:str
   const raw=escrowKey(keys,offer.id,d.generation);
   try{
     const signer=SingleKey.fromPrivateKey(raw);
-    const person={actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeIdentity(keys,offer.id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),unhex(d.operator))};
+    const person={actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeIdentity(keys,offer.id).chatPublicKey,bitcoinAddress:await onchainAddress(keys.bitcoin),payoutKey:hex(await keys.bitcoin.xOnlyPublicKey()),address:fixtureAddress(await keys.bitcoin.xOnlyPublicKey(),unhex(d.operator))};
     const selected=selectTradeAmount(offer,fiat,rate,d);
     const candidate={...selected,taker:actor,details:JSON.stringify({...details(selected),taker:person})};
     const locks=fundingTargets(candidate,actor).map(({binding,value},vout)=>({

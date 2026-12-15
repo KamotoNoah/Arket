@@ -12,7 +12,8 @@ test("Help preserves a setup draft through search, article links and browser his
   await expect(welcome).toBeVisible();
   await page.getByRole("button", { name: "Restore wallet", exact: true }).click();
   await expect(welcome).toHaveCount(0);
-  const phrase = page.getByLabel("Recovery phrase", { exact: true });
+  await page.getByRole("button", { name: "Restore an Arket account", exact: true }).click();
+  const phrase = page.getByLabel("Word 1", { exact: true });
   await phrase.fill("unfinished test input");
 
   const help = page.getByRole("button", { name: "Help", exact: true });
@@ -36,7 +37,9 @@ test("Help preserves a setup draft through search, article links and browser his
   await page.goForward();
   await reader.getByRole("button", { name: "Return to Arket" }).click();
   await expect(reader).toHaveCount(0);
-  await expect(phrase).toHaveValue("unfinished test input");
+  await expect(phrase).toHaveValue("unfinished");
+  await expect(page.getByLabel("Word 2", { exact: true })).toHaveValue("test");
+  await expect(page.getByLabel("Word 3", { exact: true })).toHaveValue("input");
   await expect(help).toBeFocused();
 });
 
@@ -175,6 +178,26 @@ test("Inside Arket connects the technical guides, their diagrams and the signatu
   expect(await reader.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
+test("Inside Arket compares checkpoint signatures before the provider replies", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/#help/inside-arket");
+  const reader = page.getByRole("dialog", { name: "Arket Help Center" });
+  await reader.getByRole("link", { name: /What is an Ark checkpoint/ }).click();
+  const example = reader.getByRole("figure", { name: "Checkpoint signature comparison" });
+  const signatures = example.getByRole("definition");
+  await expect(signatures).toHaveText(["Both signatures", "Unsigned"]);
+  await example.getByRole("button", { name: "1 step" }).click();
+  await expect(signatures).toHaveText(["Both signatures", "Both signatures"]);
+  await expect(example).toContainText("claim the sats after a delay");
+  await example.getByRole("button", { name: "Arket · 2 steps" }).click();
+  await expect(signatures).toHaveText(["Both signatures", "Unsigned"]);
+  await expectIllustration(reader.locator('article img[src$="/escrow-checkpoints.svg"]'));
+  expect(await reader.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await reader.getByRole("link", { name: "original trade" }).click();
+  await expect(reader.getByRole("heading", { name: "I paid. Where’s my Bitcoin?" })).toBeFocused();
+  expect(page.workers()).toHaveLength(0);
+});
+
 test("the overview explains how to move Bitcoin and illustrates trade history", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/#help");
@@ -264,8 +287,25 @@ test("the buyer and seller example, fee comparison and sample personas work with
   await personas.click();
   const name = reader.locator(".identity-name");
   await expect(name).toContainText("Rabbit");
+  const portrait = reader.locator(".help-persona .identity-portrait");
+  const photo = portrait.locator("img");
+  await expect(photo).toHaveAttribute("src", /^data:image\/webp/);
+  const frame = await portrait.getAttribute("style");
+  const original = await photo.getAttribute("src");
+  const stages = reader.getByRole("group", {name: "Example trade stage"});
+  for (const label of ["Waiting", "Closed", "Your turn"]) {
+    const button = stages.getByRole("button", {name: label});
+    const before = await photo.getAttribute("src");
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(photo.last()).not.toHaveAttribute("src", before!);
+    await expect(photo).toHaveCount(1);
+    expect(await portrait.getAttribute("style")).toBe(frame);
+  }
+  expect(await photo.getAttribute("src")).toBe(original);
   await reader.getByRole("button", { name: "Change persona" }).click();
   await expect(name).toContainText("Owl");
+  expect(await portrait.getAttribute("style")).not.toBe(frame);
   await expect(reader.getByText("Standing · Established")).toBeVisible();
   await page.goBack();
   await expect(personas).toBeFocused();
@@ -299,6 +339,8 @@ test("search distinguishes wallet transfers from paying a seller", async ({ page
     ["wallet payment stuck", "wallet/balance"],
     ["waiting for maker approval", "problems/trade-payment"],
     ["escrow renewal", "how/behind-a-trade"],
+    ["checkpoints", "how/checkpoints"],
+    ["one-shot submission", "how/checkpoints"],
     ["reputation", "start/animal-names"],
     ["send btc", "wallet/receive"],
   ]) {

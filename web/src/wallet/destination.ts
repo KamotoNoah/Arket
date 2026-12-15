@@ -33,6 +33,11 @@ export function paymentDestinations(raw:string,ownAddress:string):PaymentDestina
     }
     throw new Error("Enter an Ark address, Bitcoin address or Lightning invoice on your wallet’s network.");
   };
+  if(/^ark:/i.test(value)){
+    const parsed=validate(value.slice(4));
+    if(parsed.rail!=="ark")throw new Error("This link needs an Ark address.");
+    return [parsed];
+  }
   if(!/^bitcoin:/i.test(value))return [validate(value)];
   // The SDK splits on every "?". Only the first separates the address
   // from the query, so preserve later ones as data for both parsers.

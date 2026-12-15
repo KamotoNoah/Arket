@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"os/exec"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 )
 
@@ -28,11 +28,10 @@ func testSellerPairing(t *testing.T, conflict bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := walletfixture.Command(t.Context(), `
  import {sellerPairingFixture} from './web/test/seller-pairing-fixture.ts';
  const f=await sellerPairingFixture(process.argv[1]);
  try{process.stdout.write(JSON.stringify({trade:f.trade,coins:f.coins,payout:f.payout,operation:f.operation,checkpoint:f.checkpointTapscript}));}finally{f.close()}`, authority.PublicKey)
-	cmd.Dir = "../../.."
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("wallet bundle: %v %s", err, raw)

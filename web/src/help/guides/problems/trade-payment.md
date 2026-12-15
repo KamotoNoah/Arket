@@ -2,6 +2,22 @@
 
 If you already paid, check the original transfer. Don’t pay twice or agree to cancel while money is on its way. Open the trade from Trade updates or Your trades → In progress.
 
+## I didn’t get a notification
+
+Open **Trade updates** using the inbox icon. On Android or iPhone, choose **Allow notifications** if it appears. Then choose **Send test** and look for **Arket test**. Use the notification settings beside it if nothing appears. On Android, check **Trade updates** and **Trade sync**. Turn on **Pop on screen** if you want banners and your device offers it.
+
+In a supported browser, choose **Allow browser notifications**.
+
+For new messages or matches, leave Arket open, connected and unlocked. On Android, **Listening for trade updates** is a quiet notice while you’re away. On desktop, you can turn on **Keep Arket running in the background** in **Settings → Wallet settings**. Closing the window then leaves Arket in the system tray. Your wallet can still lock.
+
+The app can remind you of a deadline it already knows, even after wallet lock. Linux needs Arket open or in the tray. Your device may delay an alert or miss a change while offline. Check the current trade before acting.
+
+To hide portraits and the kind of update, enable **Discreet notifications** in **Settings → Wallet settings**.
+
+## I tried to accept an offer
+
+If you see **Checking your saved contribution**, leave Arket unlocked. It checks the original payment automatically. If another trader got the offer, Arket checks the return of your funds. Follow progress on **Home**. You don’t need to pay again.
+
 ## I paid. Where’s my Bitcoin?
 
 The seller needs to see the money in their account and release the Bitcoin. Check the message in your trade room.
@@ -36,8 +52,12 @@ Keep Arket unlocked at the funding deadline. If the maker already signed, Arket 
 
 If you took the offer and the maker’s deposit never moved, choose **Recover locked funds** when available. Check the amounts and choose **Return my funds**. Request the return promptly. Your contribution can come back even if the penalty is still pending. The review shows when the [maker’s deposit unlocks](../how/behind-a-trade.md#what-am-i-signing), which can be later. If the Ark provider has already swept the expired deposit, your share of the penalty may remain unpaid.
 
-If a return needs an Ark batch, it can take longer. Reopen the trade to check progress. If both traders already secured their funds, [review your cancellation and dispute options](cancel-dispute.md).
+Open **Activity** to check the return. **Compensation pending** means that part hasn’t arrived. Only received funds count toward the total. If a return needs an Ark batch, it can take longer.
+
+If both traders already secured their funds, [review your cancellation and dispute options](cancel-dispute.md).
 
 ## My offer expired without a match
 
 Expiry stops new matches. Arket can [return your deposit automatically](../how/behind-a-trade.md#what-am-i-signing) after a delay if it’s still spendable on Ark. If it remains locked, open **Your trades → Your public offers** and choose **Withdraw now** or **Renew offer**. An expired deposit may need your signature for an Ark batch.
+
+If Ark changed its signing key, request the deposit back while Ark still accepts the old key. Once it returns, create a new offer. [Funded trades can move to the new key](../how/behind-a-trade.md#what-happens-when-escrow-renews) without changing the amounts or deadline.

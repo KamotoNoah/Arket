@@ -27,8 +27,8 @@ async function capture(page:Page,state:string){
  });
  await mkdir(folder,{recursive:true});await page.screenshot({path:`${folder}/${state}-${viewport.width}.png`});
 }
-async function fixture(){
-  const a=await relayFixture(),b=await relayFixture(),solverRelay=await relayFixture(),operator=await boardingFixture({recoveryRelays:[a.url,b.url]});
+async function fixture(beforeArkFinalize?:()=>Promise<void>){
+  const a=await relayFixture(),b=await relayFixture(),solverRelay=await relayFixture(),operator=await boardingFixture({recoveryRelays:[a.url,b.url],beforeArkFinalize});
   const solver=await lightningSolver(operator.info.signerPubkey.slice(2),Number(operator.info.unilateralExitDelay));
   const host="https://lnurl.mutinynet.arkade.sh";
   const invoices=new Map<string,{invoice:string;address:string;net:number;preimage:string;paid:boolean}>();
@@ -314,7 +314,10 @@ test("LNURL receive credits the bound Ark wallet without backup or writer servic
   await page.getByRole("button",{name:"About Lightning receiving fee",exact:true}).click();
   await expect(page.getByRole("tooltip")).toContainText("included in the sender's payment");
   await uiCapture(page,"lightning","receiving-fee-help",true);await page.keyboard.press("Escape");
-  const started=performance.now();await f.pay(bill);await expect(page.getByText("Lightning invoice paid. Check your wallet balance for the Ark funds.",{exact:true})).toBeVisible({timeout:20000});const observedAt=performance.now();
+  const started=performance.now();await f.pay(bill);
+  await expect(page.getByText("Lightning invoice paid",{exact:true})).toBeVisible({timeout:20000});
+  await expect(page.getByText("Check your wallet balance for the Ark funds.",{exact:true})).toBeVisible();
+  const observedAt=performance.now();
   console.info(JSON.stringify({fixture:"Lightning receive observed",elapsedMs:observedAt-started,...await f.metrics(),
     calls:f.calls,liveNetwork:false,timing:"synthetic funding to browser-asserted verified receipt; includes automation observation delay, excludes capture, not paint"}));
   expect(f.calls.unexpected).toEqual([]);
@@ -428,6 +431,7 @@ test("SDK Lightning reload receives on Home without opening Receive",async({brow
   await page.evaluate(()=>{Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});document.dispatchEvent(new Event("visibilitychange"));window.dispatchEvent(new Event("focus"));});
   await openReceiveReceipt(page);
   await expect(page.getByText("Your Lightning payment is ready to spend",{exact:true})).toBeVisible();
+  await expect(page.locator(".payment-result .splash-amount")).toHaveText("+900 sats");
  }finally{await context.close();await f.close();}
 });
 
@@ -466,16 +470,18 @@ test("completed SDK Lightning history survives reopening without restoring termi
   await receipt.getByRole("button",{name:"View Lightning receipt",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Lightning receipt",exact:true})).toBeVisible();
   await expect(page.getByText("Your Lightning payment is ready to spend",{exact:true})).toBeVisible();
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("900 sats");
+  const netAmount=page.getByRole("dialog",{name:"Lightning receipt",exact:true}).locator(".payment-result .splash-amount");
+  await expect(netAmount).toHaveText("+900 sats");
+  await expect(page.getByRole("dialog").locator(".value-list dd")).toHaveText(["1,000 sats","100 sats"]);
   await capture(page,"activity-receive-receipt");
   await page.keyboard.press("Escape");
   await expect(receipt.getByRole("button",{name:"View Lightning receipt",exact:true})).toBeFocused();
   await history();await receipt.getByRole("button",{name:"View Lightning receipt",exact:true}).click();
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("900 sats");
+  await expect(netAmount).toHaveText("+900 sats");
   await page.keyboard.press("Escape");await history();
   const other=page.locator("[data-wallet-activity-id]").filter({hasText:"Lightning receive · 1,900 sats"});
   await other.getByRole("button",{name:"View Lightning receipt",exact:true}).click();
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("1,900 sats");
+  await expect(netAmount).toHaveText("+1,900 sats");
   await capture(page,"activity-other-receipt");
   if(process.env.ARKET_UI_LIGHTNING)await uiReflow(page,"lightning","activity-receipt");
   await page.keyboard.press("Escape");await history();
@@ -490,10 +496,10 @@ test("completed SDK Lightning history survives reopening without restoring termi
   await capture(page,"activity-details-pending-click");
   const latest=other.getByRole("button",{name:"View Lightning receipt",exact:true});
   await expect(latest).toBeEnabled();await latest.click();
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("1,900 sats");
+  await expect(netAmount).toHaveText("+1,900 sats");
   await page.evaluate(()=>(window as typeof window&{releaseLightningDetails:()=>void}).releaseLightningDetails());
   await expect.poll(()=>page.evaluate(()=>(window as typeof window&{detailsReturned:boolean}).detailsReturned)).toBe(true);
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("1,900 sats");
+  await expect(netAmount).toHaveText("+1,900 sats");
   await capture(page,"activity-latest-selection");
   await page.keyboard.press("Escape");
   await holdDetails();
@@ -501,10 +507,10 @@ test("completed SDK Lightning history survives reopening without restoring termi
   await expect.poll(()=>page.evaluate(()=>(window as typeof window&{detailsEntered:boolean}).detailsEntered)).toBe(true);
   await receipt.getByRole("button",{name:"Close Lightning details",exact:true}).click();
   await opening.click();
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("900 sats");
+  await expect(netAmount).toHaveText("+900 sats");
   await page.evaluate(()=>(window as typeof window&{releaseLightningDetails:()=>void}).releaseLightningDetails());
   await expect.poll(()=>page.evaluate(()=>(window as typeof window&{detailsReturned:boolean}).detailsReturned)).toBe(true);
-  await expect(page.getByRole("dialog").locator(".value-list")).toContainText("900 sats");
+  await expect(netAmount).toHaveText("+900 sats");
   await page.keyboard.press("Escape");
   await holdDetails();
   await opening.click();
@@ -531,7 +537,7 @@ test(`SDK Lightning exact ${boundary} recovery after reload`,async({browser})=>{
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);const bill=await savedInvoice(f,page);
   if(boundary==="submit")f.loseArkSubmitReply();else f.loseArkFinalizeReply();
-  await f.pay(bill);await expect.poll(()=>f.calls.submitArk).toBe(1);
+  await f.pay(bill);await expect.poll(()=>f.calls.errors).toContain(`fixture lost Ark ${boundary} reply`);
   if(boundary==="finalize")await waiting;
   await capture(page,`lost-${boundary}`);
   await page.reload();release();await unlockWallet(page);await openReceiveReceipt(page);
@@ -684,14 +690,16 @@ test("background SDK claim excludes a simultaneous trade approval and then relea
   await f.fundVirtual(ArkAddress.decode(address).pkScript,42000);
   await chooseReceiveFormat(page,"Lightning");
   const bill=await savedInvoice(f,page);await f.pay(bill);await waiting;
-  await expect(page.getByText("Payment received. Waiting for your Ark funds.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Waiting for your Ark funds.",{exact:true})).toBeVisible();
+  await expect(page.locator(".payment-result")).toContainText("Lightning invoice paid");
+  await expect(page.locator(".payment-result")).not.toContainText("+");
   await expect(page.getByRole("img",{name:"Receive invoice QR code"})).toHaveCount(0);
   await capture(page,"claim-processing");
   await page.keyboard.press("Escape");await navigate(page,"Activity");
   await page.getByRole("tab",{name:"Wallet payments",exact:true}).click();
   const pendingReceipt=page.locator("[data-wallet-activity-id]").filter({hasText:"Lightning receive · 900 sats"});
   await pendingReceipt.getByRole("button",{name:"View Lightning details",exact:true}).click();
-  await expect(page.getByRole("dialog",{name:"Lightning details",exact:true})).toContainText("Payment received. Waiting for your Ark funds.");
+  await expect(page.getByRole("dialog",{name:"Lightning details",exact:true})).toContainText("Waiting for your Ark funds.");
   await expect(page.getByRole("button",{name:"Continue saved invoice",exact:true})).toHaveCount(0);
   await capture(page,"claim-active-details");
   await page.keyboard.press("Escape");await navigate(page,"Market");
@@ -858,14 +866,17 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
  }finally{release();await context.unrouteAll({behavior:"ignoreErrors"});await context.close();await makerContext.close();await f.close();}
 });
 
-for(const boundary of ["normal","submit","finalize","held finalize","accept storage"] as const)
+for(const boundary of ["normal","submit","finalize","held finalize","late finalize","dropped finalize","accept storage"] as const)
 test(`SDK Lightning send ${boundary}: no backup/writer prerequisites or repeated funding`,async({browser})=>{
- test.setTimeout(90000);const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
+ test.setTimeout(90000);
+ let release!:()=>void,entered!:()=>void,requests=0;
+ const held=new Promise<void>(resolve=>{release=resolve;}),waiting=new Promise<void>(resolve=>{entered=resolve;});
+ const f=await fixture(boundary==="late finalize"?async()=>{requests++;entered();await held;}:undefined);
+ const context=await browser.newContext({viewport});await f.routes(context);
  f.a.rejectWrites=true;f.b.rejectWrites=true;let writers=0;
  f.serviceHook(async(request,phase)=>{if(phase==="request"&&(request.operation==="writer"||request.operation==="execute")){writers++;return false;}});
- let release!:()=>void,entered!:()=>void;
- const held=new Promise<void>(resolve=>{release=resolve;}),waiting=new Promise<void>(resolve=>{entered=resolve;});
  if(boundary==="held finalize")await context.route("**/v1/tx/finalize",async route=>{entered();await held;await route.fallback();});
+ if(boundary==="dropped finalize")await context.route("**/v1/tx/finalize",async route=>{requests++;entered();await route.abort("aborted");});
  try{
   const page=await context.newPage(),preimage=crypto.getRandomValues(new Uint8Array(32));
   const {sha256}=await import("@noble/hashes/sha2.js"),hash=Buffer.from(sha256(preimage)).toString("hex"),bill=fixtureInvoice(hash,1000);
@@ -920,7 +931,26 @@ test(`SDK Lightning send ${boundary}: no backup/writer prerequisites or repeated
     release();
   }
   if(boundary==="submit"||boundary==="finalize"){
+    // Submission alone does not prove the provider applied the effect whose reply we lost.
+    await expect.poll(()=>f.calls.errors).toContain(`fixture lost Ark ${boundary} reply`);
     await page.reload();await unlockWallet(page);await navigate(page,"Home");
+  }
+  if(boundary==="late finalize"||boundary==="dropped finalize"){
+    await waiting;await page.reload();await unlockWallet(page);await navigate(page,"Home");
+    await page.getByRole("button",{name:"View Lightning payment",exact:true}).click();
+    const resume=page.getByRole("button",{name:"Continue saved Lightning payment",exact:true});
+    await expect(resume).toBeEnabled();const quotes=f.quotes();
+    const checked=context.waitForEvent("response",{predicate:response=>{
+      const url=new URL(response.url());
+      return response.ok()&&url.pathname.endsWith("/v1/indexer/vtxos")&&url.searchParams.has("outpoints");
+    }});
+    await Promise.all([checked,resume.click()]);await expect(resume).toBeEnabled();
+    await expect(page.locator("[data-wallet-balance]")).toHaveText(/^0\s*sats$/);
+    await expect(page.getByRole("button",{name:"Pay 1100 sats",exact:true})).toHaveCount(0);
+    expect(requests).toBe(1);expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(0);
+    expect(f.quotes()).toBe(quotes);expect(writers).toBe(0);
+    if(boundary==="dropped finalize"){preimage.fill(0);return;}
+    release();
   }
   await expect.poll(()=>f.calls.finalizeArk).toBe(1);
   const fundingMs=performance.now()-fundingStarted,providerFinalizeReplyMs=await finalizeReply;
@@ -1039,6 +1069,31 @@ test("SDK timed refund waits for Bitcoin maturity and observed credit",async({br
  }finally{await context.close();await f.close();}
 });
 
+test("a paid invoice replaces only its own combined receive QR",async({browser})=>{
+ test.setTimeout(90000);
+ const f=await fixture(),context=await browser.newContext({viewport:{width:390,height:844}});await f.routes(context);
+ try{
+  const page=await context.newPage();await page.goto(f.url);await createWallet(page);
+  await navigate(page,"Home");await page.getByRole("button",{name:"Receive",exact:true}).click();
+  await page.getByText("Set an amount",{exact:true}).click();
+  await page.getByLabel("Amount in sats (optional)").fill("1000");
+  await page.getByRole("button",{name:"Include Lightning invoice"}).click();
+  const request=page.locator("[data-receive-panel] [data-receive-code]");
+  await expect(request).toHaveText(/lightning=ln(bc|tb|bcrt)/i,{timeout:20000});
+  const bill=new URL((await request.textContent())!).searchParams.get("lightning")!;
+  await f.pay(bill);
+  const result=page.locator(".payment-result");
+  await expect(result).toContainText("Lightning invoice paid",{timeout:20000});
+  await expect(result).not.toContainText("+");
+  await expect(result.locator(".splash-amount")).toHaveText("1,000 sats");
+  await expect(page.locator("[data-receive-panel] .value-list")).toContainText("900 sats");
+  await expect(request).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Copy payment request"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Done",exact:true}).click();
+  await expect(page.locator("[data-wallet-balance]")).toContainText("900");
+ }finally{await context.close();await f.close();}
+});
+
 test("Receive reopens with a clean draft while the original invoice remains payable",async({browser})=>{
  test.setTimeout(90000);
  const f=await fixture(),context=await browser.newContext({viewport:{width:390,height:844}});await f.routes(context);
@@ -1064,7 +1119,7 @@ test("a completed receipt does not hide a new invoice after reopening",async({br
  const f=await fixture(),context=await browser.newContext({viewport});await f.routes(context);
  try{
   const page=await context.newPage();await page.goto(f.url);await createWallet(page);await openReceive(page);
-  const original=await invoice(page);await f.pay(original);await expect(page.getByText("Lightning invoice paid. Check your wallet balance for the Ark funds.",{exact:true})).toBeVisible({timeout:20000});await page.keyboard.press("Escape");
+  const original=await invoice(page);await f.pay(original);await expect(page.getByText("Lightning invoice paid",{exact:true})).toBeVisible({timeout:20000});await page.keyboard.press("Escape");
   await page.reload();await unlockWallet(page);await openReceive(page);
   const next=await invoice(page,"2000");expect(next).not.toBe(original);
   await expect(page.getByText("Waiting for Lightning payment",{exact:true})).toBeVisible();

@@ -4,6 +4,8 @@ You buy Bitcoin from Sofa Owl, who knows you as Herb Rabbit. The next time you t
 
 ## When can I change my persona?
 
+Switch between **Your turn**, **Waiting** and **Closed** above. Your animal changes expression and keeps the same fingerprint. Arket generates that pattern from the persona.
+
 Try **Change persona** in the example above. The name and portrait change each time, while the trader keeps the same standing.
 
 In Market, you get the same choice when you create an offer or review one you’re about to take. Once you confirm, that persona stays with the trade. You’ll recognize it later in **Activity → Trade history**.

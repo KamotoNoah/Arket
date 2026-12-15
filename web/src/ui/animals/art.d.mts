@@ -7,4 +7,11 @@ export function composeSvg(
 export function hallmarkSvg(
   persona: AnimalPersona,
   size?: number,
-): string
+): string;
+export function portraitArt(persona: AnimalPersona): {
+  frame: string;
+  seal: string;
+  angle: number;
+  width: number;
+};
+export function svgLayer(content: string, size?: number): string;

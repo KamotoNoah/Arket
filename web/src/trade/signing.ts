@@ -1,7 +1,8 @@
 import {closedTrade,estimatedTrade} from "./view";
 import type {Trade} from "../protocol";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
-import {sameReleaseAfterRenewalApproval,sameSignedFields,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers} from "./model";
+import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers} from "./model";
+import {sameSignedFields} from "./lifecycle";
 import {contributionLabel,contributionOwner,type Allocation} from "./terms";
 
 export type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";

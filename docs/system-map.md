@@ -106,12 +106,15 @@ Wallet-funded takes use this writer before the winning market transition. The
 coordinator retains the payer's exact consent and return before dispatch, commits
 one observed funding attempt, and independently authorizes returns for losing
 attempts. A losing payer can resume from authenticated account recovery without
-visibility into the winning trade.
+visibility into the winning trade. After an interrupted submission the unlocked
+wallet retries the saved command in the background. It only reports a refund
+after verifying the exact spend. A separate maker default claim can remain
+pending after the taker's own contribution has returned.
 
 Full matched-trade updates also reach the unlocked worker while the trade room
 is closed. The worker resumes approved contributions, pairs the offer deposit
 and sends the buyer's payout authorization through the usual trade execution
-path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With a fixed offer and a preapproved sale reserve, the unlocked wallet can sign automatically within the approved limit. It must still connect and verify the match.
+path. Wallet completion wakes every waiting trade. A seller-maker normally approves **Secure trade**. With [automatic funding](../web/src/help/guides/market/create-offer.md) enabled, the seller reviews the reserve before publishing a fixed-amount offer. The unlocked wallet can sign within that limit after it connects and verifies the match.
 
 The market read owner checks listing, full-trade and recipient-check revisions
 within the current account. The worker keeps its own retry progress for durable
@@ -142,6 +145,7 @@ these list and receipt views with an in-memory dataset and no wallet or network 
 | Offer and acceptance | Reviews terms and standing admission as maker or taker | Same responsibility for their role | Validates signed terms and atomically publishes/matches | Funds the maker deposit when publishing |
 | Take approval and funding | As taker, funds the deposit. As maker, authorizes the wallet at publication to move the deposit into escrow once it verifies the match. | As taker, funds the deposit and the Bitcoin for sale together. As maker, combines the deposit and sale amount in one transaction after the match, with manual or preapproved funding. | Commits one funded take under the offer lock. As arbitrator, co-signs the move from the maker’s original deposit into the matched escrow. | The maker’s wallet signs and submits that move. The Ark provider co-signs. Either wallet can record the observed output. The funded trade has two outputs. |
 | Ready for payment | Verifies both outputs and signs the exact payout and a free renewal | Waits for verified readiness | Checks buyer authorization and signs the payment-start proof | Supplies the observed escrow outputs |
+| Escrow renewal | Either unlocked participant can approve the next free renewal | Can authorize the same renewal while the buyer is offline | Uses the signed approval once and verifies both replacements. A lost reply triggers [queue recovery](../server/internal/httpapi/renewal_recovery.go) | Batches both inputs. [Signer changes](../server/internal/market/rotation.go) require a new participant signature |
 | Fiat payment | Pays externally and reports payment, authorizing the same payout after renewal | Checks external receipt | Records the buyer's statement without treating it as bank proof | No new Ark payout just because the buyer reported payment |
 | Normal release | Saves returned payout recovery material in the background | Approves release and adds the required Bitcoin signature | Checks consent and receipts. After renewal, the arbitrator may co-sign the approved payout with the seller | Co-signs/finalizes the exact transaction |
 | Completion | Observes their resulting funds | Observes their result | Records verified completion and applies standing outcome policy | Supplies payout observations |

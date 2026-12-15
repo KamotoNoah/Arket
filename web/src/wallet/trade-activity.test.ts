@@ -224,7 +224,12 @@ for(const maker of ["buyer","seller"] as const)test(`partial cancellation retain
   assert.equal(buyer.find(row=>row.kind==="Trade lock")!.amount,5000);
   assert.equal(buyer.find(row=>row.kind==="Trade")!.net,2500,"observed compensation is not held behind the other return");
   const proposal=f.proposal(f.cancelled,"buyer"),returned=await f.approve(f.cancelled,"buyer",proposal),buyerID=financialPSBT(proposal.signedArkTx).id;
+  const pending=tradeActivity([returned],()=>f.buyerMember.actor,[{id:buyerID}]).rows;
+  assert.equal(pending.length,1);assert.equal(pending[0].net,0);assert.equal(pending[0].status,"submitted");
+  assert.equal(pending[0].breakdown!.payout,5000);
+  assert.deepEqual(pending[0].breakdown!.compensation,{amount:2500,received:false});
   const final=tradeActivity([returned],()=>f.buyerMember.actor,[{id:sellerID},{id:buyerID}]).rows;
+  assert.deepEqual(final[0].breakdown!.compensation,{amount:2500,received:true});
   assert.equal(final.length,1);assert.equal(final[0].net,2500);assert.equal(final[0].breakdown!.returned,5000);assert.equal(final[0].breakdown!.penalty,0);
  }finally{f.close();}
 });

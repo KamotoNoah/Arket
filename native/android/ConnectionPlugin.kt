@@ -8,19 +8,24 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.view.HapticFeedbackConstants as Haptic
-import android.webkit.WebView
-import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
+import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import androidx.webkit.WebViewStartupException
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import java.io.File
 import java.util.concurrent.Executor
+import java.util.concurrent.ForkJoinPool
 
 @InvokeArg
 class ProxyEndpoint {
@@ -28,42 +33,67 @@ class ProxyEndpoint {
 }
 
 @TauriPlugin
-class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
-    private val vault = DeviceVault(activity)
-    private val notices = TradeNotifications(activity)
-    private var walletView: WebView? = null
+class ConnectionPlugin(private val initial: Activity) : Plugin(initial) {
+    // The Tauri plugin can outlive the activity after a configuration change.
+    private val activity get() = (PluginManager.activity ?: initial) as MainActivity
 
-    override fun load(webView: WebView) {
-        walletView = webView
+    // Only a visible launch starts WebView. Loading its provider synchronously
+    // in the first WebView constructor can block Android's input dispatcher.
+    @Command
+    fun prepareWebView(invoke: Invoke) {
+        val config = WebViewStartUpConfig.Builder(ForkJoinPool.commonPool()).build()
+        WebViewCompat.startUpWebView(activity.applicationContext, config,
+            object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
+                override fun onResult(result: WebViewStartUpResult) = invoke.resolve()
+                override fun onError(error: WebViewStartupException) = invoke.reject("WebView startup unavailable")
+            })
     }
 
-    override fun onPause(activity: AppCompatActivity) = notices.pause()
-    override fun onResume(activity: AppCompatActivity) = notices.resume()
-    override fun onDestroy(activity: AppCompatActivity) {
-        notices.stop()
-        walletView = null
+    @Command
+    fun takePaymentRequest(invoke: Invoke) = activity.runOnUiThread { invoke.resolve(PaymentInbox.take()) }
+
+    @Command
+    fun protectScreen(invoke: Invoke) = activity.runOnUiThread {
+        activity.protectScreen(invoke.getArgs().getBoolean("active"))
+        invoke.resolve()
     }
 
-    override fun onNewIntent(intent: Intent) {
-        // A tap can only open the inbox. Never pass intent data into app code.
-        if (intent.action == activity.openUpdatesAction) {
-            walletView?.evaluateJavascript("window.dispatchEvent(new Event('arket-open-updates'))", null)
-        }
+    @Command
+    fun copyPrivate(invoke: Invoke) = activity.runOnUiThread {
+        try {
+            check(activity.hasWindowFocus())
+            PrivateClipboard.write(activity, invoke.getArgs().getString("text"))
+            invoke.resolve()
+        } catch (_: RuntimeException) { invoke.reject("Could not copy") }
     }
 
     @Command
     fun tradeNotification(invoke: Invoke) = activity.runOnUiThread {
         val args = invoke.getArgs()
+        val notices = activity.notices
         try {
             when (args.getString("kind")) {
                 "prepare" -> notices.prepare()
                 "clear" -> notices.clear()
                 "stop" -> notices.stop()
+                "activation" -> return@runOnUiThread invoke.resolve(JSObject().apply { put("tag", notices.takeTap().orEmpty()) })
+                "status" -> return@runOnUiThread invoke.resolve(JSObject().apply { put("status", notices.status()) })
+                "settings" -> notices.settings()
+                "test" -> notices.test()
+                "schedule" -> TradeReminders.refresh(activity, args.getJSONArray("events"))
                 "reset" -> {
+                    if (args.getBoolean("logout")) {
+                        PaymentInbox.clear()
+                        PrivateClipboard.expire(activity, true)
+                        activity.protectScreen(false)
+                        TradeReminders.refresh(activity, org.json.JSONArray())
+                    }
                     notices.stop()
                     notices.clear()
+                    notices.takeTap()
                 }
-                "show" -> notices.show(args.getString("title"), args.getString("body"), args.getString("portrait"))
+                "show" -> notices.show(args.getString("title"), args.getString("body"),
+                    args.optString("portrait", ""), args.optString("tag", ""))
                 else -> return@runOnUiThread invoke.reject("Unknown trade notification")
             }
             invoke.resolve()
@@ -116,7 +146,7 @@ class ConnectionPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun deviceVault(invoke: Invoke) = vault.run(invoke)
+    fun deviceVault(invoke: Invoke) = activity.vault.run(invoke)
 
     @Command
     fun executable(invoke: Invoke) = activity.runOnUiThread {

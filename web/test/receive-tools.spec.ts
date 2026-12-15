@@ -9,7 +9,7 @@ test("receive shares its exact QR, records distinct payments, and scans with the
     if(!address||typeof address==="string")throw new Error("Missing fixture port");
     const origin=`http://localhost:${address.port}`;
     await page.goto(`${origin}/wasm_exec.js`);
-    await page.addStyleTag({url:`${origin}/src/ui/app.css`});
+    await page.addStyleTag({url:`${origin}/src/ui/screens.css`});
     const mount=(canShare:boolean)=>page.evaluate(async supported=>{
       Object.defineProperty(window,"BarcodeDetector",{value:undefined});
       const shared:ShareData[]=[];
@@ -54,6 +54,14 @@ test("receive shares its exact QR, records distinct payments, and scans with the
     await expect(page.getByText("100 sats received via Ark.",{exact:true})).toHaveCount(1);
     await expect(page.getByText("200 sats received via Ark.",{exact:true})).toHaveCount(1);
     await expect(page.getByText(/200 sats detected on Bitcoin.*waiting for confirmation/)).toBeVisible();
+    const credit=page.locator(".receive-credit").filter({hasText:"200 sats received via Ark."});
+    const view=credit.getByRole("button",{name:"View receipt",exact:true});
+    await view.click();
+    const receipt=page.getByRole("dialog",{name:"Bitcoin received"});
+    await expect(receipt.getByText("200 sats",{exact:true})).toBeVisible();
+    await receipt.getByRole("button",{name:"Done"}).click();
+    await expect(view).toBeFocused();
+    await expect(page.locator("[data-receive-code]")).toHaveText(request);
     // Feed the actual rendered QR, including its center logo, to the fallback scanner.
     const image=await qr.screenshot();
     await page.evaluate(async png=>{

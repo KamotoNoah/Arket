@@ -1,6 +1,9 @@
+import {missingSats,type FundingRequest} from "../trade/funding-request";
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
-import {androidShell,mobileShell,ConnectionSettings} from "../ConnectionChoice";
+import {ConnectionSettings} from "../ConnectionChoice";
+import {InstalledSettings} from "../ui/InstalledSettings";
+import {appVisible,installed,mobileShell,copyPrivate} from "../installed";
 import {BackupDetails} from "./BackupStatus";
 import {recoveryMessage,RecoveryFailure,FinancialPending} from "./types";
 import {
@@ -15,7 +18,16 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  Bell,
+  ChevronDown,
   ChevronRight,
+  Fingerprint,
+  TriangleAlert,
+  Cloud,
+  Globe,
+  LockKeyhole,
+  SlidersHorizontal,
+  Wrench,
   ArrowDownLeft,
   ArrowUpRight,
   Check,
@@ -25,7 +37,6 @@ import {
   Eye,
   EyeOff,
   KeyRound,
-  Plus,
 } from "lucide-react";
 import { wallet, reconciling, type DeviceVaultAccess } from "./client";
 import {formatLockMinutes,lockOptions,readLockMinutes,type LockMinutes} from "./reload-session";
@@ -48,12 +59,16 @@ import { DefaultReceiveCode, ReceiveCode, ReceiveFeedback } from "./ReceiveCode"
 import {LightningReceipt,LightningReceiveDetails,LightningSendDetails} from "./LightningReceipt";
 import {LnurlPayment} from "./LnurlPayment";
 import {RecipientField} from "./RecipientField";
-import { freshPersonaAppearance, Persona } from "../ui/Persona";
+import {PaymentFunds} from "./PaymentFunds";
+import {usePaymentInput} from "./usePaymentInput";
+import { RestorePhrase } from "./RestorePhrase";
+import { SetupHeader, SetupPassword, RestoreChoice } from "./SetupSteps";
 import { PhraseGrid } from "../ui/PhraseGrid";
-import { TradeListRow } from "../trade/TradeLists";
+import { HomeBalance, HomeMarket } from "./Home";
 type Scope =
   | "deposits"
   | "delegation"
+  | "saleFunding"
   | "setup"
   | "wallet"
   | "services"
@@ -65,10 +80,9 @@ type Scope =
   | "lnurl"
   | "phrase";
 type Rail = "ark" | "bitcoin" | "lightning";
-// The welcome faces are decoration. Draw a fresh set for each step on every
-// visit so the screen shows a crowd instead of one fixed trio.
-const welcomeFaces = () => Array.from({ length: 3 }, freshPersonaAppearance);
+type SetupMode = "choose" | "create" | "restore" | "import" | "words" | "restore-password";
 const exitOutputCount = (count: number) => `${count} ${count === 1 ? "output" : "outputs"}`;
+const enablingSaleFunding = "Enabling automatic funding…";
 export const settingsLabels = {
   recovery: "Backup & recovery", lock: "Wallet lock", wallet: "Wallet settings",
   telegram: "Telegram alerts",
@@ -79,18 +93,34 @@ const settingsGroups = [
   {title:"Security",items:["recovery","lock"]},
   {title:"General",items:["wallet","telegram","connection","advanced"]},
 ] as const;
+const settingsIcons = {
+  recovery: Cloud, lock: LockKeyhole, wallet: SlidersHorizontal,
+  telegram: Bell, connection: Globe, advanced: Wrench,
+};
+const settingsHints = {
+  recovery: "Recovery phrase, trade and payment backups",
+  wallet: "Sell offers and offline renewal",
+  telegram: "Trade notifications on Telegram",
+  connection: "Direct or Tor",
+  advanced: "Payment recovery, unilateral exit and diagnostics",
+};
 
 const BitcoinRecovery = lazy(() => import("./BitcoinRecovery").then(module => ({default: module.BitcoinRecovery})));
 const TelegramSettings = lazy(() => import("./TelegramSettings"));
 
 export function WalletPanel({
   state,
+  hideAmounts,
+  onToggleAmounts,
   view,
+  onWallet,
   onSettings,
   settingsSection: settingsTab = "menu",
   onMarket,
   onCreateOffer,
+  topUp, onTopUp,
   liveTrades = [],
+  priorities,
   publicOffers = [],
   actorFor,
   pendingTrade,
@@ -98,37 +128,46 @@ export function WalletPanel({
   onAllTrades,
 }: {
   state: WalletState;
+  hideAmounts: boolean;
+  onToggleAmounts: () => void;
   view: "wallet" | "settings" | undefined;
+  onWallet?:()=>void;
   onSettings: (section?:SettingsSection) => void;
   settingsSection?: SettingsSection;
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
+  topUp?: FundingRequest;
+  onTopUp?: (value?:FundingRequest)=>void;
   liveTrades?: Trade[];
+  priorities?: ReadonlyMap<string,import("../trade/attention").Attention>;
   publicOffers?: Trade[];
   actorFor?: (trade: Trade) => string | undefined;
   pendingTrade?: Trade;
   onOpenTrade?: (trade: Trade) => void;
   onAllTrades?: () => void;
 }) {
-  const [mode, setMode] = useState<"choose" | "create" | "restore">("choose");
-  const [welcomePersonas] = useState(() => ({
-    choose: welcomeFaces(), create: welcomeFaces(), restore: welcomeFaces(),
-    backup: welcomeFaces(), locked: welcomeFaces(),
-  }));
+  const [mode, setMode] = useState<SetupMode>("choose");
   const [restoreKind,setRestoreKind]=useState<"arket"|"ordinary">("arket");
   const [ordinaryImportConfirmed,setOrdinaryImportConfirmed]=useState(false);
   const setupPanel = useRef<HTMLElement>(null);
   const focusSetup = useRef(false);
-  function chooseSetup(next: typeof mode) {
+  function chooseSetup(next: SetupMode) {
     focusSetup.current = true;
+    setVisible(false);
+    setPassword("");
+    setErrors(old=>({...old,setup:undefined}));
+    if(next==="restore"||next==="choose"||next==="import"){
+      setPhrase("");
+      setOrdinaryImportConfirmed(false);
+      if(next!=="import")setRestoreKind("arket");
+    }
     setMode(next);
   }
   useLayoutEffect(() => {
     if (!focusSetup.current) return;
     focusSetup.current = false;
-    setupPanel.current
-      ?.querySelector<HTMLElement>("[data-phrase-grid], input, button")
-      ?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+    setupPanel.current?.querySelector<HTMLElement>("[data-phrase-grid], [data-setup-focus]")?.focus({ preventScroll: true });
   }, [mode,state.status]);
   const [password, setPassword] = useState(""),
     [phrase, setPhrase] = useState(""),
@@ -140,7 +179,7 @@ export function WalletPanel({
     [phraseCopied, setPhraseCopied] = useState(false);
   async function copyPhrase(phraseText:string){
     try{
-      await navigator.clipboard.writeText(phraseText.trim().replace(/\s+/g," "));
+      await copyPrivate(phraseText.trim().replace(/\s+/g," "));
       setPhraseCopied(true);
       window.setTimeout(()=>setPhraseCopied(false),2000);
     }catch{setPhraseCopied(false);}
@@ -148,32 +187,89 @@ export function WalletPanel({
   const [pending, setPending] = useState<Partial<Record<Scope, string>>>({}),
     [errors, setErrors] = useState<Partial<Record<Scope, Error>>>({});
   const [deviceAccess,setDeviceAccess]=useState<DeviceVaultAccess>();
-  // Android: one enrollment step after setup, one automatic unlock prompt per launch.
-  const [enrollment,setEnrollment]=useState<{password:string;noneEnrolled?:true}>(),[usePassword,setUsePassword]=useState(false);
-  const prompted=useRef(false);
-  const showDeviceAccess=androidShell&&(state.status==="locked"||view==="settings"&&settingsTab==="lock");
+  // Only a cold launch into a locked wallet may start a prompt automatically.
+  const [enrollment,setEnrollment]=useState<{password:string}>(),[usePassword,setUsePassword]=useState(false);
+  const launchPrompt=useRef(true);
+  const [enableFromSettings,setEnableFromSettings]=useState(false);
+  const sensitive=state.status==="backup"||state.status==="locked"||
+    state.status==="empty"&&(mode==="words"||mode==="restore-password")||reveal||!!revealed;
+  useLayoutEffect(()=>{
+    if(!sensitive)return;
+    void installed?.invoke("protect_screen",{active:true}).catch(()=>{});
+    const hide=()=>setVisible(false);
+    const cover=()=>{if(document.hidden)hide();};
+    const copy=(event:ClipboardEvent)=>{
+      if(!installed||event.defaultPrevented)return;
+      const selection=window.getSelection();
+      const region=document.querySelector("[data-phrase-grid][data-revealed]");
+      // A selection can start outside the grid. Never copy a password field.
+      if(!region||!selection?.containsNode(region,true)||selection.isCollapsed)return;
+      event.preventDefault();
+      void copyPrivate(selection.toString()).catch(()=>setPhraseCopied(false));
+    };
+    document.addEventListener("copy",copy);
+    document.addEventListener("visibilitychange",cover);
+    window.addEventListener("arket-hide",hide);
+    window.addEventListener("arket-suspend",hide);
+    return ()=>{
+      document.removeEventListener("copy",copy);
+      document.removeEventListener("visibilitychange",cover);
+      window.removeEventListener("arket-hide",hide);
+      window.removeEventListener("arket-suspend",hide);
+      void installed?.invoke("protect_screen",{active:false}).catch(()=>{});
+    };
+  },[sensitive]);
+  useEffect(()=>{
+    if(!installed)return;
+    const clear=()=>{
+      launchPrompt.current=false;
+      setPassword("");setPhrase("");setEnrollment(undefined);setEnableFromSettings(false);
+      setVisible(false);setRevealed("");setReveal(false);setUsePassword(false);
+      setMode(old=>old==="words"||old==="restore-password"?"restore":old);
+      setOrdinaryImportConfirmed(false);
+    };
+    window.addEventListener("arket-lock",clear);
+    return ()=>window.removeEventListener("arket-lock",clear);
+  },[]);
+  const showDeviceAccess=mobileShell&&(state.status==="locked"||view==="settings"&&settingsTab==="lock");
   useEffect(()=>{
     let current=true;
     setDeviceAccess(undefined);
-    if(showDeviceAccess)void wallet.deviceVaultStatus().then(value=>{if(current)setDeviceAccess(value);}).catch(()=>{});
-    return ()=>{current=false;};
+    if(!showDeviceAccess)return;
+    const refresh=()=>void wallet.deviceVaultStatus().then(value=>{if(current)setDeviceAccess(value);}).catch(()=>{});
+    refresh();
+    if(state.status==="unlocked")window.addEventListener("arket-wake",refresh);
+    return ()=>{current=false;window.removeEventListener("arket-wake",refresh);};
   },[showDeviceAccess,state.status,state.sessionActor]);
+  const canUnlock=state.status==="locked"&&deviceAccess?.enabled&&deviceAccess.available;
   useEffect(()=>{
-    if(!androidShell||state.status!=="locked"||!deviceAccess?.enabled||prompted.current||pending.setup)return;
-    prompted.current=true;
+    if(state.status!=="loading"&&state.status!=="locked")launchPrompt.current=false;
+    if(!launchPrompt.current||!canUnlock||pending.setup||usePassword)return;
+    launchPrompt.current=false;
+    if(!appVisible()||document.querySelector("dialog[open]"))return;
     void run("setup","Confirm biometrics…",wallet.unlockDeviceVault);
-  },[androidShell,state.status,deviceAccess?.enabled]);
+  },[canUnlock,pending.setup,state.status,usePassword]);
   const [receive, setReceive] = useState(false),
     [receiveRail, setReceiveRail] = useState<Rail | "default">("default"),
-    [lightningAmount, setLightningAmount] = useState(""),
+    [enteredReceiveAmount, setLightningAmount] = useState<string>(),
     [receiveInvoiceID, setReceiveInvoiceID] = useState<string>();
+  useEffect(()=>{
+    if(!receive||!state.connected||!state.boardingEnabled)return;
+    wallet.receiveView(true);
+    return ()=>wallet.receiveView(false);
+  },[receive,state.connected,state.boardingEnabled,state.sessionActor]);
+  const remaining=topUp?missingSats(BigInt(topUp.required),state.availableSats):0n;
+  // A partial credit can reduce the suggested request. Never increase it
+  // automatically, override a manual amount or change an issued invoice.
+  const lightningAmount=enteredReceiveAmount??(topUp?
+    remaining>0n&&remaining<BigInt(topUp.amount)?String(remaining):topUp.amount:"");
   const [receiver,setReceiver]=useState<{account:typeof state.accountID; actor:typeof state.sessionActor; url:string}>();
   const lnurl=receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor ? receiver.url : undefined;
   const receiveOpening = useRef(0);
   function resetReceiveInvoice() {
     receiveOpening.current++;
     setReceiveInvoiceID(undefined);
-    setLightningAmount("");
+    setLightningAmount(undefined);
   }
   const [conversionOpen,setConversionOpen]=useState(false);
   const [logoutOpen,setLogoutOpen]=useState(false),[logoutBackedUp,setLogoutBackedUp]=useState(false);
@@ -213,6 +309,10 @@ export function WalletPanel({
   // display choices grant no approval until the fresh result arrives.
   const newLightning=state.lightningEnabled===true;
   const receiveInvoice=receiveInvoiceID && state.lightning?.id===receiveInvoiceID ? state.lightning : undefined;
+  // Only this opening's invoice can replace a QR. Other credits belong to
+  // the wallet and leave the active request and any amount draft intact.
+  const invoicePaid=receiveInvoice?.phase==="claiming"||receiveInvoice?.phase==="ready";
+  const showInvoice=receiveRail==="lightning"||receiveRail==="default"&&invoicePaid;
   const destinationChoices=destinationMatchesDraft?parsedDestination.choices:[];
   // A saved outcome remains readable after invoice expiry or an address refresh.
   // This comparison grants no approval; canPay still requires fresh validation.
@@ -245,6 +345,7 @@ export function WalletPanel({
   let amountIssue="";
   if(amount){try{paymentAmount(amount);}catch(error){amountIssue=(error as Error).message;}}
   const [destinationError,setDestinationError]=useState("");
+  const [imported,setImported]=useState("");
   const [review, setReview] = useState(false),
     [previousPayment, setPreviousPayment] = useState<string>();
   const destination=destinations.find(choice=>choice.rail===sendRail);
@@ -275,6 +376,7 @@ export function WalletPanel({
     if (state.status !== "locked" && state.status !== "empty" && !state.loggingOut) return;
     revealRequest.current = undefined;
     setReceiver(undefined);
+    setEnrollment(undefined);setEnableFromSettings(false);setUsePassword(false);
     setBackup("");
     setRevealed("");
     setPassword("");
@@ -282,13 +384,15 @@ export function WalletPanel({
     setVisible(false);
     setReveal(false);
     setSaved(false);
+    setOrdinaryImportConfirmed(false);
+    setRestoreKind("arket");
     setPhraseCopied(false);
     setReceive(false);
     resetReceiveInvoice();
     setConversionOpen(false);
     setSend(false);
     setReceiptID(undefined);
-    setRecipient("");setAmount("");setParsedDestination(undefined);setSendRail(undefined);setReview(false);setPreviousPayment(undefined);
+    setImported("");setRecipient("");setAmount("");setParsedDestination(undefined);setSendRail(undefined);setReview(false);setPreviousPayment(undefined);
     closeLogout();
     if(state.loggingOut||state.status==="empty")setMode("choose");
     setPending({});
@@ -341,7 +445,11 @@ export function WalletPanel({
   }[recoveryIssue.kind]:"Wallet connection paused";
   const savedPaymentPending = !!state.writer?.activeOperation || !!state.financialRecovery?.unresolved;
   const pendingKind = state.financialRecovery?.pending?.kind;
+  const takeUpdates=Object.values(state.tradeFeedback??{}).filter(row=>
+    row.takeRecovery&&(row.pending||row.id===state.tradeProgress?.id&&row.takeRecovery==="returned"));
   const savedWalletPaymentPending = savedPaymentPending && pendingKind!=="trade";
+  const settlingTransfer = !!state.withdrawal?.id&&["running","paused"].includes(state.withdrawal.phase)||
+    !!state.lightningSend?.funding&&!["paid","refunded"].includes(state.lightningSend.phase);
   const retainedBatch = ["renewal","withdrawal","boarding"].includes(pendingKind??"");
   const pendingName = pendingKind === "renewal" ? "renewal" : pendingKind === "withdrawal" ? "Bitcoin withdrawal" : pendingKind === "boarding" ? "Bitcoin conversion" : "operation";
   const renewalRunning = pendingKind === "renewal" && state.renewal?.phase === "running";
@@ -361,20 +469,9 @@ export function WalletPanel({
     state.withdrawal?.phase !== "running" &&
     BigInt(state.availableSats ?? "0") > 0n;
   const walletTotal=state.totalSats??state.availableSats;
-  const balancePending=walletTotal===undefined&&state.preparation?.phase!=="paused";
   const canPreviewLightning=newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
   const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
-  const showTotalBalance=state.discoveryRequired||state.marketRecoveryRequired||state.inputBindingsKnown===false||state.ordinaryCheckNeeded||state.availableSats===undefined;
-  const headlineBalance=showTotalBalance?walletTotal:state.availableSats;
-  const {belowMinimum}=state;
-  const needsRenewal=BigInt(state.recoverableSats??"0")-BigInt(belowMinimum?.sats??"0");
-  const reserved=BigInt(state.reservedSats??"0");
-  const walletEmpty=walletTotal==="0"&&BigInt(state.receiving?.pendingSats??"0")===0n&&!(state.conversion?.phase==="paused"&&state.conversion.id);
-  const balanceNote=state.discoveryRequired?(state.preparation?.phase==="paused"?"Discovery paused. This balance may be incomplete.":"This balance may be incomplete until discovery finishes.")
-    :!state.connected?walletTotal===undefined?undefined:"Last checked balance. Reconnecting for an update."
-    :state.ordinaryCheckNeeded?"Your previous payment still needs confirming."
-    :walletTotal==="0"&&savedPaymentPending?"All funds are reserved for unfinished payments or trades."
-    :walletEmpty?"Your wallet is empty. Receive Bitcoin to fund it.":undefined;
+  const hasTrades = liveTrades.length > 0 || publicOffers.length > 0;
   function accountRecovery(){
     const paused=state.preparation?.phase==="paused";
     return <section className="form-stack" aria-label="Account recovery">
@@ -476,6 +573,7 @@ export function WalletPanel({
   }
   function submit(event: FormEvent) {
     event.preventDefault();
+    if(pending.setup)return;
     void run(
       "setup",
       state.status === "locked"
@@ -483,7 +581,7 @@ export function WalletPanel({
         : "Saving your encrypted wallet…",
       async () => {
         if (state.status === "locked") await wallet.unlock(password);
-        else if (mode === "restore") {
+        else if (mode === "restore-password") {
           if(restoreKind==="ordinary"&&!ordinaryImportConfirmed)throw new Error("Confirm that Arket trade recovery is not included.");
           await wallet.restore(phrase, password,restoreKind==="ordinary");
         }
@@ -491,11 +589,10 @@ export function WalletPanel({
           await wallet.protect(password);
           setBackup("");setVisible(false);
         }
-        if(androidShell&&state.status!=="locked"){
+        if(mobileShell&&state.status!=="locked"){
           const offered=password;
           await wallet.deviceVaultStatus().then(value=>{
             if(value?.available&&!value.enabled)setEnrollment({password:offered});
-            else if(value?.noneEnrolled)setEnrollment({password:offered,noneEnrolled:true});
           }).catch(()=>{});
         }
         setPassword("");
@@ -504,6 +601,7 @@ export function WalletPanel({
     );
   }
   function readDestination(raw:string) {
+    setImported("");
     setRecipient(raw);
     setReview(false);
     setDestinationError("");
@@ -533,6 +631,58 @@ export function WalletPanel({
     setReview(false);
     setSend(true);
   }
+  function openReceive(){
+    setReceiptID(undefined);
+    resetReceiveInvoice();
+    setErrors(old=>({...old,receive:undefined}));
+    setReceiveRail("default");
+    setConversionOpen(false);
+    setReceive(true);
+    const opening=receiveOpening.current;
+    void run("receive", "Preparing your QR code…", async () => {
+      const connected = state.connected ? state : (await wallet.connect()).state;
+      if(opening!==receiveOpening.current)return;
+      if(connected?.boardingEnabled && connected.receivingEnabled !== false && !connected.receiving?.address)
+        await wallet.receiveBitcoin();
+      if(!topUp&&!lnurl && connected?.lightningEnabled && !connected.marketRecoveryRequired && opening===receiveOpening.current)
+        void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(opening));
+    });
+  }
+  useLayoutEffect(()=>{
+    if(!topUp)return;
+    openReceive();
+    return ()=>{resetReceiveInvoice();setConversionOpen(false);setReceive(false);};
+  },[topUp]);
+  useEffect(()=>{
+    if(!topUp||!state.connected||state.availableSats===undefined||remaining||pending.receive||
+       conversionOpen&&state.conversion?.phase!=="completed")return;
+    onTopUp?.({...topUp,funded:true});
+  },[topUp,remaining,pending.receive,conversionOpen,state.conversion?.phase,state.connected,state.availableSats,onTopUp]);
+  function closeReceive(){
+    closeConversion();
+    resetReceiveInvoice();
+    setReceive(false);
+    if(topUp)onTopUp?.();
+  }
+  usePaymentInput(state.status==="unlocked"?state.sessionActor:undefined,!!state.address&&state.connected&&
+    !state.ordinaryCheckNeeded&&!state.ordinaryOutcomeUnknown&&!pending.send&&!pending.receive&&!savedWalletPaymentPending&&
+    !settlingTransfer&&(!state.payment||state.payment.observed),
+    ()=>send&&!review&&!recipient&&!enteredAmount&&!pending.send&&!!sendEntry.current?.closest("dialog[open]")&&
+      document.querySelectorAll("dialog[open], :popover-open").length===1,
+    (route,input)=>{
+      if(view!=="wallet")onWallet?.();
+      if(route==="receive"){if(!pending.receive)openReceive();return;}
+      if(!canOpenSend&&!input)return;
+      openSend();
+      if(!input)return;
+      setAmount("");setParsedDestination(undefined);
+      readDestination(input.text??"");
+      setImported(input.text??"");
+      if(input.error)setDestinationError(input.error);
+    });
+  useEffect(()=>{
+    if(imported&&recipient===imported&&destinationCurrent&&parsedDestination?.error)setDestinationError(parsedDestination.error);
+  },[imported,recipient,destinationCurrent,parsedDestination]);
   function createInvoice(){
     if(state.marketRecoveryRequired)return;
     const opening=receiveOpening.current;
@@ -570,268 +720,188 @@ export function WalletPanel({
       ? [{ value: "lightning" as const, label: "Lightning" }]
       : []),
   ];
-  const setup = state.status !== "unlocked";
-  const phraseBackup = state.status === "backup" && mode!=="create";
-  const setupStep = state.status === "locked" ? "locked" : phraseBackup ? "backup" : mode;
-  if (setup)
+  if (state.status !== "unlocked") {
+    const locked = state.status === "locked";
+    const loading = state.status === "loading";
+    const signedOut = state.status === "empty" && state.logoutError && installed;
+    const backingUp = state.status === "backup" && mode !== "create";
+    const step = loading ? "loading" : signedOut ? "signed-out" : locked ? "locked" : backingUp ? "backup" : mode;
+    const cover = step === "locked" || step === "choose";
+    const creating = step === "backup" || step === "create";
+    const ordinary = restoreKind === "ordinary";
+    const biometric = canUnlock && !usePassword;
+    const busy = !!pending.setup;
+    const progress = <span className="setup-dots setup-dots-button" role="status">
+      <i/><i/><i/><span className="sr-only">{pending.setup}</span>
+    </span>;
+
+    function back() {
+      switch (step) {
+        case "backup": focusSetup.current = true; wallet.lock(); break;
+        case "restore-password": chooseSetup("words"); break;
+        case "words": chooseSetup(ordinary ? "import" : "restore"); break;
+        case "import": chooseSetup("restore"); break;
+        default: chooseSetup("choose");
+      }
+    }
+
     return (
-      <div className="onboarding-grid" data-setup-step={setupStep}>
-        {state.status !== "loading" && (
-          <aside className="onboarding-intro">
-            <div className="welcome-personas" aria-hidden="true">
-              {welcomePersonas[setupStep].map(face => (
-                <Persona key={face} publicKey={face} name={false} />
-              ))}
-            </div>
-            <h2>{setupStep === "choose" || setupStep === "locked"
-              ? "A Market on the Ark"
-              : "Sell and buy Bitcoin non‑custodially, with people."}</h2>
-          </aside>
-        )}
-        <section
-          ref={setupPanel}
-          className="onboarding-form"
-          aria-label={phraseBackup ? "Save recovery phrase" : "Wallet setup"}
-        >
-          {state.status === "loading" ? (
+      <div className={cover ? "onboarding-grid setup-cover" : "onboarding-grid"} data-setup-step={step}>
+        {cover && <div className="setup-picture">
+          <img src={locked ? "/assets/brand/boat.webp" : "/assets/brand/cover.webp"} alt="" />
+        </div>}
+        <section ref={setupPanel} className="onboarding-form" aria-label={backingUp ? "Save recovery phrase" : "Wallet setup"}>
+          {loading ? (
             <div className="setup-loading" role="status">
               <span className="setup-dots" aria-hidden="true"><i/><i/><i/></span>
-              <span className="sr-only">{state.loggingOut?"Logging out":"Opening your wallet"}</span>
+              <span className="sr-only">{state.loggingOut ? "Logging out" : "Opening your wallet"}</span>
             </div>
-          ) : phraseBackup ? (
+          ) : signedOut ? (
             <>
-              <p className="context-label">Recovery · Step 1 of 2</p>
-              <h1 key={setupStep}>Save your recovery phrase.</h1>
-              <p>
-                These twelve words recover your wallet if you lose this device.
-                Anyone with them can spend your Bitcoin.
-              </p>
-              <PhraseGrid phrase={backup} revealed={visible} id="setup-phrase" describedBy="setup-phrase-hint" />
-              <p className="caption" id="setup-phrase-hint">Keep them private and offline. Your device password cannot replace them, and your wallet is saved on this device after the next step.</p>
-              <div className="phrase-actions">
-                <Button variant="quiet" aria-controls="setup-phrase" onClick={() => setVisible(!visible)}>
-                  {visible ? (
-                    <EyeOff aria-hidden="true" />
-                  ) : (
-                    <Eye aria-hidden="true" />
-                  )}
-                  {visible ? "Hide phrase" : "Show phrase"}
-                </Button>
-                <Button variant="quiet" aria-label="Copy recovery phrase" onClick={() => void copyPhrase(backup)}>
-                  {phraseCopied ? (
-                    <Check aria-hidden="true" />
-                  ) : (
-                    <Copy aria-hidden="true" />
-                  )}
-                  {phraseCopied ? "Copied" : "Copy phrase"}
-                </Button>
-              </div>
-              <label className="checkbox-field">
-                <input
-                  type="checkbox"
-                  checked={saved}
-                  onChange={(event) => setSaved(event.target.checked)}
-                />
-                I saved my recovery phrase
-              </label>
-              <Button
-                variant="primary"
-                disabled={!saved || !!pending.setup}
-                onClick={() => {setVisible(false);chooseSetup("create");}}
-              >
-                Continue
-                <ArrowUpRight aria-hidden="true" />
+              <h1>Signed out.</h1>
+              <Notice tone="caution">{state.logoutError}</Notice>
+              <Button variant="primary" disabled={busy}
+                onClick={()=>void run("setup","Opening connection settings…",()=>installed!.invoke("leave_wallet",{}))}>
+                Retry connection settings
               </Button>
-              <Button variant="quiet" disabled={!!pending.setup} onClick={()=>{focusSetup.current=true;wallet.lock();}}>Back</Button>
+              {feedback("setup")}
+            </>
+          ) : cover ? (
+            <>
+              <h1>{locked ? "Welcome back." : "A Market on the Ark"}</h1>
+              <p>{locked ? installed ? "Unlock the wallet saved on this device." : "Unlock the wallet saved in this browser."
+                : <>Buy and sell Bitcoin directly with people. <span>You hold the keys.</span></>}</p>
+              {state.logoutError && <Notice tone="caution">{state.logoutError}</Notice>}
+              {feedback("setup")}
+              {locked ? (
+                <form className="onboarding-actions" onSubmit={submit}>
+                  {biometric ? (
+                    <Button variant="primary" disabled={busy}
+                      onClick={() => void run("setup", "Confirm biometrics…", wallet.unlockDeviceVault)}>
+                      {busy ? progress : <><Fingerprint aria-hidden="true"/>Unlock with biometrics</>}
+                    </Button>
+                  ) : (
+                    <>
+                      <SetupPassword unlock value={password} busy={busy} onChange={value => {
+                        if (value) {
+                          launchPrompt.current = false;
+                          if (mobileShell) setUsePassword(true);
+                          wallet.warmUnlock();
+                        }
+                        setPassword(value);
+                      }}/>
+                      <Button variant="primary" type="submit" disabled={busy}>{busy ? progress : "Unlock wallet"}</Button>
+                    </>
+                  )}
+                  {canUnlock && <Button variant="quiet" disabled={busy} onClick={() => {
+                    setErrors(old => ({ ...old, setup: undefined }));
+                    if (biometric) setUsePassword(true);
+                    else void run("setup", "Confirm biometrics…", wallet.unlockDeviceVault);
+                  }}>
+                    {biometric ? "Use wallet password" : "Unlock with biometrics"}
+                  </Button>}
+                </form>
+              ) : (
+                <div className="onboarding-actions">
+                  <Button data-setup-focus variant="primary" disabled={busy} onClick={() => {
+                    focusSetup.current = true;
+                    void run("setup", "Creating your recovery phrase…", async () => {
+                      const reply = await wallet.create();
+                      setBackup(reply.phrase!);
+                      setSaved(false);
+                      setVisible(false);
+                      setPhraseCopied(false);
+                    });
+                  }}>{busy ? progress : "Create wallet"}</Button>
+                  <Button disabled={busy} onClick={() => chooseSetup("restore")}>Restore wallet</Button>
+                </div>
+              )}
+              {mobileShell && <ConnectionSettings/>}
             </>
           ) : (
             <>
-              {state.status !== "locked" && (
-                <p className="context-label">
-                  {mode === "choose"
-                    ? "Welcome to Arket"
-                    : mode === "create"
-                      ? "Device security · Step 2 of 2"
-                      : "Restore your wallet"}
-                </p>
-              )}
-              <h1 key={setupStep}>
-                {state.status === "locked"
-                  ? "Welcome back."
-                  : mode === "choose"
-                    ? "Set up your wallet."
-                    : mode === "create"
-                      ? "Secure this device."
-                      : "Pick up where you left off."}
-              </h1>
-              {state.logoutError&&<Notice tone="caution">{state.logoutError}</Notice>}
-              <p>
-                {state.status === "locked"
-                  ? "Use your device password to unlock the wallet saved here."
-                  : mode === "choose"
-                    ? "Send and receive Bitcoin, or trade directly with another person. Create a wallet to start, or restore one you already use."
-                    : mode === "create"
-                      ? "Protect the phrase you just saved with a password for this browser."
-                      : "Enter your recovery phrase and choose a password for this browser."}
-              </p>
-              {state.status === "empty" && mode === "choose" ? (
-                <div className="onboarding-actions">
-                  <Button variant="primary" disabled={!!pending.setup} onClick={()=>{focusSetup.current=true;void run("setup","Creating your recovery phrase…",async()=>{
-                    const reply=await wallet.create();setBackup(reply.phrase!);setSaved(false);setVisible(false);setPhraseCopied(false);
-                  });}}>
-                    {pending.setup ? (
-                      <span className="setup-dots setup-dots-button" aria-hidden="true"><i/><i/><i/></span>
-                    ) : (
-                      <>
-                        Create wallet
-                        <ArrowUpRight aria-hidden="true" />
-                      </>
-                    )}
-                  </Button>
-                  <Button disabled={!!pending.setup} onClick={() => chooseSetup("restore")}>
-                    Restore wallet
-                  </Button>
-                </div>
-              ) : (
-                <form className="form-stack" onSubmit={submit}>
-                  {state.status === "empty" && mode === "restore" && (
-                    <>
-                    <Field label="What are you restoring?">
-                      <select aria-label="What are you restoring?" value={restoreKind} onChange={event=>{
-                        setRestoreKind(event.target.value as "arket"|"ordinary");
-                        setOrdinaryImportConfirmed(false);
-                      }}>
-                        <option value="arket">Restore an Arket account</option>
-                        <option value="ordinary">Import an ordinary wallet</option>
-                      </select>
-                    </Field>
-                    <p className="caption">{restoreKind==="arket"
-                      ?"Recover your wallet and saved trade reservations. Your balance and browsing stay available while trade records are restored."
-                      :"For a wallet used outside Arket. This restores ordinary funds through the wallet provider, without recovering Arket trades. If you have unresolved Arket trades, restore your Arket account instead."}</p>
-                    {restoreKind==="ordinary"&&<label className="checkbox-field">
-                      <input type="checkbox" checked={ordinaryImportConfirmed} required onChange={event=>setOrdinaryImportConfirmed(event.target.checked)}/>
-                      I understand that Arket trade recovery is not included and old trade reservations may be missing.
-                    </label>}
-                    <Field label="Recovery phrase">
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={phrase}
-                        onChange={(event) => setPhrase(event.target.value)}
-                        required
-                      />
-                    </Field>
-                    </>
-                  )}
-                  {state.status==="locked"&&deviceAccess?.enabled&&<Button type="button" variant="primary" disabled={!!pending.setup} onClick={()=>void run("setup","Confirm biometrics…",wallet.unlockDeviceVault)}>Unlock with biometrics</Button>}
-                  {!(state.status==="locked"&&deviceAccess?.enabled&&!usePassword)&&<>
-                  <Field
-                    label={
-                      state.status === "locked"
-                        ? "Wallet password"
-                        : "Choose a wallet password"
-                    }
-                    hint={
-                      state.status !== "locked"
-                        ? "At least 12 characters. This unlocks this browser; your recovery phrase restores your wallet."
-                        : undefined
-                    }
-                  >
-                    <input
-                      type="password"
-                      autoFocus={state.status === "locked"&&!androidShell}
-                      autoComplete={
-                        state.status === "locked"
-                          ? "current-password"
-                          : "new-password"
-                      }
-                      value={password}
-                      onChange={(event) => {
-                        if(state.status==="locked"&&event.target.value)wallet.warmUnlock();
-                        setPassword(event.target.value);
-                      }}
-                      minLength={state.status === "locked" ? undefined : 12}
-                      required
-                    />
-                  </Field>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={!!pending.setup||(mode==="restore"&&restoreKind==="ordinary"&&!ordinaryImportConfirmed)}
-                  >
-                    {pending.setup ? (
-                      <span className="setup-dots setup-dots-button" aria-hidden="true"><i/><i/><i/></span>
-                    ) : (
-                      <>
-                        {state.status === "locked"
-                          ? "Unlock wallet"
-                          : mode === "restore"
-                            ? "Restore my wallet"
-                            : "Save and open wallet"}
-                        <ArrowUpRight aria-hidden="true" />
-                      </>
-                    )}
-                  </Button>
-                  </>}
-                  {state.status==="locked"&&deviceAccess?.enabled&&(
-                    <Button type="button" variant="quiet" disabled={!!pending.setup} onClick={()=>setUsePassword(value=>!value)}>{usePassword?"Use biometrics":"Use wallet password"}</Button>
-                  )}
-                  {(state.status === "empty"||state.status==="backup") && (
-                    <Button
-                      variant="quiet"
-                      disabled={!!pending.setup}
-                      onClick={() => {setPassword("");chooseSetup("choose");}}
-                    >
-                      Back
+              <SetupHeader title={creating ? "Create wallet" : step === "restore" ? "Restore wallet" : ordinary ? "Import wallet" : "Restore account"}
+                step={backingUp || step === "words" ? 1 : step === "create" || step === "restore-password" ? 2 : undefined}
+                onBack={back} busy={busy}/>
+              {backingUp ? (
+                <>
+                  <h1>Save your recovery phrase</h1>
+                  <p>Write down these 12 words in order. Keep them private and offline.</p>
+                  <p className="setup-warning"><TriangleAlert aria-hidden="true"/>Anyone with these words can spend your Bitcoin.</p>
+                  <div className="setup-tools">
+                    <Button variant="quiet" aria-controls="setup-phrase" aria-pressed={visible} onClick={() => setVisible(!visible)}>
+                      {visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                      {visible ? "Hide phrase" : "Show phrase"}
                     </Button>
-                  )}
+                    <Button variant="quiet" aria-label="Copy recovery phrase" onClick={() => void copyPhrase(backup)}>
+                      {phraseCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                      {phraseCopied ? "Copied" : "Copy phrase"}
+                    </Button>
+                  </div>
+                  <PhraseGrid phrase={backup} revealed={visible} id="setup-phrase" describedBy="setup-phrase-hint" />
+                  <p className="caption" id="setup-phrase-hint">Your password can’t replace these words. Your wallet is saved {installed ? "on this device" : "in this browser"} after the next step.</p>
+                  <label className="checkbox-field">
+                    <input type="checkbox" checked={saved} onChange={event => setSaved(event.target.checked)} />
+                    I saved my recovery phrase
+                  </label>
+                  <Button variant="primary" disabled={!saved || busy} onClick={() => chooseSetup("create")}>Continue</Button>
+                </>
+              ) : step === "restore" ? (
+                <RestoreChoice choose={kind => {
+                  setRestoreKind(kind);
+                  chooseSetup(kind === "ordinary" ? "import" : "words");
+                }}/>
+              ) : step === "import" ? (
+                <>
+                  <h1>Import an ordinary wallet</h1>
+                  <p>Use this only for a compatible wallet you’ve never used in Arket.</p>
+                  <Notice tone="caution">If you’ve used Arket, restore your account to find trades and sats already committed to them.</Notice>
+                  <label className="checkbox-field">
+                    <input data-setup-focus type="checkbox" checked={ordinaryImportConfirmed}
+                      onChange={event => setOrdinaryImportConfirmed(event.target.checked)}/>
+                    I understand that Arket trade recovery is not included and old trade reservations may be missing.
+                  </label>
+                  <Button variant="primary" disabled={!ordinaryImportConfirmed} onClick={() => chooseSetup("words")}>Continue with import</Button>
+                  <Button variant="quiet" onClick={() => {
+                    setRestoreKind("arket");
+                    setOrdinaryImportConfirmed(false);
+                    chooseSetup("words");
+                  }}>Restore an Arket account</Button>
+                </>
+              ) : step === "words" ? (
+                <RestorePhrase initial={phrase} shown={visible} onShow={setVisible} onContinue={value => {
+                  setPhrase(value);
+                  chooseSetup("restore-password");
+                }}/>
+              ) : (
+                <form className="protect-wallet" onSubmit={submit}>
+                  <h1>Secure this device</h1>
+                  <p>Choose a password to unlock this wallet here. Keep it safe so you can view your recovery phrase later.</p>
+                  <SetupPassword unlock={false} value={password} onChange={setPassword} busy={busy}/>
+                  {!creating && (ordinary
+                    ? <Notice tone="caution">This import skips Arket trade recovery.</Notice>
+                    : <Notice>Arket will look for your wallet funds, saved trades and unfinished payments.</Notice>)}
+                  {feedback("setup")}
+                  <Button type="submit" variant="primary" disabled={busy || (!creating && ordinary && !ordinaryImportConfirmed)}>
+                    {busy ? progress : creating ? "Save and open wallet" : "Restore my wallet"}
+                  </Button>
                 </form>
               )}
             </>
           )}
-          {state.status !== "loading" && feedback("setup")}
-          {(state.status==="locked"||state.status==="empty"&&mode==="choose")&&<>
-            {mobileShell&&<ConnectionSettings/>}
-          </>}
         </section>
       </div>
     );
+  }
   return (
     <>
-      <div hidden={view !== "wallet"} className="wallet-overview">
+      <div hidden={view !== "wallet"} className="wallet-overview" data-has-trades={hasTrades}>
         <div className="home-wallet">
-        <section className="balance-overview" aria-label="Ark wallet">
-          <h1 className="balance-heading">{state.discoveryRequired ? "Funds found so far" : showTotalBalance ? "Wallet balance" : "Available balance"}</h1>
-          <div className="amount-large" data-wallet-total={headlineBalance===walletTotal?"":undefined} data-wallet-balance={headlineBalance===state.availableSats?"":undefined} aria-busy={balancePending}>
-            {headlineBalance === undefined
-              ? balancePending?<span className="balance-loading" role="status" aria-label="Checking wallet balance"><i/><i/><i/></span>:<span aria-label="Balance unavailable">—</span>
-              : <>{sats(headlineBalance)}<span>sats</span></>}
-          </div>
-          {balanceNote&&<p className="balance-note">{balanceNote}</p>}
-          {reserved>0n&&!state.marketRecoveryRequired&&<p className="pending-funds">{sats(String(reserved))} sats reserved</p>}
-          {belowMinimum&&<div className="wallet-small-change help-label">
-            <span>{sats(belowMinimum.sats)} sats below the spending minimum</span>
-            <HelpTip label="the spending minimum">An Ark output needs at least {sats(belowMinimum.minimum)} sats to be spendable. The wallet can combine these sats with other eligible funds in a later batch.</HelpTip>
-          </div>}
-          {needsRenewal>0n&&(
-            <div className="pending-funds">
-              <p>{sats(needsRenewal.toString())} sats need renewal</p>
-              {savedPaymentPending&&<p className="caption">Your saved {pendingName} must be resolved before these funds can renew.</p>}
-            </div>
-          )}
-          {BigInt(state.pendingRecoverySats??"0")>0n&&<p className="pending-funds">{sats(state.pendingRecoverySats!)} sats awaiting recovery</p>}
-          {!!state.receiving && state.receiving.pendingSats !== "0" && (
-            <p className="pending-funds">
-              {sats(state.receiving.pendingSats)} sats incoming ·{" "}
-              {state.conversion&&!["completed"].includes(state.conversion.phase)?state.conversion.stage:state.receiving.stage}
-            </p>
-          )}
-          {state.conversion?.phase==="paused"&&state.conversion.id&&state.conversion.review&&BigInt(state.receiving?.pendingSats??"0")===0n&&
-            <p className="pending-funds">{sats(state.conversion.review.gross)} sats in a saved Bitcoin conversion · {state.conversion.unsubmitted?"pending local recovery before submission":"needs provider confirmation"}</p>}
+        <HomeBalance state={state} hideAmounts={hideAmounts} onToggle={onToggleAmounts}
+          savedPaymentPending={savedPaymentPending} pendingName={pendingName}>
           <div className="action-row">
             <Button
-              variant={canOpenSend ? "primary" : "secondary"}
+              variant={canSend ? "primary" : "secondary"}
               disabled={!canOpenSend || !!pending.send}
               onClick={() => openSend()}
             >
@@ -839,32 +909,22 @@ export function WalletPanel({
               Send
             </Button>
             <Button
-              variant={canOpenSend ? "secondary" : "primary"}
+              variant={canSend ? "secondary" : "primary"}
               disabled={!!pending.receive}
-              onClick={() => {
-                setReceiptID(undefined);
-                resetReceiveInvoice();
-                setErrors(old=>({...old,receive:undefined}));
-                setReceiveRail("default");
-                setConversionOpen(false);
-                setReceive(true);
-                const opening=receiveOpening.current;
-                void run("receive", "Preparing your QR code…", async () => {
-                  const current = state.connected ? state : (await wallet.connect()).state;
-                  if(current?.boardingEnabled && current.receivingEnabled !== false && !current.receiving?.address)
-                    await wallet.receiveBitcoin();
-                  if(!lnurl && current?.lightningEnabled && !current.marketRecoveryRequired && opening===receiveOpening.current)
-                    void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(opening));
-                });
-              }}
+              onClick={()=>openReceive()}
             >
               <ArrowDownLeft aria-hidden="true" />
               Receive
             </Button>
           </div>
-          {!(state.ordinaryCheckNeeded&&errors.wallet instanceof FinancialPending)&&feedback("wallet")}
-          {!send&&!(state.ordinaryCheckNeeded&&errors.send instanceof FinancialPending)&&feedback("send")}
-        </section>
+        </HomeBalance>
+        {state.marketRecoveryRequired && <section className="home-recovery" aria-label="Trade recovery">
+          <h2>{state.preparation?.phase === "paused" ? "Account recovery needs attention" : "Checking trade records"}</h2>
+          <p>{state.preparation?.phase === "paused" ? state.preparation.message : "You can browse while Arket checks saved trades, payments and reservations. Keep your old device until you’ve checked them."}</p>
+          <Button variant="quiet" onClick={() => onSettings("recovery")}>View recovery details <ChevronRight aria-hidden="true" /></Button>
+        </section>}
+        {!(state.ordinaryCheckNeeded&&errors.wallet instanceof FinancialPending)&&feedback("wallet")}
+        {!send&&!(state.ordinaryCheckNeeded&&errors.send instanceof FinancialPending)&&feedback("send")}
         {!state.marketRecoveryRequired&&(state.preparation?.phase==="paused"||conversionActive||!savedPaymentPending&&(state.renewal?.phase==="running"||state.renewal?.phase==="paused"))&&<div className="wallet-security-line" role="status">
           <div>
           {state.preparation?.phase==="paused" ? state.preparation.message : state.conversion&&state.conversion.phase!=="completed"?"Bitcoin conversion · "+(state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Your fee approval is needed":state.conversion.phase==="running"?"In progress":"Paused"):state.renewal?.stage}
@@ -902,7 +962,7 @@ export function WalletPanel({
             title={state.payment.observed ? "Bitcoin sent" : "Payment saved"}
             status={
               <>
-                {sats(state.payment.amount)} sats ·{" "}
+                {hideAmounts ? "•••••" : sats(state.payment.amount)} sats ·{" "}
                 {state.payment.observed
                   ? "Payment complete in Ark"
                   : "Waiting for confirmation"}
@@ -937,67 +997,35 @@ export function WalletPanel({
             onClose={()=>setReceiptID(undefined)} onSettings={()=>{setReceiptID(undefined);onSettings("recovery");}}/>}
           </PaymentSummary>
         )}
+        {view === "wallet" && takeUpdates.map(row => (
+          <div key={row.id} className="wallet-security-line" role="status">{row.stage}</div>
+        ))}
         </div>
-        <section className="wallet-market-entry" aria-labelledby="home-market-title">
-          <header className="home-market-heading">
-            <h2 id="home-market-title">Marketplace</h2>
-            {onCreateOffer&&<Button onClick={onCreateOffer}>
-              <Plus aria-hidden="true" />
-              Create offer
-            </Button>}
-          </header>
-          <div className="wallet-market-actions">
-            <Button variant="quiet" className="home-market-action" data-side="buy" onClick={()=>onMarket("buy")}
-              aria-labelledby="home-market-buy" aria-describedby="home-market-sellers">
-              <ArrowDownLeft className="home-market-buy" aria-hidden="true" />
-              <span id="home-market-buy">Buy Bitcoin</span>
-              <small id="home-market-sellers">Find a seller</small>
-            </Button>
-            <Button variant="quiet" className="home-market-action" data-side="sell" onClick={()=>onMarket("sell")}
-              aria-labelledby="home-market-sell" aria-describedby="home-market-buyers">
-              <ArrowUpRight className="home-market-sell" aria-hidden="true" />
-              <span id="home-market-sell">Sell Bitcoin</span>
-              <small id="home-market-buyers">Find a buyer</small>
-            </Button>
-          </div>
-        </section>
-        {view==="wallet" && (liveTrades.length > 0 || publicOffers.length > 0) && (
-          <section className="home-trades" aria-labelledby="home-trades-title">
-            <div className="home-section-heading">
-              <h2 id="home-trades-title">Your trades</h2>
-              <Button variant="quiet" onClick={onAllTrades}>
-                View all trades
-                <ArrowUpRight aria-hidden="true" />
-              </Button>
-            </div>
-            {[
-              {title: liveTrades.length === 1 ? "Trade in progress" : "Trades in progress", trades: liveTrades, offer: false},
-              {title: "Your public offers", trades: publicOffers, offer: true},
-            ].map(({title, trades, offer}) => trades.length > 0 && (
-              <section className="home-trade-group" key={title} aria-label={title}>
-                <h3>{title}</h3>
-                <div className="trade-history-list">
-                  {trades.map(trade => (
-                    <TradeListRow key={trade.id} trade={trade} actor={actorFor?.(trade)}
-                      offer={offer} onOpen={() => onOpenTrade?.(trade)}/>
-                  ))}
-                </div>
-              </section>
-            ))}
-          </section>
+        {view === "wallet" && (
+          <HomeMarket onMarket={onMarket} onCreateOffer={onCreateOffer} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
+            liveTrades={liveTrades} publicOffers={publicOffers} actorFor={actorFor} priorities={priorities} hideAmounts={hideAmounts}
+            showGuide={walletTotal === "0" && state.connected && !state.marketRecoveryRequired && !state.discoveryRequired &&
+              !savedPaymentPending && !conversionActive && !BigInt(state.receiving?.pendingSats ?? "0")} />
         )}
       </div>
       <div hidden={view !== "settings"} className="settings-page">
-        {settingsTab!=="menu"&&<Button variant="quiet" onClick={()=>onSettings("menu")}><ArrowLeft aria-hidden="true"/> Settings</Button>}
+        {settingsTab!=="menu"&&<Button variant="quiet" className="settings-back" onClick={()=>onSettings("menu")}><ArrowLeft aria-hidden="true"/> Settings</Button>}
         <header className="page-title"><h1>{settingsTab==="menu"?"Settings":settingsLabels[settingsTab]}</h1></header>
         {settingsTab==="menu"&&<nav aria-label="Settings sections">
           {settingsGroups.map(({title,items})=><section className="settings-menu" key={title}>
             <h2>{title}</h2>
-            {items.filter(id=>id!=="connection"||mobileShell).map(id=><button key={id} type="button" aria-label={settingsLabels[id]} onClick={()=>onSettings(id)}>
-              <span>{settingsLabels[id]}</span>
-              {id==="lock"&&<small>{formatLockMinutes(lockMinutes)}</small>}
-              <ChevronRight aria-hidden="true"/>
-            </button>)}
+            {items.filter(id=>id!=="connection"||mobileShell).map(id=>{
+              const Icon=settingsIcons[id];
+              const hint=id==="lock"
+                ? lockMinutes===0 ? formatLockMinutes(lockMinutes) : `After ${formatLockMinutes(lockMinutes)} of inactivity`
+                : settingsHints[id];
+              return <button key={id} type="button" aria-label={settingsLabels[id]}
+                aria-describedby={`settings-hint-${id}`} onClick={()=>onSettings(id)}>
+                <Icon aria-hidden="true"/>
+                <span><strong>{settingsLabels[id]}</strong><small id={`settings-hint-${id}`}>{hint}</small></span>
+                <ChevronRight aria-hidden="true"/>
+              </button>;
+            })}
           </section>)}
         </nav>}
         <div className="settings-content">
@@ -1005,6 +1033,19 @@ export function WalletPanel({
           <TelegramSettings key={state.sessionActor}/>
         </Suspense>}
         {settingsTab==="wallet"&&<>
+        <Section title="Sell offers" description="Applies to new fixed-amount sell offers from this wallet on this device.">
+          <label className="checkbox-field">
+            <input type="checkbox" checked={pending.saleFunding?pending.saleFunding===enablingSaleFunding:!!state.automaticSaleFunding} disabled={!!pending.saleFunding}
+              aria-describedby="sale-funding-help" onChange={event=>{
+                const enabled=event.target.checked;
+                void run("saleFunding",enabled?enablingSaleFunding:"Disabling automatic funding…",()=>wallet.setAutomaticSaleFunding(enabled));
+              }}/>
+            Fund sales automatically
+          </label>
+          {feedback("saleFunding")}
+          <p id="sale-funding-help" className="caption">When you publish, your wallet reserves the sale amount so you can’t spend it elsewhere. When a buyer accepts, your unlocked wallet can move it into escrow. You still confirm payment and release Bitcoin yourself.</p>
+        </Section>
+        {installed&&<InstalledSettings/>}
         <Section title="Offline renewal" description="Allow Arkade to renew eligible funds while your wallet is closed."
           help="Arkade can renew these funds only back to your wallet. It does not receive your keys. Funds reserved for trades or unfinished payments are excluded.">
           <label className="checkbox-field">
@@ -1175,7 +1216,9 @@ export function WalletPanel({
         {feedback("financial")}
         {showBitcoinRecovery || state.bitcoinRecovery
           ? <Suspense fallback={<p role="status">Opening unilateral exit…</p>}><BitcoinRecovery state={state} relays={selectedRelays} /></Suspense>
-          : <Button onClick={() => setShowBitcoinRecovery(true)}>Open unilateral exit</Button>}
+          : <Section title="Unilateral exit" label="Exit options" description="Review saved exit records and Bitcoin fees if the Ark provider is unavailable.">
+              <Button onClick={() => setShowBitcoinRecovery(true)}>Open unilateral exit</Button>
+            </Section>}
         <Section title="Bitcoin onchain deposits" label="Bitcoin onchain deposits"
           description="Look for Bitcoin sent to your Ark deposit addresses before it was converted to Ark. Scanning pauses automatic conversion.">
           <Button disabled={!!pending.deposits || state.bitcoinRecovery?.phase==="running" || state.bitcoinRecovery?.phase==="waiting"}
@@ -1244,7 +1287,7 @@ export function WalletPanel({
         {settingsTab==="recovery"&&<>
         <Section
           title="Recovery phrase"
-          description="Your password is required to reveal the words saved in this browser."
+          description={`Use your password to reveal the words saved ${installed?"on this device":"in this browser"}.`}
         >
           <Button disabled={!!pending.phrase} onClick={() => setReveal(true)}>
             <KeyRound aria-hidden="true" />
@@ -1315,7 +1358,7 @@ export function WalletPanel({
         </Section>
         </>}
         {settingsTab==="lock"&&<>
-        <Section title="Wallet lock" description="Choose how long this browser can stay idle before it locks the wallet.">
+        <Section title="Automatic lock" label="Wallet lock" description="Choose when to lock your wallet after inactivity.">
           <Field label="Lock after">
             <select value={lockMinutes} onChange={event=>{
               const value=Number(event.target.value) as LockMinutes;
@@ -1325,21 +1368,23 @@ export function WalletPanel({
               {lockOptions.map(value=><option key={value} value={value}>{formatLockMinutes(value)}</option>)}
             </select>
           </Field>
-          <p className="caption">Reopening or reloading within this time continues your unlocked session until you lock it.</p>
+          <p className="caption">{mobileShell?"Locking your device or restarting the app also locks the wallet.":installed?"Locking your computer also locks the wallet.":"Reopening or reloading within this time continues your unlocked session until you lock it."}</p>
           {lockSettingsError&&<Notice tone="caution">{lockSettingsError}</Notice>}
-          <Button onClick={()=>wallet.lock()}>Lock now</Button>
+          <Button onClick={()=>wallet.lock()}><LockKeyhole aria-hidden="true"/> Lock now</Button>
         </Section>
-        {deviceAccess&&(deviceAccess.available||deviceAccess.enabled)&&(
+        {deviceAccess&&(deviceAccess.available||deviceAccess.enabled||deviceAccess.noneEnrolled)&&(
           <Section title="Biometric unlock" description="Unlock the saved wallet with this device’s biometrics. This does not approve payments. Your wallet password still works.">
             {deviceAccess.enabled&&<Button variant="quiet" disabled={!!pending.biometric} onClick={()=>void run("biometric","Removing biometric access…",async()=>{
               await wallet.disableDeviceVault(); setDeviceAccess(await wallet.deviceVaultStatus());
             })}>Remove biometric unlock</Button>}
-            {deviceAccess.noneEnrolled&&!deviceAccess.enabled&&<Button variant="quiet" onClick={()=>void wallet.enrollDeviceVault()}>Set up device biometrics</Button>}
-            {!deviceAccess.enabled&&<p className="caption">{deviceAccess.available?"Biometric unlock is offered when you create or restore a wallet, and on the lock screen.":deviceAccess.noneEnrolled?"Add a strong fingerprint or face in Android settings, then lock the wallet to use it.":"This device has no strong biometric hardware."}</p>}
+            {deviceAccess.noneEnrolled&&!deviceAccess.enabled&&<Button variant="quiet" disabled={!!pending.biometric} onClick={()=>void run("biometric","Opening device settings…",wallet.enrollDeviceVault)}>Set up device biometrics</Button>}
+            {!deviceAccess.enabled&&deviceAccess.available&&<Button variant="quiet" onClick={()=>setEnableFromSettings(true)}>Enable biometric unlock</Button>}
             {errors.biometric&&<Notice tone="caution">{errors.biometric.message}</Notice>}
           </Section>
         )}
         <section className="settings-group" aria-label="Wallet session">
+          <h2>Saved sign-in</h2>
+          <p>Make sure your recovery phrase is stored offline before removing this sign-in.</p>
           <Button onClick={()=>{setLogoutBackedUp(false);setLogoutOpen(true);}}>
             <LogOut aria-hidden="true"/> Remove saved sign-in
           </Button>
@@ -1347,13 +1392,28 @@ export function WalletPanel({
         </>}
         </div>
       </div>
-      <Dialog open={!!enrollment&&state.status==="unlocked"} key={enrollment?.noneEnrolled?"none":"offer"} onClose={()=>setEnrollment(undefined)} title="Unlock with your fingerprint?"
+      <Dialog open={enableFromSettings&&state.status==="unlocked"} onClose={()=>{setEnableFromSettings(false);setPassword("");}} title="Enable biometric unlock">
+        <form className="stack" onSubmit={event=>{
+          event.preventDefault();
+          void run("biometric","Confirm biometrics…",async()=>{
+            const credential=password;
+            setPassword("");
+            await wallet.enableDeviceVault(credential);
+            setEnableFromSettings(false);
+            setDeviceAccess(await wallet.deviceVaultStatus());
+          });
+        }}>
+          <Field label="Wallet password"><input type="password" autoFocus autoComplete="current-password" required value={password} onChange={event=>setPassword(event.target.value)}/></Field>
+          {errors.biometric&&<Notice tone="caution">{errors.biometric.message}</Notice>}
+          <Button type="submit" variant="primary" disabled={!!pending.biometric}>{pending.biometric||"Confirm with biometrics"}</Button>
+        </form>
+      </Dialog>
+      <Dialog open={!!enrollment&&state.status==="unlocked"} onClose={()=>setEnrollment(undefined)} title="Use biometric unlock?"
         description="Use this device’s biometrics instead of your password. This never approves payments. Your password still works, and you can remove this in Settings.">
         {errors.biometric&&<Notice tone="caution">{errors.biometric.message}</Notice>}
-        <Button variant="primary" disabled={!!pending.biometric||!!enrollment?.noneEnrolled} autoFocus onClick={()=>void run("biometric","Confirm biometrics…",async()=>{
+        <Button variant="primary" disabled={!!pending.biometric} autoFocus onClick={()=>void run("biometric","Confirm biometrics…",async()=>{
           await wallet.enableDeviceVault(enrollment!.password);setEnrollment(undefined);setDeviceAccess(await wallet.deviceVaultStatus());
-        })}>{pending.biometric?"Confirm biometrics…":"Unlock with fingerprint"}</Button>
-        {enrollment?.noneEnrolled&&<Button variant="quiet" onClick={()=>void wallet.enrollDeviceVault()}>Set up device biometrics</Button>}
+        })}>{pending.biometric?"Confirm biometrics…":"Enable biometric unlock"}</Button>
         <Button variant="quiet" disabled={!!pending.biometric} onClick={()=>setEnrollment(undefined)}>Not now</Button>
       </Dialog>
       <Dialog open={logoutOpen&&view==="settings"} onClose={closeLogout} title="Remove saved sign-in"
@@ -1362,8 +1422,8 @@ export function WalletPanel({
           <Button onClick={closeLogout}>Cancel</Button>
           <Button variant="primary" disabled={!logoutBackedUp} onClick={()=>{void wallet.logout().catch(()=>{});}}>Remove saved sign-in</Button>
         </div>}>
-        <p>This removes your saved sign-in from this browser. You'll need your recovery phrase to sign in again.</p>
-        <p className="caption">Saved payment and trade recovery records stay in this browser.</p>
+        <p>This removes your saved sign-in from this {installed?"device":"browser"}. You'll need your recovery phrase to sign in again.</p>
+        <p className="caption">Saved payment and trade recovery records stay {installed?"on this device":"in this browser"}.</p>
         <label className="checkbox-field">
           <input type="checkbox" checked={logoutBackedUp} onChange={event=>setLogoutBackedUp(event.target.checked)}/>
           My recovery phrase is safely backed up.
@@ -1371,16 +1431,19 @@ export function WalletPanel({
       </Dialog>
       <Dialog
         open={receive}
-        onClose={() => {closeConversion();resetReceiveInvoice();setReceive(false);}}
+        onClose={closeReceive}
         title={conversionOpen?"Bitcoin conversion":"Receive Bitcoin"}
-        description={conversionOpen?"Convert confirmed Bitcoin deposits into Ark funds you can spend.":undefined}
+        description={conversionOpen?"Convert confirmed Bitcoin deposits into Ark funds you can spend.":topUp&&<>
+          {remaining>0n?`${sats(String(remaining))} more spendable sats needed.`:"Checking your balance…"}
+          {topUp.action==="match"?" This offer stays open to other traders.":""} You’ll review before locking funds.
+        </>}
         focusSelector="[data-dialog-heading]"
       >
         {receiveRail==="bitcoin"&&conversionOpen?<section ref={receivingContent} className="receive-content" aria-label="Bitcoin conversion" data-conversion-phase={state.conversion?.phase??"loading"}>
           <h3 tabIndex={-1}>{state.conversion?.phase==="completed"?"Bitcoin conversion completed":state.conversion?.phase==="running"?"Converting your Bitcoin":state.conversion?.phase==="paused"?"Bitcoin conversion paused":"Convert Bitcoin into Ark"}</h3>
           <p role="status">{state.conversion?.stage??"Checking your confirmed Bitcoin deposits and the current fee…"}</p>
           {state.conversion?.review&&<>
-            {state.conversion.phase==="review"?<WalletSigningReview account={state.accountID} inputs={state.conversion.review.inputs} inputLabel="Bitcoin inputs" effect="Convert Bitcoin into Ark" outputs={[{label:"Your Ark wallet",amount:state.conversion.review.net,person:{label:"You",publicKey:state.accountID}},{label:"Conversion fee",amount:state.conversion.review.fee}]}/>:<>
+            {state.conversion.phase==="review"?<WalletSigningReview inputs={state.conversion.review.inputs} inputLabel="Bitcoin inputs" effect="Convert Bitcoin into Ark" outputs={[{label:"Your Ark wallet",amount:state.conversion.review.net,person:{label:"You"}},{label:"Conversion fee",amount:state.conversion.review.fee}]}/>:<>
               <p className="context-label">You receive in this wallet</p>
               <strong className="amount-medium">{sats(state.conversion.review.net)} <small>sats</small></strong>
               <dl className="value-list"><div><dt>Bitcoin deposits</dt><dd>{sats(state.conversion.review.gross)} sats</dd></div><div><dt>Conversion fee</dt><dd>{sats(state.conversion.review.fee)} sats</dd></div></dl>
@@ -1413,7 +1476,7 @@ export function WalletPanel({
           {!state.receivingEnabled&&<p>Automatic conversion is paused. <Button disabled={!!pending.receive} onClick={()=>void run("receive","Resuming conversion…",async()=>{
             await wallet.receiveBitcoin(true);if(!state.conversion?.id)await wallet.conversion("review");
           })}>Resume conversion</Button></p>}
-          <Button variant="quiet" onClick={()=>{closeConversion();if(state.conversion?.phase==="running")setReceive(false);}}>{state.conversion?.phase==="running"?"Keep browsing":"Back to receiving"}</Button>
+          <Button variant="quiet" onClick={()=>state.conversion?.phase==="running"?closeReceive():closeConversion()}>{state.conversion?.phase==="running"?"Keep browsing":"Back to receiving"}</Button>
         </section>:<section
           ref={receivingContent}
           className="receive-content"
@@ -1427,8 +1490,8 @@ export function WalletPanel({
                 ? "Receive Bitcoin into Ark"
                 : "Receive with Lightning"}
           </h3>
-          {receive&&<ReceiveFeedback key={state.accountID} state={state}/>}
-          {receiveRail !== "default" && <p>
+          {receive&&<ReceiveFeedback key={state.accountID} state={state} displayedInvoice={showInvoice&&invoicePaid?receiveInvoice.id:undefined}/>}
+          {receiveRail !== "default" && !(receiveRail==="lightning"&&receiveInvoice) && <p>
             {receiveRail === "ark"
               ? "Share this code with someone sending from an Ark wallet. Both wallets must use the same network."
               : receiveRail === "bitcoin"
@@ -1437,7 +1500,7 @@ export function WalletPanel({
                   ? "Share this code and the sender chooses the amount."
                   : "New Lightning invoices are unavailable with this wallet’s provider. Find past invoices in Activity."}
           </p>}
-          {receiveRail === "default" && state.address && (pending.receive==="Preparing your QR code…" ? null : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} lnurl={lnurl} receipt={receiveInvoice || undefined} amount={lightningAmount} onAmount={setLightningAmount} onInvoice={newLightning && !state.marketRecoveryRequired && !pending.receive ? createInvoice : undefined}/>)}
+          {receiveRail === "default" && !invoicePaid && state.address && (pending.receive==="Preparing your QR code…" ? null : <DefaultReceiveCode ark={state.address} bitcoin={boardingAddress} lnurl={lnurl} receipt={receiveInvoice || undefined} amount={lightningAmount} onAmount={setLightningAmount} onInvoice={newLightning && !state.marketRecoveryRequired && !pending.receive ? createInvoice : undefined}/>)}
           {receiveRail === "ark" && state.address && (
             <ReceiveCode value={state.address} />
           )}
@@ -1448,18 +1511,19 @@ export function WalletPanel({
                 <Button variant="primary" onClick={()=>openConversion()}>{state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Review conversion":"View conversion details"}</Button>
               </div>}
               {state.conversion?.phase==="completed"&&!!state.conversion.pending?.length&&<Button onClick={()=>openSavedConversion(state.conversion!.pending![0].id)}>View saved conversions</Button>}
-              <ReceiveCode value={`bitcoin:${state.receiving.address}`} />
+              <ReceiveCode value={`bitcoin:${state.receiving.address}`}
+                variant={state.conversion && state.conversion.phase !== "completed" ? "secondary" : "primary"}/>
             </>
           )}
           {receiveRail==="lightning" && newLightning && !receiveInvoice && !lightningAmount && !state.marketRecoveryRequired && (lnurl
             ? <ReceiveCode value={lnurl} label="LNURL"/>
             : !pending.receive && !pending.lnurl && <Button onClick={()=>void run("lnurl","Getting your Lightning QR code…",()=>loadLnurl(receiveOpening.current))}>Get Lightning QR</Button>)}
           {receiveRail==="lightning" && !lnurl && !receiveInvoice && feedback("lnurl")}
-          {receiveRail === "lightning" && (
+          {showInvoice && (
             receiveInvoice ? <LightningReceiveDetails value={receiveInvoice} pending={!!pending.receive}
               onContinue={id=>void run("receive","Continuing your saved invoice…",()=>wallet.receiveLightning(undefined,id))}
-              onRecovery={()=>{resetReceiveInvoice();setReceive(false);onSettings("recovery");}}/>
-            : newLightning && <details className="receive-amount"><summary>{lightningAmount ? "Invoice amount" : "Set an amount"}</summary><form
+              onRecovery={()=>{resetReceiveInvoice();setReceive(false);onSettings("recovery");}} onDone={invoicePaid?closeReceive:undefined}/>
+            : newLightning && <details className="receive-amount" open={topUp?true:undefined}><summary>{lightningAmount ? "Invoice amount" : "Set an amount"}<ChevronDown aria-hidden="true"/></summary><form
               className="form-stack"
               onSubmit={event=>{
                 event.preventDefault();
@@ -1517,13 +1581,14 @@ export function WalletPanel({
         title="Send Bitcoin"
       >
         {state.marketRecoveryRequired&&accountRecovery()}
-        <div ref={sendEntry} className="form-stack">
-        {!reviewing&&!(state.payment&&state.payment.id!==previousPayment||state.withdrawal?.id&&["running","paused"].includes(state.withdrawal.phase)||state.lightningSend?.funding&&!["paid","refunded"].includes(state.lightningSend.phase))&&(
+        <div ref={sendEntry} className="form-stack send-entry">
+        {!reviewing&&!settlingTransfer&&(!state.payment||state.payment.id===previousPayment)&&(
           <div className="form-stack">
+            {imported&&recipient===imported&&<p className="caption">Shared request. Check the recipient and amount before you continue.</p>}
             <RecipientField key={`${send}:${state.accountID}:${state.sessionActor}`} value={recipient} onChange={readDestination} newLightning={newLightning}
               onBlur={()=>{if(recipient&&parsedDestination?.raw===recipient&&!destinationChoices.length&&!savedLightningReceipt)setDestinationError(parsedDestination.error??"Check the recipient.");}}
               readOnly={review||!!pending.send||state.withdrawal?.phase==="running"||sendRail==="lightning"&&!!state.lightningSend?.funding&&!["paid","refunded"].includes(state.lightningSend.phase)}/>
-            {destinations.length>1&&<div className="action-row" aria-label="Payment options">
+            {destinations.length>1&&<div className="payment-options" role="group" aria-label="Payment options">
               {destinations.map(choice=><Button key={choice.rail} aria-pressed={selectedRail===choice.rail}
                 disabled={review||!!pending.send} onClick={()=>{setSendRail(choice.rail);setDestinationError("");if(choice.amount)setAmount(choice.amount);}}>
                 {selectedRail===choice.rail&&<Check size={16} aria-hidden="true"/>}
@@ -1608,12 +1673,13 @@ export function WalletPanel({
               {reviewing ? (
                 <>
                   <strong className="amount-medium">{sats(amount)}<small> sats to recipient</small></strong>
-                  <dl className="value-list">
+                  <dl className="value-list payment-review">
                     <div><dt>Recipient</dt><dd><code>{destination.address}</code></dd></div>
                     <div><dt>Fee</dt><dd>0 sats</dd></div>
                     <div><dt>Total cost</dt><dd>{sats(amount)} sats</dd></div>
                   </dl>
                   <p className="caption">Instant Ark payment.</p>
+                  {!pending.send&&<PaymentFunds state={state} amount={amount}/>}
                 </>
               ) : destination?.rail==="ark"&&!choiceRequired ? (
                 <>
@@ -1623,9 +1689,10 @@ export function WalletPanel({
                       readOnly={!!destinations.find(choice=>choice.rail===sendRail)?.amount}
                       required inputMode="numeric" pattern="[1-9][0-9]*"/>
                   </Field>
-                  {amountIssue&&<p id="ark-payment-amount-error" role="alert">{amountIssue}</p>}
-                  <p className="caption">{destinations.some(choice=>choice.rail==="ark")?
-                    "Instant Ark payment · at least 330 sats · fee 0 sats.":""}</p>
+                  <PaymentFunds state={state} amount={amountIssue ? undefined : amount}/>
+                  {amountIssue
+                    ? <p className="payment-hint" id="ark-payment-amount-error" role="alert">{amountIssue}</p>
+                    : <p className="payment-hint">Instant Ark payment · at least 330 sats · fee 0 sats.</p>}
                 </>
               ) : null}
               <Button
@@ -1652,7 +1719,7 @@ export function WalletPanel({
           aria-label="Lightning payment"
         >
           {!newLightning&&!savedLightningReceipt&&<Notice tone="caution">New Lightning payments are unavailable with this wallet’s provider. Ask for an Ark or Bitcoin address.</Notice>}
-          {newLightning&&destination?.lnurl&&(!selectedLightningReceipt||selectedLightningReceipt.phase==="paused"&&!selectedLightningReceipt.id)&&send&&<LnurlPayment key={JSON.stringify([destination.address,state.accountID,state.sessionActor])} target={destination.address} disabled={!!pending.send||!destinationCurrent||!!state.marketRecoveryRequired} onInvoice={invoice=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(invoice,destination.address))}/>}
+          {newLightning&&destination?.lnurl&&(!selectedLightningReceipt||selectedLightningReceipt.phase==="paused"&&!selectedLightningReceipt.id)&&send&&<LnurlPayment key={JSON.stringify([destination.address,state.accountID,state.sessionActor])} state={state} target={destination.address} disabled={!!pending.send||!destinationCurrent||!!state.marketRecoveryRequired} onInvoice={invoice=>void run("send","Checking Lightning invoice and fee…",()=>wallet.quoteLightning(invoice,destination.address))}/>}
           {newLightning&&!destination?.lnurl&&!selectedLightningReceipt && (
             <form
               className="form-stack"
@@ -1663,7 +1730,10 @@ export function WalletPanel({
                 );
               }}
             >
-              {destination?.rail==="lightning"&&<Field label="Amount in sats"><input value={destination.amount??""} readOnly inputMode="numeric"/></Field>}
+              {destination?.rail==="lightning"&&<>
+                <Field label="Amount in sats"><input value={destination.amount??""} readOnly inputMode="numeric"/></Field>
+                <PaymentFunds state={state} amount={destination.amount} fee={pending.send ? "checking" : "unquoted"}/>
+              </>}
               <Button
                 type="submit"
                 variant="primary"
@@ -1677,7 +1747,7 @@ export function WalletPanel({
               </Button>
             </form>
           )}
-          {(newLightning||savedLightningReceipt)&&selectedLightningReceipt&&<LightningSendDetails account={state.accountID} value={selectedLightningReceipt} pending={!!pending.send}
+          {(newLightning||savedLightningReceipt)&&selectedLightningReceipt&&<LightningSendDetails state={state} value={selectedLightningReceipt} pending={!!pending.send}
             canPay={!!canSend&&destinationCurrent&&destinations.find(choice=>choice.rail==="lightning")?.address===(destination?.lnurl?selectedLightningReceipt.target:selectedLightningReceipt.invoice)}
             onSubmit={id=>void run("send","Continuing your saved Lightning payment…",()=>wallet.payLightning(id))}
             onRecovery={()=>{setSend(false);onSettings("recovery");}} onDone={()=>setSend(false)}/>}
@@ -1710,9 +1780,8 @@ export function WalletPanel({
             aria-label="View recovery phrase"
           >
             <p>Write these words down and keep them offline.</p>
-            <PhraseGrid phrase={revealed} revealed={visible} autoFocus id="saved-phrase" />
             <div className="phrase-actions">
-              <Button variant="quiet" aria-controls="saved-phrase" onClick={() => setVisible(!visible)}>
+              <Button variant="quiet" aria-controls="saved-phrase" aria-pressed={visible} onClick={() => setVisible(!visible)}>
                 {visible ? (
                   <EyeOff aria-hidden="true" />
                 ) : (
@@ -1729,6 +1798,7 @@ export function WalletPanel({
                 {phraseCopied ? "Copied" : "Copy phrase"}
               </Button>
             </div>
+            <PhraseGrid phrase={revealed} revealed={visible} autoFocus id="saved-phrase" />
             <Button variant="primary" onClick={closePhrase}>
               Done
             </Button>

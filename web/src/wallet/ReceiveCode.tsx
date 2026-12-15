@@ -2,8 +2,10 @@ import {watchReceipts} from "./receive-observations";
 import type {WalletActivity} from "./activity";
 import {useEffect,useRef,useState} from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Clock3, Copy } from "lucide-react";
 import { Button, Field, Notice } from "../ui/controls";
+import { PaymentMark } from "../ui/SuccessSplash";
+import { ActivityReceipt } from "./ActivityView";
 
 import { useNow } from "../ui/time";
 import type { WalletState } from "./types";
@@ -28,9 +30,9 @@ export function DefaultReceiveCode({ark,bitcoin,lnurl,receipt,amount="",onAmount
   if(requested && valid)params.set("amount",(requested/100000000).toFixed(8));
   const code=bitcoin || lightning || requested ? `bitcoin:${bitcoin??""}?${params}` : ark;
   return <>
-    <p className="receive-instruction">Scan or share to receive {active ? `${requested.toLocaleString()} sats` : "bitcoin"}.</p>
+    <p className="receive-instruction">Scan or share to receive {requested&&valid ? <strong>{requested.toLocaleString()} sats</strong> : "bitcoin"}.</p>
     {valid ? <ReceiveCode value={code} label="payment request"/> : <p role="status">Enter a positive whole amount in sats.</p>}
-    {!active && onAmount && <details className="receive-amount"><summary>{amount ? `${amount} sats` : "Set an amount"}</summary>
+    {!active && onAmount && <details className="receive-amount"><summary>{amount ? `${amount} sats` : "Set an amount"}<ChevronDown aria-hidden="true"/></summary>
       <Field label="Amount in sats (optional)"><input inputMode="numeric" placeholder="Sender chooses" value={amount} onChange={event=>onAmount(event.target.value)}/></Field>{requested>0 && valid && onInvoice && <Button onClick={onInvoice}>Include Lightning invoice</Button>}</details>}
   </>;
 }
@@ -38,15 +40,17 @@ export function DefaultReceiveCode({ark,bitcoin,lnurl,receipt,amount="",onAmount
 export function ReceiveCode({
   value,
   label = "address",
+  variant = "primary",
 }: {
   value: string;
   label?: "address" | "invoice" | "LNURL" | "payment request";
+  variant?: "primary" | "secondary";
 }) {
   const [copied, setCopied] = useState(""),
     [failed, setFailed] = useState(false);
   const [shareError,setShareError]=useState(false);
-  const shell=(globalThis as {arketAndroidShell?:boolean;__TAURI__?:{core:{invoke:(command:string,args:object)=>Promise<void>}}});
-  const nativeShare=shell.arketAndroidShell?shell.__TAURI__?.core:undefined;
+  const shell=(globalThis as {arketAndroidShell?:boolean;arketMobileShell?:boolean;__TAURI__?:{core:{invoke:(command:string,args:object)=>Promise<void>}}});
+  const nativeShare=shell.arketAndroidShell||shell.arketMobileShell?shell.__TAURI__?.core:undefined;
   const canShare=!!nativeShare||typeof navigator.share==="function"&&(!navigator.canShare||navigator.canShare({text:value}));
   async function share(){
     setShareError(false);
@@ -69,6 +73,7 @@ export function ReceiveCode({
         {value}
       </code>
       <Button
+        variant={variant}
         onClick={async () => {
           setFailed(false);
           setCopied("");
@@ -99,21 +104,36 @@ export function ReceiveCode({
   );
 }
 
-export function ReceiveFeedback({state}:{state:WalletState}){
+export function ReceiveFeedback({state,displayedInvoice}:{state:WalletState;displayedInvoice?:string}){
   const [rows,setRows]=useState<WalletActivity[]>([]);
+  const [receipt,setReceipt]=useState<WalletActivity>();
   const initialConversion=useRef(state.conversion?.phase==="completed"?state.conversion.id:undefined);
   useEffect(()=>watchReceipts((account,fresh)=>{
     if(account!==state.accountID)return false;
     const incoming=fresh.filter(row=>row.direction==="in");
     if(!incoming.length)return false;
-    setRows(old=>[...old,...incoming.filter(row=>!old.some(previous=>previous.id===row.id))]);
+    setRows(old=>[...incoming.filter(row=>!old.some(previous=>previous.id===row.id)),...old]);
     return true;
   }),[state.accountID]);
   const conversion=state.conversion;
-  return <div role="status" aria-live="polite">
-    {rows.map(row=><p key={row.id}>{row.amount.toLocaleString()} sats received via {row.kind==="Ark transfer"?"Ark":"Lightning"}.</p>)}
-    {state.receiving?.deposits?.map(coin=><p key={coin.outpoint}>{coin.value.toLocaleString()} sats detected on Bitcoin · {coin.confirmed?"confirmed, awaiting conversion":"waiting for confirmation"}.</p>)}
-    {conversion?.phase==="completed"&&conversion.id!==initialConversion.current&&conversion.review&&
-      <p>{Number(conversion.review.net).toLocaleString()} sats converted into Ark.</p>}
-  </div>;
+  return <>
+    <div className="receive-feedback" aria-live="polite">
+      {rows.map(row=>row.lightningReceiptID && row.lightningReceiptID===displayedInvoice ? null :
+        <div className="receive-credit" key={row.id}>
+          <PaymentMark/>
+          <p><strong>{row.amount.toLocaleString("en-US")} sats</strong>{" "}
+            <span>received via {row.kind==="Ark transfer"?"Ark":"Lightning"}.</span>
+          </p>
+          <Button variant="quiet" onClick={()=>setReceipt(row)}>
+            View receipt <ChevronRight aria-hidden="true"/>
+          </Button>
+        </div>)}
+      {state.receiving?.deposits?.map(coin=><p className="receive-deposit" key={coin.outpoint}>
+        <Clock3 aria-hidden="true"/><span>{coin.value.toLocaleString()} sats detected on Bitcoin · {coin.confirmed?"confirmed, awaiting conversion":"waiting for confirmation"}</span>
+      </p>)}
+      {conversion?.phase==="completed"&&conversion.id!==initialConversion.current&&conversion.review&&
+        <div className="receive-credit"><PaymentMark/><p>{Number(conversion.review.net).toLocaleString()} sats converted into Ark.</p></div>}
+    </div>
+    {receipt&&<ActivityReceipt row={receipt} onClose={()=>setReceipt(undefined)}/>}
+  </>;
 }

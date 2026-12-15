@@ -15,6 +15,8 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.net.Uri
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -23,35 +25,116 @@ private const val CHANNEL = "trade_updates"
 private const val NOTICE_ID = 1
 private const val SYNC_CHANNEL = "trade_sync"
 private const val SYNC_ID = 2
+private const val TEST_ID = 3
+private const val REMINDER_ID = 4
 
-internal val Context.openUpdatesAction get() = "${packageName}.OPEN_UPDATES"
+private val Context.openUpdatesAction get() = "${packageName}.OPEN_UPDATES"
 
-private fun Context.openUpdates() = PendingIntent.getActivity(this, 0,
-    Intent(this, MainActivity::class.java).setAction(openUpdatesAction), PendingIntent.FLAG_IMMUTABLE)
+private fun Context.openUpdates(tag: String = "") = PendingIntent.getActivity(this, tag.hashCode(),
+    Intent(this, MainActivity::class.java).setAction(openUpdatesAction).putExtra("notice", tag),
+    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+private fun Context.alert(title: String, body: String, tag: String): NotificationCompat.Builder {
+    val open = openUpdates(tag)
+    fun builder() = NotificationCompat.Builder(this, CHANNEL)
+        .setSmallIcon(R.drawable.ic_arket_notification)
+        .setLocalOnly(true)
+        .setAutoCancel(true)
+        .setContentIntent(open)
+    return builder().setContentTitle(title).setContentText(body)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setPublicVersion(builder().setContentTitle("Arket").setContentText("New update").build())
+}
+
+internal fun Context.clearReminder() {
+    getSystemService(NotificationManager::class.java)?.cancel(REMINDER_ID)
+}
+
+private fun NotificationManager.ensureTradeChannel() {
+    if (Build.VERSION.SDK_INT >= 26 && getNotificationChannel(CHANNEL) == null) {
+        createNotificationChannel(NotificationChannel(
+            CHANNEL, "Trade updates", NotificationManager.IMPORTANCE_DEFAULT
+        ))
+    }
+}
+
+internal fun Context.showReminder(title: String, body: String, tag: String, until: Long) {
+    val manager = getSystemService(NotificationManager::class.java) ?: return
+    val left = until * 1000 - System.currentTimeMillis()
+    if (left <= 0 || !manager.areNotificationsEnabled()) return
+    // Permission can be granted in system settings before trade sync has run.
+    manager.ensureTradeChannel()
+    manager.notify(REMINDER_ID, alert(title, body, tag).setTimeoutAfter(left).build())
+}
 
 internal class TradeNotifications(private val activity: Activity) {
     private val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    private var armed = false
+    var armed = false
+        private set
+    private var pending: String? = null
+
+    // Only an opaque, locally generated tag can be matched after unlock.
+    // Never evaluate data supplied by another app or treat a tap as consent.
+    fun acceptTap(intent: Intent): Boolean {
+        if (intent.action != activity.openUpdatesAction) return false
+        val tag = intent.getStringExtra("notice") ?: return false
+        pending = if (tag.matches(Regex("[a-f0-9]{64}"))) tag else "inbox"
+        intent.action = null
+        intent.removeExtra("notice")
+        return true
+    }
+
+    fun takeTap(): String? = pending.also { pending = null }
 
     private fun permitted() = Build.VERSION.SDK_INT < 33 ||
         activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun prepare() {
-        if (!armed && Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(NotificationChannel(
-                CHANNEL, "Trade updates", NotificationManager.IMPORTANCE_DEFAULT
-            ))
+    private fun channels() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.ensureTradeChannel()
             manager.createNotificationChannel(NotificationChannel(
                 SYNC_CHANNEL, "Trade sync", NotificationManager.IMPORTANCE_LOW
             ).apply { setShowBadge(false) })
         }
+    }
+
+    fun prepare() {
+        if (!armed) channels()
         armed = true
-        if (activity.hasWindowFocus() && !permitted()) {
-            val prefs = activity.getPreferences(Context.MODE_PRIVATE)
-            if (prefs.getBoolean("askedForNotifications", false)) return
-            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
-            prefs.edit().putBoolean("askedForNotifications", true).apply()
-        }
+        TradeReminders.visible = activity.hasWindowFocus()
+        if (canAsk()) askPermission()
+    }
+
+    private fun canAsk() = !permitted() &&
+        !activity.getPreferences(Context.MODE_PRIVATE).getBoolean("askedForNotifications", false)
+
+    private fun askPermission() {
+        if (!activity.hasWindowFocus()) return
+        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        activity.getPreferences(Context.MODE_PRIVATE).edit().putBoolean("askedForNotifications", true).apply()
+    }
+
+    private fun enabled(channel: String) = Build.VERSION.SDK_INT < 26 ||
+        manager.getNotificationChannel(channel)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    fun status(): String = when {
+        canAsk() -> "unknown"
+        !permitted() || !manager.areNotificationsEnabled() || !enabled(CHANNEL) -> "blocked"
+        !enabled(SYNC_CHANNEL) -> "sync_blocked"
+        else -> "enabled"
+    }
+
+    fun settings() {
+        channels()
+        // Granting permission from an empty inbox must not start trade sync.
+        if (canAsk()) return askPermission()
+        val intent = if (Build.VERSION.SDK_INT >= 26) {
+            val channel = permitted() && manager.areNotificationsEnabled()
+            Intent(if (channel) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, if (!enabled(SYNC_CHANNEL) && enabled(CHANNEL)) SYNC_CHANNEL else CHANNEL)
+        } else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${activity.packageName}"))
+        activity.startActivity(intent)
     }
 
     // Start during the transition from the visible activity, never on a timer
@@ -59,43 +142,41 @@ internal class TradeNotifications(private val activity: Activity) {
     fun pause() {
         if (!armed || activity.isFinishing || activity.isChangingConfigurations) return
         try {
-            if (!permitted() || !manager.areNotificationsEnabled()) return
-            if (Build.VERSION.SDK_INT >= 26 &&
-                (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE ||
-                 manager.getNotificationChannel(SYNC_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE)) return
-            ContextCompat.startForegroundService(activity, Intent(activity, TradeSyncService::class.java))
+            if (status() != "enabled") return
+            TradeSyncService.listen(activity)
         } catch (_: RuntimeException) {
             // The wallet can resume on its normal foreground path.
         }
     }
 
     fun resume() {
-        if (armed) activity.stopService(Intent(activity, TradeSyncService::class.java))
+        if (armed) TradeSyncService.stopListening(activity)
     }
 
     fun stop() {
         resume()
         armed = false
+        TradeReminders.visible = false
     }
 
-    fun clear() = manager.cancel(NOTICE_ID)
+    fun clear() {
+        manager.cancel(NOTICE_ID)
+        activity.clearReminder()
+    }
 
-    fun show(title: String, body: String, portrait: String) {
-        if (!permitted() || !manager.areNotificationsEnabled()) return
-        val open = activity.openUpdates()
-        fun builder() = NotificationCompat.Builder(activity, CHANNEL)
-            .setSmallIcon(R.drawable.ic_arket_notification)
-            .setLocalOnly(true)
-            .setAutoCancel(true)
-            .setContentIntent(open)
+    fun test() {
+        channels()
+        check(status() == "enabled")
+        show("Arket test", "Trade notifications can appear on this device.", "", "", true)
+    }
 
-        val notice = builder()
-            .setContentTitle(title)
-            .setContentText(body)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(builder().setContentTitle("Arket").setContentText("New update").build())
+    fun show(title: String, body: String, portrait: String, tag: String, test: Boolean = false) {
+        if (!armed && !test) channels()
+        if (!permitted() || status() == "blocked") return
+        val notice = activity.alert(title, body, tag)
         decodePortrait(portrait)?.let { notice.setLargeIcon(it) }
-        manager.notify(NOTICE_ID, notice.build())
+        if (test) notice.setTimeoutAfter(60_000L)
+        manager.notify(if (test) TEST_ID else NOTICE_ID, notice.build())
     }
 
     // Read the dimensions before allocating a bitmap. Artwork is optional.
@@ -115,9 +196,32 @@ internal class TradeNotifications(private val activity: Activity) {
 class TradeSyncService : Service() {
     private val handler = Handler(Looper.getMainLooper())
 
+    // Activity and service callbacks run on the same main thread. A tap can
+    // pause and resume the activity before Android delivers onStartCommand.
+    // Every accepted launch must reach startForeground, even in that case.
+    companion object {
+        private var wanted = false
+        private var starting = false
+
+        fun listen(context: Context) {
+            if (!wanted && !starting) {
+                ContextCompat.startForegroundService(context, Intent(context, TradeSyncService::class.java))
+                starting = true
+            }
+            wanted = true
+        }
+
+        fun stopListening(context: Context) {
+            if (!wanted) return
+            wanted = false
+            if (!starting) context.stopService(Intent(context, TradeSyncService::class.java))
+        }
+    }
+
     override fun onBind(intent: Intent) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        starting = false
         val status = NotificationCompat.Builder(this, SYNC_CHANNEL)
             .setSmallIcon(R.drawable.ic_arket_notification)
             .setContentTitle("Listening for trade updates")
@@ -132,10 +236,12 @@ class TradeSyncService : Service() {
             if (Build.VERSION.SDK_INT >= 29)
                 startForeground(SYNC_ID, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             else startForeground(SYNC_ID, status)
+            if (!wanted) stopSelf(startId)
             // Bound even pre-Android 15 devices below the six-hour system limit.
-            handler.postDelayed({ stopSelf() }, 6 * 60 * 60_000L - 60_000L)
+            else handler.postDelayed({ stopSelf(startId) }, 6 * 60 * 60_000L - 60_000L)
         } catch (_: RuntimeException) {
-            stopSelf()
+            wanted = false
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }

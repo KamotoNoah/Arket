@@ -1,5 +1,5 @@
-import {CHAIN,DEPLOYMENT} from "../deployment";
-import {escrowRenewalAt,needsEscrowRenewal,rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeMember} from "../trade/model";
+import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
+import {rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeMember} from "../trade/model";
 import {ServiceError,coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
@@ -20,7 +20,7 @@ import {
   type WalletKeys
 } from "./keys";
 import {walletLockName, walletLockWaitMs, decryptPhrase, encryptPhrase, openReload, sealReload, exportDeviceVaultKey, openDeviceVault, vaultDeviceBinding, type VaultEnvelope } from "./vault";
-import { installVault, loadVault, loadWalletSettings, loadReplicas,receivingEnabled,delegationEnabled,completeDiscovery,reservationRestorePending,deviceScope,offerPresets,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
+import { installVault, loadVault, loadWalletSettings, loadReplicas,receivingEnabled,delegationEnabled,completeDiscovery,reservationRestorePending,deviceScope,offerPresets,automaticSaleFunding,tradeUpdateRead,cachedTrades,cachedActivity,walletSnapshotWriter } from "./storage";
 import { type RecoveryReplicas, validateReplicas, decodeRecovery } from "./recovery";
 import { RecoveryReaders } from "./recovery-readers";
 import { RecoveryOutbox } from "./recovery-outbox";
@@ -71,7 +71,7 @@ import {tradeFollowUp,tradeRetention,retainTradeFeedback,retainTradeContext as s
 import {tradeSession,tradeCommands,needsPendingDetail,pendingCommandKind,type SavedCommand} from "./trade-runtime";
 import {recipientRecoveryRequired} from "./trade";
 import {installTradeMember} from "./trade";
-import {hasPayoutPreparation} from "../trade/lifecycle";
+import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "../trade/lifecycle";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {activityPage,observeWallet,walletActivity,type ActivityRequest} from "./activity";
@@ -189,7 +189,7 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     busy,
     syncBusy:()=>!current()||admission.busy(),
     enqueue:work=>{void admission.enqueue(work);},
-    isBuyer:trade=>roleOf(trade,tradeActor(owner,trade.id))==="buyer",
+    role:trade=>roleOf(trade,tradeActor(owner,trade.id)),
     checkRenewal:async(id,generation)=>{
       if(!connection)await handle({method:"connect"});
       if(busy())throw new FinancialBusy("Waiting for the current wallet operation.");
@@ -299,6 +299,7 @@ function observeOrdinaryPayment(active:NonNullable<typeof connection>,owner:type
   paymentRead=read;return read.work;
 }
 let receiving:ReceivingSession|undefined;
+let receiveViewOpen=false;
 let trading:(ReturnType<typeof tradeSession>&{
   account:(trade:Trade)=>Promise<unknown>;retryReputation:()=>Promise<void>;refreshReputation:()=>Promise<void>;
 })|undefined;
@@ -407,7 +408,7 @@ function trades(){
     },
     reservationsKnown:()=>current()&&!state.marketRecoveryRequired&&state.inputBindingsKnown!==false,
     currentProgress:id=>current()?state.tradeFeedback?.[id]:undefined,
-    progress:(id,stage,pending,funding,trade)=>{if(!current())return;state={...state,timings:{...timings}};recordTradeProgress({id,stage,pending,funding,trade});self.postMessage({state});},
+    progress:(id,stage,pending,funding,trade,takeRecovery)=>{if(!current())return;state={...state,timings:{...timings}};recordTradeProgress({id,stage,pending,funding,trade,takeRecovery});self.postMessage({state});},
     refresh:async()=>{if(!current())return;await observation?.refresh().catch(()=>{});if(current()){publishFinancialRecovery();trading?.reconcile();}},
   });
   trading={...session,account:accountStanding,retryReputation,refreshReputation:()=>publishStanding().catch(()=>{})};
@@ -487,10 +488,12 @@ async function adopt(phrase: string) {
     diagnosticStage("session.adopt.identity",at);at=performance.now();
     // Local authenticated records establish exclusions before ordinary dispatch.
     // Remote recovery remains an explicit marketplace/retained-operation action.
-    const [recovered, settings, retained] = await Promise.all([
+    const [recovered, settings, retained, autoFundSales] = await Promise.all([
       localFinancialReservations(next.accountID, next.recovery),
       loadWalletSettings(),
       loadRetainedEscrowInputs(next.accountID,next.recovery),
+      // An unreadable preference leaves new offers manual without blocking unlock.
+      automaticSaleFunding(next,undefined,changed).catch(()=>false),
     ]);
     changed();
     // The last validated network and balance display open immediately; live
@@ -517,6 +520,7 @@ async function adopt(phrase: string) {
       recoveryLocations: settings.recoveryLocations,
       receivingEnabled: settings.receivingEnabled,
       delegationEnabled: settings.delegationEnabled,
+      automaticSaleFunding: autoFundSales,
       discoveryRequired: settings.discoveryRequired,
       marketRecoveryRequired: settings.marketRecoveryRequired,
       ...(saved?{address:saved.address,totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
@@ -627,6 +631,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
     {current,reservationsKnown:()=>!state.marketRecoveryRequired,
       maintenanceAllowed:reviewedWithdrawal=>current()&&!ordinaryBitcoinBusy()&&(reviewedWithdrawal||!withdrawals?.running)&&!state.ordinaryCheckNeeded,
       receiving:()=>current()&&!!state.receivingEnabled,
+      watchingDeposit:()=>receiveViewOpen||BigInt(state.receiving?.pendingSats??"0")>0n,
       delegating:()=>current()&&!!state.delegationEnabled&&!ordinaryBitcoinBusy(),
       boardingChanged:next=>{
         if(!current()||!state.receivingEnabled)return;
@@ -754,6 +759,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
 
 function discardKeys(yieldWriter=false) {
   lockGeneration++;
+  receiveViewOpen=false;
   disputeDeliveries?.close();
   disputeDeliveries = undefined;
   // The SDK wallet belongs to the discarded session: its subscriptions,
@@ -762,7 +768,7 @@ function discardKeys(yieldWriter=false) {
   const active=sessionWallet;connection=sessionWallet=undefined;opening=undefined;
   const closing=active?.close().catch(()=>{});
   tradeQueue?.close();tradeQueue=undefined;
- marketObservation?.stop?.();marketObservation=undefined;
+ marketObservation?.stop?.();marketObservation=undefined;marketIdle=false;
   withdrawals?.close();withdrawals=undefined;
   observation?.close();observation=undefined;
   bitcoinExit?.abort();
@@ -895,7 +901,7 @@ function canCollectExits() {
   return !!keys&&!!connection&&!ordinaryBitcoinBusy()&&!withdrawals?.running;
 }
 async function escrowPublicKey(binding:EscrowBinding) {
-  if(binding.keys?.operator!==walletNetwork.signer.slice(2))
+  if(!knownSigner(binding.keys?.operator,walletNetwork.signer.slice(2)))
     throw new Error("Recovery exit differs from the configured platform.");
   const child=escrowKey(keys!,binding.tradeID,binding.generation);
   try { return hex(await SingleKey.fromPrivateKey(child).xOnlyPublicKey()); }
@@ -962,7 +968,10 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     }
     if(keys===owner&&error instanceof WalletPaymentPending)state={...state,ordinaryCheckNeeded:true};
     const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
-    if(keys===owner&&command.method==="tradeAction"&&!(error instanceof FinancialBusy)){
+    // The saved take is now owned by the journal retry. Finishing the UI
+    // command must not replace that progress with a second acceptance prompt.
+    const recovering=feedback?.takeRecovery&&feedback.pending&&error instanceof FinancialPending;
+    if(keys===owner&&command.method==="tradeAction"&&!recovering&&!(error instanceof FinancialBusy)){
       recordTradeProgress({id:command.trade.id,stage:feedback?.stage??"Checking your trade",funding:feedback?.funding,pending:false,
         blocked:tradeProgressBlock(error),
         error:walletErrorMessage(error)??"The next trade step couldn’t be verified. Your saved records are intact."});self.postMessage({state});
@@ -971,13 +980,13 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
   }finally{
     if(keys===owner){
       const feedback=command.method==="tradeAction"?state.tradeFeedback?.[command.trade.id]:undefined;
-      if(feedback?.pending)recordTradeProgress({...feedback,pending:false});
+      if(feedback?.pending&&!feedback.takeRecovery)recordTradeProgress({...feedback,pending:false});
       state={...state,timings:{...timings}};self.postMessage({state});
     }
   }
 }
 
-async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"resume"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
+async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
   if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
   if(command.method==="service")throw new Error("Service requests use the session owner.");
@@ -1075,6 +1084,14 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
   if(command.method==="receiveLightning"){
     const lightningInvoiceID=await receiving!.receive(command);
     return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
+  }
+  if(command.method==="automaticSaleFunding"){
+    const owner=keys,session=state.sessionActor;
+    const current=()=>requireUnlockedSession(owner,session);
+    const enabled=await automaticSaleFunding(owner,command.enabled,current);
+    current();
+    state={...state,automaticSaleFunding:enabled};
+    return {state};
   }
   if(command.method==="delegation"){
     const owner=keys;
@@ -1407,7 +1424,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
     if (!recoveryReaders?.active || !outbox)
       throw new Error("Open this wallet before saving its exit material.");
     const request=command.request,binding=request?.binding;
-    if(!binding || JSON.stringify(request).length>4000 || binding.keys?.operator!==walletNetwork.signer.slice(2))
+    if(!binding || JSON.stringify(request).length>4000 || !knownSigner(binding.keys?.operator,walletNetwork.signer.slice(2)))
       throw new Error("Recovery exit needs complete material for the configured platform.");
     const owner=await escrowPublicKey(binding);
     const destination=await onchainAddress(keys.bitcoin);
@@ -1956,6 +1973,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"r
 // capture their account/session and reject stale results.
 // Errors are deliberately bounded messages, never SDK causes or input values.
 let marketObservation:{id:string;stop?:()=>void}|undefined;
+let marketIdle=false;
 self.onmessage = (
   event: MessageEvent<{ id: string; command: WalletCommand }>,
 ) => {
@@ -1969,6 +1987,8 @@ self.onmessage = (
   if(reportTorRoute&&["inspect","create","protect","unlock","restore"].includes(command.method))
     void rawCoordinator(reportTorRoute).catch(()=>reportTorRoute(false));
   if(command.method==="networkChanged"){financialJournal?.invalidateFinalize();return;}
+  if(command.method==="marketIdle"){marketIdle=command.idle;return;}
+  if(command.method==="receiveView"){receiveViewOpen=command.open&&state.status==="unlocked";return;}
   if (command.method === "retryTorRelay") {
     if (reportTorRoute) void rawCoordinator(reportTorRoute).then(channel => channel.wake(), () => reportTorRoute(false));
     return;
@@ -1976,7 +1996,13 @@ self.onmessage = (
   if(command.method==="resume"){
     // Returning to the foreground is a real change of conditions: relay
     // backoff restarts, pending retries dial now and idle sockets are probed.
-    if(keys&&state.status==="unlocked"){recoveryReaders?.active?.wake();wakeCoordinator();outbox?.wake();}
+    if(keys&&state.status==="unlocked"){
+      recoveryReaders?.active?.wake();wakeCoordinator();outbox?.wake();
+      tradeQueue?.wake();
+      if(financialJournal?.operations.size)refreshFinancialRecovery();
+      if(state.writer?.activeOperation)writer?.reconcile();
+      receiving?.receivingHint();
+    }
     return;
   }
   if(command.method==="yieldWriter"){
@@ -2077,7 +2103,7 @@ self.onmessage = (
    marketObservation?.stop?.();marketObservation=entry;
    void coordinator().then(channel=>{
     if(marketObservation!==entry||keys!==owner||state.sessionActor!==session||!owner)throw new Error("Wallet session changed.");
-    entry.stop=channel.observe(command.after!,change=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,change}});},error=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,error:error?.message,code:(error as {code?:string})?.code}});});
+    entry.stop=channel.observe(command.after!,change=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,change}});},error=>{if(marketObservation===entry)self.postMessage({serviceEvent:{observer:entry.id,error:error?.message,code:(error as {code?:string})?.code}});},()=>marketIdle);
     self.postMessage({id,result:{}});
    }).catch(error=>self.postMessage({id,error:error.message}));return;
   }

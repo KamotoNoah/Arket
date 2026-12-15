@@ -2,6 +2,8 @@
 
 If your available balance looks wrong, check Activity → Wallet payments for a trade lock or unfinished payment. Reserved sats can’t fund another payment.
 
+Tap the eye beside your balance to hide amounts on Home, including trade amounts and payment confirmations. Tap it again to show them. Opening a trade, payment or Activity still shows the amounts.
+
 ## A trade has locked my sats
 
 Selling 100,000 sats? You might see 105,000 sats locked once you secure the trade. The extra 5,000 sats are [your deposit](../market/deposits-fees.md).

@@ -57,7 +57,7 @@ export const features = [
 ];
 
 const escrow = entry("how/behind-a-trade", "Who signs, what renews and what happens in a dispute.",
-  ["escrow", "who controls escrow", "is my bitcoin safe", "what am I signing", "2 of 3", "escrow renewal", "multisig"]);
+  ["escrow", "who controls escrow", "is my bitcoin safe", "what am I signing", "2 of 3", "escrow renewal", "renewal pending", "signing key", "key rotation", "multisig"]);
 
 export const topics = [
   { id: "market", title: "Buying and selling", articles: [
@@ -71,12 +71,13 @@ export const topics = [
     entry("problems/trade-payment", "Late payments, missing Bitcoin, missed deadlines and expired offers.",
       ["where is my bitcoin", "missing payment", "paid but no bitcoin", "seller not responding", "seller won’t release",
         "seller hasn’t released bitcoin", "paid twice", "money stuck", "money missing", "trade stuck", "how long can I wait",
-        "waiting for maker approval", "chat closed", "order expired", "I paid the seller", "trade updates"]),
+        "waiting for maker approval", "chat closed", "order expired", "I paid the seller", "trade updates",
+        "android notifications", "trade sync", "reminders", "checking your saved contribution", "compensation pending"]),
     entry("problems/cancel-dispute", "Who decides and what you could lose.", ["cancel trade", "open dispute", "trade dispute"]),
     escrow,
   ] },
   { id: "wallet", title: "Your wallet", articles: [
-    entry("wallet/receive", "Move Bitcoin on-chain, on Ark or over Lightning.", ["add funds", "deposit bitcoin", "fund my wallet", "withdraw", "withdraw bitcoin", "send bitcoin", "receive bitcoin", "qr code", "invoice", "lightning"]),
+    entry("wallet/receive", "Move Bitcoin on-chain, on Ark or over Lightning.", ["add funds", "top up", "shortfall", "deposit bitcoin", "fund my wallet", "withdraw", "withdraw bitcoin", "send bitcoin", "receive bitcoin", "qr code", "invoice", "lightning"]),
     entry("wallet/balance", "Find reserved, locked or incoming sats. Check a pending payment.",
       ["where are my sats", "balance wrong", "locked funds", "bitcoin missing", "missing bitcoin", "wallet payment missing", "lightning refund", "wallet payment stuck"]),
     entry("wallet/renewal", "Offline renewal and what it can cost.", ["offline renewal"]),
@@ -96,6 +97,8 @@ export const insideArket = {
     entry("how/ark", "How Ark handles on-chain payments and Lightning swaps.", ["what is Ark", "how does Ark work", "what is a VTXO"]),
     escrow,
     entry("how/escrow-movements", "Follow each transaction in a 100,000-sat sale.", ["PSBT"]),
+    entry("how/checkpoints", "Why the wallet waits for the provider’s payout signature.",
+      ["checkpoint", "checkpoint signatures", "one-shot submission", "two-phase submission", "operator reclaim", "Ark provider trust"]),
     entry("how/nostr", "What the relay, Arket and your partner can see.", ["is chat private", "privacy", "encrypted chat"]),
   ],
 };
@@ -122,7 +125,7 @@ function normalize(text: string) {
     .replace(/\brefunds?\b/g, "return")
     .replace(/\bbtc\b/g, "bitcoin")
     .replace(/\b(back up|backups)\b/g, "backup")
-    .replace(/\b(payments|trades|offers|timers|messages|disputes|premiums|vtxos|psbts)\b/g, word => word.slice(0, -1));
+    .replace(/\b(payments|trades|offers|timers|messages|disputes|premiums|vtxos|psbts|checkpoints)\b/g, word => word.slice(0, -1));
 }
 
 const entries = [

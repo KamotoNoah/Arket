@@ -11,7 +11,13 @@ import {labCommand,labFixture,labRate,LAB_TIME} from "../src/dev/trade-scenes";
 import {details,tradeMembershipRequired} from "../src/trade/model";
 
 const wait=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
-const until=async(check:()=>boolean)=>{for(let i=0;i<200;i++){if(check())return;await act(wait);}throw new Error("Market read fixture did not converge.");};
+const until=async(check:()=>boolean)=>{
+ const deadline=performance.now()+10_000;
+ while(!check()){
+  if(performance.now()>=deadline)throw new Error("Market read fixture did not converge.");
+  await act(wait);
+ }
+};
 const deferred=()=>{let resolve!:(trade:Trade)=>void;const promise=new Promise<Trade>(done=>resolve=done);return {promise,resolve};};
 
 export async function disputeRenewalProbe(){

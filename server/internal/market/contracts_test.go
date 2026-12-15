@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 )
 
 func TestContractRequiresIndependentKeys(t *testing.T) {
@@ -39,7 +40,7 @@ func TestContractRequiresIndependentKeys(t *testing.T) {
 }
 
 func TestCompiledContractParity(t *testing.T) {
-	raw, err := marketSDKFixture(`import {contractVectors} from "./web/test/contract-vectors.ts"; console.log(JSON.stringify(await contractVectors()));`).CombinedOutput()
+	raw, err := walletfixture.Command(t.Context(), `import {contractVectors} from "./web/test/contract-vectors.ts"; console.log(JSON.stringify(await contractVectors()));`).CombinedOutput()
 	if err != nil {
 		t.Fatalf("compile and verify wallet contracts: %v\n%s", err, raw)
 	}

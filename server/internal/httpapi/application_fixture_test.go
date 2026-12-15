@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -12,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"testing"
@@ -93,12 +93,11 @@ func (b *browser) fundFixtureTake(t *testing.T, trade wire.Trade, reader *tradeI
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e",
+	cmd := walletfixture.Command(t.Context(),
 		`import {takeReturnFixture} from './web/test/trade-fixture.ts';
 		const [offer, actor, operation, fiat, rate, checkpoint,batch]=process.argv.slice(1);
 		console.log(JSON.stringify(await takeReturnFixture(JSON.parse(offer),actor,operation,fiat,JSON.parse(rate),checkpoint,batch==="true")));`,
 		string(offer), b.actor, operation, fiat, string(encoded), b.api.TradeAuthority.CheckpointScript, fmt.Sprint(len(batch) > 0 && batch[0]))
-	cmd.Dir = "../../.."
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build take return: %v: %s", err, raw)
@@ -166,7 +165,7 @@ func fixtureRequest(api *API, author nostr.PubKey, token, operation string, inpu
 	}
 	raw, _ := json.Marshal(input)
 	id := randomToken()
-	request := wire.ServiceRequest{Protocol: "arket.service.v1", Network: "mutinynet", Service: fixtureService.Hex(), Id: id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32], Operation: wire.ServiceRequestOperation(operation), Payload: string(raw), Digest: serviceDigest(string(raw)), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
+	request := wire.ServiceRequest{Protocol: "arket.service.v1", Network: market.Network, Service: fixtureService.Hex(), Id: id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:32], Operation: wire.ServiceRequestOperation(operation), Payload: string(raw), Digest: serviceDigest(string(raw)), Reply: author.Hex(), Expires: time.Now().Unix() + 60}
 	if token != "" {
 		request.Session = &token
 	}

@@ -15,4 +15,9 @@ for (const network of ["mainnet", "mutinynet"]) {
     const value = JSON.parse(literal);
     assert.equal(CHAIN[field], value || undefined, network + ' ' + key);
   }
+  const retired = go.match(/var retiredSigners = .*?\{([^}]+)\}/)?.[1].match(/[0-9a-f]{66}/g);
+  assert.deepEqual(CHAIN.retiredSigners,retired,network+" signing key history");
+  const pins=[CHAIN.signer,...retired];
+  assert.ok(pins.every(key=>/^0[23][0-9a-f]{64}$/.test(key)));
+  assert.equal(new Set(pins.map(key=>key.slice(2))).size,pins.length);
 }

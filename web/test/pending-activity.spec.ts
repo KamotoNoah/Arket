@@ -32,7 +32,12 @@ async function openPresetManager(page:import("@playwright/test").Page){
 }
 
 async function fixture(page:import("@playwright/test").Page,name:"templateFixture"|"pendingActivityFixture"){
- const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false,fs:{allow:[process.cwd(),realpathSync("node_modules")]}}});
+ const server=await createServer({configFile:"web/vite.config.ts",
+  // Include the fixture's worker imports before the first page opens. Late
+  // optimization otherwise invalidates the dynamic import on a cold cache.
+  cacheDir:"../.local/vite-pending-activity",
+  optimizeDeps:{entries:["test/pending-activity-browser.tsx","src/wallet/worker.ts","src/wallet/lnurl-payer.worker.ts"]},
+  server:{host:"127.0.0.1",port:0,strictPort:false,hmr:false,fs:{allow:[process.cwd(),realpathSync("node_modules")]}}});
  await server.listen();const address=server.httpServer!.address();if(!address||typeof address==="string")throw Error("No fixture address");
  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
  await page.evaluate(async name=>{const module=await import(/* @vite-ignore */ "/test/"+"pending-activity-browser.tsx");(window as any).review=await module[name]();},name);
@@ -105,7 +110,7 @@ test("a refused template edit reloads the collection without replacing the offer
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
   for(let i=0;i<4;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
-  const review=dialog.getByRole("button",{name:"Confirm offer terms",exact:true});
+  const review=dialog.getByRole("button",{name:"Create offer draft",exact:true});
   await expect(review).toBeEnabled();
   const manager=await openPresetManager(page);
   await manager.getByLabel("Template name").fill("Refused rename");
@@ -133,7 +138,6 @@ for(const failed of [false,true])test(`template settings retain ordering across 
   await manager.getByRole("button",{name:"Rename",exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>(window as any).heldWrite.entered)).toBe(true);
   await manager.getByRole("button",{name:"Close Offer presets",exact:true}).click();
-  await dialog.getByRole("button",{name:"Confirm offer terms",exact:true}).click();
   await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).review.stats.offers)).toBe(1);
   await page.evaluate(()=>(window as any).review.show());await expect(dialog.getByLabel("Offer template")).toHaveCount(0);

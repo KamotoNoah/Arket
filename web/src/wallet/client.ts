@@ -1,4 +1,5 @@
 import {DEPLOYMENT} from "../deployment";
+import {installed as shell,mobileShell,appVisible as visible} from "../installed";
 import {nativeOnionWebSocket} from "../relay-route";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
@@ -13,7 +14,6 @@ function download(name:string,blob:Blob){
 
 // Set only by an installed shell that has applied its real Tor proxy.
 export const nativeTor=import.meta.env?.MODE==="native"&&(globalThis as {arketTorRoute?:true}).arketTorRoute===true;
-const shell=import.meta.env?.MODE==="native"?(globalThis as {__TAURI__?:{core:{invoke<T>(command:string,args:object):Promise<T>}}}).__TAURI__?.core:undefined;
 let torRoute:TorRoute|undefined=nativeTor?"idle":undefined;
 let worker: Worker | undefined;
 // Optional local diagnostics observes the existing worker; it never starts a wallet.
@@ -25,30 +25,48 @@ export function observeWalletWorker(observer:(worker:Worker|undefined)=>void) {
 // Invalidate continuity immediately; defer one transport wake for an actual
 // offline/hidden episode. Focus alone neither reconnects nor starts a wallet.
 let interrupted=false,resumeTimer:ReturnType<typeof setTimeout>|undefined;
-const visible=()=>globalThis.document?.visibilityState!=="hidden";
-function resume(){
-  if(!interrupted||!visible()||expireIdle()||globalThis.navigator?.onLine===false)return;
-  if(resumeTimer){interrupted=false;return;}
+let canRest=false,marketIdle=false,offline=false,backgroundWake=false;
+function syncVisibility(){
+  const idle=canRest&&!visible()&&state.status==="unlocked";
+  if(idle===marketIdle)return;
+  marketIdle=idle;
+  worker?.postMessage({command:{method:"marketIdle",idle}});
+  if(!idle&&!visible()){interrupted=true;resume(true);}
+}
+function resume(background=false){
+  if(!interrupted||(!visible()&&!background)||expireIdle()||offline||globalThis.navigator?.onLine===false)return;
+  if(resumeTimer){backgroundWake||=background;interrupted=false;return;}
   const instance=worker,session=state.sessionActor;
   interrupted=false;
   if(!instance||state.status!=="unlocked")return;
+  backgroundWake=background;
   resumeTimer=setTimeout(()=>{
     resumeTimer=undefined;
     if(worker!==instance||state.sessionActor!==session||state.status!=="unlocked")return;
-    if(!visible()||globalThis.navigator?.onLine===false){interrupted=true;return;}
+    if((!visible()&&(!backgroundWake||marketIdle))||offline||globalThis.navigator?.onLine===false){interrupted=true;return;}
     instance.postMessage({command:{method:"resume"}});
     if(state.preparation?.phase==="paused")void prepare();
   },100);
 }
-for(const event of ["offline","online"])
-  globalThis.addEventListener?.(event,()=>{
-    worker?.postMessage({command:{method:"networkChanged"}});
-    if(event==="offline")interrupted=true;else resume();
-  });
-globalThis.document?.addEventListener("visibilitychange",()=>{
+function networkChanged(online:boolean){
+  offline=!online;
+  worker?.postMessage({command:{method:"networkChanged"}});
+  interrupted=true;
+  if(online)resume(!!shell&&!marketIdle);
+}
+for(const event of ["offline","online"])globalThis.addEventListener?.(event,()=>networkChanged(event==="online"));
+function onVisibility(){
+  syncVisibility();
   if(!visible()){interrupted=true;persistActivity();}
   else foreground();
-});
+}
+globalThis.document?.addEventListener("visibilitychange",onVisibility);
+if(shell){
+  globalThis.addEventListener("arket-visibility",onVisibility);
+  globalThis.addEventListener("arket-wake",()=>{interrupted=true;foreground();});
+  globalThis.addEventListener("arket-network",()=>networkChanged(true));
+  globalThis.addEventListener("arket-offline",()=>networkChanged(false));
+}
 function foreground(){
   if(!visible()||expireIdle())return;
   resume();
@@ -71,6 +89,7 @@ let loggingOut:Promise<void>|undefined;
 let restarting=false;
 let idleTimer:ReturnType<typeof setTimeout>|undefined;
 let lastActive=0;
+let lockEpoch=0;
 let idleMinutes:LockMinutes=readLockMinutes();
 function expireIdle(){
   if(state.status!=="unlocked"||!idleMinutes||Date.now()-lastActive<idleMinutes*60_000)return false;
@@ -122,9 +141,11 @@ function update(next: WalletState,resumedActivity?:number) {
   for (const listener of listeners) listener();
 }
 function lockWorker(message:string,next?:WalletState,terminate=false,yielded=false) {
+  lockEpoch++;
   next??={status:state.status==="backup"?"empty":"locked",connected:false};
   clearTimeout(idleTimer);idleTimer=undefined;
   savedSession.close(yielded);
+  canRest=marketIdle=false;
   clearTimeout(resumeTimer);resumeTimer=undefined;interrupted=false;
   const active=worker;
   if(terminate){
@@ -318,21 +339,44 @@ function start(): Worker {
   return instance;
 }
 function reloadOptions(){
+  // A phone process can disappear without observing a subsequent device
+  // lock. Restore navigation after reauthentication, never an old unlock.
+  if(mobileShell)return {};
   const ticket=reloadTicket();
   return ticket?{reloadTicket:ticket}:{};
 }
-const deviceShell=import.meta.env?.MODE==="native"&&(globalThis as {arketAndroidShell?:true}).arketAndroidShell===true
-  ?(globalThis as {__TAURI__?:{core:{invoke<T>(command:string,args:object):Promise<T>}}}).__TAURI__?.core:undefined;
+const deviceShell=mobileShell?shell:undefined;
 export type DeviceVaultAccess={available:boolean;enabled:boolean;noneEnrolled:boolean};
-let deviceVaultBusy=false;
+let deviceVaultBusy:Promise<void>|undefined;
+if(shell)globalThis.addEventListener("arket-lock",()=>{
+  if(loggingOut||restarting)return;
+  if(state.status==="empty"&&!calls.size)return;
+  const starting=state.status==="loading";
+  // Also invalidate a pending inspect, biometric prompt or unlock response.
+  const setup=state.status==="empty"||state.status==="backup";
+  lockWorker("Wallet locked.",setup?{status:"empty",connected:false}:undefined,
+    state.status!=="unlocked");
+  void savedSession.invalidate().catch(()=>{});
+  if(starting){
+    const locked=state;
+    void loadVault().then(vault=>{if(state===locked&&!vault)update({status:"empty",connected:false});}).catch(()=>{});
+  }
+});
 async function deviceVault<T>(action:"status"|"enable"|"unlock"|"disable",password?:string):Promise<T|undefined>{
   if(!deviceShell)return;
-  if(deviceVaultBusy)throw new Error("Finish the current biometric request first.");
   const expected=action==="unlock"?"locked":"unlocked";
   if(action!=="status"&&state.status!==expected)throw new Error("Wallet changed.");
-  const instance=worker,session=state.sessionActor;
-  const current=()=>worker===instance&&session===state.sessionActor&&(action==="status"||state.status===expected);
-  deviceVaultBusy=true;
+  const instance=worker,session=state.sessionActor,epoch=lockEpoch;
+  const current=()=>epoch===lockEpoch&&worker===instance&&session===state.sessionActor&&(action==="status"||state.status===expected);
+  // A lock can render the password screen before the OS finishes dismissing
+  // the last prompt. Only a read may wait across that boundary.
+  while(deviceVaultBusy){
+    if(action!=="status")throw new Error("Finish the current biometric request first.");
+    await deviceVaultBusy;
+    if(!current())return;
+  }
+  let finish!:()=>void;
+  deviceVaultBusy=new Promise<void>(resolve=>{finish=resolve;});
   try{
     const vault=await loadVault();
     if(!vault||!current())return;
@@ -342,7 +386,9 @@ async function deviceVault<T>(action:"status"|"enable"|"unlock"|"disable",passwo
       const raw=(await rpc({method:"deviceVaultKey",binding,password:password!})).deviceVaultKey!;
       try{if(!current())throw new Error("Wallet changed.");key=btoa(String.fromCharCode(...raw));}finally{raw.fill(0);}
     }
-    const result=await deviceShell.invoke<T&{key?:string}>("device_vault",{action,binding,...(key?{key}:{})});
+    const result=await deviceShell.invoke<T&{key?:string;hardwareUnavailable?:boolean}>("device_vault",{action,binding,...(key?{key}:{})})
+      .catch(()=>{throw new Error("Biometric access was not completed. Use your wallet password.");});
+    if(result?.hardwareUnavailable)throw new Error("This device can’t protect the wallet key with biometrics. Use your wallet password.");
     if(!current()){
       if(action==="enable")await deviceShell.invoke("device_vault",{action:"disable",binding}).catch(()=>{});
       throw new Error("Wallet changed.");
@@ -355,7 +401,7 @@ async function deviceVault<T>(action:"status"|"enable"|"unlock"|"disable",passwo
       return;
     }
     return result;
-  }finally{deviceVaultBusy=false;}
+  }finally{deviceVaultBusy=undefined;finish();}
 }
 export async function withLockedWalletForRestart(restart:()=>Promise<void>){
   if(restarting||loggingOut||activeEffects||deviceVaultBusy||savedSession.busy||state.status==="loading")
@@ -370,6 +416,11 @@ export async function withLockedWalletForRestart(restart:()=>Promise<void>){
 }
 
 export const wallet = {
+  restWhenHidden(value:boolean){
+    if(!shell)return;
+    canRest=value;
+    syncVisibility();
+  },
   warmUnlock() {
     // Start only the module. No wallet command or credential leaves the form.
     if(nativeTor||worker||state.status!=="locked"||loggingOut||restarting)return;
@@ -431,7 +482,9 @@ export const wallet = {
   destination:(value:string)=>rpc({method:"destination",value}),
   activity:(request:import("./activity").ActivityRequest)=>rpc({method:"activity",...request}),
   receiveBitcoin:(enabled?:boolean)=>rpc({method:"receiveBitcoin",enabled}),
+  receiveView:(open:boolean)=>worker?.postMessage({command:{method:"receiveView",open}}),
   delegation:(enabled:boolean)=>rpc({method:"delegation",enabled}),
+  setAutomaticSaleFunding:(enabled:boolean)=>rpc({method:"automaticSaleFunding",enabled}),
   retryDelegation:()=>rpc({method:"retryDelegation"}),
   receiveLightning:(amount?:string,id?:string,reusable?:boolean)=>rpc({method:"receiveLightning",amount,id,reusable}),
   quoteLightning:(invoice:string,target?:string)=>rpc({method:"quoteLightning",invoice,target}),
@@ -493,6 +546,7 @@ export const wallet = {
     if(state.status!=="unlocked"||!account)return Promise.reject(new Error("Unlock your wallet first."));
     // Stop signing, subscriptions, retries and queued callers before storage I/O.
     lockWorker("Wallet logged out.",{status:"loading",connected:false,loggingOut:true},true);
+    let removed=false;
     const work=(async()=>{
       // Worker termination and Web Lock release can complete on separate turns.
       await navigator.locks.request(walletLockName(account),{signal:AbortSignal.timeout(walletLockWaitMs)},async lock=>{
@@ -502,13 +556,16 @@ export const wallet = {
           if(vault?.accountID===account)await deviceShell.invoke("device_vault",{action:"disable",binding:vaultDeviceBinding(vault)});
         }
         await removeVault(account);
+        removed=true;
       });
-      update({status:"empty",connected:false});
       // An installed app returns to its connection choice: the next wallet
       // never inherits the route, and nothing opens before it is made.
       await shell?.invoke<void>("leave_wallet",{});
+      update({status:"empty",connected:false});
     })().catch(error=>{
-      update({status:"locked",connected:false,logoutError:"The saved sign-in could not be removed. Your wallet is locked. Unlock it to try again."});
+      update(removed?
+        {status:"empty",connected:false,logoutError:"Your saved sign-in was removed. Arket couldn’t open connection settings."}:
+        {status:"locked",connected:false,logoutError:"The saved sign-in could not be removed. Your wallet is locked. Unlock it to try again."});
       throw error;
     }).finally(()=>{if(loggingOut===work)loggingOut=undefined;});
     loggingOut=work;return work;
@@ -522,14 +579,17 @@ const subscribe = (listener: () => void) => {
 };
 export const useWallet = () => useSyncExternalStore(subscribe, () => state);
 function resumeSavedSession(){
-  if(restarting)return Promise.resolve(false);
+  if(restarting||mobileShell)return Promise.resolve(false);
   return savedSession.resume(
     ()=>!calls.size&&(state.status==="locked"||state.status==="loading"),
     handoff=>send({method:"inspect",handoff}),
   );
 }
 async function openBrowserWallet(){
-  if(await resumeSavedSession())return;
+  // A phone may have been suspended through the lock signal. Drop any
+  // persistent resume credentials before inspecting the saved envelope.
+  if(mobileShell)await savedSession.invalidate().catch(()=>{});
+  else if(await resumeSavedSession())return;
   // The installed Tor window is already proxied. Its existing worker may
   // open the public coordinator route while this reads the local vault header.
   if(nativeTor){await send({method:"inspect"});return;}

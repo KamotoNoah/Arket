@@ -227,6 +227,29 @@ test("multipart service admission reserves completion capacity and resumes defer
  assert.equal(completed,3);assert.ok(refused>0);key.fill(0);receiver.fill(0);
 });
 
+test("an idle market defers more pages and resumes at the last verified cursor",async()=>{
+ const f=await fixture();
+ let idle=false,states=0,events=0;
+ const stop=f.channel.observe("4",()=>events++,()=>states++,()=>idle);
+ try{
+  await until(()=>f.requests.length===1);
+  idle=true;
+  f.reply(f.requests[0]!,{events:[{seq:"5",change:{kind:"chat_changed",trade_id:crypto.randomUUID()}}],cursor:"5",more:true});
+  await until(()=>states===1);
+  for(let i=0;i<4;i++)f.channel.resume();
+  await wait(80);
+  assert.equal(f.requests.length,1);
+  assert.equal(events,1);
+  idle=false;
+  f.channel.resume();
+  await until(()=>f.requests.length===2);
+  assert.equal(JSON.parse(f.requests[1]!.payload).after,"5");
+  f.reply(f.requests[1]!,{events:[{seq:"6",change:{kind:"chat_changed",trade_id:crypto.randomUUID()}}],cursor:"6",more:false});
+  await until(()=>states===2);
+  assert.equal(events,2);
+ }finally{stop();await f.close();}
+});
+
 test("a hint arriving during a failed cursor read retains one immediate follow-up",async()=>{
  const f=await fixture();let states=0,events=0;
  try{

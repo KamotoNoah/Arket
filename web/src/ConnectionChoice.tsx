@@ -1,18 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, Dialog, Notice } from "./ui/controls";
+import {androidShell,installed} from "./installed";
 
 type Route = "direct" | "tor";
-type Connection = [Route | "", "first" | "running" | "offline" | "starting", boolean?, boolean?];
-const native = globalThis as typeof globalThis & {
-  arketAndroidShell?: true;
-  arketMobileShell?: true;
-  __TAURI__?: { core: { invoke<T>(command: string, args?: object): Promise<T> } };
-};
-export const androidShell=import.meta.env?.MODE==="native"&&native.arketAndroidShell===true;
-export const mobileShell=androidShell||(import.meta.env?.MODE==="native"&&native.arketMobileShell===true);
-const shell=native.__TAURI__;
+type Connection = [saved:Route | "", status:"first" | "running" | "offline" | "starting",
+  torAvailable?:boolean, directAvailable?:boolean, processRoute?:Route | ""];
+const shell=installed;
 async function change(choice:Route,retry=false,lock=false){
-  const apply=()=>shell!.core.invoke<void>("set_connection",{choice,retry});
+  const apply=()=>shell!.invoke<void>("set_connection",{choice,retry});
   if(!lock)return apply();
   if(location.pathname==="/connection.html"){
     // A failed saved-Tor startup can leave an otherwise resumable vault.
@@ -32,7 +27,7 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
   const [error,setError]=useState("");
   useEffect(()=>{
     let current=true;
-    void shell?.core.invoke<Connection>("connection_choice").then(value=>{
+    void shell?.invoke<Connection>("connection_choice").then(value=>{
       if(!current)return;
       setConnection(value);
       setSelected(value[0]||undefined);
@@ -53,14 +48,16 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
     if(onDone&&connection[0]===choice){onDone();return;}
     setBusy(true);onBusy?.(true);setError("");
     void change(choice,false,!!connection[0]&&connection[0]!==choice).catch(async reason=>{
-      const state=await shell!.core.invoke<Connection>("connection_choice").catch(()=>connection);
+      const state=await shell!.invoke<Connection>("connection_choice").catch(()=>connection);
       setConnection(state);
       setError(typeof reason==="string"?reason:reason instanceof Error?reason.message:"Could not change the connection.");
       setBusy(false);onBusy?.(false);
     });
   }
   const running=connection?.[1]==="running";
-  const restart=!!selected&&(running||androidShell&&connection?.[1]==="offline")&&selected!==connection?.[0];
+  const processRoute=connection?.[4]||connection?.[0];
+  const restart=!!selected&&selected!==processRoute&&
+    (running||androidShell&&!!(connection?.[4]||connection?.[1]==="offline"));
   const directOnly=connection?.[2]===false;
   const restarting=onDone||running;
   if(connection?.[3]===false) return <>
@@ -96,9 +93,13 @@ function Options({onDone,onBusy}: {onDone?:()=>void;onBusy?:(busy:boolean)=>void
   </>;
 }
 
+export function ConnectionBrand(){
+  return <div className="connection-brand"><img src="/assets/brand/wordmark.svg" width="94" alt="Arket"/></div>;
+}
+
 export function ConnectionScreen(){
   return <main className="connection-setup">
-    <img src="/assets/brand/wordmark.svg" width="86" alt="Arket"/>
+    <ConnectionBrand/>
     <Options/>
   </main>;
 }

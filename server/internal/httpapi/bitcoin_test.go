@@ -4,11 +4,11 @@ import (
 	"arket/server/internal/bitcoin"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -36,7 +36,7 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 	db, _ := setup(t)
 	// Only ephemeral fixture keys/material travel through this private pipe.
 	// The real TS command/encrypted recovery goes through Go's normal admission.
-	command := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+	command := walletfixture.Command(t.Context(), `
  import 'fake-indexeddb/auto';
  import {bitcoinDisputeFixture} from './web/test/bitcoin-dispute-fixture.ts';
  import {bitcoinDisputeTemplate} from './web/src/wallet/bitcoin-dispute.ts';
@@ -66,7 +66,6 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
  const finish={...command,command_id:crypto.randomUUID(),expected_revision:String(Number(f.trade.revision)+1),action:'handoff_bitcoin',payload:JSON.stringify({bitcoinHandoff:{operation:f.parent.id,groups:[{parent:f.value.parent,child:f.child.hex}]}})};
  process.stdout.write(JSON.stringify({trade:f.trade,signed,weak:weakSigned.hex,finish:{command:finish,signature:signTrade(tradeCommandBytes(finish),f.buyer,f.trade.id)},parent:f.value.parent,secret:hex(f.arbiterSecret),checkpoint:f.checkpointTapscript,roots:{[f.root.id]:f.root.hex,[f.coin.id]:f.coin.hex}}));
  }finally{f.close();}`)
-	command.Dir = "../../.."
 	raw, err := command.Output()
 	if err != nil {
 		t.Fatal("SDK Bitcoin fixture failed")

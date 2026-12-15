@@ -93,7 +93,7 @@ func executionCommand(d writerDevice, fence, id string, phase wire.WriterCommand
 	if d.scope != nil {
 		cipher := `{"event":{"content":"fixture encrypted phase"}}`
 		digest := sha256.Sum256([]byte(cipher))
-		recovery := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: d.authority, Account: d.key, Actor: d.scope.Actor,
+		recovery := wire.CoordinatorRecovery{Network: market.Network, Coordinator: market.Coordinator, Authority: d.authority, Account: d.key, Actor: d.scope.Actor,
 			TradeId: d.scope.TradeId, Generation: d.scope.Generation, OperationId: id, Phase: string(phase), RequestDigest: hex.EncodeToString(hash[:]), Recipient: d.key, Payload: cipher, Digest: hex.EncodeToString(digest[:])}
 		recovery.Signature = hex.EncodeToString(ed25519.Sign(d.root, market.RecoveryBytes(recovery)))
 		recovery.ActorSignature = recovery.Signature

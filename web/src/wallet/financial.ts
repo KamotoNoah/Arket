@@ -41,7 +41,9 @@ import {escrowOutput} from "./contracts";
 import {validateBoarding,type BoardingRecord,type BoardingObserver} from "./boarding";
 import {timings} from "./timings";
 import {ProviderConfirmationRequired} from "./types";
-import {details,escrowLockHistory,fundingTargets,participant,payouts,rulingUsesBitcoin,sameEscrowLocks,type SignedTradeCommand} from "../trade/model";
+import {details,escrowLockHistory,fundingTargets,participant,payouts,rulingUsesBitcoin,type SignedTradeCommand} from "../trade/model";
+import {knownSigner} from "../deployment";
+import {escrowSigner,sameEscrowLocks} from "../trade/lifecycle";
 import {sha256} from "@noble/hashes/sha2.js";
 
 type Finalize = { arkTxid: string; finalCheckpointTxs: string[] };
@@ -63,7 +65,17 @@ export class FundingAdmissionRefused extends Error {
   retired=false;
   constructor(cause:Error,readonly current:()=>void){super(cause.message,{cause});}
 }
-export type FinancialObserver = (request: Submit, response: PendingTx) => Promise<boolean>;
+export type FinancialObserver = (request:Submit,response:PendingTx,saved?:SubmitRecord)=>Promise<boolean>;
+
+// A response already signed before a provider change must be verified with
+// the key committed by the exact saved operation, never a key from the reply.
+export function recordedOperator(saved:SubmitRecord|undefined,active:string){
+  const trade=saved?.payment?.trade;
+  const signer=trade?escrowSigner(details(trade.snapshot)):saved?.funding?.targets[0]?.binding.keys.operator;
+  if(signer===undefined)return active;
+  if(!knownSigner(signer,active))throw new Error("Financial operation has an unknown provider key.");
+  return signer;
+}
 const entityFor = (id: string, stage: string) => `financial:${id}:${stage}`;
 const psbt = financialPSBT;
 // SDK extension data distinguishes a freshly approved review when the same
@@ -253,7 +265,7 @@ export async function resumeFinancial(journal: FinancialJournal,
     return;
   }
   const response=await provider.submitTx(submit.request.signedArkTx,submit.request.checkpointTxs);
-  const pairs=verifySubmissionResponse(submit.request,response,operator);
+  const pairs=verifySubmissionResponse(submit.request,response,recordedOperator(submit,operator));
   const selected=selectedInputs(submit.request);
   const checkpoints=await Promise.all(pairs.map(async ({server,local})=>{
     const input=selected.find(input=>input.checkpoint.id===local.id)!;
@@ -375,7 +387,7 @@ function supersedesApproval(approval:FinancialOperation,replacement:FinancialOpe
       validatePayment(next.request,next.payment);
       if(!settled.outcome&&!sameRecoveryValue(payouts(a.snapshot,d),payouts(b.snapshot,settled)))return false;
       const original=psbt(old.request.signedArkTx),paid=psbt(final.response.finalArkTx);
-      const signers=[participant(b.snapshot,executor,settled).key,early||dispute||settled.renewedRelease?settled.arbiter:buyer.key,settled.operator];
+      const signers=[participant(b.snapshot,executor,settled).key,early||dispute||settled.renewedRelease?settled.arbiter:buyer.key,escrowSigner(settled)];
       for(let i=0;i<original.inputsLength;i++)verifyTapscriptSignatures(original,i,[buyer.key]);
       for(let i=0;i<paid.inputsLength;i++)verifyTapscriptSignatures(paid,i,signers);
       for(const cp of final.request.finalCheckpointTxs)verifyTapscriptSignatures(psbt(cp),0,signers);
@@ -785,7 +797,7 @@ export class FinancialJournal {
       await this.prepare(id,{stage:"observed",arkTxid:id},current,done);return true;
     }
     if (submit?.stage !== "submit" || final?.stage !== "finalize") return false;
-    if (!(await observer(submit.request, final.response))) return false;
+    if (!(await observer(submit.request,final.response,submit))) return false;
     const trade=submit.payment?.trade;
     const saleUntil=saleReserveUntil(submit.funding),spentSale=reserveSpentBy(submit);
     await this.prepare(id, {stage:"observed",arkTxid:id,...trade&&!trade.takeFunding?{tradeID:trade.member.id}:{},

@@ -13,7 +13,10 @@ import {retryDelay} from "./recovery";
 
 export type WalletActivity={id:string;kind:"Trade"|"Trade lock"|"Ark transfer"|"Lightning receive"|"Lightning send"|"Bitcoin boarding"|"Bitcoin withdrawal"|"Ark renewal";
   direction:"in"|"out";amount:number;status:"prepared"|"submitted"|"observed"|"completed"|"waiting"|"expired"|"cancelled"|"refunded"|"broadcast"|"confirmed";
-  backupPending?:boolean;createdAt?:number;txid?:string;refundTxid?:string;entity?:string;lightningReceiptID?:string;fee?:number;refundedAmount?:number;address?:string;nativeIntent?:boolean;tradeID?:string;tradeStatus?:string;eventSequence?:string;net?:number;breakdown?:{tradeAmount:number;principal:number;deposit:number;returned:number;penalty:number;fee:number;payout:number}};
+  backupPending?:boolean;createdAt?:number;txid?:string;refundTxid?:string;entity?:string;lightningReceiptID?:string;fee?:number;refundedAmount?:number;address?:string;nativeIntent?:boolean;tradeID?:string;tradeStatus?:string;eventSequence?:string;net?:number;breakdown?:{
+    tradeAmount:number;principal:number;deposit:number;returned:number;penalty:number;fee:number;payout:number;
+    compensation?:{amount:number;received:boolean};
+  }};
 import type {TradeSpend} from "../trade/activity";
 
 export type {TradeSpend} from "../trade/activity";

@@ -1,5 +1,8 @@
 import {WalletSigningReview} from "./WalletSigningReview";
+import {PaymentFunds} from "./PaymentFunds";
 import { useEffect, useRef, useState } from "react";
+import { Clock3 } from "lucide-react";
+import { PaymentMark } from "../ui/SuccessSplash";
 import { Button, Dialog, Disclosure, HelpTip, Notice } from "../ui/controls";
 import { timeLeft, useNow } from "../ui/time";
 import { sats } from "../protocol";
@@ -20,16 +23,35 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
       const left = timeLeft(epoch, now);
       return `${new Date(epoch * 1000).toLocaleTimeString()}${left ? ` (${left})` : ""}`;
     };
+    // Invoice verification confirms what the sender paid. Only a settled
+    // wallet claim can present the net amount as credited to Ark.
+    const credited = value.phase === "ready" && !value.lnurl;
+    const paid = value.phase === "ready" || value.phase === "claiming";
+    const amount = credited ? value.expectedAmount : value.payAmount;
+    const showSender = !paid || credited;
+    const fee = value.payAmount !== undefined && value.expectedAmount !== undefined
+      ? value.payAmount - value.expectedAmount : undefined;
+    const expired = value.phase === "waiting" && payWindowClosed;
     return <>
-    <p role="status">{value.lnurl&&value.phase==="waiting"&&payWindowClosed?"Invoice expired. Check your wallet activity for incoming funds.":value.phase==="waiting" && payWindowClosed ? "Invoice expired. Any payment already in progress can still be checked in Activity." : value.stage}</p>
+    {paid ? <div className="payment-result" role="status" aria-atomic="true">
+      {value.phase === "claiming" ? <Clock3 className="payment-wait" aria-hidden="true"/> : <PaymentMark/>}
+      <strong>{credited ? "Payment received" : "Lightning invoice paid"}</strong>
+      {amount !== undefined && <span className="splash-amount">{credited ? "+" : ""}{sats(String(amount))} <small>sats</small></span>}
+      <p>{value.stage}</p>
+    </div> : <p role="status">{!expired ? value.stage : value.lnurl
+      ? "Invoice expired. Check your wallet activity for incoming funds."
+      : "Invoice expired. Any payment already in progress can still be checked in Activity."}</p>}
     {value.invoice && <>
-      <dl className="value-list">
-        <div><dt>Sender pays</dt><dd>{sats(String(value.payAmount))} sats</dd></div>
-        {value.expectedAmount!==undefined&&<><div><dt>{value.phase === "ready"&&!value.lnurl ? "You received in Ark" : "You receive in Ark"}</dt><dd>{sats(String(value.expectedAmount))} sats</dd></div>
-        <div><dt className="help-label">Receiving fee<HelpTip label="Lightning receiving fee">The difference between the Lightning invoice amount and the Ark funds you receive. It is included in the sender's payment.</HelpTip></dt><dd>{sats(String(value.payAmount! - value.expectedAmount!))} sats</dd></div></>}
-      </dl>
+      {(showSender || value.expectedAmount !== undefined) && <dl className="value-list">
+        {showSender && value.payAmount !== undefined &&
+          <div><dt>{credited ? "Sender paid" : "Sender pays"}</dt><dd>{sats(String(value.payAmount))} sats</dd></div>}
+        {!credited && value.expectedAmount !== undefined &&
+          <div><dt>{paid ? "Expected in Ark" : "You receive in Ark"}</dt><dd>{sats(String(value.expectedAmount))} sats</dd></div>}
+        {fee !== undefined && <div><dt className="help-label">Receiving fee<HelpTip label="Lightning receiving fee">The difference between the Lightning invoice amount and the Ark funds you receive. It is included in the sender's payment.</HelpTip></dt><dd>{sats(String(fee))} sats</dd></div>}
+      </dl>}
       {value.phase === "waiting" && !payWindowClosed && <ReceiveCode value={value.invoice} label="invoice"/>}
-      {value.phase !== "ready" && <p className="caption">Invoice expires {deadline(value.expiresAt!)}{value.refundAt!==undefined&&`. Refund deadline ${deadline(value.refundAt)}`}</p>}
+      {!paid && <p className="caption">Invoice expires {deadline(value.expiresAt!)}{value.refundAt!==undefined&&`. Refund deadline ${deadline(value.refundAt)}`}</p>}
+      {value.phase==="claiming" && value.refundAt!==undefined && <p className="caption">Refund deadline {deadline(value.refundAt)}</p>}
     </>}
     {value.warning && <Notice tone="caution">{value.warning}</Notice>}
     {value.error && <Notice tone="caution">{value.error}</Notice>}
@@ -39,31 +61,36 @@ export function LightningReceiveDetails({ value, pending, onContinue, onRecovery
     {onDone && ["ready", "expired"].includes(value.phase) && <Button variant="primary" onClick={onDone}>Done</Button>}
   </>;
 }
-export function LightningSendDetails({ value, pending, canPay, account, onSubmit, onRecovery, onDone }: {
+export function LightningSendDetails({ value, pending, canPay, state, onSubmit, onRecovery, onDone }: {
     value: NonNullable<WalletState["lightningSend"]>;
     pending?: boolean;
     canPay: boolean;
-    account?:string;
+    state: WalletState;
     onSubmit: (id: string) => void;
     onRecovery: () => void;
     onDone: () => void;
 }) {
     const terminal = ["paid", "refunded"].includes(value.phase);
+    const awaitingApproval = !value.funding && !value.attemptStatus && !value.recoveryIssue &&
+        ["review", "paused"].includes(value.phase);
     return <div className="form-stack">
     <p role="status">{value.stage}</p>
+    {value.phase === "quoting" && <PaymentFunds state={state} fee="checking"/>}
     {value.id && value.amount !== undefined && value.fundAmount !== undefined && <>
-      <dl className="value-list">
+      <dl className="value-list payment-review">
         {value.target&&<div><dt>Recipient</dt><dd>{value.target}</dd></div>}
         <div><dt>Invoice</dt><dd>{sats(String(value.amount))} sats</dd></div>
-        <div><dt>Total cost</dt><dd>{sats(String(value.fundAmount))} sats</dd></div>
         <div><dt className="help-label">Quoted fee<HelpTip label="Lightning quoted fee">The total cost minus the invoice amount. Review the total before paying. If the quote changes, you must approve it again.</HelpTip></dt><dd>{sats(String(value.fundAmount - value.amount))} sats</dd></div>
+        <div><dt>Total cost</dt><dd>{sats(String(value.fundAmount))} sats</dd></div>
       </dl>
+      {awaitingApproval && !pending && <PaymentFunds state={state} amount={String(value.fundAmount)}/>}
       {!terminal && value.refundAt!==undefined && <p className="caption">If payment fails, a refund can be requested after the Bitcoin waiting period. Refund available after {new Date(value.refundAt! * 1000).toLocaleTimeString()}.</p>}
       {value.phase === "refunded" && <p>{sats(String(value.fundAmount))} sats returned to your wallet.</p>}
       {terminal && <Button variant="primary" onClick={onDone}>Done</Button>}
-      {!value.funding&&!value.attemptStatus&&!value.recoveryIssue&&["review","paused"].includes(value.phase)&&<WalletSigningReview account={account} effect="Fund Lightning payment" outputs={[{label:"Lightning swap lockup",amount:String(value.fundAmount),person:{label:"Lightning solver",service:true}}]} note="The lockup covers the invoice and quoted fee shown above. Refund conditions stay with this exact payment."/>}
-      {!value.funding && !value.attemptStatus && !value.recoveryIssue && ["review", "paused"].includes(value.phase) &&
-                <Button variant="primary" disabled={pending || !canPay} onClick={() => onSubmit(value.id!)}>Pay {value.fundAmount} sats</Button>}
+      {awaitingApproval && <>
+        <WalletSigningReview effect="Fund Lightning payment" outputs={[{label:"Lightning swap lockup",amount:String(value.fundAmount),person:{label:"Lightning solver",service:true}}]} note="The lockup covers the invoice and quoted fee shown above. Refund conditions stay with this exact payment."/>
+        <Button variant="primary" disabled={pending || !canPay} onClick={() => onSubmit(value.id!)}>Pay {value.fundAmount} sats</Button>
+      </>}
       {(value.funding || value.attemptStatus) && !value.recoveryIssue && value.phase === "paused" &&
                 <Button disabled={pending} onClick={() => onSubmit(value.id!)}>Continue saved Lightning payment</Button>}
     </>}
@@ -148,8 +175,7 @@ export function LightningReceipt({ id, state, onClose, onSettings }: {
         BigInt(state.availableSats ?? "0") >= BigInt(view.lightningSend?.fundAmount ?? 0);
     return <Dialog open onClose={onClose} title={terminal(view) ? "Lightning receipt" : "Lightning details"} description="Amount, fees and latest payment status." focusSelector="[data-dialog-heading]">
     {view.lightning && <LightningReceiveDetails value={view.lightning} pending={pending} onContinue={() => void resume()} onRecovery={recovery} onDone={onClose}/>}
-    {view.lightningSend && <section role="region" aria-label="Lightning payment"><LightningSendDetails account={state.accountID} value={view.lightningSend} pending={pending} canPay={!!canPay} onSubmit={() => void resume()} onRecovery={recovery} onDone={onClose}/></section>}
-    {view.lightningSend?.phase === "review" && !canPay && <p className="caption">You need {sats(String(view.lightningSend.fundAmount))} sats available to approve this payment. Available now: {sats(state.availableSats ?? "0")} sats.</p>}
+    {view.lightningSend && <section role="region" aria-label="Lightning payment"><LightningSendDetails state={state} value={view.lightningSend} pending={pending} canPay={!!canPay} onSubmit={() => void resume()} onRecovery={recovery} onDone={onClose}/></section>}
     {pending && <p className="loading-status" role="status">Continuing the saved action…</p>}
     {selected && query.error && <Notice tone="caution">{query.error}<Button onClick={() => setRetry(value => value + 1)}>Retry receipt</Button></Notice>}
     {actionError && <Notice tone="caution">{actionError}</Notice>}

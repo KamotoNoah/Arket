@@ -184,11 +184,28 @@ Manage backup destinations under Recovery & access → Advanced recovery service
 addresses. Editing those destinations does not change how the wallet reaches the
 coordinator.
 
-Android offers biometric unlock after Create or Restore. It protects the key that opens the saved
-vault. If you enable it, the locked app prompts once per launch. You can still use your wallet
-password if you cancel the prompt or biometric access stops working.
-Remove biometric unlock under Settings → Preferences.
-[`DeviceVault.kt`](../native/android/DeviceVault.kt) · [`vault.ts`](../web/src/wallet/vault.ts)
+### Installed wallet controls
+
+After creating or restoring a wallet on Android or iPhone you can enable
+biometric unlock. You can also enable or remove it in **Settings → Wallet lock**.
+You still need your password to reveal your recovery phrase. Restarting the
+mobile app requires a fresh unlock.
+
+In **Settings → Wallet settings**, choose **Discreet notifications** to hide the
+type of update and portrait. A saved deadline can trigger a local reminder after
+lock. Live updates require a connected, unlocked wallet. On desktop, **Keep
+Arket running in the background** lets you close to the system tray. This
+option starts off. Your idle lock still applies. Use **Quit Arket** to exit.
+
+Use Ctrl+K on Linux and Windows or ⌘K on macOS to find a screen or action.
+With the same modifier, L locks, R opens Receive, Shift+S opens Send and
+comma opens Settings. Escape closes the current dismissible dialog.
+
+Desktop can accept a dropped payment QR image. On Android and iPhone share
+a single payment request or QR image with Arket. On iPhone, open Arket after
+sharing. Always verify the destination and amount in Send.
+
+[`DeviceVault.kt`](../native/android/DeviceVault.kt) · [`DeviceVault.swift`](../native/ios/App/DeviceVault.swift) · [`vault.ts`](../web/src/wallet/vault.ts)
 
 New recovery setup uses the coordinator’s advertised relay endpoints. When the
 coordinator advertises `/relay`, it becomes WS on loopback or WSS on an HTTPS app. Existing saved accounts

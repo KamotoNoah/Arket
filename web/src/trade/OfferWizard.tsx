@@ -4,7 +4,8 @@ import type {OfferTimingPolicy} from "./client";
 import {formatWindow} from "../ui/time";
 import {ArrowDownLeft, ArrowUpRight, ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
-import {Persona,freshPersonaAppearance} from "../ui/Persona";
+import {PersonaChoice} from "./PersonaChoice";
+import {freshPersonaAppearance} from "../ui/Persona";
 import {feedbackCue} from "../ui/feedback";
 import {fiat,sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
@@ -120,15 +121,14 @@ function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:Off
    </div>}
  </div>;
 }
-const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4,PERSONA=5;
-const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer","Your persona for this trade"];
-export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{readRate:(currency:string,signal:AbortSignal)=>Promise<ExchangeRate>;readPolicy:()=>Promise<OfferTimingPolicy>;revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
+const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4;
+const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer"];
+export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{readRate:(currency:string,signal:AbortSignal)=>Promise<ExchangeRate>;readPolicy:()=>Promise<OfferTimingPolicy>;revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
  const formID=useId();
  const initial=revision?.terms;
  const [step,setStep]=useState(revision?(revision.review?REVIEW:TIMING):SIDE);
  const [reviewEdit,setReviewEdit]=useState(!!revision);
  const [role,setRole]=useState<"buyer"|"seller">(initial?.role??"buyer");
- const [saleReserve,setSaleReserve]=useState(initial?.autoPairSellerMaxSats);
  const [appearance,setAppearance]=useState(()=>initial?.appearance||freshPersonaAppearance());
  useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
  const [currency,setCurrency]=useState(initial?.currency??"USD"),[methods,setMethods]=useState<string[]>(initial?.paymentMethods??[]),
@@ -224,12 +224,14 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    const minSats=satsForFiat(min,rate,premiumBps),maxSats=satsForFiat(max,rate,premiumBps);
    if(BigInt(minSats)<BigInt(economics.minSats)||BigInt(maxSats)>BigInt(economics.maxSats))throw new Error(`Choose an amount worth ${tradeRange(economics)} at your offer price.`);
    if(!descriptionValid)throw new Error("Enter a plain-text contract description of up to 1,000 characters.");
+   // A timing-only revision must never introduce a reserve or raise its limit.
+   const reserveSale=automaticSaleFunding&&role==="seller"&&!range&&(!initial||initial.autoPairSellerMaxSats===maxSats);
    terms={economics:methodOptions?.economics,contractDescription:contractDescription||undefined,role,minimum:minSats,principal:maxSats,minimumFiat:min,fiat:max,currency,paymentMethod:methods[0],paymentMethods:methods,publicDuration,appearance,rate,premiumBps,
      window:selectedWindow,paymentOptions,fundingWindow,swift,reserve:methodOptions?.escrowReserve,
-     autoPairSellerMaxSats:role==="seller"&&!range&&saleReserve===maxSats?saleReserve:undefined};
+     autoPairSellerMaxSats:reserveSale?maxSats:undefined};
  } catch(e){amountError=e instanceof Error?e.message:"Check your amount.";}
  function goTo(next:number){setValidation("");moved.current=true;setStep(next);feedbackCue("selection");}
- function edit(next:number){setSaleReserve(undefined);setReviewEdit(true);goTo(next);}
+ function edit(next:number){setReviewEdit(true);goTo(next);}
  function next(){
    if(step===AMOUNT&&!methodOptions)return;
    if((step>=AMOUNT&&step<=PAYMENT)&&!terms){setValidation(amountError);return;}
@@ -247,7 +249,6 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
    setRole(value.role);setCurrency(value.currency);setMethods(value.methods);setPublicDuration(value.publicDuration);
    setRange(value.range);setMinimum(value.minimum);setMaximum(value.maximum);setPremium(String(premiumValue));
    setFundingWindow(value.fundingWindow);
-   setSaleReserve(undefined);
    setDescription("");
    if(rate?.currency!==value.currency)setRate(undefined);
    setAppearance(freshPersonaAppearance());setReviewEdit(false);goTo(SIDE);
@@ -296,7 +297,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
             (step===TIMING&&!fundingWindow) || (step===PAYMENT&&!windowValid)
           }
         >
-          {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===PERSONA?(creating?"Preparing your offer…":"Create offer draft"):step===REVIEW?"Confirm offer terms":reviewEdit?"Review changes":"Continue"}
+          {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===REVIEW?(creating?"Preparing your offer…":"Create offer draft"):reviewEdit?"Review changes":"Continue"}
           {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>
@@ -307,17 +308,19 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
       className="offer-wizard"
       onSubmit={event=>{
         event.preventDefault();
-        if(revision&&step===REVIEW){if(terms&&windowValid&&!creating&&!loading&&!rateError)void onCreate(terms);}
-        else if(step<PERSONA)next();
-        else if(terms&&windowValid&&!creating)void onCreate(terms);
+        if(step<REVIEW)next();
+        else if(terms&&windowValid&&!creating&&(!revision||!loading&&!rateError))void onCreate(terms);
       }}
     >
       <section
         key={step}
         className="offer-step"
-        aria-label={["Offer side","Offer amount and methods","Offer timing","Payment","Offer review","Offer persona"][step]}
+        aria-label={["Offer side","Offer amount and methods","Offer timing","Payment","Offer review"][step]}
       >
-        {!revision&&<small className="caption">Step {step+1} of {headings.length}</small>}
+        {!revision&&<div className="offer-progress">
+          <small>Step {step+1} of {headings.length}</small>
+          <span aria-hidden="true">{headings.map((heading,i)=><span className={i<=step?"is-reached":undefined} key={heading}/>)}</span>
+        </div>}
         <h3 id="offer-step-heading" ref={heading} tabIndex={-1}>
           {headings[step]}
         </h3>
@@ -424,6 +427,7 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
         {(step===AMOUNT||step===TIMING||step===PAYMENT)&&policyError&&<Notice tone="caution">Could not load fees, limits or timing options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
         {step===REVIEW&&terms&&(
           <>
+            {!revision&&<PersonaChoice offer appearance={appearance} disabled={creating} onChange={setAppearance}/>}
             <section className="offer-review-group" aria-labelledby={`${formID}-review-payment`}>
               <header className="offer-review-heading">
                 <h4 id={`${formID}-review-payment`}>Payment</h4>
@@ -441,13 +445,9 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
               <dl className="value-list offer-review-pricing">
                 <div><dt>Premium</dt><dd>{premiumPercent(terms.premiumBps)}</dd></div>
                 {(revision||terms.economics)&&<div><dt>Deposit · {percentText(economics.depositBps)}%</dt><dd>{sats(String(depositSats(BigInt(terms.principal),economics)))} sats</dd></div>}
+                {terms.autoPairSellerMaxSats&&<div><dt>Reserved for automatic funding</dt><dd>{sats(terms.autoPairSellerMaxSats)} sats</dd></div>}
                 <div><dt>Platform fee</dt><dd>{percentText(economics.makerFeeBps)}% of the trade amount</dd></div>
               </dl>
-              {role==="seller"&&!range&&<label className="checkbox-field">
-                <input type="checkbox" checked={!!terms.autoPairSellerMaxSats}
-                  onChange={e=>setSaleReserve(e.target.checked?terms.principal:undefined)}/>
-                <span>Set aside {sats(terms.principal)} sats and fund the sale automatically when matched. Your wallet must be unlocked.</span>
-              </label>}
             </section>
             {terms.contractDescription&&<section className="offer-review-group contract-description" aria-labelledby={`${formID}-review-description`}>
               <header className="offer-review-heading">
@@ -472,15 +472,6 @@ export function OfferWizard({open,onClose,account,onCreate,onPrepare,creating,er
               {paymentSummary}
             </section>
           </>
-        )}
-        {step===PERSONA&&terms&&(
-          <section className="offer-persona-choice" aria-label="Your name and picture for this offer">
-            <Persona publicKey={account??appearance} appearance={appearance} size={96}/>
-            <div className="offer-persona-copy">
-              <p className="caption">Try a few names. The one you keep goes on this offer.</p>
-              <Button variant="quiet" disabled={creating} onClick={()=>{setAppearance(freshPersonaAppearance());feedbackCue("selection");}}>Change persona</Button>
-            </div>
-          </section>
         )}
       </section>
       {revision&&step===REVIEW&&policyError&&<Notice tone="caution">Could not load fees, limits or timing options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}

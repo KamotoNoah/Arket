@@ -1,9 +1,21 @@
 .connection-setup {
   display: grid;
+  align-content: center;
   gap: var(--s5);
-  max-width: 480px;
+  max-width: 520px;
+  min-height: 100svh;
   margin-inline: auto;
-  padding: var(--s6);
+  padding: clamp(var(--s4), 5vw, var(--s6));
+}
+.connection-brand {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: clamp(104px, 18svh, 164px);
+  padding-inline: 6%;
+  border-radius: var(--r3);
+  background: linear-gradient(90deg, #071426e6, transparent 70%),
+    url("/assets/brand/boat.webp") center 46% / cover;
 }
 .connection-setup header, .connection-options, .connection-options fieldset {
   display: grid;
@@ -12,6 +24,7 @@
 .connection-setup h1 { margin: 0; font-size: var(--type-size-title); }
 .connection-setup p, .connection-options :is(small,p) { color: var(--muted); }
 .connection-options p { margin: 0; }
+.connection-options small { font-size: var(--type-size-label); }
 .connection-options fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .connection-options label {
   display: grid;
@@ -23,9 +36,16 @@
   border-radius: var(--r2);
   cursor: pointer;
 }
-.connection-options label:has(:checked) { border-color: var(--control); background: var(--raised); }
+.connection-options label:hover { background: var(--surface); }
+.connection-options label:has(:checked) { border-color: var(--text); background: var(--raised); }
 .connection-options label span { display: grid; gap: var(--s1); }
-.connection-options input { margin-block-start: .25em; }
+.connection-options input { margin: .15em 0 0; accent-color: var(--text); }
+@media (max-height: 690px) {
+  .connection-brand { min-height: 44px; background: none; padding: 0; }
+  .connection-brand img { width: 72px; }
+  .connection-setup, .connection-setup header { gap: var(--s2); }
+  .connection-options label { padding: var(--s3); }
+}
 
 /* Installed shells only: covers the wallet until the Tor route is ready. */
 .tor-splash {
@@ -33,14 +53,18 @@
   inset: 0;
   z-index: 100;
   display: grid;
-  grid-template-columns: minmax(0, 372px);
-  gap: var(--s4);
+  grid-template-columns: minmax(0, 440px);
+  gap: var(--s5);
   place-content: center;
+  align-content: safe center;
+  overflow-y: auto;
   justify-items: center;
-  padding: var(--s6);
+  padding: var(--s4);
   text-align: center;
   background: var(--background);
 }
+.tor-splash .connection-brand { margin-bottom: var(--s2); }
+.tor-splash-details { max-width: 100%; overflow-wrap: anywhere; }
 .tor-splash h1 { display: grid; margin: 0; font-size: var(--type-size-title); }
 .tor-splash-meter {
   display: grid;

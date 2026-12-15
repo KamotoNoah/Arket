@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"arket/server/internal/ark"
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -12,8 +14,8 @@ import (
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"github.com/jackc/pgx/v5/pgtype"
 	"net/http/httptest"
-	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,8 +39,7 @@ func TestTradeWindowConsentAndStamping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.Command(t.Context(), `import {tradeCryptoFixture} from './web/test/trade-fixture.ts';const f=await tradeCryptoFixture('buyer',process.argv[1],undefined,undefined,false,undefined,true);try{process.stdout.write(JSON.stringify({trade:f.trade,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK fixture failed")
@@ -486,5 +487,212 @@ func TestQuietRenewalMissingReceiptFencesReleaseAcrossRestart(t *testing.T) {
 	f.seller.call(t, "command", tradeSigned(f.seller, sent.Trade, "release", releaseApproval(t, f.release)), 409, nil)
 	if got := f.current(); got.State != "payment_sent" || got.Revision != sent.Trade.Revision {
 		t.Fatal("release advanced an escrow with unknown registration")
+	}
+
+	// A new registration now costs money. Clear the stale reservation
+	// without charging a fee or losing the existing free approval.
+	saved := expireRenewalSession(t, f.db, sent.Trade, d, batch)
+	batch.registrationLost, batch.minimumFee = false, 7
+	for i := 0; i < 2; i++ {
+		if _, status, err := api.reviewEscrowFunding(t.Context(), sent.Trade, d); err != nil || !strings.Contains(status, "7 sats") || batch.calls != 1 || batch.queueCancels != 1 {
+			t.Fatalf("changed fee left an unsafe retry: status=%q err=%v calls=%d deleted=%d", status, err, batch.calls, batch.queueCancels)
+		}
+	}
+	cleared, err := f.db.DisputeRefreshAttempt(t.Context(), sent.Trade, d)
+	if err != nil || cleared == nil || !cleared.Stopped {
+		t.Fatal("stale reservation still blocks fee review", err)
+	}
+	batch.minimumFee = 0
+	batch.leafTxid, batch.commitmentTxid = strings.Repeat("e4", 32), strings.Repeat("e5", 32)
+	updated, _, err := api.reviewEscrowFunding(t.Context(), sent.Trade, d)
+	api.WaitDisputeRenewals()
+	if err != nil || updated.Revision == sent.Trade.Revision || batch.calls != 2 || batch.queueCancels != 1 {
+		t.Fatalf("failed to resume when free again: %v calls=%d deletes=%d", err, batch.calls, batch.queueCancels)
+	}
+	if err := f.db.SaveDisputeRefreshRegistration(t.Context(), sent.Trade, d, saved, "late-fee-reply"); err == nil {
+		t.Fatal("late registration replaced the new receipt")
+	}
+}
+
+// Exercise a release upgrade while an earlier key's queue registration
+// has no receipt. Even a fresh 72-hour escrow must switch keys promptly.
+func TestQuietRenewalInterruptedBySignerChange(t *testing.T) {
+	ctx := t.Context()
+	pins := deployment.RetiredSignerKeys()
+	f := escrowFixture(t, "buyer", "payment_sent", "", false, true, pins[len(pins)-1], false)
+	d, err := market.ReadDetails(f.trade)
+	if err != nil || !d.NeedsSignerRotation() || f.refresh.NextSigner != "" || f.nextRefresh.NextSigner != deployment.Signer[2:] {
+		t.Fatalf("invalid transition fixture: %v", err)
+	}
+	checkDue := func(want bool) {
+		t.Helper()
+		ids, err := f.db.DueEscrows(ctx, "", time.Now().Unix())
+		if err != nil || slices.Contains(ids, f.trade.Id) != want {
+			t.Fatalf("rotation due=%v, expected %v: %v", ids, want, err)
+		}
+	}
+	checkDue(true)
+	original, err := market.RenewedReleaseDigest(f.trade, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range f.reader.coins {
+		f.reader.coins[i].ExpiresAt = time.Now().Add(72 * time.Hour)
+	}
+	api := f.buyer.api
+	api.WalletNetwork.Signer = deployment.Signer
+	// Before registration there is no SQL reservation to block an old
+	// client. It must not be able to release to the obsolete scripts.
+	f.seller.call(t, "command", tradeSigned(f.seller, f.trade, "release", releaseApproval(t, f.release)), 409, nil)
+	if got := f.current(); got.State != "payment_sent" || got.Revision != f.trade.Revision {
+		t.Fatal("released to the retired operator")
+	}
+
+	prior, key, err := f.authority.SignDisputeRefresh(ctx, f.trade, d, d.Locks, f.trade.Maker, *f.refresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Zero()
+	claimed, err := f.db.StartDisputeRefresh(ctx, f.trade, d, prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := market.RenewalLocks(f.trade, d, deployment.Signer[2:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := &mockDisputeRefresher{reader: f.reader, locks: expected, queuedProof: prior.Proof,
+		leafTxid: strings.Repeat("ec", 32), commitmentTxid: strings.Repeat("eb", 32)}
+	f.reader.filterPoints = true
+	api.Offchain = batch
+	rotate := func() wire.SignedTradeCommand {
+		return tradeSigned(f.seller, f.trade, "renew_escrow", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Refresh: f.nextRefresh})
+	}
+	f.seller.call(t, "command", rotate(), 409, nil)
+	if _, _, err := api.reviewEscrowFunding(ctx, f.trade, d); err != nil || batch.queueCancels != 0 || batch.calls != 0 {
+		t.Fatal("attempt still in flight", err)
+	}
+	expireRenewalSession(t, f.db, f.trade, d, batch)
+	if _, status, err := api.reviewEscrowFunding(ctx, f.trade, d); err != nil || status != signerRenewalNeeded || batch.queueCancels != 1 || batch.calls != 0 {
+		t.Fatalf("retiring old registration: %q %v cancellations=%d", status, err, batch.queueCancels)
+	}
+	if err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late-registration"); err == nil {
+		t.Fatal("retired registration resumed")
+	}
+	var next wire.Receipt
+	f.seller.call(t, "command", rotate(), 200, &next)
+	step, _ := market.ReadDetails(next.Trade)
+	updated, _, err := api.reviewEscrowFunding(ctx, next.Trade, step)
+	api.WaitDisputeRenewals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := market.ReadDetails(updated)
+	if err != nil || batch.calls != 1 || after.EscrowSigner() != deployment.Signer[2:] || after.Operator != d.Operator || after.NeedsSignerRotation() || after.ReadinessProof == nil {
+		t.Fatalf("replacement not observed: %v calls=%d signer=%s", err, batch.calls, after.EscrowSigner())
+	}
+	checkDue(false)
+	if digest, err := market.RenewedReleaseDigest(updated, after); err != nil || digest != original || after.PaymentReadyAt != d.PaymentReadyAt || after.Deadline != d.Deadline {
+		t.Fatal("provider change altered the buyer's payment agreement", err)
+	}
+}
+
+// A long outage can outlive the participant's queue permission. A fresh
+// approval from the other participant can recover the same two inputs, but
+// cannot erase a batch once signature shares might have left the coordinator.
+func TestQuietRenewalExpiredQueue(t *testing.T) {
+	for _, shares := range []bool{false, true} {
+		name := "lost-registration"
+		if shares {
+			name = "after-signing"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			f := escrowFixture(t, "buyer", "payment_sent", "", false, true, "", true)
+			d, err := market.ReadDetails(f.trade)
+			if err != nil || f.refresh.Queue.ExpiresAt >= time.Now().Unix() || f.nextRefresh.Queue.Expiring(time.Now().Unix()) {
+				t.Fatal("expected a genuine expired approval and a new one", err)
+			}
+			for i := range f.reader.coins {
+				f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
+			}
+			old, key, err := f.authority.SignDisputeRefresh(ctx, f.trade, d, d.Locks, f.trade.Maker, *f.refresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key.Zero()
+			claimed, err := f.db.StartDisputeRefresh(ctx, f.trade, d, old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := &mockDisputeRefresher{reader: f.reader, locks: d.Locks, queuedProof: old.Proof, leafTxid: strings.Repeat("ea", 32), commitmentTxid: strings.Repeat("ed", 32)}
+			f.reader.filterPoints = true
+			api := f.buyer.api
+			api.Offchain = batch
+			stale := tradeSigned(f.buyer, f.trade, "renew_escrow", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Refresh: f.refresh})
+			var refusal wire.Failure
+			refused := f.buyer.call(t, "command", stale, 409, &refusal)
+			if refusal.Code != "renewal_expired" || string(f.buyer.call(t, "receipt", stale, 409, nil)) != string(refused) {
+				t.Fatal("could not retire the undelivered approval", refusal.Code)
+			}
+			grant := func() wire.SignedTradeCommand {
+				return tradeSigned(f.seller, f.trade, "renew_escrow", market.TradePayload{Generation: d.Generation, Locks: d.Locks, Refresh: f.nextRefresh})
+			}
+			f.seller.call(t, "command", grant(), 409, nil)
+			if shares {
+				if err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "prior"); err != nil {
+					t.Fatal(err)
+				}
+				claimed.IntentID = "prior"
+				bound, err := f.db.BindDisputeRefreshBatch(ctx, f.trade, d, claimed, batch.commitmentTxid, batch.leafTxid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = f.db.ReleaseRefreshSignatures(ctx, f.trade, d, bound); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved := expireRenewalSession(t, f.db, f.trade, d, batch)
+			if saved.CanRecover(time.Now().Unix()) {
+				t.Fatal("replayed expired authority")
+			}
+			if _, _, err := api.reviewEscrowFunding(ctx, f.trade, d); err != nil || batch.queueReads != 0 || batch.calls != 0 {
+				t.Fatal("expired proof submitted", err)
+			}
+			if shares {
+				f.seller.call(t, "command", grant(), 409, nil)
+				if batch.queueReads != 0 || batch.calls != 0 || f.current().Revision != f.trade.Revision {
+					t.Fatal("replaced a signed batch")
+				}
+				return
+			}
+			batch.conflict = true
+			f.seller.call(t, "command", grant(), 409, nil)
+			if batch.queueCancels != 0 {
+				t.Fatal("cancelled a different queued request")
+			}
+			batch.conflict = false
+			var accepted wire.Receipt
+			f.seller.call(t, "command", grant(), 200, &accepted)
+			if batch.queueCancels != 1 || batch.queuedProof != "" {
+				t.Fatal("matching stale registration was not cleared")
+			}
+			if f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late") == nil {
+				t.Fatal("old worker resumed")
+			}
+			step, err := market.ReadDetails(accepted.Trade)
+			if err != nil || step.Renewal == nil || step.Renewal.Command.Actor != f.seller.actor {
+				t.Fatal("fresh approval missing", err)
+			}
+			updated, _, err := api.reviewEscrowFunding(ctx, accepted.Trade, step)
+			api.WaitDisputeRenewals()
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := market.ReadDetails(updated)
+			if err != nil || batch.calls != 1 || after.ReadinessProof == nil || after.PaymentReadyAt != d.PaymentReadyAt || after.Deadline != d.Deadline || after.PaymentReport == nil {
+				t.Fatalf("fresh renewal lost the payment or clock: %v calls=%d", err, batch.calls)
+			}
+		})
 	}
 }

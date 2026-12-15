@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/ark"
+	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
@@ -23,10 +24,27 @@ type disputeRefresher interface {
 }
 
 type sponsoredRenewalPricing interface {
-	CheckSponsoredRenewalFee(context.Context, *psbt.Packet, []types.Vtxo, int64) error
+	CheckSponsoredRenewalFee(context.Context, *psbt.Packet, []types.Vtxo, int64, *ark.SignerRotation) error
 }
 
-func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeRefresh, coins []types.Vtxo) error {
+func renewalRotation(t wire.Trade, d market.TradeDetails, refresh market.DisputeRefresh) (*ark.SignerRotation, error) {
+	if refresh.NextSigner == "" {
+		if d.NeedsSignerRotation() {
+			return nil, errors.New("escrow needs a new signer authorization")
+		}
+		return nil, nil
+	}
+	if refresh.NextSigner != deployment.Signer[2:] {
+		return nil, errors.New("renewal signer is not active")
+	}
+	outputs, err := market.RenewalLocks(t, d, refresh.NextSigner)
+	if err != nil {
+		return nil, err
+	}
+	return &ark.SignerRotation{From: d.EscrowSigner(), Script: outputs[0].Script}, nil
+}
+
+func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeRefresh, coins []types.Vtxo, rotation *ark.SignerRotation) error {
 	pricing, ok := a.Offchain.(sponsoredRenewalPricing)
 	if !ok {
 		return errors.New("sponsored renewal pricing unavailable")
@@ -39,7 +57,7 @@ func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeR
 	if err != nil {
 		return err
 	}
-	return pricing.CheckSponsoredRenewalFee(ctx, proof, append(coins, sponsor), refresh.FeeSats)
+	return pricing.CheckSponsoredRenewalFee(ctx, proof, append(coins, sponsor), refresh.FeeSats, rotation)
 }
 
 func (a *API) observeRenewalSponsor(ctx context.Context, refresh market.DisputeRefresh) (types.Vtxo, error) {
@@ -205,6 +223,7 @@ func (a *API) reviewEscrowFunding(ctx context.Context, t wire.Trade, d market.Tr
 
 const escrowAwaitingArk = "Escrow renewal is awaiting confirmation from Ark."
 const sponsoredRenewalStopped = "The approved Ark fee or wallet input is unavailable. Review the renewal again."
+const signerRenewalNeeded = "Open a participant wallet to authorize the new Ark signer."
 
 func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, takeRefresh *market.DisputeRefresh) (wire.Trade, string, error) {
 	const observing = escrowAwaitingArk
@@ -218,9 +237,19 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		return t, "", err
 	}
 	if attempt != nil && attempt.Stopped {
-		return t, sponsoredRenewalStopped, nil
+		if d.NeedsSignerRotation() && attempt.Signed.NextSigner != deployment.Signer[2:] {
+			return t, signerRenewalNeeded, nil
+		}
+		if attempt.Signed.FeeSats > 0 {
+			return t, sponsoredRenewalStopped, nil
+		}
+		// A cleared free attempt reserves no inputs. A fresh fee check
+		// must pass before reusing that same zero-fee approval.
+		attempt = nil
 	}
-	if attempt == nil || attempt.IntentID != "" && attempt.Commitment == "" && attempt.Leaf == "" {
+	recoverable := !returnBatch && attempt != nil && attempt.CanRecover(time.Now().Unix())
+	resumable := attempt != nil && attempt.IntentID != "" && attempt.Commitment == "" && attempt.Leaf == ""
+	if attempt == nil || resumable || recoverable {
 		var coins []types.Vtxo
 		var authorization market.TradePayload
 		var actor string
@@ -259,6 +288,26 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		if !ok {
 			return t, "The escrow needs renewal before a ruling. The Ark connection is unavailable. Review the case again after it reconnects.", nil
 		}
+		var rotation *ark.SignerRotation
+		if !returnBatch {
+			rotation, err = renewalRotation(t, d, *authorization.Refresh)
+			if err != nil {
+				if d.NeedsSignerRotation() && authorization.Refresh.NextSigner != deployment.Signer[2:] {
+					if attempt != nil {
+						stopped, err := a.retireInterruptedRenewal(ctx, t, d, *attempt, signerRenewalNeeded, nil)
+						if !stopped {
+							return t, observing, err
+						}
+					} else if authorization.Refresh.FeeSats > 0 {
+						stopped, err := a.Store.StopSponsoredRefresh(ctx, t, d, *authorization.Refresh, signerRenewalNeeded)
+						if !stopped {
+							return t, observing, err
+						}
+					}
+				}
+				return t, signerRenewalNeeded, nil
+			}
+		}
 		var signed market.DisputeRefresh
 		var key *btcec.PrivateKey
 		var savedIntentID string
@@ -271,8 +320,14 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		if err != nil {
 			return t, "The saved escrow renewal authorization could not be verified.", nil
 		}
-		stopSponsor := func(reason string) (wire.Trade, string, error) {
-			stopped, err := a.Store.StopSponsoredRefresh(ctx, t, d, signed, reason)
+		stopAttempt := func(reason string) (wire.Trade, string, error) {
+			var stopped bool
+			var err error
+			if attempt == nil {
+				stopped, err = a.Store.StopSponsoredRefresh(ctx, t, d, signed, reason)
+			} else {
+				stopped, err = a.retireInterruptedRenewal(ctx, t, d, *attempt, reason, nil)
+			}
 			if !stopped {
 				return t, observing, err
 			}
@@ -282,12 +337,27 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 			sponsor, err := a.observeRenewalSponsor(ctx, signed)
 			if err != nil {
 				key.Zero()
-				if attempt == nil && errors.Is(err, store.ErrRenewalSponsorUnavailable) {
-					return stopSponsor(sponsoredRenewalStopped)
+				if errors.Is(err, store.ErrRenewalSponsorUnavailable) {
+					return stopAttempt(sponsoredRenewalStopped)
 				}
 				return t, "The approved renewal fee input could not be verified.", nil
 			}
 			coins = append(coins, sponsor)
+		}
+		var recovery *renewalRecovery
+		if recoverable {
+			recovery, err = a.planRenewalRecovery(ctx, t, d, *attempt, resumable, nil)
+			if err != nil {
+				key.Zero()
+				return t, "The original Ark renewal is reserved while its queue entry is verified.", nil
+			}
+			if recovery != nil {
+				savedIntentID = ""
+			}
+		}
+		if !returnBatch && savedIntentID == "" && signed.Queue.Expiring(time.Now().Unix()) {
+			key.Zero()
+			return t, "Open a participant wallet to renew the escrow approval.", nil
 		}
 		flight := t.Id
 		if takeRefresh != nil {
@@ -304,21 +374,41 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		go func(t wire.Trade, d market.TradeDetails) {
 			defer a.endDisputeRenewal(flight)
 			defer key.Zero()
-			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RefreshTimeout)
 			defer cancel()
 			var registration store.RefreshAttempt
-			intentID := savedIntentID
-			if intentID != "" {
+			if savedIntentID != "" {
+				registration = *attempt
 				close(claimed)
 			}
 			_, _, err := refresher.RefreshDispute(batch, key, signed.Proof, signed.Message, signed.Forfeits, coins, ark.RefreshCheckpoints{
-				IntentID: savedIntentID,
-				FeeSats:  signed.FeeSats,
+				IntentID: savedIntentID, Rotation: rotation,
+				FeeSats: signed.FeeSats,
 				BeforeRegistration: func(ctx context.Context) error {
 					if signed.FeeSats > 0 {
 						if _, err := a.observeRenewalSponsor(ctx, signed); err != nil {
 							return err
 						}
+					}
+					if recovery != nil {
+						started, err := a.Store.RestartDisputeRefresh(ctx, t, d, recovery.prior)
+						if err != nil {
+							return err
+						}
+						registration = started
+						close(claimed)
+						if err := recovery.clear(ctx); err != nil {
+							return err
+						}
+						// The lookup and cancellation may have taken several
+						// seconds. Recheck both inputs and any fee coin.
+						if _, _, err := a.checkDisputeLocks(ctx, t, d); err != nil {
+							return err
+						}
+						if signed.FeeSats > 0 {
+							_, err = a.observeRenewalSponsor(ctx, signed)
+						}
+						return err
 					}
 					started, err := a.Store.StartDisputeRefresh(ctx, t, d, signed)
 					if err != nil {
@@ -332,11 +422,18 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 					if err := a.Store.SaveDisputeRefreshRegistration(ctx, t, d, registration, id); err != nil {
 						return err
 					}
-					intentID = id
+					registration.IntentID = id
 					return nil
 				},
 				BeforeSigning: func(ctx context.Context, commitment, leaf string) error {
-					return a.Store.BindDisputeRefreshBatch(ctx, t, d, signed, intentID, commitment, leaf)
+					bound, err := a.Store.BindDisputeRefreshBatch(ctx, t, d, registration, commitment, leaf)
+					if err == nil {
+						registration = bound
+					}
+					return err
+				},
+				BeforeSignatures: func(ctx context.Context) error {
+					return a.Store.ReleaseRefreshSignatures(ctx, t, d, registration)
 				},
 			})
 			done <- err
@@ -355,15 +452,19 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		case <-ctx.Done():
 			return t, observing, nil
 		}
-		if attempt == nil && signed.FeeSats > 0 && errors.Is(err, store.ErrRenewalSponsorUnavailable) {
-			return stopSponsor(sponsoredRenewalStopped)
+		if signed.FeeSats > 0 && errors.Is(err, store.ErrRenewalSponsorUnavailable) {
+			return stopAttempt(sponsoredRenewalStopped)
 		}
 		var fee *ark.RefreshFeeRequired
-		if attempt == nil && errors.As(err, &fee) {
+		if errors.As(err, &fee) {
 			if signed.FeeSats > 0 {
-				return stopSponsor(fmt.Sprintf("The Ark fee changed before registration. Review the new fee of %d sats.", fee.Sats))
+				return stopAttempt(fmt.Sprintf("The Ark fee changed before registration. Review the new fee of %d sats.", fee.Sats))
 			}
-			return t, fmt.Sprintf("The estimated Ark renewal fee is %d sats. Review again when the fee is zero.", fee.Sats), nil
+			reason := fmt.Sprintf("The estimated Ark renewal fee is %d sats. Review again when the fee is zero.", fee.Sats)
+			if recovery != nil {
+				return stopAttempt(reason)
+			}
+			return t, reason, nil
 		}
 		attempt, err = a.Store.DisputeRefreshAttempt(ctx, t, d)
 		if err != nil {
@@ -380,7 +481,7 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		}
 		return t, fmt.Sprintf("The Ark registration receipt is missing. The escrow remains reserved for recovery of the original attempt. Ark intent proof transaction ID %s.", proof.UnsignedTx.TxHash()), nil
 	}
-	if attempt.Commitment == "" || attempt.Leaf == "" {
+	if attempt.Commitment == "" || attempt.Leaf == "" || !attempt.SignaturesReleased {
 		return t, observing, nil
 	}
 	proof, err := market.ParsePSBT(attempt.Signed.Proof)
@@ -392,6 +493,12 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		return t, observing, nil
 	}
 	locks := slices.Clone(d.Locks)
+	if !returnBatch {
+		locks, err = market.RenewalLocks(t, d, attempt.Signed.NextSigner)
+		if err != nil {
+			return t, "", err
+		}
+	}
 	for i := range locks {
 		locks[i].Txid = attempt.Leaf
 		locks[i].Vout = uint32(i)

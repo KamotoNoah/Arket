@@ -47,8 +47,16 @@ export const ActivityRow = memo(function ActivityRow({
   children?:ReactNode;
   checkBitcoin?: (id: string) => Promise<void>;
 }) {
+  const pendingTrade = row.kind==="Trade" && row.net===undefined;
+  const title = row.kind === "Trade lock" ? `Locked for trade ${row.tradeID!.slice(-6)}`
+    : row.kind === "Trade" ? `Trade ${row.tradeID!.slice(-6)}` : row.kind;
+  const sign = !row.net ? "" : row.net > 0 ? "+" : "−";
+  const direction = pendingTrade ? "pending" : row.kind === "Trade lock" ? "locked"
+    : row.kind === "Ark renewal" ? "renewal" : row.direction;
+  const label = direction === "locked" ? "Locked" : row.net === 0 ? "No net change"
+    : direction === "renewal" ? "Renewal" : direction === "in" ? "Incoming" : "Outgoing";
   const Direction =
-    row.kind==="Trade"&&row.net===undefined?Clock3:row.kind === "Trade lock"?LockKeyhole:row.kind === "Ark renewal"
+    pendingTrade ? Clock3 : direction === "locked" ? LockKeyhole : direction === "renewal"
       ? RefreshCw
       : row.direction === "in"
         ? ArrowDownLeft
@@ -58,86 +66,82 @@ export const ActivityRow = memo(function ActivityRow({
       className="payment-history-row"
       data-wallet-activity-id={row.id}
       data-status={row.status}
-      data-direction={row.kind==="Trade"&&row.net===undefined?"pending":row.kind==="Trade lock"?"locked":row.kind==="Ark renewal"?"renewal":row.direction}
+      data-direction={direction}
     >
       <Direction aria-hidden="true" />
       <div className="payment-history-detail">
-        <strong>
-          {row.kind==="Trade lock"?`Locked for trade ${row.tradeID!.slice(-6)}`:row.kind==="Trade"?`Trade ${row.tradeID!.slice(-6)}`:row.kind} · {row.kind==="Trade"&&row.net===undefined?"Pending":<>{row.net!==undefined&&row.net>0?"+":row.net!==undefined&&row.net<0?"−":""}{sats(String(row.amount))} sats</>}
+        <strong className="payment-history-title">
+          <span>{title}</span>
+          <span className="sr-only"> · </span>
+          <span>{pendingTrade ? "Pending" : `${sign}${sats(String(row.amount))} sats`}</span>
         </strong>
-        <small>
-          {activityStatus(row)}
-          {row.backupPending
-            ? ["completed", "observed", "broadcast", "confirmed"].includes(
-                row.status,
-              )
-              ? " · completion backup pending"
-              : " · backup pending"
-            : ""}
-        </small>
-        {row.createdAt && (
-          <small>
+        <small className="payment-history-meta">
+          {row.createdAt !== undefined && (
             <time dateTime={new Date(row.createdAt).toISOString()}>
               {new Date(row.createdAt).toLocaleString()}
             </time>
-          </small>
-        )}
-        {row.fee !== undefined && (
-          <small>{row.kind==="Bitcoin withdrawal"?"Fee":"Quoted fee"}: {sats(String(row.fee))} sats{row.kind==="Bitcoin withdrawal"?` · Total ${sats(String(row.amount+row.fee))} sats`:""}</small>
-        )}
-        {row.refundedAmount !== undefined && (
-          <small>Returned: {sats(String(row.refundedAmount))} sats</small>
-        )}
-        {row.txid && (row.lightningReceiptID || ["prepared", "submitted"].includes(row.status)) && (
-          <span className="payment-reference" title={row.txid}>
-            {row.kind === "Bitcoin withdrawal" ? "Bitcoin" : "Ark"} transaction{" "}
-            {row.txid}
-          </span>
-        )}
-        {checkBitcoin && row.kind === "Bitcoin withdrawal" &&
-          (row.nativeIntent||["observed", "broadcast", "confirmed"].includes(row.status)) && (
-            <div className="payment-history-actions">
-              <Button
-                variant="quiet"
-                disabled={confirmation?.id === row.id && confirmation.pending}
-                onClick={() => void checkBitcoin(row.id)}
-              >
-                {confirmation?.id === row.id && confirmation.pending
-                  ? "Checking Bitcoin confirmation…"
-                  : "Check Bitcoin confirmation"}
-              </Button>
-            </div>
           )}
-        {confirmation?.id === row.id && confirmation.error && (
-          <small role="status">{confirmation.error}</small>
-        )}
-        <div className="payment-history-actions">
-        {row.tradeID ? (<Button variant="quiet" onClick={()=>openWallet(row)}>Open trade</Button>) : row.lightningReceiptID ? (
-          <Button variant="quiet" aria-expanded={selected} onClick={() => openWallet(row)}>
-            {selected?"Close Lightning details":["completed","refunded","expired"].includes(row.status)?"View Lightning receipt":"View Lightning details"}
-          </Button>
-        ) : !row.nativeIntent && ["prepared", "submitted"].includes(row.status) ? (
-          <Button variant="quiet" onClick={() => void openWallet(row)}>
-            View saved operation in wallet →
-          </Button>
-        ) : (
-          <Button variant="quiet" aria-haspopup="dialog" onClick={() => openWallet(row)}>
-            View receipt
-          </Button>
-        )}
+          {!pendingTrade && <span className="status-label">{label}</span>}
+        </small>
+        <div className="payment-history-info">
+          <small>
+            {activityStatus(row)}
+            {row.backupPending
+              ? ["completed", "observed", "broadcast", "confirmed"].includes(
+                  row.status,
+                )
+                ? " · completion backup pending"
+                : " · backup pending"
+              : ""}
+          </small>
+          {row.fee !== undefined && (
+            <small>{row.kind==="Bitcoin withdrawal"?"Fee":"Quoted fee"}: {sats(String(row.fee))} sats{row.kind==="Bitcoin withdrawal"?` · Total ${sats(String(row.amount+row.fee))} sats`:""}</small>
+          )}
+          {row.refundedAmount !== undefined && (
+            <small>Returned: {sats(String(row.refundedAmount))} sats</small>
+          )}
+          {row.txid && (row.lightningReceiptID || ["prepared", "submitted"].includes(row.status)) && (
+            <span className="payment-reference" title={row.txid}>
+              {row.kind === "Bitcoin withdrawal" ? "Bitcoin" : "Ark"} transaction{" "}
+              {row.txid}
+            </span>
+          )}
         </div>
-        {row.tradeID && row.breakdown && (
-          <Button variant="quiet" onClick={() => onMovementReceipt(row.id)}>View movement receipt</Button>
-        )}
+        <div className="payment-history-actions">
+          {checkBitcoin && row.kind === "Bitcoin withdrawal" &&
+            (row.nativeIntent||["observed", "broadcast", "confirmed"].includes(row.status)) && (
+                <Button
+                  variant="quiet"
+                  disabled={confirmation?.id === row.id && confirmation.pending}
+                  onClick={() => void checkBitcoin(row.id)}
+                >
+                  {confirmation?.id === row.id && confirmation.pending
+                    ? "Checking Bitcoin confirmation…"
+                    : "Check Bitcoin confirmation"}
+                </Button>
+            )}
+          {confirmation?.id === row.id && confirmation.error && (
+            <small role="status">{confirmation.error}</small>
+          )}
+          {row.tradeID ? (<Button variant="quiet" onClick={()=>openWallet(row)}>Open trade</Button>) : row.lightningReceiptID ? (
+            <Button variant="quiet" aria-expanded={selected} onClick={() => openWallet(row)}>
+              {selected?"Close Lightning details":["completed","refunded","expired"].includes(row.status)?"View Lightning receipt":"View Lightning details"}
+            </Button>
+          ) : !row.nativeIntent && ["prepared", "submitted"].includes(row.status) ? (
+            <Button variant="quiet" onClick={() => void openWallet(row)}>
+              View saved operation in wallet →
+            </Button>
+          ) : (
+            <Button variant="quiet" aria-haspopup="dialog" onClick={() => openWallet(row)}>
+              View receipt
+            </Button>
+          )}
+          {row.tradeID && row.breakdown && (
+            <Button variant="quiet" onClick={() => onMovementReceipt(row.id)}>View movement receipt</Button>
+          )}
+        </div>
         {children}
       </div>
-      <span className="status-label">
-        {row.kind==="Trade"&&row.net===undefined?"Pending":row.kind === "Trade lock"?"Locked":row.net===0?"No net change":row.kind === "Ark renewal"
-          ? "Renewal"
-          : row.direction === "in"
-          ? "Incoming"
-          : "Outgoing"}
-      </span>
     </article>
   );
 });
@@ -149,7 +153,7 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
   const title=row.tradeID?`Trade ${row.tradeID.slice(-6)}`:!observed?"Wallet operation":row.kind==="Ark renewal"?"Wallet renewal":
     row.kind==="Bitcoin withdrawal"?row.kind:row.direction==="in"?"Bitcoin received":"Bitcoin sent";
   return <Dialog open onClose={onClose} title={title} description="Amount and latest payment status.">
-    <div className="form-stack">
+    <div className="form-stack activity-receipt">
       <div>
         <p className="caption">{row.tradeID?row.kind==="Trade lock"?"Locked for this trade":"Net wallet movement":!observed?"Planned amount":row.kind==="Ark renewal"?"Renewed amount":
           (row.entity||row.nativeIntent)&&row.direction==="out"?"Recipient amount":
@@ -162,6 +166,7 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
         <div><dt>Sale principal contributed</dt><dd>{sats(String(row.breakdown.principal))} sats</dd></div>
         <div><dt>Deposit contributed</dt><dd>{sats(String(row.breakdown.deposit))} sats</dd></div>
         <div><dt>Deposit returned</dt><dd>{sats(String(row.breakdown.returned))} sats</dd></div>
+        {row.breakdown.compensation&&<div><dt>Compensation {row.breakdown.compensation.received?"received":"pending"}</dt><dd>{sats(String(row.breakdown.compensation.amount))} sats</dd></div>}
         <div><dt>Deposit withheld or forfeited</dt><dd>{sats(String(row.breakdown.penalty))} sats</dd></div>
         <div><dt>{row.kind==="Trade"?"Fees from your contribution":"Fee"}</dt><dd>{sats(String(row.breakdown.fee))} sats</dd></div>
         <div><dt>Total received</dt><dd>{sats(String(row.breakdown.payout))} sats</dd></div>
@@ -179,7 +184,7 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
         <code>{row.txid}</code>
         {row.kind==="Ark transfer"&&!row.entity&&<p className="caption">This history records the wallet movement. It does not include the recipient or a separate fee breakdown.</p>}
       </Disclosure>}
-      <Button onClick={onClose}>Done</Button>
+      <Button variant="primary" onClick={onClose}>Done</Button>
     </div>
   </Dialog>;
 }

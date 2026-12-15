@@ -50,12 +50,21 @@ export function DeadlineChip({state,terms,now}:{state:Trade["state"];terms:Pick<
 
 export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;actor?:string;onBack:()=>void;backLabel:string}) {
   const terms=trade?.details?readTradeDetails(trade):undefined;
+  // A matched trade keeps the advertised range in its signed terms. Only the
+  // agreed payment belongs on the room heading and on the eventual receipt.
+  const minimum = !trade?.taker && terms?.minimumFiat;
+  const methods = terms?.taker ? [terms.paymentMethod] : terms?.paymentMethods ?? [];
   return <header className="detail-navigation">
     <div className="detail-heading">
       <Button variant="quiet" onClick={onBack} aria-label={backLabel} title={backLabel}><ArrowLeft aria-hidden="true"/></Button>
       <div className="detail-title">
-        <h2>{tradeTitle(trade,actor).replace("Bitcoin","BTC")}{trade&&<span className="detail-amount">{terms?.minimumFiat && terms.minimumFiat!==trade.maximum_fiat_minor ? `${fiat(terms.minimumFiat,trade.fiat_currency)}–` : ""}{fiat(trade.maximum_fiat_minor??trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}</span>}</h2>
-        {terms&&<p className="detail-payment-context">{(terms.taker?[terms.paymentMethod]:terms.paymentMethods??[]).map(id=>paymentMethod(id)?.name).join(" / ")} · {premiumPercent(terms.premiumBps)}</p>}
+        <h2>{tradeTitle(trade,actor).replace("Bitcoin","BTC")}{trade&&<span className="detail-amount">
+          {minimum && minimum!==trade.maximum_fiat_minor ? `${fiat(minimum,trade.fiat_currency)}–` : ""}
+          {fiat(trade.taker ? trade.fiat_minor : trade.maximum_fiat_minor ?? trade.fiat_minor, trade.fiat_currency)} {trade.fiat_currency}
+        </span>}</h2>
+        {terms&&<p className="detail-payment-context">
+          {methods.length>1 ? `${methods.length} payment methods` : paymentMethod(methods[0])?.name} · {premiumPercent(terms.premiumBps)}
+        </p>}
       </div>
     </div>
     <div className="detail-context">

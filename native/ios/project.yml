@@ -6,16 +6,59 @@ targets:
     deploymentTarget: '17.0'
     sources:
       - App
+      - Shared
+      - path: ../notice-content.json
+        buildPhase: resources
       - path: WebApp
         type: folder
         buildPhase: resources
+    dependencies:
+      - target: ArketShare
+        embed: true
+    entitlements:
+      path: Arket.entitlements
+      properties:
+        com.apple.security.application-groups: [group.org.arket.wallet]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Arket
+        CFBundleURLTypes:
+          - CFBundleURLName: Payment request
+            CFBundleURLSchemes: [bitcoin, lightning, ark]
+        NSFaceIDUsageDescription: Use Face ID to unlock your saved Arket wallet.
+        NSCameraUsageDescription: Scan a payment QR code to fill in the recipient.
+        UILaunchScreen: {}
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: org.arket.wallet
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-      GENERATE_INFOPLIST_FILE: YES
-      INFOPLIST_KEY_UILaunchScreen_Generation: YES
-      INFOPLIST_KEY_NSCameraUsageDescription: Scan a payment QR code to fill in the recipient.
       SWIFT_VERSION: '5.0'
       SWIFT_OBJC_BRIDGING_HEADER: App/arti_mobile.h
       LIBRARY_SEARCH_PATHS: $(SRCROOT)/tor-native/target/aarch64-apple-ios/release
       OTHER_LDFLAGS: -larti_mobile -framework Security -framework Network -framework SystemConfiguration -lz -lresolv
+  ArketShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources: [Share, Shared]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: org.arket.wallet.share
+      SWIFT_VERSION: '5.0'
+      APPLICATION_EXTENSION_API_ONLY: YES
+      SKIP_INSTALL: YES
+    entitlements:
+      path: ArketShare.entitlements
+      properties:
+        com.apple.security.application-groups: [group.org.arket.wallet]
+    info:
+      path: Share-Info.plist
+      properties:
+        CFBundleDisplayName: Arket
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1

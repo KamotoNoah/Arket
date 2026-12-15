@@ -5,13 +5,13 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"net/http/httptest"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -26,8 +26,7 @@ func listedOffer(t *testing.T, role string, direct ...*wire.DirectFundingTerms) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture(process.argv[1],process.argv[2]);try{console.log(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
-	command.Dir = "../../.."
+	command := walletfixture.Command(t.Context(), `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture(process.argv[1],process.argv[2]);try{console.log(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, role, authority.PublicKey)
 	raw, err := command.Output()
 	if err != nil {
 		t.Fatal(err)

@@ -16,7 +16,8 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await expect(page.getByRole("button",{name:"Open settings for this wallet",exact:true})).toHaveCount(0);
     const tradesNav=page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true});
     const tradesSummary=page.getByRole("region",{name:"Your trades",exact:true});
-    await expect(tradesNav).toHaveCount(0);
+    await expect(tradesNav).toBeVisible();
+    await expect(tradesNav.locator(".nav-count")).toHaveCount(0);
     await expect(tradesSummary).toHaveCount(0);
     await expect(page.getByRole("region",{name:"Wallet activity",exact:true})).toHaveCount(0);
     await expect(page.getByRole("heading",{name:"Recent activity",exact:true})).toHaveCount(0);
@@ -42,15 +43,25 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await page.keyboard.press("Escape");
     for(let i=0;i<6;i++)await f.fundVirtual(ArkAddress.decode(address).pkScript,10000+i*1000);
     await expect(page.locator("[data-wallet-total]")).toContainText("75,000");
-    const amountCenter=await wallet.locator("[data-wallet-total]").evaluate(element=>{
-      const range=document.createRange();
+    const amount = wallet.locator("[data-wallet-total]");
+    const picture = wallet.locator('[data-illustrated="true"]');
+    await expect(picture).toBeVisible();
+    const amountText = await amount.evaluate(element => {
+      const range = document.createRange();
       range.selectNodeContents(element);
-      const bounds=range.getBoundingClientRect();
-      return bounds.left+bounds.width/2;
+      return range.getBoundingClientRect().toJSON();
     });
-    const sendBounds=(await wallet.getByRole("button",{name:"Send",exact:true}).boundingBox())!;
-    const receiveBounds=(await wallet.getByRole("button",{name:"Receive",exact:true}).boundingBox())!;
-    expect(Math.abs(amountCenter-(sendBounds.x+receiveBounds.x+receiveBounds.width)/2)).toBeLessThanOrEqual(1);
+    const artwork = (await picture.boundingBox())!;
+    expect(amountText.left).toBeGreaterThan(artwork.x);
+    expect(amountText.right).toBeLessThan(artwork.x + artwork.width * .58);
+    const send = wallet.getByRole("button",{name:"Send",exact:true});
+    const receive = wallet.getByRole("button",{name:"Receive",exact:true});
+    await expect(send).toHaveClass(/button-primary/);
+    expect((await send.boundingBox())!.width).toBeCloseTo((await receive.boundingBox())!.width, 0);
+    await wallet.getByRole("button",{name:"Hide amounts on Home"}).click();
+    await expect(amount).toHaveText("•••••sats");
+    await wallet.getByRole("button",{name:"Show amounts on Home"}).click();
+    await expect(amount).toContainText("75,000");
     const createOffer=marketplace.getByRole("button",{name:"Create offer",exact:true});
     await expect(createOffer).toHaveCSS("border-top-color","rgb(105, 105, 115)");
     await uiCapture(page,`home/${width}`,"funded",true);
@@ -93,7 +104,8 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       expect(publishBounds.y+publishBounds.height).toBeLessThanOrEqual(navBounds.y);
     }
     await uiCapture(page,`home/${width}`,"offer-review",true);
-    await expect(tradesNav).toHaveCount(0);
+    await expect(tradesNav).toBeVisible();
+    await expect(tradesNav.locator(".nav-count")).toHaveCount(0);
     await navigate(page,"Home");
     await expect(tradesSummary).toHaveCount(0);
     await navigate(page,"Market");
@@ -140,6 +152,10 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await uiCapture(page,`home/${width}`,"public-offer",true);
     const tradeCount=tradesNav.locator(".nav-count");
     await expect(tradeCount).toHaveText("1");
+    await wallet.getByRole("button",{name:"Hide amounts on Home"}).click();
+    await expect(offerPreview.locator(".trade-row-amount")).toHaveText("•••••");
+    await wallet.getByRole("button",{name:"Show amounts on Home"}).click();
+    await expect(offerPreview.locator(".trade-row-amount")).toContainText("5,000 sats");
     if(width===390){
       const countBounds=(await tradeCount.boundingBox())!;
       const iconBounds=(await tradesNav.locator("svg").boundingBox())!;
@@ -183,7 +199,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         await reviewFundedTake(peer);
         await peer.getByRole("checkbox",{name:"I’ve read and accept the maker’s instructions."}).check();
         await confirmFundedTake(peer);
-        await expect(tradesSummary.getByRole("region",{name:"Trade in progress",exact:true}).locator(`[data-activity-trade="${id}"]`)).toBeVisible();
+        await expect(page.getByRole("region",{name:"Trade in progress",exact:true}).locator(`[data-activity-trade="${id}"]`)).toBeVisible();
         await expect(offerPreview.locator("[data-activity-trade]")).toHaveCount(1);
         await expect(offerPreview.locator(`[data-activity-trade="${otherOffer}"]`)).toBeVisible();
         await expect(tradeCount).toHaveText("2");
@@ -261,7 +277,8 @@ test("Home keeps one action hierarchy and explains the empty wallet once", async
     await expect(home.locator(".help-trigger")).toHaveCount(0);
     // An empty wallet can still preview a Lightning payment.
     await expect(home.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
-    // No primer lecture: the empty caption alone states the next step.
+    await expect(home.getByRole("button", { name: "Receive", exact: true })).toHaveClass(/button-primary/);
+    await expect(home.getByRole("link", { name: "A new face for every trade" })).toHaveAttribute("href", "#help/start/animal-names");
     await expect(page.getByRole("region", { name: "Three ways money moves here" })).toHaveCount(0);
     await expect(home.getByText("Your wallet is empty. Receive Bitcoin to fund it.")).toBeVisible();
     await uiCapture(page, "home/hierarchy", "empty", true);

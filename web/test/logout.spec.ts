@@ -34,9 +34,9 @@ test('logout checks phrase backup, stops the session and preserves exact contrib
   const stop=f.serviceHook(async(request,phase)=>{if(request.operation==='command'&&JSON.parse(request.payload).command.action==='funding'&&phase==='reply'){lost=true;return false;}});
   await confirmTradeAction(page,'Lock 5,000 sats and publish offer');await expect.poll(()=>lost).toBe(true);expect(f.calls.submitArk).toBe(0);
   await navigate(page,'Settings');await page.getByRole('button',{name:'Wallet lock',exact:true}).click();const before=await retained(page);expect(before.heads.length).toBeGreaterThan(0);
-  await logout.click();await backup.check();await confirm.click();await expect(page.getByRole('heading',{name:'Set up your wallet.',exact:true})).toBeVisible();
+  await logout.click();await backup.check();await confirm.click();await expect(page.getByRole('heading',{name:'A Market on the Ark',exact:true})).toBeVisible();
   const after=await retained(page);expect(after.account).toBeUndefined();expect(after.device).toBe(before.device);expect(after.heads).toEqual(before.heads);expect(f.calls.submitArk).toBe(0);stop();
-  await page.reload();await expect(page.getByRole('heading',{name:'Set up your wallet.',exact:true})).toBeVisible();
+  await page.reload();await expect(page.getByRole('heading',{name:'A Market on the Ark',exact:true})).toBeVisible();
   await restoreWallet(page,phrase,false);await openSavedTrade(page,id);await expect(page.locator('[data-trade-state]')).toHaveAttribute('data-trade-state','listed',{timeout:30000});
   expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
   console.info(JSON.stringify({fixture:'logout and original contribution restore',savedSignInRemoved:true,deviceIdentityRetained:true,financialHeadsRetained:before.heads.length,submits:1,finalizes:1}));

@@ -11,7 +11,7 @@
   border: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-padding-block-start: 96px;
+  scroll-padding-block-start: calc(var(--topbar) + var(--s6));
   background: var(--background);
   color: var(--text);
   font-size: var(--type-size-reading);
@@ -36,7 +36,7 @@
   align-items: center;
   gap: var(--s2);
 }
-.help-bar > div { justify-content: space-between; min-height: 72px; }
+.help-bar > div { justify-content: space-between; min-height: var(--topbar); }
 .help-brand { gap: var(--s4); min-height: 44px; }
 .help-brand .brand-wordmark { width: 72px; height: auto; }
 .help-brand span { border-left: 1px solid var(--control); padding-left: var(--s4); font-weight: var(--type-weight-semibold); }
@@ -195,7 +195,7 @@
   line-height: var(--type-leading-reading);
 }
 .guide-layout article { grid-column: -2; overflow-wrap: anywhere; }
-.guide-contents { position: sticky; top: 100px; border-right: 1px solid var(--border); padding-right: var(--s6); }
+.guide-contents { position: sticky; top: calc(var(--topbar) + var(--s8)); border-right: 1px solid var(--border); padding-right: var(--s6); }
 .guide-contents h2 { margin-bottom: var(--s2); font-size: var(--type-size-reading); }
 .guide-contents a {
   display: flex;
@@ -276,15 +276,49 @@
   .wallet-routes dl > div { display: block; }
   .wallet-routes dd { margin-left: calc(18px + var(--s2)); }
 }
-.help-persona { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s4); justify-content: space-between; }
-.help-persona > [aria-live] { flex: 1 1 220px; display: flex; }
-.help-persona .persona-controls { display: grid; gap: var(--s2); }
-.help-persona .identity-name { color: var(--text); font-size: var(--type-size-reading); font-weight: var(--type-weight-semibold); }
+.help-persona { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s4); container-type: inline-size; }
+.help-persona > [aria-live] {
+  --portrait-size: clamp(76px, 28cqw, 96px);
+  flex: 1 1 240px;
+  display: grid;
+  grid-template-columns: var(--portrait-size) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s1) var(--s3);
+}
+.help-persona .identity { display: contents; }
+.help-persona .identity-portrait { grid-row: 1 / 3; }
+.help-persona .identity-name {
+  align-self: end;
+  max-width: none;
+  color: var(--text);
+  font-size: var(--type-size-reading);
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-leading-ui);
+}
+.help-persona p { align-self: start; font-size: var(--type-size-label); }
 .help-persona .button { width: auto; }
+.help-persona .example-choice { flex-basis: 100%; margin-top: 0; }
+@container (max-width: 419px) {
+  .help-persona .button { width: 100%; }
+  .help-persona .example-choice { font-size: var(--type-size-label); }
+}
 .example-choice { display: flex; margin-top: var(--s4); background: var(--background); padding: var(--s1); border-radius: var(--r2); }
 .example-choice button { flex: 1; min-height: 44px; padding: var(--s1); border: 0; background: transparent; border-radius: var(--r1); color: var(--muted); }
 .example-choice button:hover { color: var(--text); }
 .example-choice button[aria-pressed="true"] { background: var(--text); color: var(--background); font-weight: var(--type-weight-semibold); }
+.checkpoint-example { margin-inline: 0; }
+.checkpoint-example dl { margin-block: var(--s3) var(--s4); }
+.checkpoint-example dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+  padding-block: var(--s2);
+  border-bottom: 1px solid var(--border);
+}
+.checkpoint-example dd { display: flex; align-items: center; gap: var(--s2); margin: 0; color: var(--muted); }
+.checkpoint-example dd svg { color: var(--caution); }
+.checkpoint-example p { margin-top: var(--s1); text-wrap: pretty; }
 .trade-example :is(td, th):not(:first-child) { text-align: right; }
 .trade-example tbody th { font-weight: var(--type-weight-regular); }
 .trade-example tbody tr:last-child td { color: var(--positive); font-weight: var(--type-weight-semibold); }
@@ -312,7 +346,7 @@
   .technical-directory .guide-link small { display: none; }
   .signing-example { margin-top: var(--s6); }
   .guide-contents { display: none; }
-  .help-center:has(.help-reader) { --help-bar-height: 72px; scroll-padding-block-start: calc(var(--help-bar-height) + 68px); }
+  .help-center:has(.help-reader) { --help-bar-height: var(--topbar); scroll-padding-block-start: calc(var(--help-bar-height) + 68px); }
   .help-reader .help-breadcrumbs {
     position: sticky;
     top: calc(var(--help-bar-height) + 1px);

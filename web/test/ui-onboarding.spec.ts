@@ -1,23 +1,93 @@
 import {receiveArkAddress, confirmOffer,prepareOfferReview} from "./helpers";
 import {test,expect} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
-import {createWallet,configureRecovery,restoreWallet,unlockWallet,password,navigate,connectWallet,enableSpending,openSettingsSection} from "./helpers";
+import {createWallet,configureRecovery,restoreWallet,unlockWallet,password,navigate,connectWallet,enableSpending,openSettingsSection,readRecoveryPhrase,enterRestorePhrase} from "./helpers";
 import {uiCapture,uiReflow} from "./ui-review";
 import {boardingFixture} from "./boarding-fixture";
 import {relayFixture} from "./relay-fixture";
+import {generateMnemonic} from "@scure/bip39";
+import {wordlist} from "@scure/bip39/wordlists/english.js";
+
+test("numbered recovery fields show a whole word on narrow screens", async ({page}) => {
+  await page.goto("/");
+  const button = (name:string) => page.getByRole("button", {name,exact:true});
+  await button("Restore wallet").click();
+  await button("Restore an Arket account").click();
+  await button("Show words").click();
+  const field = page.getByLabel("Word 12", {exact:true});
+  const widest = await field.evaluate(async (input, dictionary) => {
+    await document.fonts.ready;
+    const style = getComputedStyle(input);
+    const context = document.createElement("canvas").getContext("2d")!;
+    context.font = style.fontWeight+" "+style.fontSize+" "+style.fontFamily;
+    return dictionary.reduce((a,b) => context.measureText(a).width >= context.measureText(b).width ? a : b);
+  }, wordlist);
+  await field.fill(widest);
+  for (const width of [320,360,375,385,390,400,420]) {
+    await page.setViewportSize({width,height:844});
+    expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth), `Word at ${width}px`).toBe(true);
+  }
+});
+
+test("restore distinguishes a misspelled word from an invalid checksum and preserves the concealed draft", async ({ page }) => {
+  await page.goto("/");
+  const button = (name: string) => page.getByRole("button", {name,exact:true});
+  const word = (index: number) => page.getByLabel(`Word ${index}`, {exact:true});
+  const error = page.getByRole("alert");
+  await button("Restore wallet").click();
+  await button("Import an ordinary wallet").click();
+  await expect(button("Continue with import")).toBeDisabled();
+  await button("Restore an Arket account").click();
+  await expect(word(1)).toBeFocused();
+  const invalid = Array(12).fill("abandon");
+  invalid[6] = "invalidword";
+  await word(1).fill(invalid.join(" "));
+  await expect(error).toContainText("Word 7");
+  await expect(word(7)).toBeFocused();
+  await expect(word(7)).toHaveAttribute("aria-invalid","true");
+  await word(7).fill("abandon");
+  await button("Continue").click();
+  await expect(error).toContainText("checksum");
+  await expect(page.locator('[aria-invalid="true"]')).toHaveCount(0);
+  const phrase = generateMnemonic(wordlist,256);
+  await word(1).evaluate((field, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain",value.toUpperCase().split(" ").join("\n"));
+    field.dispatchEvent(new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true}));
+  },phrase);
+  await expect(page.getByLabel("Phrase length")).toHaveValue("24");
+  await expect(word(24)).toHaveAttribute("type","password");
+  await page.getByLabel("Phrase length").selectOption("12");
+  await expect(error).toContainText("before shortening");
+  await expect(page.getByLabel("Phrase length")).toHaveValue("24");
+  await button("Continue").click();
+  await expect(word(1)).toHaveCount(0);
+  const field = page.getByLabel("Choose a wallet password",{exact:true});
+  await field.fill(password);
+  await button("Back").click();
+  await expect(word(1)).toHaveAttribute("type","password");
+  await button("Continue").click();
+  await expect(field).toHaveValue("");
+  await button("Back").click();
+  await button("Back").click();
+  await button("Import an ordinary wallet").click();
+  await expect(button("Continue with import")).toBeDisabled();
+});
 
 test("security guidance describes its focused field without becoming its name",async({browser})=>{
   const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage();
   try{
     await page.goto(f.url);
     await page.getByRole("button",{name:"Create wallet",exact:true}).click();
+    const draft = await readRecoveryPhrase(page);
     await page.getByLabel("I saved my recovery phrase").check();await page.getByRole("button",{name:"Continue",exact:true}).click();
     const passwordField=page.getByLabel("Choose a wallet password",{exact:true});
     await expect(passwordField).toHaveAccessibleName("Choose a wallet password");
-    await expect(passwordField).toHaveAccessibleDescription("At least 12 characters. This unlocks this browser; your recovery phrase restores your wallet.");
+    await expect(passwordField).toHaveAccessibleDescription("At least 12 characters. This unlocks this browser. Your recovery phrase restores your wallet.");
     await page.getByRole("button",{name:"Back",exact:true}).click();
     await page.getByRole("button",{name:"Back",exact:true}).click();
     await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
+    await enterRestorePhrase(page, draft);
     await expect(passwordField).toHaveAccessibleDescription(/At least 12 characters.*recovery phrase restores your wallet/);
     await page.goto(f.url+"/#arbiter");await page.reload();
     await expect(page.getByRole("button",{name:"Show Nostr Connect QR code"})).toBeVisible();
@@ -25,31 +95,20 @@ test("security guidance describes its focused field without becoming its name",a
   }finally{await context.close();await f.close();}
 });
 
-for (const width of [1440, 900, 768, 685, 390, 320]) {
-  test(`onboarding stays centered with distinct portraits and correct focus at ${width}px`, async ({browser}) => {
+for (const width of [1440, 900, 768, 685, 667, 390, 320]) {
+  test(`onboarding reserves illustrations for welcome and unlock and moves focus at ${width}px`, async ({browser}) => {
     const f = await boardingFixture();
-    const context = await browser.newContext({viewport: {width, height: width === 685 ? 734 : width > 700 ? 900 : 844}});
+    const context = await browser.newContext({viewport: {width, height: width === 667 ? 375 : width === 685 ? 734 : width > 700 ? 900 : 844}});
     try {
       const page = await context.newPage();
       await context.route("https://**", route => route.abort());
       await page.goto(f.url);
       await expect(page.locator(".environment-label")).toContainText("Mutinynet");
       await expect(page.getByRole("button", {name: "Create wallet", exact: true})).toBeVisible();
-      // No environment lecture on the welcome screen: the label above says it.
-      const gallery = page.locator(".welcome-personas");
-      async function portraits() {
-        await expect(gallery.locator("img")).toHaveCount(3);
-        // Compare only public decorative artwork, without logging large data URLs.
-        return gallery.locator("img").evaluateAll(async images => Promise.all(images.map(async image => {
-          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode((image as HTMLImageElement).src));
-          return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-        })));
-      }
-      const welcomePortraits = await portraits();
-      if (width <= 900) {
-        const bounds = await gallery.boundingBox();
-        expect(Math.abs(bounds!.x + bounds!.width / 2 - width / 2)).toBeLessThan(1);
-      }
+      const picture = page.locator(".setup-picture img");
+      await expect(picture).toHaveAttribute("src", "/assets/brand/cover.webp");
+      await expect.poll(() => picture.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      await expect(page.getByRole("button", {name:"Restore wallet",exact:true})).toBeInViewport({ratio:1});
       await uiCapture(page, `onboarding-layout/${width}`, "arrival", true);
       await page.getByRole("button", {name: "Create wallet", exact: true}).click();
       const generated=page.getByRole("group",{name:"Recovery phrase",exact:true});
@@ -58,18 +117,20 @@ for (const width of [1440, 900, 768, 685, 390, 320]) {
       await expect(generated.locator("[data-phrase-word]")).toHaveCount(0);
       await expect(generated.locator(".phrase-cell")).toHaveCount(12);
       await expect(page.getByLabel("Choose a wallet password")).toHaveCount(0);
-      expect(await portraits()).not.toEqual(welcomePortraits);
+      await expect(picture).toHaveCount(0);
+      await expect(page.getByRole("button",{name:"Show phrase",exact:true})).toBeInViewport({ratio:1});
       await uiCapture(page,`onboarding-layout/${width}`,"backup-concealed",true);
       await page.getByLabel("I saved my recovery phrase").check();await page.getByRole("button",{name:"Continue",exact:true}).click();
       const passwordField=page.getByLabel("Choose a wallet password",{exact:true});
       await expect(passwordField).toBeFocused();await passwordField.fill(password);
-      const createPortraits=await portraits();await uiCapture(page,`onboarding-layout/${width}`,"create",true);
+      await expect(picture).toHaveCount(0);await uiCapture(page,`onboarding-layout/${width}`,"create",true);
       await page.getByRole("button",{name:"Back",exact:true}).click();
       await expect(generated).toBeFocused();await page.getByRole("button",{name:"Back",exact:true}).click();
       await expect(page.getByRole("button",{name:"Create wallet",exact:true})).toBeFocused();
       await page.getByRole("button",{name:"Restore wallet",exact:true}).click();
-      await expect(page.getByLabel("Recovery phrase",{exact:true})).toBeFocused();await expect(passwordField).toHaveValue("");
-      const restorePortraits=await portraits();expect(restorePortraits).not.toEqual(welcomePortraits);expect(restorePortraits).not.toEqual(createPortraits);
+      await expect(page.getByRole("button",{name:"Restore an Arket account",exact:true})).toBeFocused();
+      await expect(passwordField).toHaveCount(0);
+      await expect(picture).toHaveCount(0);
       await uiCapture(page,`onboarding-layout/${width}`,"restore",true);
       await page.getByRole("button",{name:"Back",exact:true}).click();
       await page.getByRole("button",{name:"Create wallet",exact:true}).click();
@@ -77,7 +138,9 @@ for (const width of [1440, 900, 768, 685, 390, 320]) {
       await passwordField.fill(password);await page.getByRole("button",{name:"Save and open wallet",exact:true}).click();
       await page.getByRole("button", {name: "Lock wallet", exact: true}).click();
       await expect(page.getByLabel("Wallet password", {exact: true})).toBeFocused();
-      expect(await portraits()).not.toEqual(restorePortraits);
+      await expect(picture).toHaveAttribute("src", "/assets/brand/boat.webp");
+      await expect.poll(() => picture.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      await expect(page.getByRole("button",{name:"Unlock wallet",exact:true})).toBeInViewport({ratio:1});
       await uiCapture(page, `onboarding-layout/${width}`, "locked", true);
       await expect(page.getByRole("group", {name: "Recovery phrase", exact: true})).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -139,8 +202,12 @@ test("wallet onboarding explains recovery, preserves recoverable inputs and isol
     await expect(receive.getByRole("heading",{name:"Receive Bitcoin",exact:true})).toBeFocused();
     await expect(receive.locator("[data-receive-code]")).toBeInViewport({ratio:1});await uiCapture(page,"onboarding","receive");
     await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page);await confirmOffer(page);
-    await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("You need 5,000 more sats for this deposit.");
+    await expect(page.getByRole("region",{name:"Next trade action"}).getByRole("status")).toContainText("You need 5,000 more sats to publish this offer.");
     await uiCapture(page,"onboarding","insufficient-trade-funds");
+    await page.getByRole("button",{name:"Receive 5,000 sats",exact:true}).click();
+    await expect(receive.locator("[data-receive-code]")).toContainText("amount=0.00005000");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button",{name:"Receive 5,000 sats",exact:true})).toBeFocused();
     const peer=await restored.newPage();await peer.goto(f.url);await restoreWallet(peer,phrase);await configureRecovery(peer,[a.url,b.url]);
     await openSettingsSection(peer,"advanced");
     await peer.getByRole("button",{name:"Check again",exact:true}).click();
@@ -187,7 +254,7 @@ for (const [width, reducedMotion] of [[1440, "no-preference"], [390, "no-prefere
       const page = await context.newPage();
       await page.goto(f.url);
       if (reducedMotion === "reduce") {
-        await expect(page.locator(".welcome-personas img")).toHaveCount(3);
+        await expect(page.locator(".setup-picture img")).toBeVisible();
         for (const control of ["Create wallet", "Back", "Restore wallet"]) {
           await page.getByRole("button", {name: control, exact: true}).click();
           expect(await page.locator(".onboarding-grid").evaluate(element => element.getAnimations({subtree: true})

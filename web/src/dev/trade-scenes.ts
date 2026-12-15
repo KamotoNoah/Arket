@@ -1,5 +1,6 @@
 import {schnorr} from "@noble/curves/secp256k1.js";
 import {sha256} from "@noble/hashes/sha2.js";
+import {CHAIN} from "../deployment";
 import {COORDINATOR,NETWORK,POLICY,hex,type Trade} from "../protocol";
 import {details,lockValue,type Participant,type SignedTradeCommand,type TradeDetails} from "../trade/model";
 import {DEFAULT_FUNDING_WINDOW,contributionRoles} from "../trade/terms";
@@ -53,7 +54,7 @@ export type TraderRole = Trade["maker_role"];
 export const VIEWPORTS = {phone:{label:"Phone",width:390,height:844},small:{label:"Small phone",width:320,height:740},tablet:{label:"Tablet",width:768,height:1024},desktop:{label:"Desktop",width:1440,height:900}} as const;
 export type Viewport = keyof typeof VIEWPORTS;
 export const LAB_SURFACES={market:"Market",offers:"Your offers",progress:"In progress",room:"Trade room",history:"Trade history",wallet:"Wallet activity",templates:"Offer templates",arbitration:"Ruling review",backups:"Backup status",updates:"Trade updates"} as const;
-export const LAB_SCENARIOS={loaded:"Loaded",empty:"Empty",loading:"Loading",unknown:"Unknown action",failed:"Action refused",taken:"Taken before pause",stale:"Stale taker review",paused:"All paused",mixed:"Mixed history"} as const;
+export const LAB_SCENARIOS={loaded:"Loaded",empty:"Empty",loading:"Loading",unknown:"Unknown action",failed:"Action refused",taken:"Taken before pause",stale:"Stale taker review",retired:"Retired provider key",paused:"All paused",mixed:"Mixed history"} as const;
 export type LabSelection = {scene:SceneID;viewer:TraderRole;maker:TraderRole;viewport:Viewport;surface:keyof typeof LAB_SURFACES;scenario:keyof typeof LAB_SCENARIOS;seed:string;count:0|5|50|250};
 export const LAB_DEFAULTS={surface:"room",scenario:"loaded",seed:"arket",count:5} as const;
 export const LAB_TIME=Date.UTC(2026,10,14,12);
@@ -81,7 +82,7 @@ export function selectionQuery(value:LabSelection) {
 }
 
 const publicKey = (n:number) => hex(schnorr.getPublicKey(new Uint8Array(32).fill(n)));
-const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),address:"lab-preview-not-a-payment-address",bitcoinAddress:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
+const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),payoutKey:publicKey(n+6),address:"lab-preview-not-a-payment-address",bitcoinAddress:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
 export const LAB_PEOPLE = {buyer:person(1),seller:person(2)};
 const rateKey=new Uint8Array(32).fill(9);
 export function labRate(currency="USD",now=Date.now()):ExchangeRate {
@@ -149,8 +150,10 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   const trade:Trade={id:"lab-only-334772",revision:"1",state:scene.state,maker_role:selection.maker,maker:maker.actor,...(!unmatched?{taker:taker.actor}:{}),principal_sats:"100000",minimum_sats:"100000",maximum_sats:"100000",maximum_fiat_minor:"10000",trade_window:window,fiat_currency:rate.currency,fiat_minor:"10000",policy_id:POLICY,maker_bond_sats:"5000",taker_bond_sats:"5000",maker_fee_sats:"500",taker_fee_sats:"1000",fixture:true,details:JSON.stringify(d)};
   const roles:TradeDetails["locks"][number]["role"][]=scene.state==="draft"?[]:unmatched?["maker_bond"]:["maker_bond","taker_bond"];
   d.locks=roles.map((role,i)=>({role,txid:String(i+1).repeat(64),vout:0,value:lockValue(trade,d,role),script:"00"}));
+  const retired=unmatched&&selection.scenario==="retired";
+  if(retired)d.operator=CHAIN.retiredSigners[0].slice(2);
   trade.details=JSON.stringify(d);
-  const state:WalletState={status:"unlocked",connected:true,sessionActor:actor,availableSats:selection.scene==="insufficient-funds"?"1000":"500000"};
+  const state:WalletState={status:"unlocked",connected:true,sessionActor:actor,accountID:"lab-account",availableSats:retired||selection.scene==="insufficient-funds"?"1000":"500000"};
   if(selection.scene==="funding-pending")state.tradeProgress={id:trade.id,stage:`Offer accepted. ${selection.viewer==="seller"?"Locking your Bitcoin and deposit":"Locking your deposit"}`,pending:true,funding:true,trade};
   if(selection.scene==="matched"&&selection.scenario==="failed")state.tradeProgress={id:trade.id,stage:"Offer accepted",pending:false,funding:true,trade,error:"Your offer was accepted. Continue the saved contribution when the wallet reconnects."};
   return {trade,state,actor};

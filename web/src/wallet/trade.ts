@@ -1,7 +1,10 @@
+import {signRenewalQueue} from "../trade/renewal-queue";
 import {ownedContractHandler,ownedContractKey,type OwnedContractType} from "./owned-contract";
 import {
   ArkAddress,
   SingleKey,
+  classifyContractSigner,
+  type OperatorInfo,
   collectContracts,
   contractSigner,
   parseHDDescriptor,
@@ -12,8 +15,10 @@ import {
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import {gunzipSync} from "fflate";
 import {hex,fromBase64,NETWORK,type Trade} from "../protocol";
+import {CHAIN,signerSuccessor} from "../deployment";
 import {
   checkpointTrade,
+  receivingAddress,
   details,
   disputeRefreshTemplate,
   ownedPayouts,
@@ -25,7 +30,6 @@ import {
   rulingConsent,
   rulingSigner,
   rulingUsesBitcoin,
-  sameEscrowLocks,
   settlementPlan,
   takeReturnTemplate,
   validateDisputeRefresh,
@@ -43,7 +47,7 @@ import {
 } from "../trade/model";
 import {psbtString, withholdCheckpoints, financialPSBT, verifySubmissionResponse} from "./psbt";
 import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
-import {hasPayoutPreparation} from "../trade/lifecycle";
+import {escrowSigner as escrowOperator,rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
 import {type FinancialJournal} from "./financial";
 import {validatePayment} from "./payment";
 import {MAX_RECOVERY_BYTES} from "./recovery";
@@ -69,6 +73,17 @@ export async function newTradeMember(wallet:Wallet,keys:WalletKeys,id:string,gen
 export async function installTradeMember(wallet:Wallet,keys:WalletKeys,member:TradeMember){
   if(member.protocol!=="arket.market.v1"||member.coordinator.network!==NETWORK||member.actor!==tradeActor(keys,member.id))
     throw new Error("Financial trade identity or protocol differs. Saved records and reservations are retained.");
+  const previous=member.params.serverPubKey?.slice(-64),active=hex(wallet.operatorPubkey);
+  if(active===CHAIN.signer.slice(2)&&signerSuccessor(previous,active)){
+    const delegate=member.type==="delegate"?member.params.delegatePubKey:undefined;
+    if(member.address!==receivingAddress(member.params.pubKey,previous,delegate))
+      throw new Error("The original trade receiving contract differs from this wallet.");
+    // The signed trade and its HD locator remain unchanged. Watch the exact
+    // successor contract so the SDK can find and spend a migrated payout.
+    await installOwnedContract(wallet,{...member,address:receivingAddress(member.params.pubKey,active,delegate),
+      params:{...member.params,serverPubKey:active}});
+    return;
+  }
   await installOwnedContract(wallet,member);
 }
 // Update only the verified signing metadata through the wallet's manager. The
@@ -203,10 +218,23 @@ export async function signTakeReturn(wallet:Wallet,keys:WalletKeys,member:TradeM
       pendingProof:psbtString(await signer.sign(payout.proof))};
   }finally{raw.fill(0);}
 }
-export async function signDisputeRefresh(keys:WalletKeys,member:TradeMember,value:TradeInput,sponsor?:EscrowRenewalSponsor&{signer:Identity}):Promise<DisputeRefresh>{
+// The SDK indexes deprecated keys by x-only key. Reject duplicate
+// announcements before two clients can choose different cutoffs.
+export function verifySignerMigration(previous:string,info:OperatorInfo){
+  const records=info.deprecatedSigners?.filter(k=>k.pubkey?.slice(-64).toLowerCase()===previous);
+  if(info.network===CHAIN.sdk&&info.signerPubkey===CHAIN.signer&&signerSuccessor(previous,CHAIN.signer.slice(2))&&
+      info.sessionDuration>0n&&records?.length===1&&[previous,"02"+previous,"03"+previous].includes(records[0].pubkey)){
+    const prior=classifyContractSigner(previous,info);
+    if(prior.status==="DUE_NOW"||prior.status==="MIGRATABLE"&&prior.secondsUntilCutoff!>Number(info.sessionDuration))return;
+  }
+  throw new Error("Financial Ark could not confirm that the original escrow key can still be renewed.");
+}
+
+export async function signDisputeRefresh(keys:WalletKeys,member:TradeMember,value:TradeInput,sponsor?:EscrowRenewalSponsor&{signer:Identity},escrowExpiresAt?:number):Promise<DisputeRefresh>{
   const plan=settlementPlan(value),d=plan.details;
   if(member.id!==plan.trade.id||member.generation!==d.generation)throw new Error("Financial dispute refresh generation differs.");
-  const template=disputeRefreshTemplate(plan.trade,member.actor,d,undefined,undefined,sponsor),identity=escrowSigner(keys,member);
+  const nextSigner=rotationTarget(d);
+  const template=disputeRefreshTemplate(plan.trade,member.actor,d,undefined,undefined,sponsor,nextSigner),identity=escrowSigner(keys,member);
   try{
     const proof=await identity.signer.sign(template.proof,sponsor?Array.from({length:d.locks.length+1},(_,i)=>i):undefined);
     const refresh:DisputeRefresh={
@@ -214,6 +242,8 @@ export async function signDisputeRefresh(keys:WalletKeys,member:TradeMember,valu
       message:template.message,
       forfeits:await Promise.all(template.forfeits.map(async (f,i)=>psbtString(await (sponsor&&i===d.locks.length?sponsor.signer:identity.signer).sign(f)))),
       ...(sponsor?{feeSats:sponsor.feeSats}:{}),
+      ...(nextSigner?{nextSigner}:{}),
+      ...(d.locks.length===2?{queue:await signRenewalQueue(template.proof,identity.signer,escrowExpiresAt)}:{}),
     };
     validateDisputeRefresh(plan.trade,d,d.locks,member.actor,refresh,undefined,
       sponsor?{...sponsor,ownerKey:hex(await sponsor.signer.xOnlyPublicKey())}:undefined);
@@ -242,7 +272,7 @@ export async function preparePeerPayout(wallet:Wallet,member:TradeMember,value:T
     throw new Error("Financial trade needs its exact saved recipient authorization.");
   validatePayment(submit.request,submit.payment);
   validatePayoutBundle(plan,{...submit.request,checkpointTxs:submit.payment.trade.checkpointTxs??submit.request.checkpointTxs,pendingProof:submit.payment.trade.pendingProof},payoutTemplate(wallet,plan),[]);
-  verifySubmissionResponse(submit.request,d.preparation.response,d.operator);
+  verifySubmissionResponse(submit.request,d.preparation.response,escrowOperator(d));
   const final=await journal.finalRecord(submit,{arkTxid:id,finalCheckpointTxs:d.preparation.checkpoints},d.preparation.response);current();
   const record=await journal.prepare(id,final,current);await journal.checkpoint(record);current();return id;
 }

@@ -3,7 +3,6 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 )
 
 func paymentApproval(t *testing.T, trade wire.Trade) market.TradePayload {
@@ -74,7 +74,7 @@ func quietRenewalSellerRelease(t *testing.T, maker string, cancel bool) {
 
 	// Build the proposal from the persisted trade using the seller's wallet
 	// code, including signature and continuity checks on the buyer's report.
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := walletfixture.Command(t.Context(), `
 import {readFileSync} from "node:fs";
 import {CSVMultisigTapscript} from "@arkade-os/sdk";
 import {unhex} from "./web/src/protocol.ts";
@@ -90,7 +90,6 @@ console.log(JSON.stringify({
   release:{renewedRelease:verifyRenewedRelease(trade,d),payout:unsigned({parsed:{...d,renewedRelease:true}})},
   cancel:{previousState:trade.state,payout:unsigned({outcome:"refund"})}
 }));`, f.authority.CheckpointScript)
-	cmd.Dir = "../../.."
 	raw, err := json.Marshal(current)
 	if err != nil {
 		t.Fatal(err)

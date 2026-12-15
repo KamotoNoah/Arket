@@ -48,7 +48,10 @@ npm test
 npm run package
 # Go's cache does not track the TypeScript fixtures launched by Go tests.
 (cd server && go test -race -count=1 ./...)
-(cd server && go test -count=1 -tags arket_mainnet -run "^TestWalletCoordinatorFundingBoundaries$" ./internal/market)
+# Exercise the mainnet funding, recovery and signer rules with local fixtures.
+(cd server && go test -count=1 -tags arket_mainnet \
+  -run '^Test.*(WalletCoordinatorFundingBoundaries|Renew|Refresh|SignerRotation|SponsoredEscrow|SweptMakerBond)' \
+  ./internal/market ./internal/store ./internal/ark ./internal/httpapi)
 (cd server && go test -race -count=1 -run 'TestSubscriptionCloseDuringDispatch|TestSubscriptionRealEose|TestSubscriptionTimeoutDoesNotComplete' fiatjaf.com/nostr)
 # Public SDK SSE needs Node's EventSource. Cover native maintenance durability,
 # retained batch dispatch races, the strict graph-before-disclosure counterexample,

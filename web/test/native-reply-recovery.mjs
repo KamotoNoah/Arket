@@ -8,6 +8,11 @@ const connection = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const web = await createServer({
   logLevel: "silent",
   configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
+  // Serve only the relay fixture. The SPA fallback boots the full wallet and
+  // requests its own service descriptor before the test can open its channel.
+  appType: "custom",
+  cacheDir: "../.local/vite-native-reply",
+  optimizeDeps: { entries: ["src/service.ts"] },
   server: { host: "127.0.0.1", port: 0, strictPort: true, hmr: false },
 });
 let browser;

@@ -1,4 +1,6 @@
 import {readFile} from "node:fs/promises";
+import {enterRestorePhrase} from "../../scripts/live-browser";
+export {enterRestorePhrase};
 import {ArkAddress} from "@arkade-os/sdk";
 import type {boardingFixture} from "./boarding-fixture";
 import {walletPayment, walletScreen as navigate,openDisclosure,openSettingsSection as openSettingsTab} from "../../scripts/live-browser";
@@ -171,6 +173,13 @@ const settingsLabels={advanced:"Advanced tools",wallet:"Wallet settings",recover
 export async function openSettingsSection(page:Page,section:keyof typeof settingsLabels){
   await openSettingsTab(page,settingsLabels[section]);
 }
+export async function setAutomaticSaleFunding(page:Page,enabled:boolean){
+  await openSettingsSection(page,"wallet");
+  const setting=page.getByRole("checkbox",{name:"Fund sales automatically",exact:true});
+  await setting.setChecked(enabled);
+  await expect(setting).toBeEnabled();
+  await expect(setting).toBeChecked({checked:enabled});
+}
 export async function openBitcoinRecovery(page: Page) {
   await openSettingsSection(page, "advanced");
   const open = page.getByRole("button", {name: "Open unilateral exit", exact: true});
@@ -239,13 +248,8 @@ export async function restoreWallet(page: Page, phrase: string,ordinaryOnly=fals
     .getByRole("button", { name: "Restore wallet", exact: true })
     .click({timeout:onboardingTimeoutMs});
   await uiCapture(page,"onboarding","restore");
-  if(ordinaryOnly){
-    await page.getByLabel("What are you restoring?",{exact:true}).selectOption("ordinary");
-    await expect(page.getByRole("button",{name:"Restore my wallet",exact:true})).toBeDisabled();
-    await page.getByRole("checkbox",{name:/Arket trade recovery is not included/}).check();
-    await uiCapture(page,"onboarding","ordinary-import-confirmed");
-  }
-  await page.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+  await enterRestorePhrase(page,phrase,ordinaryOnly);
+  await uiCapture(page,"onboarding",ordinaryOnly?"ordinary-import-confirmed":"restore-password");
   await page.getByLabel("Choose a wallet password").fill(password);
   await page.getByRole("button", { name: "Restore my wallet" }).click();
   // A restored account can reopen its saved destination rather than Home.

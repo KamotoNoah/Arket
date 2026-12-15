@@ -113,6 +113,7 @@ export function durableSdkIntents(repository:IntentRepository,changed:(id:string
 
 export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:DurableIntents,options:{
   current:()=>boolean;allowed:(reviewedWithdrawal?:boolean)=>boolean;receiving:()=>boolean;
+  watchingDeposit?:()=>boolean;
   operations:()=>Iterable<FinancialOperation>;retainedInputs?:()=>Iterable<import("@arkade-os/sdk").Outpoint>;swaps?:AssetSwapRepository;
   changed:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
   refresh:()=>Promise<unknown>;
@@ -553,9 +554,15 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
     async pending(){return (await repository.getBatchRegistrationsPage({states:["waiting_to_submit","waiting_for_batch","batch_in_progress"]},{limit:1})).items.length>0;},
     start(){
       guard();if(manager)return;
-      // Reuse the SDK poll at the existing receiving cadence. Expired Bitcoin
-      // sweeps spend miner fees and remain an explicit, separately reviewed exit.
-      manager=new VtxoManager(view,{pollIntervalMs:10000,boardingUtxoSweep:false,deprecatedSignerMigration:false});
+      // Keep one SDK poll and its failure backoff. An open Receive screen or
+      // an incoming deposit needs quicker checks than an idle address.
+      manager=new VtxoManager(view,{
+        get pollIntervalMs(){
+          if(!options.receiving())return undefined;
+          return options.watchingDeposit?.()?10_000:20_000;
+        },
+        boardingUtxoSweep:false,deprecatedSignerMigration:false,
+      });
       const started=manager;
       // Recovery is the SDK's own operation, not a second expiry/selection loop.
       // The manager continues ordinary renewal/backoff after this one startup read.

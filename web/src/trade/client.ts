@@ -1,6 +1,7 @@
 import {satsForFiat,type ExchangeRate} from "./catalog";
 import {validOfferLimits} from "./offer-limits";
 import {validEconomics} from "./terms";
+import {takeRateDeadline} from "./rates";
 import { wallet } from "../wallet/client";
 import {serviceTiming} from "../wallet/timings";
 import {type ServiceOperation} from "../service";
@@ -36,6 +37,29 @@ export async function fetchRate(currency:string,signal:AbortSignal):Promise<Exch
  signal.throwIfAborted();const rate=await request<ExchangeRate>("rates",{currency}).catch(()=>{signal.throwIfAborted();throw new Error("Live rate unavailable for this currency. Try again or choose another currency.");});signal.throwIfAborted();
  if(rate.currency!==currency||!Number.isFinite(Date.parse(rate.as_of))||Date.now()-Date.parse(rate.as_of)>15*60_000||Date.parse(rate.as_of)>Date.now()+120_000)throw new Error("The exchange rate is stale. Try again.");
  satsForFiat("1",rate);return rate;
+}
+
+// Market and the listing opened from it can share one short-lived read.
+// The room still verifies the signature and the worker checks it at funding.
+export function marketRates(read=fetchRate){
+ const rates=new Map<string,{until:number;value:Promise<ExchangeRate>}>();
+ return async(currency:string,signal:AbortSignal,refresh=false)=>{
+  signal.throwIfAborted();
+  const now=Date.now();
+  let entry=rates.get(currency);
+  if(refresh||!entry||now>=entry.until){
+   // The underlying service request is independent of either screen's lifetime.
+   const value=read(currency,new AbortController().signal);
+   const next={until:now+30_000,value};
+   rates.set(currency,next);
+   value.then(rate=>{next.until=Math.min(next.until,takeRateDeadline(rate)*1000);},
+     ()=>{if(rates.get(currency)===next)rates.delete(currency);});
+   entry=next;
+  }
+  const rate=await entry.value;
+  signal.throwIfAborted();
+  return rate;
+ };
 }
 
 // Per-speed-class trade window policy published by the coordinator. The

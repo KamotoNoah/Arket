@@ -16,7 +16,7 @@ import (
 // Only exact, browser-signed bytes reach this public SDK client. No wallet keys,
 // coin selection, Bitcoin reads or client-selected upstream URLs live here.
 type Transport struct {
-	client     client.Client
+	client     pinnedClient
 	mu         sync.Mutex
 	checked    time.Time
 	checkpoint string
@@ -27,10 +27,29 @@ func NewTransport() (*Transport, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &Transport{client: c}, c.Close, nil
+	return &Transport{client: pinnedClient{c}}, c.Close, nil
 }
 
-// Boarding uses the same pinned upstream client as the scoped Ark writer.
+// A batch always needs fresh prices and signer cutoffs. Validate that very
+// response, even when Ready recently cached a successful connection check.
+type pinnedClient struct{ client.Client }
+
+func (c pinnedClient) GetInfo(ctx context.Context) (*client.Info, error) {
+	info, err := c.Client.GetInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if info == nil || info.Network != deployment.SDKNetwork || info.SignerPubKey != deployment.Signer {
+		return nil, errors.New("Ark network or signer differs")
+	}
+	if deployment.Mainnet && (info.CheckpointTapscript != deployment.Checkpoint ||
+		info.UnilateralExitDelay != deployment.ExitDelay || info.BoardingExitDelay != deployment.BoardingDelay ||
+		info.ForfeitAddress != deployment.ForfeitAddress || info.Dust != 330 || info.VtxoMinAmount != 330 ||
+		info.VtxoMaxAmount != 50_000_000 || info.MaxTxWeight != 40_000 || info.MaxOpReturnOutputs != 2) {
+		return nil, errors.New("mainnet Ark policy differs from this release")
+	}
+	return info, nil
+}
 
 func (t *Transport) Ready(ctx context.Context) error {
 	t.mu.Lock()
@@ -41,15 +60,6 @@ func (t *Transport) Ready(ctx context.Context) error {
 	info, err := t.client.GetInfo(ctx)
 	if err != nil {
 		return err
-	}
-	if info.Network != deployment.SDKNetwork || info.SignerPubKey != deployment.Signer {
-		return errors.New("Ark network or signer differs")
-	}
-	if deployment.Mainnet && (info.CheckpointTapscript != deployment.Checkpoint ||
-		info.UnilateralExitDelay != deployment.ExitDelay || info.BoardingExitDelay != deployment.BoardingDelay ||
-		info.ForfeitAddress != deployment.ForfeitAddress || info.Dust != 330 || info.VtxoMinAmount != 330 ||
-		info.VtxoMaxAmount != 50_000_000 || info.MaxTxWeight != 40_000 || info.MaxOpReturnOutputs != 2) {
-		return errors.New("mainnet Ark policy differs from this release")
 	}
 	t.checked = time.Now()
 	t.checkpoint = info.CheckpointTapscript
@@ -80,9 +90,6 @@ func (t *Transport) HasPending(ctx context.Context, proof string) (bool, error) 
 }
 
 func (t *Transport) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo, checkpoints RefreshCheckpoints) (string, string, error) {
-	if err := t.Ready(ctx); err != nil {
-		return "", "", err
-	}
 	return RefreshEscrowBatch(ctx, t.client, cosigner, proof, message, forfeits, coins, checkpoints)
 }
 

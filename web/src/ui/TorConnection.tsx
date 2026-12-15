@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { androidShell, resetTorConnection } from "../ConnectionChoice";
+import { resetTorConnection } from "../ConnectionChoice";
+import {androidShell} from "../installed";
 import type { TorRoute } from "../wallet/types";
 import { wallet } from "../wallet/client";
 import { Button, Dialog, Notice } from "./controls";

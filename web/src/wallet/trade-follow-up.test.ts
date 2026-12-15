@@ -79,7 +79,7 @@ test("only the returning buyer prepares the missing payout after the seller has 
   const current:Trade={...trade("sale","7"),state:"funded",details:JSON.stringify(d)};
   for(const buyer of [true,false]){
     const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
-    const session=tradeFollowUp({busy:()=>false,isBuyer:()=>buyer,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+    const session=tradeFollowUp({busy:()=>false,role:()=>buyer?"buyer":"seller",enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
       sync:async value=>{
         calls.push(value.revision);
         return {...current,revision:"8",details:JSON.stringify({...d,payout:{}})};
@@ -191,6 +191,30 @@ test("a failed trade keeps its backoff while a healthy trade progresses and clos
     t.mock.timers.tick(1);assert.equal(queue.length,1);
     session.close();await queue.shift()!();
     assert.deepEqual(calls,["first","second"]);
+  }finally{session.close();}
+});
+
+test("the taker lets the maker finish pairing but takes over promptly on silence or at cutoff",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1000});
+  const queue:(()=>Promise<void>)[]=[],checks:string[]=[];
+  const pairing=(id:string,deadline:number):Trade=>({...trade(id,"2"),maker_role:"seller",
+    details:JSON.stringify({outcome:"pairing",pairingConsent:{},fundingDeadline:deadline})});
+  const session=tradeFollowUp({busy:()=>false,role:()=>"buyer",enqueue:work=>queue.push(work),
+    failed:(_,error)=>{throw error;},sync:async value=>{checks.push(value.id+":"+value.revision);return value;}});
+  try{
+    session.observe(pairing("confirmed",60));
+    session.observe(pairing("cutoff",2));
+    session.observe(pairing("silent",60));
+    session.observe({...pairing("maker",60),maker_role:"buyer"});
+    await queue.shift()!();
+    t.mock.timers.tick(500);
+    session.observe({...trade("confirmed","3"),maker_role:"seller",details:JSON.stringify({makerBondPaired:true})});
+    await queue.shift()!();
+    t.mock.timers.tick(499);assert.equal(queue.length,0);
+    t.mock.timers.tick(1);await queue.shift()!();
+    t.mock.timers.tick(999);assert.equal(queue.length,0);
+    t.mock.timers.tick(1);await queue.shift()!();
+    assert.deepEqual(checks,["maker:2","confirmed:3","cutoff:2","silent:2"]);
   }finally{session.close();}
 });
 
@@ -316,4 +340,31 @@ test("an executor prompt cannot authorize a renewal and stops at payout preparat
   assert.equal(escrowRenewalPolicy(t,d,"bob").prompt,false);
   for(const field of ["bitcoin","preparation"])
     assert.equal(escrowRenewalPolicy(t,{...d,[field]:{}},"alice").prompt,false);
+});
+
+test("a quiet escrow can outlive its queue permission without changing revision",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],approved:string[]=[];
+  const locks=[0,1].map(vout=>({role:vout?"taker_bond":"maker_bond",txid:"ab",vout,script:"cd",value:5000}));
+  const position=(revision:string,expiresAt:number):Trade=>({...trade("sale",revision),state:"payment_sent",
+    details:JSON.stringify({generation:"current",paymentReadyAt:1,escrowExpiresAt:1,locks,
+      readinessRenewal:{command:{payload:JSON.stringify({locks,refresh:{queue:{expiresAt}}})}}})});
+  const initial=position("1",650);
+  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,err)=>{throw err;},
+    checkRenewal:async()=>initial,
+    sync:async value=>{approved.push(value.revision);return position("2",60*86400);}});
+  try{
+    session.observe(initial);
+    for(const delay of [120000,120000,240000]){
+      t.mock.timers.tick(delay);
+      assert.equal(queue.length,1);
+      await queue.shift()!();
+    }
+    assert.equal(queue.length,1);
+    await queue.shift()!();
+    assert.deepEqual(approved,["1"]);
+    t.mock.timers.tick(120000);
+    await queue.shift()!();
+    assert.equal(queue.length,0);
+  }finally{session.close();}
 });

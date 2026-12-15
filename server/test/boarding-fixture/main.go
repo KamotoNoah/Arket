@@ -756,8 +756,8 @@ func (f fixtureTransport) RefreshDispute(ctx context.Context, cosigner *btcec.Pr
 	return ark.RefreshEscrowBatch(ctx, f, cosigner, proof, message, forfeits, coins, checkpoints)
 }
 
-func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
-	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee)
+func (f fixtureTransport) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64, rotation *ark.SignerRotation) error {
+	return ark.CheckSponsoredRenewalFee(ctx, f, proof, coins, fee, rotation)
 }
 func serve(endpoint, signer, checkpointScript, key, webRoot string, recoveryRelays, serviceRelays []string, executor, bitcoinDisputes, telegramEnabled bool) (string, string) {
 	target, err := url.Parse(endpoint)

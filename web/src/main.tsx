@@ -7,14 +7,13 @@ import {
   useMemo,
   useRef,
   useSyncExternalStore,
-  type CSSProperties,
 } from "react";
 import { useMarket } from "./trade/useMarket";
 import { TradeUpdates } from "./trade/TradeUpdates";
 import { useWallet, wallet } from "./wallet/client";
 import { WalletPanel, type SettingsSection } from "./wallet/WalletPanel";
 const WalletActivity = lazy(() => import("./wallet/WalletActivity").then(module=>({default:module.WalletActivity})));
-import { Persona, PersonaHallmark, freshPersonaAppearance } from "./ui/Persona";
+import { Persona } from "./ui/Persona";
 import { sats, type Trade } from "./protocol";
 import { NetworkLabel } from "./ui/NetworkLabel";
 import { HelpMenu } from "./help/HelpMenu";
@@ -39,16 +38,20 @@ const Arbiter = lazy(() =>
 );
 const BitcoinDisputeImport=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDisputeImport})));
 import {BackupIndicator} from "./wallet/BackupStatus";
-const TradeRoom=lazy(()=>import("./trade/TradeRoom").then(module=>({default:module.TradeRoom})));
+const loadTradeRoom=()=>import("./trade/TradeRoom");
+const TradeRoom=lazy(()=>loadTradeRoom().then(module=>({default:module.TradeRoom})));
 import { TradeNavigation } from "./trade/TradeNavigation";
 import {MarketOffers,OwnedOffers,TradeList,isOffer,ownOffer,wasPublished,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "./trade/TradeLists";
 import { timings } from "./wallet/timings";
-import { closedTrade, tradeStatus, tradePeople } from "./trade/view";
+import { closedTrade, tradeStatus } from "./trade/view";
 import {Brand} from "./ui/Brand";
 import {TorConnection} from "./ui/TorConnection";
-import {mobileShell,ConnectionSettings} from "./ConnectionChoice";
+import {ConnectionSettings} from "./ConnectionChoice";
+import {mobileShell,desktopShell} from "./installed";
+import {DesktopActions} from "./ui/DesktopActions";
+import {forgetPlace,returnTrade,savedPlace} from "./trade/mobile-return";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
-import {fetchRate,fetchWindowPolicies} from "./trade/client";
+import {fetchRate,fetchWindowPolicies,marketRates} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
 
 // Connection display reads the browser's current fact, separately from the
@@ -67,6 +70,7 @@ function App() {
   const online = useSyncExternalStore(watchNetwork, browserOnline);
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const [settingsSection,setSettingsSection]=useState<SettingsSection>("menu");
+  const [hideHomeAmounts, setHideHomeAmounts] = useState(false);
   const identity = useWallet();
   const sessionRef=useRef(identity.sessionActor);sessionRef.current=identity.sessionActor;
   const unlocked = identity.status === "unlocked";
@@ -77,6 +81,7 @@ function App() {
   const {page}=destination;
   const [chatDrafts,setChatDrafts]=useState<Record<string,ChatDraft>>({});
   const chatHistory=useMemo<ChatHistoryCache>(()=>new Map(),[unlocked,identity.sessionActor,identity.accountID]);
+  const readMarketRate=useMemo(()=>marketRates(),[unlocked,identity.sessionActor]);
   const tradeVisible=unlocked&&page==="Trades"&&!!destination.trade;
   // The shell opens after Tor bootstrap. Market reads wait for relay readiness.
   const torRoute=identity.torRoute;
@@ -94,14 +99,18 @@ function App() {
     if(unlocked&&result)market.upsert(result);
   },[unlocked,identity.sessionActor,identity.tradeProgress?.trade]);
   const updatesConnected = online && market.connected;
-  const [boardFaces] = useState(() => Array.from({ length: 3 }, freshPersonaAppearance));
+  const quiet=unlocked&&market.ownReady&&market.connected&&!market.checking&&!market.pages.active.next&&
+    !market.error&&!market.pendingAvailability.length&&!identity.tradeProgress?.pending&&
+    !identity.financialRecovery?.pending&&!identity.writer?.activeOperation&&
+    market.trades.every(trade=>trade.state==="draft"||trade.state==="paused");
+  useEffect(()=>{wallet.restWhenHidden(quiet);},[quiet]);
   const scrolls = useRef({ Home: 0, Market: 0, Trades: 0, Activity: 0, Settings: 0 });
   const content = useRef<HTMLElement>(null),
     focusContent = useRef(false);
   // A late async continuation must not save or compare a stale route.
   const destinationRef=useRef(destination);
   const navigationVersion=useRef(0);
-  const returnTo=useRef<Destination|undefined>(window.history.state?.walletDestination);
+  const returnTo=useRef<Destination|undefined>(mobileShell?undefined:window.history.state?.walletDestination);
   const restoredSession=useRef<string|undefined>(undefined);
   const cachedDestination=market.activityTrades.find(trade=>trade.id===returnTo.current?.trade);
   function setPage(next: Page, trade?: string|null) {
@@ -111,8 +120,9 @@ function App() {
     const destination:Route={page:next,...(nextTrade?{trade:nextTrade}:{})};
     if(unlocked&&identity.accountID){
       restoredSession.current=identity.sessionActor;
+      if(mobileShell&&(next!=="Trades"||!nextTrade||returnTo.current?.trade&&returnTo.current.trade!==nextTrade))forgetPlace();
       returnTo.current={account:identity.accountID,page:next,...(next==="Trades"&&nextTrade?{trade:nextTrade}:{})};
-      try{window.history.replaceState({...window.history.state,walletDestination:returnTo.current},"");}catch{}
+      if(!mobileShell)try{window.history.replaceState({...window.history.state,walletDestination:returnTo.current},"");}catch{}
     }
     if ((next==="Market"||next==="Trades"||next==="Activity")&&market.connectionError&&!market.checking) market.reconnect();
     if(next!==previous.page){
@@ -130,6 +140,7 @@ function App() {
     setSettingsSection(section);
     setPage("Settings");
   }
+  const [funding,setFunding]=useState<import("./trade/funding-request").FundingRequest>();
   const [preferredMethod,setPreferredMethod]=useState<string>();
   const [closeReview,setCloseReview]=useState<string>();
   const availability=useOfferAvailability(wallet,market.upsert,identity.sessionActor,market.pendingAvailability);
@@ -162,6 +173,11 @@ function App() {
   }
   useLayoutEffect(() => {
     if (!unlocked) {
+      if(identity.loggingOut||identity.status==="empty"){
+        returnTo.current=undefined;
+        if(mobileShell)forgetPlace();
+      }
+      restoredSession.current=undefined;
       scrolls.current = { Home: 0, Market: 0, Trades: 0, Activity: 0, Settings: 0 };
       navigationVersion.current++;
       destinationRef.current={page:"Home"};
@@ -171,7 +187,7 @@ function App() {
       setOfferRevision(undefined);
       setChatDrafts({});
     }
-  }, [unlocked]);
+  }, [unlocked,identity.loggingOut,identity.status]);
   const [creating, setCreating] = useState(false),
     [createError, setCreateError] = useState("");
   async function createOffer(terms:OfferTerms) {
@@ -222,23 +238,33 @@ function App() {
     });
   }
   function openTrade(value: Trade, method?:string) {
+    if(!value.details)void loadTradeRoom().catch(()=>{});
     setPreferredMethod(method);
     market.select(value);
     setPage("Trades",value.id);
     setCloseReview(undefined);
     focusTrade();
   }
-  async function openTradeUpdate(event:import("./trade/update-view").TradeUpdate,current:()=>boolean){
+  async function openTradeUpdate(event:import("./trade/update-view").TradeUpdate|{trade_id:string},current:()=>boolean){
     const navigation=navigationVersion.current,session=identity.sessionActor;
-    const trade=await market.readSavedTrade(event.trade_id,event.action==="chat"?undefined:event.seq);
-    if(current()&&sessionRef.current===session&&navigationVersion.current===navigation){
+    const trade=await market.readSavedTrade(event.trade_id,"seq" in event&&event.action!=="chat"?event.seq:undefined);
+    if(current()&&sessionRef.current===session&&navigationVersion.current===navigation&&!document.querySelector("dialog[open]")){
       openTrade(trade);
-      market.updates.mark(event);
+      if("seq" in event)market.updates.mark(event);
     }
   }
   useEffect(()=>{
     const session=identity.sessionActor,destination=returnTo.current;
     if(!unlocked||!session||restoredSession.current===session)return;
+    if(mobileShell&&!destination&&identity.accountID){
+      const place=savedPlace();
+      if(place){
+        const match=returnTrade(identity.accountID,market.activityTrades,place);
+        if(match&&market.ownActor(match)){openTrade(match);return;}
+        if(!market.ownReady||market.checking)return;
+        forgetPlace();
+      }
+    }
     if(!destination||destination.account!==identity.accountID){
       restoredSession.current=session;
       if(destination)setPage("Home",null);
@@ -261,12 +287,12 @@ function App() {
     }).catch(()=>{
       if(sessionRef.current===session&&navigationVersion.current===navigation)setPage("Trades",null);
     });
-  },[unlocked,identity.accountID,identity.sessionActor,cachedDestination,market.ready]);
+  },[unlocked,identity.accountID,identity.sessionActor,cachedDestination,market.ready,market.activityTrades,market.ownActor,market.ownReady,market.checking]);
   const trade = market.selected;
   const showTrade = tradeVisible && trade?.id===destination.trade;
-  const selectedPeople = trade
-    ? tradePeople(trade, market.ownActor(trade))
-    : {};
+  const fundingHere=showTrade&&trade?.id===funding?.tradeID&&trade?.revision===funding?.revision?funding:undefined;
+  useLayoutEffect(()=>{if(funding&&!fundingHere)setFunding(undefined);},[funding,fundingHere]);
+  const receivingForTrade=fundingHere?.funded?undefined:fundingHere;
   const route = unlocked ? page : "Home";
   const walletView = route === "Activity" && activityView === "wallet";
   useLayoutEffect(() => {
@@ -295,23 +321,24 @@ function App() {
     )
       void market.more("history");
   }, [route, activityView, market.ownReady, market.pages.history.loaded]);
-  const tradesInProgress = market.trades.filter(trade => !isOffer(trade));
-  const ownedOffers = market.trades.filter(trade => ownOffer(trade, market.ownActor(trade)));
-  const publicOffers = ownedOffers.filter(wasPublished);
+  const { tradesInProgress, ownedOffers, publicOffers } = useMemo(() => {
+    const tradesInProgress = market.trades.filter(trade => !isOffer(trade));
+    const ownedOffers = market.trades.filter(trade => ownOffer(trade, market.ownActor(trade)));
+    return { tradesInProgress, ownedOffers, publicOffers: ownedOffers.filter(wasPublished) };
+  }, [market.trades, market.ownActor]);
   const tradesCount = tradesInProgress.length + publicOffers.length;
   const nav: { name: Page; label?: string; icon: LucideIcon; count?: string }[] = [
     { name: "Home", icon: Home },
     { name: "Market", icon: ArrowLeftRight },
-    ...(tradesCount ? [{
-      name: "Trades" as const,
+    {
+      name: "Trades",
       label: "Your trades",
       icon: Handshake,
-      count: `${tradesCount}${market.pages.active.next ? "+" : ""}`,
-    }] : []),
+      count: tradesCount ? `${tradesCount}${market.pages.active.next ? "+" : ""}` : undefined,
+    },
     { name: "Activity", icon: Clock3 },
     { name: "Settings", icon: Settings },
   ];
-  const navIndex = nav.findIndex(({name}) => name === route);
   const walletTimingsJson = useMemo(
     () => JSON.stringify(identity.timings ?? {}),
     [identity.timings],
@@ -337,6 +364,8 @@ function App() {
       data-ui-timings={JSON.stringify(timings)}
       data-covered-sats={identity.exitRecovery?.coveredSats ?? "0"}
     >
+      {desktopShell&&<DesktopActions unlocked={unlocked} attention={market.updates.hasUnread||Array.from(market.priorities.values()).some(item=>item.rank<3)}
+        navigate={next=>next==="Settings"?openSettingsScreen():setPage(next)}/>}
       <a className="skip-navigation" href="#main-content">
         Skip to content
       </a>
@@ -372,23 +401,17 @@ function App() {
       {import.meta.env.MODE==="native"&&!mobileShell&&<ConnectionSettings nativeMenu/>}
       {unlocked && (
         <aside className="shell-sidebar">
-          <nav
-            aria-label="Main navigation"
-            style={{
-              "--nav-index": navIndex,
-              "--nav-count": nav.length,
-            } as CSSProperties}
-          >
-            {navIndex >= 0 && <span className="nav-selection" aria-hidden="true" />}
-            {nav.map(({ name, label = name, icon: Icon, count }) => (
+          <nav aria-label="Main navigation">
+            {nav.map(({ name, label, icon: Icon, count }) => (
               <button
                 type="button"
                 key={name}
+                aria-label={label}
                 aria-current={route === name ? "page" : undefined}
                 onClick={() => (name === "Settings" ? openSettingsScreen() : setPage(name))}
               >
                 <Icon aria-hidden="true" />
-                <span>{label}</span>
+                <span>{name}</span>
                 {count ? <span className="nav-count" aria-hidden="true">{count}</span> : null}
               </button>
             ))}
@@ -428,13 +451,18 @@ function App() {
             <Button variant="quiet" disabled={market.checking} onClick={market.reconnect}>{route==="Market"?"Retry offers":"Retry saved trades"}</Button>
           </div>
         )}
-        <div hidden={route !== "Home" && route !== "Settings"}>
+        <div hidden={route !== "Home" && route !== "Settings"&&!receivingForTrade}>
           <WalletPanel
             state={identity}
+            hideAmounts={hideHomeAmounts}
+            onToggleAmounts={() => setHideHomeAmounts(hidden => !hidden)}
+            onWallet={()=>setPage("Home",null)}
             view={route === "Home"?"wallet":route === "Settings"?"settings":undefined}
+            topUp={receivingForTrade} onTopUp={setFunding}
             settingsSection={settingsSection} onSettings={openSettingsScreen}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
             onCreateOffer={openOffer}
+            priorities={market.priorities}
             liveTrades={route === "Home" ? tradesInProgress.slice(0, 5) : []}
             publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
             actorFor={market.ownActor}
@@ -483,6 +511,7 @@ function App() {
             trades={market.activityTrades} actorFor={market.ownActor}
             onTrade={id=>{const saved=market.activityTrades.find(trade=>trade.id===id);if(saved)openTrade(saved);}}
             visible={unlocked&&(walletView||route==="Home")}
+            hideSplashAmount={route==="Home" && hideHomeAmounts}
             list={walletView}
             openWallet={() => setPage("Home")}
             onSettings={()=>openSettingsScreen("recovery")}
@@ -492,13 +521,13 @@ function App() {
             hidden={walletView||route==="Home"}
           >
             <div className="trade-index-host" hidden={showTrade}>
-              {route==="Market"?<MarketOffers readRate={fetchRate} filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
+              {route==="Market"?<MarketOffers readRate={readMarketRate} filter={marketFilter} onFilter={setMarketFilter} trades={market.listings} actorFor={market.ownActor} onOpen={openTrade} page={routePage}
                 onMore={()=>void market.more("market")} onCreate={openOffer}
                 onOwnOffers={ownedOffers.length||activePage.next?()=>setPage("Trades",null):undefined}/>:
                 tradesRoute?<div className="trades-sections">
 
                   {!restoringTrades && tradesInProgress.length > 0 &&
-                    <TradeList trades={tradesInProgress} actorFor={market.ownActor} onOpen={openTrade}
+                    <TradeList trades={tradesInProgress} priorities={market.priorities} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
                   <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
                     onClose={(trade,action)=>{openTrade(trade);setCloseReview(`${trade.id}:${trade.revision}:${action??"withdraw"}:${crypto.randomUUID()}`);}} availability={availability}
@@ -516,23 +545,8 @@ function App() {
               aria-label="Trade room"
               hidden={!showTrade}
             >
-              <TradeNavigation trade={trade} actor={trade?market.ownActor(trade):undefined} onBack={() => setPage("Trades",null)} backLabel="Back to your trades"/>
-              {!trade ? (
-                <Empty title="The board is quiet">
-                  <div className="board-crowd" aria-hidden="true">
-                    {boardFaces.map((face) => (
-                      <Persona
-                        key={face}
-                        publicKey={face}
-                        name={false}
-                        mood="curious"
-                        tint
-                      />
-                    ))}
-                  </div>
-                  Post the first offer, or wait for one to appear.
-                </Empty>
-              ) : market.openingTrade === trade.id ? (
+              {showTrade && trade && <TradeNavigation trade={trade} actor={market.ownActor(trade)} onBack={() => setPage("Trades",null)} backLabel="Back to your trades"/>}
+              {!trade || !showTrade && closedTrade(trade,market.ownActor(trade)) ? null : market.openingTrade === trade.id ? (
                 <p className="loading-status" role="status">
                   Opening the saved trade record…
                 </p>
@@ -545,9 +559,10 @@ function App() {
                   preferredMethod={preferredMethod}
                   closeReview={closeReview}
                   renderBitcoinDispute={props=><Suspense fallback={null}><BitcoinDisputeImport key={readTradeDetails(trade).ruling?.command.command_id} {...props}/></Suspense>}
-                  readRate={fetchRate}
+                  readRate={readMarketRate}
                   trade={trade}
                   receivedAt={market.selectedReceivedAt}
+                  confirmed={market.selectedConfirmed}
                   state={identity}
                   ownActor={market.ownActor(trade)}
                   visible={showTrade}
@@ -563,40 +578,18 @@ function App() {
                   onTrade={market.upsert}
                   onEditOfferTiming={reviseOffer}
                   onActor={(actor) => market.rememberActor(trade.id, actor)}
+                  funding={fundingHere} onFunding={setFunding}
                   onWallet={() => setPage("Home")}
                   onRecovery={()=>openSettingsScreen("recovery")}
                 /></Suspense>
               ) : closedTrade(trade) ? (
                 <div className="receipt">
-                  <div className="receipt-personas">
-                    <Persona
-                      publicKey={selectedPeople.own?.actor ?? trade.maker}
-                      appearance={selectedPeople.own?.appearance}
-                      mood="serene"
-                      tint
-                    />
-                    {selectedPeople.peer && (
-                      <Persona
-                        publicKey={selectedPeople.peer.actor}
-                        appearance={selectedPeople.peer.appearance}
-                        mood="serene"
-                        tint
-                      />
-                    )}
-                  </div>
+                  <Persona publicKey={trade.maker} mood="serene" tint/>
                   <h2>{tradeStatus(trade)}</h2>
                   <strong className="amount-medium">
                     {sats(trade.principal_sats)}
                     <small> sats</small>
                   </strong>
-                  {selectedPeople.peer && (
-                    // The counterpart's own fingerprint badge, not a generic tick:
-                    // it is derived from who the trade was actually with.
-                    <PersonaHallmark
-                      publicKey={selectedPeople.peer.actor}
-                      label={`Settled with ${selectedPeople.peer.actor.slice(-6)}`}
-                    />
-                  )}
                 </div>
               ) : (
                 <Empty
@@ -616,7 +609,8 @@ function App() {
         </div>
       </main>
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
-        <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
+        <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID}
+          automaticSaleFunding={identity.automaticSaleFunding} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 
     </div>

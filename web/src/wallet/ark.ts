@@ -43,6 +43,7 @@ import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
 import {
   validateFunding,
   finalizationObserved,
+  recordedOperator,
   journaledOffchainProvider,
   type FinancialJournal,
   type FinancialObserver,
@@ -86,6 +87,7 @@ export type TradeExecution = {
 };
 
 type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean;receiving?:()=>boolean;delegating?:()=>boolean;
+  watchingDeposit?:()=>boolean;
   boardingChanged?:(value:Omit<NonNullable<import("./types").WalletState["receiving"]>,"address">)=>void;
   conversionChanged?:(value:NonNullable<import("./types").WalletState["conversion"]>)=>void;
   maintenanceChanged?:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
@@ -168,8 +170,8 @@ export function configureWalletNetwork(load?:()=>Promise<import("../api.gen").co
     if(!load&&typeof indexedDB!=="undefined")void saveNetworkConfig(self.location.origin,config).catch(()=>{});
   })().catch(error=>{configured=undefined;throw error;});
 }
-export const observeArkFinalization: FinancialObserver = (request, response) =>
-  finalizationObserved(indexer, request, response, walletNetwork.signer.slice(2));
+export const observeArkFinalization: FinancialObserver = (request,response,saved) =>
+  finalizationObserved(indexer,request,response,recordedOperator(saved,walletNetwork.signer.slice(2)));
 function operatorPin(expectedSigner: string) {
   return (info: import("@arkade-os/sdk").OperatorInfo) => {
     if (info.network !== CHAIN.sdk || info.signerPubkey !== expectedSigner)
@@ -338,7 +340,7 @@ export class PinnedArkProvider extends RestArkProvider {
           const response=(await this.getPendingTxs(intent)).find(tx=>tx.arkTxid===id);
           guard();
           if(response){
-            verifySubmissionResponse(submit.request,response,walletNetwork.signer.slice(2));
+            verifySubmissionResponse(submit.request,response,recordedOperator(submit,walletNetwork.signer.slice(2)));
             return response;
           }
           if(tradePayment)break;
@@ -977,6 +979,7 @@ export async function connectArk(
       current:()=>spending?.current?.()??true,
       allowed:reviewedWithdrawal=>spending?.reservationsKnown?.()!==false&&(spending?.maintenanceAllowed?.(reviewedWithdrawal)??true),
       receiving:()=>spending?.receiving?.()??false,
+      watchingDeposit:spending?.watchingDeposit,
       boardingChanged:next=>spending?.boardingChanged?.(next),
       conversionChanged:next=>spending?.conversionChanged?.(next),
       operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.retainedInputs.values()??[],swaps,

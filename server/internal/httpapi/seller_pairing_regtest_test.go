@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"arket/server/internal/deployment"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	grpcclient "github.com/arkade-os/arkd/pkg/client-lib/client/grpc"
 	grpcindex "github.com/arkade-os/arkd/pkg/client-lib/indexer/grpc"
@@ -88,20 +88,16 @@ func TestSellerPairingRegtest(t *testing.T) {
 		t.Fatal(err)
 	}
 	authority.CheckpointScript = info.CheckpointTapscript
-	// Only the isolated regtest build has the local forfeit script. The normal
-	// build exercises a cooperative payout with two seller wallet inputs.
+	// Both cases use the local receiver profile. Only the second renews.
 	root := os.Getenv("ARKET_TEST_RENEWAL_ROOT")
-	reserved := root != ""
-	if reserved && deployment.ForfeitScript != os.Getenv("ARKET_TEST_FORFEIT_SCRIPT") {
+	reserved := os.Getenv("ARKET_TEST_FORFEIT_SCRIPT") != ""
+	if root == "" || deployment.ExitDelay != info.UnilateralExitDelay || reserved && deployment.ForfeitScript != os.Getenv("ARKET_TEST_FORFEIT_SCRIPT") {
 		t.Fatal("wrong renewal profile")
 	}
-	cmd := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := walletfixture.Command(ctx, `
 	import {localSellerPairing} from "./web/test/seller-pairing-regtest.ts";
-	process.stdout.write(JSON.stringify(await localSellerPairing(process.argv[1],!!process.env.ARKET_TEST_RENEWAL_ROOT))+"\n");`, authority.PublicKey)
-	cmd.Dir = "../../.."
-	if reserved {
-		cmd.Dir = root
-	}
+	process.stdout.write(JSON.stringify(await localSellerPairing(process.argv[1],!!process.env.ARKET_TEST_FORFEIT_SCRIPT))+"\n");`, authority.PublicKey)
+	cmd.Dir = root
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -308,11 +304,11 @@ func localReturnFixture(t *testing.T, ctx context.Context, result any, method st
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, "node", "--import", "tsx", "--input-type=module", "-e", `
+	cmd := walletfixture.Command(ctx, `
 	import * as fixture from "./web/test/seller-pairing-regtest.ts";
 	const [method,...args]=JSON.parse(process.argv[1]);
 	console.log(JSON.stringify(await fixture[method](...args)));`, string(params))
-	cmd.Dir, cmd.Stderr = "../../..", os.Stderr
+	cmd.Stderr = os.Stderr
 	if root := os.Getenv("ARKET_TEST_RENEWAL_ROOT"); root != "" {
 		cmd.Dir = root
 	}
@@ -440,7 +436,7 @@ func checkLocalTakeReturns(t *testing.T, ctx context.Context, authority *market.
 	}
 }
 
-func renewLocalEscrow(t *testing.T, ctx context.Context, provider ark.BatchClient, observer *ark.Observer, authority *market.Authority, trade wire.Trade, d market.TradeDetails, coins []types.Vtxo) *market.DisputeRefreshProof {
+func renewLocalEscrow(t *testing.T, ctx context.Context, provider client.Client, observer *ark.Observer, authority *market.Authority, trade wire.Trade, d market.TradeDetails, coins []types.Vtxo) *market.DisputeRefreshProof {
 	t.Helper()
 	a, ok := market.CurrentEscrowRenewal(d)
 	if !ok {
@@ -451,9 +447,38 @@ func renewLocalEscrow(t *testing.T, ctx context.Context, provider ark.BatchClien
 		t.Fatal(err)
 	}
 	defer key.Zero()
+	if d.ReadinessProof == nil {
+		// Lose the first registration reply before confirming participation.
+		// Only the signed lookup can identify the queued intent on recovery.
+		proofs, err := authority.SignRenewalQueue(ctx, trade, d, a.Consent.Command.Actor, refresh, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued := func() (bool, error) {
+			return ark.LookupQueuedRenewal(ctx, "http://127.0.0.1:7070", proofs.Inspect.Proof, proofs.Inspect.Message, refresh.Proof, refresh.Message)
+		}
+		if found, err := queued(); err != nil || found {
+			t.Errorf("expected empty queue before registration, found=%v err=%v", found, err)
+		} else {
+			if _, err := provider.RegisterIntent(ctx, refresh.Proof, refresh.Message); err != nil {
+				t.Fatal("could not queue the local test renewal", err)
+			}
+			// These outpoints are exclusive to this disposable trade. Even
+			// if a check fails, cancel its request and finish returning funds.
+			if found, err := queued(); err != nil || !found {
+				t.Errorf("could not identify the queued renewal, found=%v err=%v", found, err)
+			}
+			if err := provider.DeleteIntent(ctx, proofs.Cancel.Proof, proofs.Cancel.Message); err != nil {
+				t.Errorf("signed queue cancellation failed: %v", err)
+			}
+			if found, err := queued(); err != nil || found {
+				t.Errorf("expected empty queue after cancellation, found=%v err=%v", found, err)
+			}
+		}
+	}
 	var registered bool
 	var candidate, expectedLeaf string
-	commitment, leaf, err := ark.RefreshEscrowBatch(ctx, provider, key, refresh.Proof, refresh.Message, refresh.Forfeits, coins, ark.RefreshCheckpoints{
+	commitment, leaf, err := ark.RefreshEscrowBatch(ctx, provider, key, refresh.Proof, refresh.Message, refresh.Forfeits, coins, ark.RefreshCheckpoints{BeforeSignatures: func(ctx context.Context) error { return ctx.Err() },
 		BeforeRegistration: func(context.Context) error { return ctx.Err() },
 		Registered:         func(_ context.Context, id string) error { registered = id != ""; return ctx.Err() },
 		BeforeSigning:      func(_ context.Context, id, txid string) error { candidate, expectedLeaf = id, txid; return ctx.Err() },

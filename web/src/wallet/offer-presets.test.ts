@@ -2,10 +2,21 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {deriveKeys,newPhrase} from "./keys";
-import {offerPresets,getSecret,putSecret} from "./storage";
+import {automaticSaleFunding,offerPresets,getSecret,putSecret} from "./storage";
 import {validatePreset,type OfferPreset} from "../trade/presets";
 
 const sample:OfferPreset={id:"sample",name:"Weekend EUR",role:"seller",currency:"EUR",methods:["ach"],publicDuration:86400,range:true,minimum:"75.00",maximum:"80.00",premiumBps:-250,window:14400};
+test("automatic sale funding is opt-in for each wallet and persists independently of templates",async()=>{
+ const phrase=newPhrase(),keys=deriveKeys(phrase);
+ assert.equal(await automaticSaleFunding(keys),false);
+ await automaticSaleFunding(keys,true);
+ await offerPresets(keys,[sample]);
+ assert.equal(await automaticSaleFunding(deriveKeys(phrase)),true);
+ assert.equal(await automaticSaleFunding(deriveKeys(newPhrase())),false);
+ await automaticSaleFunding(keys,false);
+ assert.equal(await automaticSaleFunding(deriveKeys(phrase)),false);
+ assert.deepEqual(await offerPresets(keys),[sample]);
+});
 test("account settings order reads and edits behind a save held at database open",async t=>{
  const phrase=newPhrase(),keys=deriveKeys(phrase),reopened=deriveKeys(phrase);await offerPresets(keys,[sample]);
  const open=indexedDB.open.bind(indexedDB);let opens=0,entered!:()=>void,release=()=>{};

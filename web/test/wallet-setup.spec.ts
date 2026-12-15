@@ -17,7 +17,7 @@ test("welcome and locked views do not load the wallet worker before authorizatio
     const page=await context.newPage();let starts=0;
     page.on("worker",()=>{starts++;});
     await page.goto("/");
-    await expect(page.getByRole("heading",{name:"Set up your wallet."})).toBeVisible();
+    await expect(page.getByRole("heading",{name:"A Market on the Ark"})).toBeVisible();
     expect(starts).toBe(0);
     await createWallet(page);
     expect(starts).toBe(1);
@@ -166,8 +166,9 @@ test("Home separates small change, renewal and available sats while exit capture
     f.coins.find(coin => coin.outpoint.txid === old)!.isSwept = true;
     f.hint();
     await expect(page.locator(".amount-large[data-wallet-balance]")).toContainText("134,793");
-    await expect(page.getByText("277 sats below the spending minimum", {exact: true})).toBeVisible();
-    await expect(page.getByText("28,017 sats need renewal", {exact: true})).toBeVisible();
+    const details=page.locator(".balance-details > div");
+    await expect(details.filter({hasText:"Below minimum"}).locator("dd")).toHaveText("277 sats");
+    await expect(details.filter({hasText:"Needs renewal"}).locator("dd")).toHaveText("28,017 sats");
     await expect(page.getByRole("button", {name: "Send", exact: true})).toBeEnabled();
     await uiCapture(page, "automatic/renewal", "funds-awaiting-renewal", true);
     const help=page.getByRole("button", {name:"About the spending minimum"});

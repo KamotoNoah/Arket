@@ -150,6 +150,67 @@ Open the [Installed apps workflow](../.github/workflows/native.yml) in GitHub Ac
 
 Supply both workflow inputs as JSON objects keyed by `mainnet` and `mutinynet`. In `web_descriptor`, each value is that network’s public web service descriptor. In `descriptor`, each value is its native descriptor with the matching network, coordinator ID and service public key, externally reachable WSS Direct relays, and WSS Tor routes. Include the public `treasuryDescriptor` in the native descriptor when the coordinator uses indexed fee addresses. For Android, configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 PKCS12 with alias `arket`) and `ANDROID_KEYSTORE_PASSWORD`. Pull requests use disposable fixture keys and endpoints.
 
+For local Android builds, install both SDK platforms used by the pinned Tauri toolchain. The library uses API 36 and the generated app uses API 37.
+
+```sh
+sdkmanager 'ndk;28.2.13676358' 'build-tools;36.0.0' 'platforms;android-36' 'platforms;android-37.0'
+```
+
+### Installed app checks
+
+For the Linux archive, keep `arket-desktop`, `arket-icon.png` and
+`install-links.sh` together. Run `bash install-links.sh` to register the
+per-user launcher and the three payment schemes. Use `bash install-links.sh remove`
+before moving or removing it. Choose a default handler in your desktop settings.
+Windows registers a separate handler for each edition. macOS includes the schemes
+in the app bundle. On iPhone, signing the app and its Share extension requires
+matching App Group entitlements for the selected edition.
+
+Check the following in an isolated profile using test funds.
+
+1. Open a Bitcoin link before unlock. Confirm Send shows the original address
+   and amount. Try a Lightning link during review. The review must stay unchanged.
+2. Share one QR image on a phone or drop it into the desktop window. Check that
+   wrong-network requests and images with two codes cannot be approved.
+3. Enable background running. Close the desktop window and reopen from the tray
+   or a second launch. Lock from the tray and the OS. Neither should leave an
+   unlocked wallet. Quit and verify that the process exits.
+4. On a phone, switch away while viewing the payment chat. Check the switcher
+   preview, return to the current trade and confirm it has not marked fiat sent.
+   Test cancellation of biometric unlock and the password fallback.
+5. Check a scheduled deadline after wallet lock. Replace or close the test trade,
+   reconnect and confirm that the old reminder disappears. Linux needs a running
+   process. On mobile, check delayed delivery as well as the foreground inbox.
+
+### Checking Android notifications
+
+Open **Trade updates** in the unlocked wallet. Choose **Allow notifications**
+if it appears. You can do this before your first trade. It does not start
+background listening. **Android notifications** opens the relevant system
+settings. **Send test** posts a local alert to the same channel as real updates. Look for **Arket test** in the notification shade
+within a minute. This check needs no funds or trade. Android can deliver
+the notification without a banner. On devices with a **Pop on screen**
+switch, the **Trade updates** channel controls that separately.
+
+For an end-to-end check with test wallets, leave an active trade open and
+send Arket to the background. The quiet **Listening for trade updates**
+notification indicates the background listener is running. Send a chat
+message from the other test wallet. Tap the separate trade alert and check
+that it opens the trade after authentication. Locking the wallet stops the
+listener. A local test alone cannot check the live connection.
+
+On a fresh test install, also allow notifications in Android settings before
+opening Arket. Schedule a test deadline without sending a test alert first.
+Background the app and let Android reclaim the process. Check that the
+reminder appears once, even if the receiver must create the trade channel.
+Android may delay the alarm. Force stop and process eviction behave differently.
+
+On a test device, repeat the tap after changing the system font size.
+Android can recreate the activity while keeping the app process alive.
+Return from notification settings with alerts disabled, then enabled. Check
+that the inbox shows the new permission and never reopens a previous alert.
+Restore the device settings after testing.
+
 ## Coordinator market settings
 
 The coordinator starts with built-in defaults. Copy [market.example.jsonc](../market.example.jsonc)
@@ -221,10 +282,21 @@ To run the first test alone from `server/`, use `ARKET_TEST_LOCAL_PENALTY=1 go t
 
 The penalty test funds two 5,000-sat deposits. After an early claim is rejected, it moves the first deposit to a renewed offer and withdraws it. The second deposit exercises the mature claim. The provider may index a submission after returning its ID. The test retries an empty pending lookup with the original proof, checks the exact transaction and verifies the finalized outputs through the indexer.
 
-To run the second test alone from `server/`, use `ARKET_TEST_LOCAL_PAIRING=1 go test ./internal/httpapi -run '^TestSellerPairingRegtest$' -count=1`.
+Use the runner for both pairing tests. It pins the local exit delay and forfeit script in a disposable build and checks the CLI’s public receiving key against its address before funding.
 
 The test drops the first successful submit reply and recovers by transaction ID. It verifies the seller’s combined funding and ordinary release, full returns to losing takers of both roles, and both refund outputs when a buyer posts the offer and the traders agree to cancel.
 
-The runner’s final test uses a temporary build pinned to the local provider’s forfeit script. The seller reserves the sale amount and the buyer stops signing after the payment report. The test drives two batches immediately and verifies every replacement and payout. A separate disputed trade checks the buyer and arbitrator signing together, the rounded awards and the platform dispute fee after a lost reply. The browser suite checks the renewal schedule and recovery after missed notifications.
+In the final test the seller reserves the sale amount and the buyer stops signing after the payment report. It drops a registration reply, looks up the exact queue entry and cancels it with signed proofs. The test then drives two batches and verifies every replacement and payout. A separate disputed trade checks the buyer and arbitrator signing together, the rounded awards and the platform dispute fee after a lost reply. The browser suite checks the renewal schedule and recovery after missed notifications.
+
+To rehearse a provider key change, use a separate regtest stack with two
+disposable signers. Fund with the first, report payment, then restart the
+provider on the same wallet and database with the second signer active and
+the first listed as deprecated. Use a local build with those two public pins.
+Have the seller authorize renewal and verify that the original payment
+clock survives. Interrupt registration once with a matching request in the
+queue and once after the provider has consumed it. Check that the latter
+requires no deletion. Finish by verifying each payout on the indexer.
+The ordinary runner leaves its provider’s keys alone. The [recovery cases](../server/internal/httpapi/window_binding_test.go)
+also run against disposable PostgreSQL.
 
 On a local arkd v0.9.26 stack, a PostgreSQL deadlock during a multi-input transfer left the deposit missing from the index even though the provider recorded finalization. Check the provider logs and original transaction before repeating a failed funding attempt. Limiting `ARKD_PG_DB_MAX_OPEN_CONN` and `ARKD_PG_DB_MAX_IDLE_CONN` to 2 avoided the deadlock in repeated local tests. This setting is specific to the test stack and does not repair existing missing outputs.

@@ -135,3 +135,29 @@ test("a still eligible dispute renews after a single fresh trade and lock read",
  assert.ok(details(renewed).renewal);
  assert.deepEqual(calls,["trade","locks","command"]);
 });
+
+test("queue proofs survive the payment reserve and bind the actor, operation, coins and expiry",async t=>{
+ const f=await earlyCancelFixture("buyer","buyer",true);
+ t.after(()=>f.close());
+ const now=Math.floor(Date.now()/1000),expiry=now+108*3600;
+ const refresh=await signDisputeRefresh(f.buyer,f.buyerMember,f.trade,undefined,expiry);
+ const queue=refresh.queue!;
+ assert.equal(queue.expiresAt,expiry+48*3600);
+ assert.ok(queue.expiresAt>now+60*3600);
+ assert.equal(queue.inspect.length,256);
+ assert.equal(queue.cancel.length,256);
+ // A coordinator-supplied display date cannot extend a wallet grant.
+ const unobserved={...f.trade,details:JSON.stringify({...f.data,escrowExpiresAt:now+365*86400})};
+ const fallback=(await signDisputeRefresh(f.buyer,f.buyerMember,unobserved)).queue!;
+ assert.ok(fallback.expiresAt>=now+45*86400&&fallback.expiresAt<=Math.floor(Date.now()/1000)+45*86400);
+ const validate=(candidate:typeof refresh)=>validateDisputeRefresh(f.trade,f.data,f.data.locks,f.buyerMember.actor,candidate);
+ validate(refresh);
+ for(const invalid of [undefined,{...queue,expiresAt:0},{...queue,expiresAt:queue.expiresAt+1},
+   {...queue,cancel:queue.inspect},{...queue,inspect:queue.cancel},{...queue,inspect:queue.inspect.slice(4)}])
+   assert.throws(()=>validate({...refresh,queue:invalid}));
+ const peer=await signDisputeRefresh(f.seller,f.sellerMember,f.trade,undefined,expiry);
+ assert.throws(()=>validate({...refresh,queue:peer.queue}));
+ const replacements={...f.trade,details:JSON.stringify({...f.data,locks:f.data.locks.map((lock,vout)=>({...lock,vout,txid:"41".repeat(32)}))})};
+ const other=await signDisputeRefresh(f.buyer,f.buyerMember,replacements,undefined,expiry);
+ assert.throws(()=>validate({...refresh,queue:other.queue}));
+});

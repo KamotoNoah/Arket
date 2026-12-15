@@ -80,7 +80,7 @@ async function profile(phrase:string,route:ServiceConnection,endpoint:string,bit
   async function person(member:TradeMember){
     const {raw,signer}=escrowSigner(keys,member);
     // Sign fields in a different order from the Go participant returned on readback.
-    try{return {bitcoinAddress:await onchainAddress(keys.bitcoin),actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address};}
+    try{return {bitcoinAddress:await onchainAddress(keys.bitcoin),actor:member.actor,key:hex(await signer.xOnlyPublicKey()),chat:tradeChatPublicKey(keys,member.id),address:member.address,payoutKey:member.params.pubKey,...(member.type==="delegate"?{payoutDelegate:member.params.delegatePubKey}:{})};}
     finally{raw.fill(0);}
   }
   let closed=false;

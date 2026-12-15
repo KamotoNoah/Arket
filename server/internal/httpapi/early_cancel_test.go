@@ -5,7 +5,6 @@ import (
 
 	"encoding/hex"
 	"encoding/json"
-	"os/exec"
 	"slices"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 
 	"errors"
 	"github.com/arkade-os/arkd/pkg/client-lib/identity"
@@ -25,8 +25,7 @@ import (
 func earlyProposal(t *testing.T, f cancellationFixture, trade wire.Trade, actor string) market.Submission {
 	t.Helper()
 	raw, _ := json.Marshal(map[string]any{"trade": trade, "actor": actor, "checkpoint": f.authority.CheckpointScript})
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import fs from 'node:fs';import {CSVMultisigTapscript} from '@arkade-os/sdk';import {earlyReturnTrade} from './web/src/trade/model.ts';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=JSON.parse(fs.readFileSync(0,'utf8'));const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Buffer.from(f.checkpoint,'hex'))};const x=payoutTemplate(wallet,earlyReturnTrade(f.trade,f.actor));process.stdout.write(JSON.stringify({signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}));`)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.Command(t.Context(), `import fs from 'node:fs';import {CSVMultisigTapscript} from '@arkade-os/sdk';import {earlyReturnTrade} from './web/src/trade/model.ts';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const f=JSON.parse(fs.readFileSync(0,'utf8'));const wallet={serverUnrollScript:CSVMultisigTapscript.decode(Buffer.from(f.checkpoint,'hex'))};const x=payoutTemplate(wallet,earlyReturnTrade(f.trade,f.actor));process.stdout.write(JSON.stringify({signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}));`)
 	cmd.Stdin = strings.NewReader(string(raw))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -456,8 +455,7 @@ func TestSweptTimeoutRestoresOnlyTaker(t *testing.T) {
 				t.Fatal("batch did not return only the taker's contribution", err)
 			}
 			raw, _ := json.Marshal(current)
-			cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import fs from 'node:fs';import {verifyEarlyCancellation} from './web/src/trade/model.ts';verifyEarlyCancellation(JSON.parse(fs.readFileSync(0,'utf8')));`)
-			cmd.Dir = "../../.."
+			cmd := walletfixture.Command(t.Context(), `import fs from 'node:fs';import {verifyEarlyCancellation} from './web/src/trade/model.ts';verifyEarlyCancellation(JSON.parse(fs.readFileSync(0,'utf8')));`)
 			cmd.Stdin = strings.NewReader(string(raw))
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("wallet refused the recorded batch: %v %s", err, out)

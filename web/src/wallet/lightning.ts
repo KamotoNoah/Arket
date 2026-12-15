@@ -278,7 +278,7 @@ export function lightningView(record:CorridorSwapRecord,issue?:LightningProgress
     }
     return {lightning:{id:receive.id,phase,error,recoveryIssue:phase==="paused"?recoveryIssue:undefined,
       stage:phase==="ready"?"Your Lightning payment is ready to spend":phase==="paused"?"Waiting for confirmation of your Lightning funds":
-        phase==="claiming"?"Payment received. Waiting for your Ark funds.":phase==="expired"?"This invoice is no longer payable":"Waiting for Lightning payment",
+        phase==="claiming"?"Waiting for your Ark funds.":phase==="expired"?"This invoice is no longer payable":"Waiting for Lightning payment",
       invoice:receive.invoice,payAmount:receive.payAmount,expectedAmount:receive.expectedAmount,
       expiresAt:receive.expiresAt,refundAt:record.refundLocktime}};
   }
@@ -497,7 +497,7 @@ export class ReceivingSession {
           this.current(connection);
           const selected=this.state.lightning;
           if(selected?.id!==receipt.id)return;
-          this.state={...this.state,lightning:{...selected,phase:"ready",stage:"Lightning invoice paid. Check your wallet balance for the Ark funds."}};
+          this.state={...this.state,lightning:{...selected,phase:"ready",stage:"Check your wallet balance for the Ark funds."}};
           void this.options.refresh()?.catch(()=>{});
         }).catch(()=>{
           if(check.signal.aborted||connection!==this.options.connection())return;

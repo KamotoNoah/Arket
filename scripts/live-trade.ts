@@ -1,7 +1,7 @@
 import {financialPSBT} from "../web/src/wallet/psbt";
 import {contributionRoles} from "../web/src/trade/terms";
 import {CoordinatorChannel,fetchServiceConnection} from "../web/src/service";
-import {confirmOffer,prepareOfferReview} from "./live-browser";
+import {confirmOffer,enterRestorePhrase,prepareOfferReview} from "./live-browser";
 import {createInterface} from "node:readline";
 import {mkdir} from "node:fs/promises";
 import {resolve} from "node:path";
@@ -371,7 +371,7 @@ async function main(){
       const restore=page.getByRole("button",{name:"Restore wallet",exact:true}),locked=page.getByLabel("Wallet password",{exact:true});
       await expect(restore.or(locked)).toBeVisible();
       if(await restore.isVisible()){
-        await restore.click();await page.getByLabel("Recovery phrase",{exact:true}).fill(phrase);await page.getByLabel("Choose a wallet password").fill(password);
+        await restore.click();await enterRestorePhrase(page,phrase);await page.getByLabel("Choose a wallet password").fill(password);
         await page.getByRole("button",{name:"Restore my wallet",exact:true}).click();
       }else{await locked.fill(password);await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}
       await expect.poll(async()=>!!(await walletState(page))?.connected,{timeout:120000}).toBe(true);

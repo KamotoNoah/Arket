@@ -1,6 +1,6 @@
 import type {Trade} from "../protocol";
-import {escrowRenewalAt,needsEscrowRenewal,type TradeDetails} from "./model";
-import {hasPayoutPreparation} from "./lifecycle";
+import type {TradeDetails} from "./model";
+import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "./lifecycle";
 import {closedTrade,mergeTrades} from "./view";
 
 export type TradeRead = "listing" | "detail" | "recipient";

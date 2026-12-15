@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"arket/server/internal/deployment"
 )
 
 func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
@@ -41,12 +43,14 @@ func (s *Store) DueEscrows(ctx context.Context, after string, until int64) ([]st
 	rows, err := s.Pool.Query(ctx, `SELECT id FROM arket_v1.trades
 		WHERE id > $1 AND (
 			(state IN ('funded','payment_sent','cancelling','disputed','adjudicating')
-				AND (details::jsonb->>'escrowExpiresAt')::bigint <= $2)
+				AND ((details::jsonb->>'escrowExpiresAt')::bigint <= $2
+					OR (details::jsonb->>'makerBondPaired'='true' AND
+						COALESCE(details::jsonb #>> '{locks,0,signer}',details::jsonb->>'operator') = ANY($4::text[]))))
 			OR (state='withdrawing' AND details::jsonb->>'outcome'='withdrawal'
 				AND details::jsonb ? 'releaseConsent' AND NOT details::jsonb ? 'released')
 			OR (state='refunding' AND details::jsonb @? '$.earlyCancellation.returns.* ? (@.batch == true && !exists (@.observed))')
 		)
-		ORDER BY id LIMIT $3`, after, until, EscrowMonitorPageSize)
+		ORDER BY id LIMIT $3`, after, until, EscrowMonitorPageSize, deployment.RetiredSignerKeys())
 	if err != nil {
 		return nil, err
 	}

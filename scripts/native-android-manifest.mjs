@@ -27,7 +27,7 @@ const secured = tag.replace(/\s+android:(?:allowBackup|fullBackupContent|dataExt
   .replace("<application", '<application android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/arket_no_backup"'+networkSecurity);
 let manifest = source.replace(tag, () => (source.includes('android.permission.CAMERA') ? '' :
   '<uses-permission android:name="android.permission.CAMERA"/><uses-feature android:name="android.hardware.camera" android:required="false"/>\n    ') + secured);
-for (const permission of ["USE_BIOMETRIC", "POST_NOTIFICATIONS", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC"]) {
+for (const permission of ["USE_BIOMETRIC", "POST_NOTIFICATIONS", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_DATA_SYNC", "ACCESS_NETWORK_STATE", "RECEIVE_BOOT_COMPLETED"]) {
   if (!manifest.includes(`"android.permission.${permission}"`))
     manifest = manifest.replace(secured, () => `<uses-permission android:name="android.permission.${permission}"/>\n    ${secured}`);
 }
@@ -35,6 +35,35 @@ if (!manifest.includes("org.arket.wallet.TradeSyncService"))
   manifest = manifest.replace(secured, () => `${secured}
         <service android:name="org.arket.wallet.TradeSyncService" android:exported="false"
             android:stopWithTask="true" android:foregroundServiceType="dataSync"/>`);
+if (!manifest.includes("org.arket.wallet.TradeReminders"))
+  manifest = manifest.replace(secured, () => `${secured}
+        <receiver android:name="org.arket.wallet.TradeReminders" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>`);
+if (!manifest.includes('android:scheme="lightning"')) {
+  const activity = /<activity\b[^>]*android:name="(?:org\.arket\.wallet)?\.MainActivity"[^>]*>/;
+  if (!activity.test(manifest)) throw new Error("Missing Arket Android activity");
+  manifest = manifest.replace(activity, tag => `${tag}
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="bitcoin"/>
+                <data android:scheme="lightning"/>
+                <data android:scheme="ark"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="image/png"/>
+                <data android:mimeType="image/jpeg"/>
+                <data android:mimeType="image/webp"/>
+            </intent-filter>`);
+}
 writeFileSync(path, manifest);
 const excluded = ["root", "file", "database", "sharedpref", "external", "device_root",
   "device_file", "device_database", "device_sharedpref"].map(domain => `<exclude domain="${domain}" path="."/>`).join("");

@@ -3,12 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { hex,type Trade } from "../protocol";
+import { hex,unhex,type Trade } from "../protocol";
+import {CHAIN} from "../deployment";
 import { Transaction } from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
 import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runtime";
 import { read } from "../trade/storage";
-import { tradeCommandSlot } from "../trade/model";
+import {receivingAddress,tradeCommandSlot} from "../trade/model";
 import { loadRetainedEscrowInputs } from "./boarding";
 import { FinancialJournal } from "./financial";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
@@ -244,6 +245,37 @@ import {offchainFixture,encodePSBT,decodePSBT} from "../../test/offchain-fixture
 import {localFinancialReservations} from "./financial";
 import {recoveryDigest} from "./recovery-store";
 
+
+for(const delegated of [false,true])test("a rotated trade payout restores the original HD signer, delegated="+delegated,async t=>{
+ const {ArkAddress,collectContracts,contractSigner}=await import("@arkade-os/sdk");
+ const old=CHAIN.retiredSigners.at(-1)!.slice(2),active=CHAIN.signer.slice(2);
+ const phrase=newPhrase(),keys=deriveKeys(phrase),restoredKeys=deriveKeys(phrase);
+ const delegate=hex(await SingleKey.fromRandomBytes().xOnlyPublicKey());
+ const wallet=await historyWallet(keys,unhex(old),delegated?{
+   async getDelegateInfo(){return {pubkey:"02"+delegate,fee:"0",delegateAddress:receivingAddress(delegate,old)};},
+   async delegate(){throw new Error("restoring a payout cannot delegate funds");}
+ }:undefined);
+ const restored=await historyWallet(restoredKeys,unhex(active));
+ t.after(async()=>{
+  await wallet.dispose();await restored.dispose();
+  for(const k of [keys,restoredKeys]){k.recovery.fill(0);k.coordination.fill(0);k.lifecycles.fill(0);}
+ });
+ const member=await newTradeMember(wallet,keys,crypto.randomUUID(),crypto.randomUUID(),hex(schnorr.getPublicKey(schnorr.utils.randomSecretKey())));
+ const {pubKey,delegatePubKey}=member.params;
+ assert.equal(delegatePubKey,delegated?delegate:undefined);
+ assert.equal(member.address,receivingAddress(pubKey,old,delegatePubKey));
+ const migrated=receivingAddress(pubKey,active,delegatePubKey);
+ await installTradeMember(restored,restoredKeys,member);
+ const [contract]=await collectContracts(restored.contractRepository,{script:hex(ArkAddress.decode(migrated).pkScript)});
+ assert.equal(contract.address,migrated);
+ assert.equal(contract.type,member.type);
+ assert.equal(contract.metadata?.signingDescriptor,member.descriptor);
+ assert.equal(hex(await(await contractSigner(restored,member.descriptor)).xOnlyPublicKey()),pubKey);
+ assert.equal(member.params.serverPubKey,old);
+ await assert.rejects(installTradeMember(restored,restoredKeys,{...member,address:migrated}));
+ await assert.rejects(installTradeMember(restored,restoredKeys,{...member,params:{...member.params,csvTimelock:"42"}}));
+ await assert.rejects(installTradeMember(restored,restoredKeys,{...member,params:{...member.params,serverPubKey:delegate}}));
+});
 
 test("SDK delegated trade payouts allocate fresh descriptors and restore their exact contract without a delegate service",async()=>{
  const phrase=newPhrase(),keys=deriveKeys(phrase),operator=schnorr.getPublicKey(schnorr.utils.randomSecretKey()),delegate=SingleKey.fromRandomBytes();

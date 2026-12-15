@@ -513,6 +513,9 @@ IDBObjectStore.prototype.put=function(value,...args){
             await arbiter.getByRole("checkbox").check();
             await arbiter.getByRole("button",{name:"Review ruling",exact:true}).click();
           }else await reviewRuling(arbiter,{buyer:100,seller:0,arbiter:0},"buyer");
+          // The expired deposit is still unswept. Both contracts and any
+          // approved fee input need their own completed forfeit.
+          expect(f.requests.filter(r=>r.kind==="boarding-finalize").map(r=>r.forfeits?.length)).toEqual([paidRenewal?3:2]);
         }
         const rulingReply=arbiter.waitForResponse(response=>new URL(response.url()).pathname==="/api/admin/ruling");
         await arbiter.getByRole("dialog").getByRole("button",{name:"Confirm ruling",exact:true}).click();

@@ -12,11 +12,14 @@ exec 9>"$artifacts/native-build.lock"
 flock -n 9 || { echo 'Another native build is running.' >&2; exit 1; }
 source "$repo/scripts/native-web.sh"
 prepare_native_web "$bootstrap" "$source_dir"
+node scripts/native-edition.mjs "$(node -p "require('./.local/native-web/service.json').network")" linux
 build_linux_desktop
 verify_coordinated_descriptor "$bootstrap" "$source_dir"
 out="$CARGO_TARGET_DIR/release/arket-desktop"
 if [[ -n "${ARKET_NATIVE_OUTPUT_DIR:-}" ]]; then
   install -m 755 "$out" "$ARKET_NATIVE_OUTPUT_DIR/arket-desktop"
+  install -m 755 native/install-links.sh "$ARKET_NATIVE_OUTPUT_DIR/install-links.sh"
+  install -m 644 native/icons/icon.png "$ARKET_NATIVE_OUTPUT_DIR/arket-icon.png"
   out="$ARKET_NATIVE_OUTPUT_DIR/arket-desktop"
 fi
 printf 'Linux build: %s\n' "$out"

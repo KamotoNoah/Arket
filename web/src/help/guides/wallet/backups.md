@@ -10,12 +10,18 @@ To see your words, choose **View recovery phrase** and enter your wallet passwor
 
 Open the cloud icon to see which services received [encrypted copies](../how/nostr.md). Arket retries while connected. You can also choose **Retry pending copies**.
 
+## Unlock with biometrics
+
+On Android or iPhone, open **Settings → Wallet lock** to enable or remove biometric unlock. It works only on that device. On Android, choose **Set up device biometrics** first if prompted, then return to Arket to enable wallet unlock. If your device can’t protect the key or a prompt fails, use your wallet password. Keep the password safe. You need it to reveal your recovery phrase.
+
+Locking your phone or restarting the mobile app requires another unlock. Switching to a bank app leaves the inactivity timer running.
+
 ## Move to a new device
 
 Let pending copies finish on the old device if you can. Your new phone needs to know which sats you’ve already committed.
 
 1. On the new device, choose **Restore wallet → Restore an Arket account**.
-2. Enter your recovery phrase and choose a password for this device.
+2. Select the number of words and enter them in order. If Arket flags a word, check that position. If it reports a checksum error, check every word and its order. Choose **Continue** and set a password for this device.
 3. Check the backup addresses, balance, open trades and unfinished payments. Keep the old device intact until you’ve found them all. It may hold the only copy of a recent payment.
 
 **Import an ordinary wallet** skips trade recovery. Use it only for a compatible wallet you’ve never used in Arket.

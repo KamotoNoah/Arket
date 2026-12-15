@@ -2,7 +2,7 @@ import {expect,test} from "@playwright/test";
 import {ArkAddress} from "@arkade-os/sdk";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {receiveArkAddress,spendRestoredBalance,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,createConnectedWallet,setupParticipants} from "./helpers";
+import {receiveArkAddress,spendRestoredBalance,confirmOffer,confirmTradeAction,navigate,openSavedTrade,prepareOfferReview,restoreWallet,unlockWallet,createConnectedWallet,setupParticipants,setAutomaticSaleFunding} from "./helpers";
 
 for(const makerRole of ["buyer","seller"] as const)
 for(const mode of makerRole==="seller"?["pair","prefunded","lost-pairing-reply","timeout","offline-before-submit","offline-before-finalize"] as const:["pair","timeout"] as const)
@@ -27,11 +27,14 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       await page.keyboard.press("Escape");
       await f.fundVirtual(ArkAddress.decode(address).pkScript,300000,1200);
       await expect(page.locator("[data-wallet-balance]")).toContainText("300,000",{timeout:30000});
+      if(page===maker&&mode==="prefunded")await setAutomaticSaleFunding(page,true);
       await navigate(page,"Market");
     });
     await maker.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     await prepareOfferReview(maker,{role:makerRole});
-    if(mode==="prefunded")await maker.getByRole("checkbox",{name:/Set aside 100,000 sats/}).check();
+    const review=maker.getByRole("dialog",{name:"Create an offer"});
+    await expect(review.getByRole("checkbox",{name:/Set aside|Fund sales automatically/i})).toHaveCount(0);
+    await expect(review.getByText("Reserved for automatic funding")).toHaveCount(mode==="prefunded"?1:0);
     await confirmOffer(maker);
     await confirmTradeAction(maker,"Lock 5,000 sats and publish offer");
     const room=maker.locator("[data-trade-state]");
@@ -47,6 +50,8 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       const sale=f.coins.find(c=>c.outpoint.txid===listed.locks[0].txid&&c.outpoint.vout===1);
       expect(Number(sale?.amount)).toBe(100000);
       expect(sale?.isSpent).toBeFalsy();
+      // A preference change cannot revoke the signed terms of this offer.
+      await setAutomaticSaleFunding(maker,false);
     }
     await maker.getByRole("button",{name:"Lock wallet",exact:true}).click();
     await expect(maker.getByLabel("Wallet password",{exact:true})).toBeVisible();

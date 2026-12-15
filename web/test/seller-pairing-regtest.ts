@@ -5,7 +5,7 @@ import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {ArkAddress,CSVMultisigTapscript,DefaultVtxo,RestIndexerProvider,SingleKey,type ExtendedVirtualCoin} from "@arkade-os/sdk";
 import {hex,unhex,type Trade} from "../src/protocol";
-import {binding,details,fundingTargets,lockValue,payoutTemplate,payoutTransactions,releaseApproval,settlementPlan,takeAccountBinding,verifyRenewedRelease,type TradeDetails} from "../src/trade/model";
+import {binding,details,fundingTargets,lockValue,payoutTemplate,payoutTransactions,receivingAddress,releaseApproval,settlementPlan,takeAccountBinding,verifyRenewedRelease,type TradeDetails} from "../src/trade/model";
 import {escrowContract} from "../src/wallet/contracts";
 import {buildSellerPairing,verifyMixedPayment} from "../src/wallet/mixed-pairing";
 import {financialPSBT,psbtString} from "../src/wallet/psbt";
@@ -21,6 +21,11 @@ async function localTrade(authority:string|undefined,makerRole:"buyer"|"seller")
   if(process.env.ARKET_TEST_LOCAL_PAIRING!=="1"||info.network!=="regtest"||config.network!=="regtest"||
     config.server_url!=="http://localhost:7070"||config.signer_pubkey!==info.signerPubkey)throw new Error("Local regtest required.");
   const operator=unhex(info.signerPubkey.slice(2)),address=()=>JSON.parse(ark("receive")).offchain_address;
+  // Read only the disposable CLI's public key. Check the receiver before funding.
+  const field=execFileSync("docker",["exec","arkd","grep","-oE",'"pubkey"[[:space:]]*:[[:space:]]*"[a-f0-9]{66}"',
+    "/tmp/arket-renew-e2e/state.json"],{encoding:"utf8",timeout:15000});
+  const payoutKey=JSON.parse("{"+field+"}").pubkey.slice(2),receiver=address();
+  if(receivingAddress(payoutKey,hex(operator))!==receiver)throw new Error("Wrong local wallet or regtest exit delay.");
   async function fund(targets:{script:string;value:number;txid:string;vout:number}[]){
     const receivers=targets.map(({script,value})=>({to:new ArkAddress(operator,unhex(script).slice(2),"tark").encode(),amount:value}));
     ark("send","--receivers",JSON.stringify(receivers),"--password","secret");
@@ -45,9 +50,8 @@ async function localTrade(authority:string|undefined,makerRole:"buyer"|"seller")
       fiat_minor:"2200",maximum_fiat_minor:"2200",maker_bond_sats:"1100",taker_bond_sats:"1100",maker_fee_sats:"110",taker_fee_sats:"220"});
     delete d.paymentReadyAt;delete d.deadline;
     d.minimumFiat="2200";d.delay=Number(info.unilateralExitDelay);d.operator=hex(operator);
-    f[`${makerRole}Member`].address=d.maker.address=address();
-    (makerRole==="seller"?buyerMember:sellerMember).address=d.taker!.address=address();
-    d.feeAddress=address();
+    sellerMember.address=buyerMember.address=d.maker.address=d.taker!.address=d.feeAddress=receiver;
+    d.maker.payoutKey=d.taker!.payoutKey=payoutKey;
     Object.assign(wallet,{serverUnrollScript:CSVMultisigTapscript.decode(unhex(info.checkpointTapscript))});
     for(const lock of d.locks){
       const script=hex(escrowContract(binding(trade,lock.role,d)).pkScript);
@@ -139,6 +143,7 @@ export async function localSellerPairing(authority:string,reserved=false){
     const faucet=ArkAddress.decode(sellerMember.address);
     if(reserved){
       d.directFunding!.autoPairSellerMaxSats=trade.principal_sats;
+      d.maker.payoutKey=hex(await signers[0].xOnlyPublicKey());
       d.maker.address=sellerMember.address=new ArkAddress(operator,unhex(coins[0].script).slice(2),"tark").encode();
       await fund([d.locks[0],coins[0]]);
       await fund([d.locks[1]]);

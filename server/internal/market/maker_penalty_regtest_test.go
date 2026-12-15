@@ -13,6 +13,7 @@ import (
 
 	"arket/server/internal/ark"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
 	grpcclient "github.com/arkade-os/arkd/pkg/client-lib/client/grpc"
 	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
@@ -235,7 +236,7 @@ func regtestOfferSpend(t *testing.T, ctx context.Context, trade wire.Trade, d Tr
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := marketSDKFixture(`
+	cmd := walletfixture.Command(ctx, `
 import {CSVMultisigTapscript} from "@arkade-os/sdk";
 import {payoutTemplate,rolloverTemplate} from "./web/src/trade/model.ts";
 import {psbtString} from "./web/src/wallet/psbt.ts";

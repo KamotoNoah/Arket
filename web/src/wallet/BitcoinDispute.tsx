@@ -79,7 +79,7 @@ function FundingInstructions({funding,unchanged}:{funding:ExitFunding;unchanged:
    {unchanged&&<p role="status">No new payment found yet. If you just sent one, wait and check again.</p>}
   </>}
   <p className="caption">The minimum accounts for your available balance and leaves at least 546 sats in your wallet as change. You’ll review the fees before approving the payout.</p>
-  {pending===0&&<ReceiveCode value={address}/>}
+  {pending===0&&<ReceiveCode value={address} variant="secondary"/>}
  </div>;
 }
 

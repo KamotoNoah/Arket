@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 )
 
 func TestRenewedRelease(t *testing.T) {
@@ -15,19 +17,22 @@ func TestRenewedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, maker := range []string{"buyer", "seller"} {
-		t.Run(maker, func(t *testing.T) {
+	for _, scenario := range []string{"buyer", "seller", "buyer-rotate", "seller-rotate"} {
+		maker, _, rotate := strings.Cut(scenario, "-rotate")
+		t.Run(scenario, func(t *testing.T) {
 			// The buyer goes offline after reporting payment. The seller authorizes
 			// a second renewal and signs alternative release commands for rejection tests.
-			raw, err := marketSDKFixture(`
+			raw, err := walletfixture.Command(t.Context(), `
 import {tradeCryptoFixture} from "./web/test/trade-fixture.ts";
 import {signTrade} from "./web/src/wallet/keys.ts";
 import {signDisputeRefresh} from "./web/src/wallet/trade.ts";
 import {psbtString} from "./web/src/wallet/psbt.ts";
-import {NETWORK,COORDINATOR} from "./web/src/protocol.ts";
-import {renewedReleaseDigest,tradeCommandBytes,payoutTemplate,settlementPlan} from "./web/src/trade/model.ts";
+import {NETWORK,COORDINATOR,unhex} from "./web/src/protocol.ts";
+import {CHAIN} from "./web/src/deployment.ts";
+import {renewalLocks,renewedReleaseDigest,tradeCommandBytes,payoutTemplate,settlementPlan} from "./web/src/trade/model.ts";
 
-const f=await tradeCryptoFixture(process.argv[1],process.argv[2]);
+const retired=process.argv[3].endsWith("-rotate")?{async xOnlyPublicKey(){return unhex(CHAIN.retiredSigners.at(-1).slice(2))}}:undefined;
+const f=await tradeCryptoFixture(process.argv[1],process.argv[2],undefined,undefined,true,retired);
 try {
   const {trade,data:d}=f;
   const sign=(role,action,payload)=>{
@@ -47,7 +52,7 @@ try {
   const paid=sign("buyer","paid",{renewedRelease});
   const missing=sign("buyer","paid",{});
   const mismatch=sign("buyer","paid",{renewedRelease:"ff".repeat(32)});
-  const replace=byte=>d.locks.map((l,vout)=>({...l,txid:byte.repeat(32),vout}));
+  const replace=byte=>renewalLocks(trade,d,retired?CHAIN.signer.slice(2):undefined).map((l,vout)=>({...l,txid:byte.repeat(32),vout}));
   const first=replace("ab"),second=replace("cd");
   const renewal=await refresh("seller",first);
   const release=(locks,renewed=true,change=()=>{})=>{
@@ -66,7 +71,7 @@ try {
     }),
     delayed:release(second,true,tx=>tx.updateInput(1,{sequence:10})),
     changedAnchor:release(second,true,tx=>tx.updateOutput(3,{script:tx.getOutput(1).script}))}));
-} finally {f.close();}`, maker, a.PublicKey).CombinedOutput()
+} finally {f.close();}`, maker, a.PublicKey, scenario).CombinedOutput()
 			if err != nil {
 				t.Fatalf("wallet fixture: %v\n%s", err, raw)
 			}
@@ -84,6 +89,25 @@ try {
 			d, err := ReadDetails(f.Trade)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if rotate {
+				approval, current := CurrentEscrowRenewal(d)
+				if !current || !d.NeedsSignerRotation() || approval.Refresh.NextSigner != deployment.Signer[2:] || f.First[0].Signer != approval.Refresh.NextSigner || f.First[1].Signer != approval.Refresh.NextSigner ||
+					f.First[0].Script == d.Locks[0].Script || f.First[1].Script != f.First[0].Script {
+					t.Fatal("wallet did not rotate both outputs to the active key")
+				}
+				_, signer, err := a.SignDisputeRefresh(t.Context(), f.Trade, d, d.Locks, approval.Consent.Command.Actor, *approval.Refresh)
+				if err != nil {
+					t.Fatal("could not co-sign exact rotation:", err)
+				}
+				signer.Zero()
+				for _, target := range []string{"", d.Operator, d.Arbiter, strings.Repeat("90", 32)} {
+					bad := *approval.Refresh
+					bad.NextSigner = target
+					if ValidateDisputeRefresh(f.Trade, d, d.Locks, approval.Consent.Command.Actor, bad) == nil {
+						t.Fatal("accepted a substituted target signer")
+					}
+				}
 			}
 			digest, err := RenewedReleaseDigest(f.Trade, d)
 			if err != nil {

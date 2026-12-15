@@ -16,7 +16,14 @@ if (network === "mainnet") {
     config.identifier = "org.arket.mainnet";
     writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
   }
+  if (process.argv[3] === "linux") {
+    const script = "native/install-links.sh";
+    writeFileSync(script, readFileSync(script, "utf8")
+      .replace("id=org.arket.wallet", "id=org.arket.mainnet")
+      .replace("name=Arket", "name='Arket Mainnet'"));
+  }
   const project = "native/ios/project.yml";
   writeFileSync(project, readFileSync(project, "utf8")
-    .replace("PRODUCT_BUNDLE_IDENTIFIER: org.arket.wallet", "PRODUCT_BUNDLE_IDENTIFIER: org.arket.mainnet"));
+    .replaceAll("org.arket.wallet", "org.arket.mainnet")
+    .replaceAll("CFBundleDisplayName: Arket", "CFBundleDisplayName: Arket Mainnet"));
 }

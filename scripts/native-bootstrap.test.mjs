@@ -164,7 +164,8 @@ test("both installed Tor wallets can read bootstrap progress", () => {
   assert.equal(canRead("linux", "connection"), false);
 });
 
-for (const permission of ["allow-trade-notification", "allow-open-telegram"])
+for (const permission of ["allow-trade-notification", "allow-open-telegram", "allow-sync-reminders",
+  "allow-take-payment-request", "allow-copy-private", "allow-protect-screen", "allow-leave-wallet"])
 test(`${permission} is limited to the installed wallet windows`, () => {
   const config = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
   const windows = platform => config.app.security.capabilities
@@ -201,4 +202,23 @@ test("mainnet packages pin the selected coordinator and reject a Mutinynet web d
   assert.deepEqual(JSON.parse(readFileSync(bundled, "utf8")), main);
   write(webPath, web);
   assert.notEqual(run("--check-installed", webPath, nativePath).status, 0);
+});
+
+test("native tray controls and biometric credentials are isolated by platform", () => {
+  const {app} = JSON.parse(readFileSync(new URL("../native/tauri.conf.json", import.meta.url), "utf8"));
+  const targets = name => app.security.capabilities.filter(c => c.permissions.includes(name))
+    .flatMap(c => c.platforms.flatMap(platform => c.windows.map(label => platform + "/" + label))).sort();
+  assert.deepEqual(targets("allow-device-vault"), ["android/connection"]);
+  assert.deepEqual(targets("allow-desktop-status"), ["linux/main", "macOS/main", "windows/main"]);
+  assert.deepEqual(targets("allow-share-payment-request"), ["android/connection"]);
+  assert.ok(app.security.capabilities.every(c => !c.remote));
+});
+
+test("every scheduled alert uses a packaged title and body", () => {
+  const catalog = JSON.parse(readFileSync(new URL("../native/notice-content.json", import.meta.url), "utf8"));
+  for (const name of ["funding_due", "payment_due", "recover_due", "offer_due", "escrow_due", "private"]) {
+    assert.equal(catalog[name].length, 2);
+    for (const text of catalog[name]) assert.ok(typeof text === "string" && text.length && text.length < 130);
+  }
+  assert.doesNotMatch(catalog.private.join(" "), /payment|trade|escrow|message|funds|deposit|offer/i);
 });

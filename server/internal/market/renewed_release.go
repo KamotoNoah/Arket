@@ -38,7 +38,7 @@ func RenewedReleaseDigest(t wire.Trade, d TradeDetails) (string, error) {
 			}
 			step := d
 			step.Locks, step.ReadinessRenewal, step.Renewal = locks, consent, nil
-			if err := verifyRefreshContinuation(t, step, p.Locks, proof); err != nil {
+			if err := verifyRefreshContinuation(t, step, p.Locks, proof, p.Refresh.NextSigner); err != nil {
 				return "", err
 			}
 			replacements[locks[0].Txid] = true
@@ -51,11 +51,14 @@ func RenewedReleaseDigest(t wire.Trade, d TradeDetails) (string, error) {
 	} else if len(d.RenewalHistory) != 0 {
 		return "", errors.New("missing first escrow renewal")
 	}
+	// The report commits to the original recipients. Each migration above
+	// proves the same keys and exit policy under the replacement signer.
+	d.Locks = locks
 	outputs, err := PayoutOutputs(t, d)
 	if err != nil {
 		return "", err
 	}
-	if !validEscrows(t, d, locks) {
+	if !validEscrows(t, d, locks) || locks[0].Signer != "" {
 		return "", errors.New("renewed release requires the original paired contributions")
 	}
 	fields := []any{"arket.renewed-release.v1", Network, Coordinator, PolicyID, releaseCodeHash, t.Id, d.Generation, d.PaymentReadyAt, Person(t, d, "seller").Actor}

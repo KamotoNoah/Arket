@@ -3,7 +3,7 @@ import {ArkAddress} from "@arkade-os/sdk";
 import {deriveKeys} from "../src/wallet/keys";
 import {details} from "../src/trade/model";
 import {boardingFixture} from "./boarding-fixture";
-import {confirmOffer,confirmTradeAction,createConnectedWallet,navigate,openSavedTrade,prepareOfferReview,receiveArkAddress,restoreWallet,unlockWallet} from "./helpers";
+import {confirmOffer,confirmTradeAction,createConnectedWallet,navigate,openSavedTrade,prepareOfferReview,receiveArkAddress,restoreWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
 
 for(const recovery of ["restart","lost reply","fresh restore","lost registration","lost finalization","withdrawal"] as const)
 test(`offer renewal transfers the deposit once and restores the full balance after ${recovery}`,async({browser})=>{
@@ -20,11 +20,12 @@ test(`offer renewal transfers the deposit once and restores the full balance aft
     await page.keyboard.press("Escape");
     await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);
     await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+    await setAutomaticSaleFunding(page,true);
     await navigate(page,"Market");
     await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();
     const buyer=recovery==="lost registration";
     await prepareOfferReview(page,{role:buyer?"buyer":"seller"});
-    if(!buyer)await page.getByRole("checkbox",{name:/Set aside 100,000 sats/}).check();
+    await expect(page.getByText("Reserved for automatic funding")).toHaveCount(buyer?0:1);
     await confirmOffer(page);
     await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     let room=page.locator("[data-trade-state]");

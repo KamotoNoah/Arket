@@ -1,0 +1,22 @@
+{
+  "accepted": ["Offer accepted", "Open Arket to secure your trade."],
+  "ready": ["Ready for payment", "Open your trade to review the payment details."],
+  "reported": ["Payment reported", "Check your account before releasing funds."],
+  "funding_due": ["Funding deadline soon", "Open Arket to check your trade funding."],
+  "payment_due": ["Payment window ending", "Review your trade before the deadline."],
+  "recover": ["Funds ready to return", "Open Arket to review your return."],
+  "message": ["New trade message", "Your trading partner sent you a message."],
+  "cancel": ["Cancellation requested", "Your trading partner is waiting for your reply."],
+  "declined": ["Cancellation declined", "Your trade is still open. Review the next step."],
+  "cancelled": ["Trade cancelled", "Open your trade to check the return of funds."],
+  "dispute": ["Dispute opened", "Review the case and share your side in Arket."],
+  "ruling": ["Ruling available", "Review the decision in your trade."],
+  "follow_up": ["Your trade needs attention", "Open Arket to review your options."],
+  "completed": ["Trade complete", "Your receipt is ready in Arket."],
+  "resolved": ["Dispute settled", "Your settlement details are ready in Arket."],
+  "multiple": ["New trade updates", "Open your inbox to catch up on your trades."],
+  "offer_due": ["Offer ending soon", "Check the listing time and review your offer."],
+  "escrow_due": ["Check your escrow", "Open Arket to check whether renewal needs your attention."],
+  "recover_due": ["Funding window ended", "Funds may be ready to recover. Check the trade in Arket."],
+  "private": ["Arket", "Open the app to check your updates."]
+}

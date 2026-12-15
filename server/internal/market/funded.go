@@ -35,6 +35,8 @@ type Participant struct {
 	Key            string `json:"key"`
 	Chat           string `json:"chat"`
 	Address        string `json:"address"`
+	PayoutKey      string `json:"payoutKey"`
+	PayoutDelegate string `json:"payoutDelegate,omitempty"`
 	BitcoinAddress string `json:"bitcoinAddress"`
 	Appearance     string `json:"appearance,omitempty"`
 }
@@ -47,6 +49,7 @@ type Lock struct {
 	Vout   uint32 `json:"vout"`
 	Value  int64  `json:"value"`
 	Script string `json:"script"`
+	Signer string `json:"signer,omitempty"`
 }
 type Submission struct {
 	SignedArkTx   string   `json:"signedArkTx"`
@@ -269,6 +272,7 @@ type TradeDetails struct {
 	ReadinessRenewal        *wire.SignedTradeCommand           `json:"readinessRenewal,omitempty"`
 	Renewal                 *wire.SignedTradeCommand           `json:"renewal,omitempty"`
 	RefreshProof            *DisputeRefreshProof               `json:"refreshProof,omitempty"`
+	DisputeRotations        []wire.SignedTradeCommand          `json:"disputeRotations,omitempty"`
 	DisputeTranscript       []string                           `json:"disputeTranscript,omitempty"`
 	DisputeTranscriptDigest string                             `json:"disputeTranscriptDigest,omitempty"`
 	Evidence                map[string]wire.SignedTradeCommand `json:"evidence,omitempty"`
@@ -289,6 +293,7 @@ type TradeDetails struct {
 	Operator                string                             `json:"operator"`
 	FeeIndex                *uint32                            `json:"feeIndex,omitempty"`
 	FeeAddress              string                             `json:"feeAddress"`
+	FeeKey                  string                             `json:"feeKey,omitempty"`
 	Delay                   int64                              `json:"delay"`
 	Locks                   []Lock                             `json:"locks"`
 	Payout                  *Submission                        `json:"payout,omitempty"`
@@ -487,8 +492,8 @@ func ValidPerson(p Participant, operator string) bool {
 	if p.Appearance != "" && (!ValidKey(p.Appearance)) {
 		return false
 	}
-	_, e := AddressScript(p.Address, operator)
-	return e == nil
+	address, err := ReceivingAddress(p.PayoutKey, operator, p.PayoutDelegate)
+	return err == nil && address == p.Address
 }
 func AddressScript(address, operator string) ([]byte, error) {
 	a, e := arklib.DecodeAddressV0(address)
@@ -517,7 +522,7 @@ func Contract(t wire.Trade, d TradeDetails, role string) (*script.TapscriptsVtxo
 	if role != "maker_bond" && role != "taker_bond" {
 		return nil, errors.New("unknown escrow output")
 	}
-	op, e := Key(d.Operator)
+	op, e := Key(d.EscrowSigner())
 	if e != nil {
 		return nil, e
 	}
@@ -583,6 +588,7 @@ func escrowPair(locks []Lock) bool {
 // The publication output is replaced in place when the maker pairs. Both
 // escrow outputs then use the same script but must have distinct outpoints.
 func validEscrows(t wire.Trade, d TradeDetails, locks []Lock) bool {
+	d.Locks = locks
 	if d.Taker == nil || !escrowPair(locks) ||
 		locks[0].Txid == locks[1].Txid && locks[0].Vout == locks[1].Vout {
 		return false
@@ -654,13 +660,13 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 			if err != nil {
 				return nil, err
 			}
-			dest := []string{Person(t, d, "buyer").Address, Person(t, d, "seller").Address, d.FeeAddress}
+			dest := []string{"buyer", "seller", "coordinator"}
 			out := []*btcwire.TxOut{}
 			for i, amount := range amounts {
 				if amount == 0 {
 					continue
 				}
-				pk, e := AddressScript(dest[i], d.Operator)
+				pk, e := payoutScript(t, d, dest[i])
 				if e != nil {
 					return nil, e
 				}
@@ -674,7 +680,7 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 		}
 		var out []*btcwire.TxOut
 		for _, owner := range []string{"buyer", "seller"} {
-			pk, err := AddressScript(Person(t, d, owner).Address, d.Operator)
+			pk, err := payoutScript(t, d, owner)
 			if err != nil {
 				return nil, err
 			}
@@ -689,10 +695,10 @@ func PayoutOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	if err != nil {
 		return nil, err
 	}
-	dest := []string{Person(t, d, "buyer").Address, Person(t, d, "seller").Address, d.FeeAddress}
+	dest := []string{"buyer", "seller", "coordinator"}
 	out := make([]*btcwire.TxOut, 3)
 	for i, a := range dest {
-		pk, e := AddressScript(a, d.Operator)
+		pk, e := payoutScript(t, d, a)
 		if e != nil {
 			return nil, e
 		}
@@ -890,7 +896,7 @@ func validatePayout(t wire.Trade, d TradeDetails, s Submission, checkpointScript
 	// poster's persona command already binds the payload, every input and
 	// output is recomputed above, and submission cannot complete without each
 	// missing signature. A skip never widens what the arbiter may sign.
-	skip := []string{d.Operator}
+	skip := []string{d.EscrowSigner()}
 	if !slices.Contains(required, d.Arbiter) {
 		skip = append(skip, d.Arbiter)
 	}

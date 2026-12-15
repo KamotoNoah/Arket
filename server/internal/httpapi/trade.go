@@ -10,8 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	arklib "github.com/arkade-os/arkd/pkg/ark-lib"
-	"github.com/arkade-os/arkd/pkg/ark-lib/script"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
 	"log/slog"
 	"slices"
@@ -34,14 +32,7 @@ func (a *API) financialConfig() (operator, fee string) {
 		return operator, fee
 	}
 	a.feeMu.Unlock()
-	owner, _ := market.Key(a.TradeAuthority.PublicKey)
-	server, _ := market.Key(operator)
-	contract := script.NewDefaultVtxoScript(owner, server, arklib.RelativeLocktime{Type: arklib.LocktimeTypeSecond, Value: deployment.ExitDelay})
-	key, _, e := contract.TapTree()
-	if e != nil {
-		return operator, ""
-	}
-	fee, _ = (&arklib.Address{HRP: deployment.ArkHRP, Signer: server, VtxoTapKey: key}).EncodeV0()
+	fee, _ = market.ReceivingAddress(a.TradeAuthority.PublicKey, operator, "")
 	if fee != "" {
 		a.feeMu.Lock()
 		a.feeKey = cacheKey
@@ -57,6 +48,7 @@ func fundingOutputs(t wire.Trade, d market.TradeDetails, locks []market.Lock) ([
 	if len(locks) == 0 || len(locks) > market.EscrowLockCount {
 		return nil, errors.New("Ark funding observation unavailable")
 	}
+	d.Locks = locks
 	points := make([]types.Outpoint, len(locks))
 	seen := map[string]bool{}
 	for i, l := range locks {
@@ -125,7 +117,7 @@ func (a *API) checkDisputeLocks(ctx context.Context, t wire.Trade, d market.Trad
 	if err != nil {
 		return nil, false, err
 	}
-	needsRefresh := false
+	needsRefresh := d.NeedsSignerRotation()
 	until := time.Now().Add(ark.DisputeRefreshWindow)
 	for _, v := range coins {
 		if !v.Swept && (v.ExpiresAt.IsZero() || v.ExpiresAt.Equal(time.Unix(0, 0))) {
@@ -208,7 +200,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 
 		d, e = market.ReadDetails(t)
 		_, rangeError := market.SelectAmount(t, t.FiatMinor)
-		if e != nil || rangeError != nil || t.PolicyId != market.PolicyID || d.Bitcoin != nil && c.Action != "handoff_bitcoin" && c.Action != "complete" && c.Action != "standing" || d.Operator != operator || d.Arbiter != a.TradeAuthority.PublicKey {
+		if e != nil || rangeError != nil || t.PolicyId != market.PolicyID || d.Bitcoin != nil && c.Action != "handoff_bitcoin" && c.Action != "complete" && c.Action != "standing" || d.Operator != operator && !(operator == deployment.Signer[2:] && deployment.RetiredSigner(d.Operator)) || d.Arbiter != a.TradeAuthority.PublicKey {
 			failure = &applicationError{409, "trade_terms", "Financial trade configuration is unavailable."}
 			return
 		}
@@ -221,6 +213,14 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		if c.Action != "match" && !arbiter && market.Role(t, c.Actor) == "" {
 			failure = &applicationError{403, "trade_participant", "This persona is not a trade participant."}
 			return
+		}
+		// Do not start a payout to a retired receiving contract. A buyer can
+		// still report an external payment, and prior receipts replay above.
+		if market.QuietEscrow(t, d) && d.NeedsSignerRotation() {
+			switch c.Action {
+			case "release", "cancel", "refund", "replace_payout":
+				return applicationResult{}, &applicationError{409, "refresh_pending", signerRenewalNeeded}
+			}
 		}
 	}
 	if c.Action == "match" {
@@ -362,6 +362,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		t.State = next
 	case "match":
+		if d.Operator != operator {
+			failure = &applicationError{409, "take_expired", "This offer needs a new Ark signer. Check the saved return."}
+			return
+		}
 		candidate, terms, take, err := a.TradeAuthority.ValidateTakeReturn(t, signed)
 		if err != nil {
 			reject("the direct take differs from its exact contribution or return authorization.")
@@ -542,6 +546,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("include a signed zero-fee renewal for the two locked outputs.")
 			return
 		}
+		if _, err := renewalRotation(t, d, *p.Refresh); err != nil {
+			reject(err.Error())
+			return
+		}
 		begin := time.Now()
 		coins, lockErr := a.observedFunding(ctx, t, d, d.Locks)
 		sdkTime += time.Since(begin)
@@ -555,6 +563,10 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 				earliest = expiry
 			}
 		}
+		if !p.Refresh.Queue.Covers(time.Now().Unix(), earliest) {
+			reject("the signed renewal recovery period does not cover the escrow.")
+			return
+		}
 		if d.EscrowExpiresAt == 0 || earliest < d.EscrowExpiresAt {
 			market.SetEscrowFollowUp(&d, earliest)
 		}
@@ -562,16 +574,34 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		d.Dispute = &signed
 		t.State = "disputed"
 	case "renew_escrow":
+		if p.Refresh == nil {
+			reject("missing escrow renewal")
+			return
+		}
 		quiet := market.QuietEscrow(t, d) && p.Dispute == ""
-		sponsored := p.Refresh != nil && p.Refresh.FeeSats > 0
+		sponsored := p.Refresh.FeeSats > 0
 		validate := market.ValidateDisputeRefresh
 		if sponsored {
 			validate = market.ValidateSponsoredDisputeRefresh
 		}
 		unselected := t.State == "disputed" && d.Executor == ""
+		// A wallet can return with an undelivered command after a signer
+		// change or expiry. Persist a definitive refusal so that it can
+		// safely retire those exact bytes and any reserved fee input.
+		expired := func(message string) (applicationResult, *applicationError) {
+			if sponsored {
+				return refuseInputs("renewal_fee_changed", message)
+			}
+			return refuseInputs("renewal_expired", message)
+		}
+		rotation, rotationErr := renewalRotation(t, d, *p.Refresh)
+		if rotationErr != nil {
+			return expired(rotationErr.Error())
+		}
 		stopped := false
 		prior, current := market.CurrentEscrowRenewal(d)
-		if current && prior.Refresh.FeeSats > 0 {
+		expiring := current && prior.Refresh.Queue.Expiring(time.Now().Unix())
+		if current && prior.Refresh.FeeSats > 0 && !expiring {
 			previous, err := a.Store.DisputeRefreshAttempt(ctx, t, d)
 			if err != nil {
 				return applicationResult{}, internalError(err)
@@ -582,14 +612,15 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			}
 		}
 		disputed := d.Dispute != nil && p.Dispute == d.Dispute.Command.CommandId && (unselected || market.AcceptedRulingRenewal(t, d, c.Actor))
-		if (!quiet && !disputed) || (disputed && !sponsored && !stopped && d.RefreshProof == nil && d.Ruling == nil) ||
+		replacing := stopped || expiring || rotation != nil && (!current || prior.Refresh.NextSigner != p.Refresh.NextSigner)
+		if (!quiet && !disputed) || (disputed && !sponsored && !replacing && d.RefreshProof == nil && d.Ruling == nil) ||
 			p.Generation != d.Generation ||
-			!slices.Equal(p.Locks, d.Locks) || p.Refresh == nil ||
+			!slices.Equal(p.Locks, d.Locks) ||
 			validate(t, d, d.Locks, c.Actor, *p.Refresh) != nil {
 			reject("renewal must preserve both escrow outputs.")
 			return
 		}
-		if !sponsored && !stopped && current && (d.Ruling == nil || d.Renewal != nil) {
+		if !sponsored && !replacing && current && (d.Ruling == nil || d.Renewal != nil) {
 			reject("continue the existing escrow renewal.")
 			return
 		}
@@ -599,12 +630,24 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("renewal is available when the exact escrow needs more Ark lifetime.")
 			return
 		}
+		if !p.Refresh.Queue.Covers(time.Now().Unix(), min(coins[0].ExpiresAt.Unix(), coins[1].ExpiresAt.Unix())) {
+			return expired("The signed renewal recovery period does not cover the escrow. Renew the approval.")
+		}
 		if sponsored {
-			if a.checkSponsoredRenewal(ctx, *p.Refresh, coins) != nil {
+			if a.checkSponsoredRenewal(ctx, *p.Refresh, coins, rotation) != nil {
 				return refuseInputs("renewal_fee_changed", "The approved Ark fee or wallet input is unavailable. Review the renewal again.")
 			}
 			if result.Recovery, failure = a.saveRecovery(ctx, recoveryInput{privateRecovery, c.Actor, c.TradeId, d.Generation, c.CommandId, string(c.Action), market.TradeDigest(c)}); failure != nil {
 				return
+			}
+		}
+		if expiring {
+			cleared, err := a.replaceExpiredQueue(ctx, t, d, prior, market.EscrowRenewal{Consent: &signed, TradePayload: p})
+			if err != nil || !cleared {
+				if sponsored {
+					return refuseInputs("renewal_fee_changed", escrowAwaitingArk)
+				}
+				return applicationResult{}, &applicationError{409, "refresh_pending", escrowAwaitingArk}
 			}
 		}
 		d.Renewal = &signed
@@ -695,10 +738,18 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("Payment readiness requires a zero-fee renewal for both escrow outputs.")
 			return
 		}
+		if _, err := renewalRotation(t, d, *p.Refresh); err != nil {
+			reject(err.Error())
+			return
+		}
 		d.ReadinessRenewal = &signed
 		readyAt := a.now()
 		requiredUntil = time.Unix(readyAt+d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds(), 0)
 		if !observe(d.Locks) {
+			return
+		}
+		if !p.Refresh.Queue.Covers(time.Now().Unix(), observedExpiry.Unix()) {
+			reject("the signed renewal recovery period does not cover the escrow.")
 			return
 		}
 		if err := a.TradeAuthority.ApproveObservedPayout(ctx, &t, &d, c.Actor, p.Payout, readyAt); err != nil {

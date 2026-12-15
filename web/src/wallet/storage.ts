@@ -295,7 +295,8 @@ async function encryptedSetting<T>(
     }
     if(!change)return saved;
     const next="replace" in change?change.replace():change.merge(saved);
-    if(next===saved)return saved;
+    // Replacements skip the read, so "saved" is just the fallback in that case.
+    if("merge" in change&&next===saved)return saved;
     const iv=crypto.getRandomValues(new Uint8Array(12));
     const cipher=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData},key,new TextEncoder().encode(JSON.stringify(next))));
     const out=new Uint8Array(iv.length+cipher.length);
@@ -310,6 +311,11 @@ async function encryptedSetting<T>(
 export function offerPresets(keys:WalletKeys,values?:OfferPreset[],current=()=>{}):Promise<OfferPreset[]>{
   return encryptedSetting<OfferPreset[]>(keys,"settings:offer-presets",[],value=>validatePresets(value as OfferPreset[]),
     values===undefined?undefined:{replace:()=>validatePresets(values)},current);
+}
+
+export function automaticSaleFunding(keys:WalletKeys,enabled?:boolean,current=()=>{}):Promise<boolean>{
+  return encryptedSetting<boolean>(keys,"settings:automatic-sale-funding",false,value=>value===true,
+    enabled===undefined?undefined:{replace:()=>enabled===true},current);
 }
 
 export type TradeUpdateRead = { baseline?:string; trades:Record<string,string> };

@@ -1,5 +1,5 @@
 import {test,expect} from "@playwright/test";
-import {createWallet,navigate,confirmOffer,prepareOfferReview,unlockWallet,openSettingsSection} from "./helpers";
+import {createWallet,navigate,confirmOffer,prepareOfferReview,unlockWallet,openSettingsSection,setAutomaticSaleFunding} from "./helpers";
 import { chooseOfferCurrency,replaceOfferMethod } from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
 import {validFundingWindow} from "../src/trade/terms";
@@ -15,6 +15,51 @@ test("wallet accepts every funding duration advertised by the coordinator",async
    for(const seconds of policy.choices)expect(validFundingWindow(seconds),group+" funding window "+seconds).toBe(true);
   }
  }finally{await fixture.close();}
+});
+
+test("automatic sale funding is off by default and follows the current fixed sale quote",async({page})=>{
+ test.setTimeout(90000);
+ const f=await boardingFixture();
+ try{
+  await page.setViewportSize({width:768,height:900});
+  await page.goto(f.url);await createWallet(page);
+  await openSettingsSection(page,"wallet");
+  const setting=page.getByRole("checkbox",{name:"Fund sales automatically",exact:true});
+  await expect(setting).not.toBeChecked();
+  await setAutomaticSaleFunding(page,true);
+  await page.reload();await unlockWallet(page,false);
+  await openSettingsSection(page,"wallet");
+  await expect(setting).toBeChecked();
+  await uiCapture(page,"offer-controls","sale-funding-setting");
+  await navigate(page,"Home");
+  const create=page.getByRole("button",{name:"Create offer",exact:true});
+  await create.click();
+  await prepareOfferReview(page,{role:"seller",minimum:"100.00"});
+  const dialog=page.getByRole("dialog",{name:"Create an offer"});
+  const reserve=dialog.getByText("Reserved for automatic funding",{exact:true}).locator("..");
+  await expect(reserve).toContainText("100,000 sats");
+  await uiCapture(page,"offer-controls","sale-funding-review");
+  const edit=dialog.getByRole("button",{name:"Edit payment and amount"});
+  const review=dialog.getByRole("button",{name:"Review changes"});
+  await edit.click();
+  await dialog.getByRole("button",{name:"Amount range",exact:true}).click();
+  await dialog.getByLabel("Maximum amount (USD)",{exact:true}).fill("200.00");
+  await review.click();
+  await expect(reserve).toHaveCount(0);
+  await edit.click();
+  await dialog.getByRole("button",{name:"Fixed amount",exact:true}).click();
+  await dialog.getByLabel("Amount (USD)",{exact:true}).fill("150.00");
+  await review.click();
+  await expect(reserve).toContainText("150,000 sats");
+  await page.keyboard.press("Escape");
+  await setAutomaticSaleFunding(page,false);
+  await navigate(page,"Home");await create.click();
+  await expect(dialog.getByRole("button",{name:"Create offer draft"})).toBeVisible();
+  await expect(reserve).toHaveCount(0);
+  await page.reload();await unlockWallet(page,false);
+  await openSettingsSection(page,"wallet");
+  await expect(setting).not.toBeChecked();
+ }finally{await f.close();}
 });
 
 for(const width of [1440,390])test(`multiple methods, timers and draft deletion at ${width}px`,async({browser})=>{
@@ -91,7 +136,7 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   const row=page.locator(`[data-owned-offer="${id}"]`);await row.getByRole("button",{name:"Delete draft",exact:true}).click();
   await expect(page.getByRole("dialog",{name:"Delete draft?"})).toBeVisible();await page.getByRole("dialog").getByRole("button",{name:"Delete draft",exact:true}).click();
   await expect(row).toHaveCount(0);await expect(page.getByRole("region",{name:"Offer management",exact:true})).toBeFocused();await page.reload();await unlockWallet(page);await navigate(page,"Home");
-  await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true}).locator(".nav-count")).toHaveCount(0);
   await navigate(page,"Market");await expect(page.getByRole("button",{name:"Your offers",exact:true})).toHaveCount(0);
   expect(f.calls.submitArk).toBe(0);expect(errors).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
   await navigate(page,"Settings");await openSettingsSection(page,"lock");

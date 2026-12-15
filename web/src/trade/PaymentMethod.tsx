@@ -9,7 +9,11 @@ export function MethodAsset({id}:{id:string}) {
 
 export function PaymentTerms({method,methods,premiumBps=0}:{method:string;methods?:string[];premiumBps?:number}) {
  return <div className="trade-payment-terms">
-  <span className="trade-payment-method">{(methods??[method]).map(id=><span className="payment-method-label" key={id}><MethodAsset id={id}/><strong>{paymentMethod(id)?.name}</strong></span>)}</span>
+  <span className="trade-payment-method">
+   {methods||method ? (methods??[method]).map(id=>(
+    <span className="payment-method-label" key={id}><MethodAsset id={id}/><strong>{paymentMethod(id)?.name}</strong></span>
+   )) : "Choose a payment method"}
+  </span>
   <span>Premium <strong>{premiumPercent(premiumBps)}</strong></span>
  </div>;
 }

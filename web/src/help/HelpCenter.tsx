@@ -7,7 +7,7 @@ import { Brand } from "../ui/Brand";
 import { Button } from "../ui/controls";
 import { features, insideArket, overview, resolveGuide, searchGuides, topics, type Guide } from "./library";
 import { navigateToHelp, returnToArket } from "./navigation";
-import { FeeExample, PersonaPreview, SignatureExample, TradePartners, WalletRoutes } from "./TradeExample";
+import { CheckpointExample, FeeExample, PersonaPreview, SignatureExample, TradePartners, WalletRoutes } from "./TradeExample";
 import "./help.css";
 
 type Heading = RefObject<HTMLHeadingElement | null>;
@@ -111,6 +111,7 @@ function Article({ guide, heading }: { guide: Guide; heading: Heading }) {
       {guide.id === "start/first-trade" && <TradePartners />}
       {guide.id === "start/animal-names" && <PersonaPreview />}
       {guide.id === "market/deposits-fees" && <FeeExample />}
+      {guide.id === "how/checkpoints" && <CheckpointExample />}
       <div className="guide-body" dangerouslySetInnerHTML={{ __html: guide.html }} />
     </article>
   </div>;

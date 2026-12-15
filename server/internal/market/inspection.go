@@ -51,7 +51,7 @@ func InspectTrade(t wire.Trade) wire.AdminTrade {
 		}
 		participant(*d.Taker, role, false)
 	}
-	for _, service := range []struct{ role, key string }{{"arbiter", d.Arbiter}, {"Ark provider", d.Operator}} {
+	for _, service := range []struct{ role, key string }{{"arbiter", d.Arbiter}, {"Ark provider", d.EscrowSigner()}} {
 		if service.key != "" {
 			out.Participants = append(out.Participants, wire.AdminParticipant{Role: service.role, Key: service.key, Actor: service.key})
 		}

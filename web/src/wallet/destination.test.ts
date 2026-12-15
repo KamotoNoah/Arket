@@ -10,6 +10,9 @@ const own=new ArkAddress(await operator.xOnlyPublicKey(),await owner.xOnlyPublic
 const bitcoin=(await OnchainWallet.create(owner,"mutinynet",arkOnly)).address;
 
 test("one payment destination uses public parsers without effects",()=>{
+  assert.deepEqual(paymentDestinations("ark:"+own,own),[{rail:"ark",address:own,amount:undefined}]);
+  assert.throws(()=>paymentDestinations("ark:"+bitcoin,own));
+  assert.throws(()=>paymentDestinations("ark:alice@example.org",own));
   assert.deepEqual(paymentDestinations(own,own),[{rail:"ark",address:own,amount:undefined}]);
   assert.deepEqual(paymentDestinations(bitcoin,own),[{rail:"bitcoin",address:bitcoin,amount:undefined}]);
   assert.deepEqual(paymentDestinations("hello@example.org",own),[{rail:"lightning",address:"hello@example.org",lnurl:true}]);

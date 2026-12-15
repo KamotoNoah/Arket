@@ -1,3 +1,4 @@
+import type {TradeReminder} from "./attention";
 import {newerSequence,type TradeUpdate} from "./update-view";
 
 // Chat, deposit pairing and financial actions can share a state. In particular,
@@ -23,17 +24,20 @@ export function notificationKind({action,state,source,viewer_role}:TradeUpdate){
   }
 }
 
-type Kind=NonNullable<ReturnType<typeof notificationKind>>;
+type Kind=NonNullable<ReturnType<typeof notificationKind>>|TradeReminder["kind"];
 const priority={
   message:1,accepted:2,completed:2,cancelled:2,resolved:2,declined:2,cancel:2,
-  ready:3,reported:3,dispute:4,ruling:4,follow_up:4,
+  ready:3,reported:3,funding_due:4,payment_due:4,recover:4,dispute:4,ruling:4,follow_up:4,offer_due:2,escrow_due:4,
 } satisfies Record<Kind,number>;
-type Single={kind:Kind;event:TradeUpdate};
+type Single={kind:Kind;event:TradeUpdate|TradeReminder};
 export type TradeNotice=Single|{kind:"multiple";event?:undefined};
 
 // One instance per unlocked wallet. The first authenticated cursor remains
 // the baseline across reconnects. Grants arrive independently, so a global
 // high-water mark would drop updates for trades authorized later.
+export function reminderKey(alert:TradeReminder){
+  return [alert.trade_id,alert.kind,alert.at].join("/");
+}
 export function tradeNotifications(){
   let baseline:string|undefined;
   const seen=new Map<string,string>();
@@ -44,21 +48,24 @@ export function tradeNotifications(){
   return {
     start(cursor:string){baseline??=cursor;},
     foreground(){chatSent=false;shown=undefined;},
-    ingest(rows:readonly TradeUpdate[],away:boolean,now=performance.now()):TradeNotice|"clear"|undefined{
+    ingest(rows:readonly (TradeUpdate|TradeReminder)[],away:boolean,now=performance.now(),eligible?:readonly TradeReminder[]):TradeNotice|"clear"|undefined{
       if(baseline===undefined)return;
       const candidates=new Map<string,Single>();
-      let superseded=false;
+      const posted=shown?.event;
+      let superseded=!!(eligible&&posted&&"kind" in posted&&!eligible.some(value=>reminderKey(value)===reminderKey(posted)));
       for(const event of rows){
         const id=event.trade_id;
-        if(!newerSequence(event.seq,seen.get(id)??baseline))continue;
-        seen.set(id,event.seq);
+        if("seq" in event){
+          if(!newerSequence(event.seq,seen.get(id)??baseline))continue;
+          seen.set(id,event.seq);
+        }
         if(!away)continue;
         // Keep a payment report over a following chat, but remove a withdrawn
         // request even when the withdrawal arrives in a separate batch.
         if(shown?.event?.trade_id===id&&shown.event.state!==event.state)superseded=true;
         const previous=candidates.get(id);
         if(previous&&previous.event.state!==event.state)candidates.delete(id);
-        const kind=notificationKind(event);
+        const kind="kind" in event?event.kind:notificationKind(event);
         if(!kind)continue;
         if(kind==="message"&&(chatSent||now-lastChat<60_000||now-lastAt<15_000))continue;
         if(kind==="cancel"&&now-(cancellationAt.get(id)??-Infinity)<60_000)continue;

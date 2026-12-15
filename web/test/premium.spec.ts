@@ -30,7 +30,7 @@ test(`maker ${role} premium ${premium}% survives pause, reload and exact taker a
   await expect(dialog).toContainText(label);await uiCapture(page,`premium/${role}`,"amount",true);await uiReflow(page,`premium/${role}`,"amount");
   await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
   await expect(dialog.locator(".offer-review-pricing")).toContainText(`Premium${premium}%`);await expect(dialog).toContainText("0.5% of the trade amount");
-  const submit=dialog.getByRole("button",{name:"Confirm offer terms",exact:true});await submit.hover();
+  const submit=dialog.getByRole("button",{name:"Create offer draft",exact:true});await submit.hover();
   await expect.poll(()=>submit.evaluate(button=>{
    const luminance=(color:string)=>color.match(/[\d.]+/g)!.slice(0,3).map(Number).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0);
    const style=getComputedStyle(button),a=luminance(style.color),b=luminance(style.backgroundColor);

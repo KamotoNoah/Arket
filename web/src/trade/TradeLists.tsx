@@ -1,7 +1,8 @@
-import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from "react";
-import {ArrowDownLeft,ArrowUpRight,ChevronDown,ChevronRight,Settings2} from "lucide-react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from "react";
+import {ArrowDownLeft,ArrowUpRight,ChevronDown,ChevronRight,Clock3,Handshake,Settings2} from "lucide-react";
 import type {Trade} from "../protocol";
 import {fiat,sats} from "../protocol";
+import {activeSignerAfter} from "../deployment";
 import {Button,Dialog,Empty,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
 import {quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
@@ -9,7 +10,8 @@ import type {TradeDetails} from "./model";
 import {ListingClock} from "./TradeNavigation";
 import {MethodAsset} from "./PaymentMethod";
 import {useNow} from "../ui/time";
-import {activityAction,estimatedTrade,statusTone,tradePeople,tradeStatus,tradeTitle} from "./view";
+import {activityAction,closedTrade,estimatedTrade,statusTone,tradePeople,tradeStatus,tradeTitle} from "./view";
+import type {Attention} from "./attention";
 import type {WalletReply} from "../wallet/types";
 
 export type OfferAction="pause"|"resume"|"discard";
@@ -54,7 +56,9 @@ export function ListContinuation({page,onMore,label="trades"}:{page:ListPage;onM
 }
 export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;availability:OfferAvailability;at?:number}){
   const state=availability.state(trade.id),action=state?.unknown?state.action:trade.state==="paused"?"resume":"pause";
-  const valid=["listed","paused"].includes(trade.state)&&!!offerDisplay(trade).publicUntil&&!expiredOffer(trade,at,offerDisplay(trade))||state?.unknown;
+  const view=offerDisplay(trade);
+  if(view.retired&&!state?.unknown&&!state?.pending)return null;
+  const valid=["listed","paused"].includes(trade.state)&&!!view.publicUntil&&!expiredOffer(trade,at,view)||state?.unknown;
   return <div className="offer-availability">
     {valid&&<Button variant="secondary" aria-disabled={state?.pending||undefined} aria-busy={state?.pending||undefined}
       onClick={()=>{if(!state?.pending)void availability.change(trade,action);}}>
@@ -70,7 +74,7 @@ export function OfferAvailabilityControls({trade,availability,at}:{trade:Trade;a
 // they are displayed. Execution still consumes the original signed trade.
 const displays=new WeakMap<Trade,{
   minimumFiat?:string;premiumBps?:number;publicUntil?:number;draftExpiresAt?:number;discardedAt?:number;
-  renewing?:boolean;reserved:boolean;methods:string[];appearance?:string;
+  renewing?:boolean;retired?:boolean;reserved:boolean;methods:string[];appearance?:string;
 }>();
 function offerDisplay(trade:Trade){
   let view=displays.get(trade);
@@ -79,6 +83,7 @@ function offerDisplay(trade:Trade){
     view=trade.listing_display?{...trade.listing_display,reserved:true}:{minimumFiat:d.minimumFiat,premiumBps:d.premiumBps,publicUntil:d.publicUntil,draftExpiresAt:d.draftExpiresAt,
       discardedAt:d.discardedAt,renewing:!!d.rollover,reserved:!!d.rollover||!!d.locks?.length||!!Object.keys(d.funding??{}).length,
       methods:d.paymentMethods??[],appearance:d.maker?.appearance};
+    if(d.operator&&activeSignerAfter(d.operator))view.retired=true;
     displays.set(trade,view);
   }
   return view;
@@ -101,7 +106,7 @@ function OfferAmount({trade}:{trade:Trade}){
   const {premiumBps,methods}=offerDisplay(trade);
   return <div className="offer-summary">
     <strong>{offerFiat(trade)} <small>{trade.fiat_currency}</small></strong>
-    <small className="offer-fiat">{premiumPercent(premiumBps)}</small>
+    <small className="offer-fiat">Premium {premiumPercent(premiumBps)}</small>
     <OfferMethods methods={methods} />
   </div>;
 }
@@ -130,7 +135,7 @@ function useOfferClock(trades:Trade[],at?:number){
     const end=trade.state==="draft"?display.draftExpiresAt:display.publicUntil;
     if(end&&end*1000>current&&(next===undefined||end*1000<next))next=end*1000;
   }
-  return useNow(at===undefined?30000:0,next);
+  return useNow(at===undefined&&trades.length?30000:0,next);
 }
 
 export function MarketOffers({
@@ -163,7 +168,17 @@ export function MarketOffers({
   const now = at ?? clock;
   const ceiling = premium === "" ? Infinity : Math.round(Number(premium) * 100);
   const filtered = direction !== "all" || !!currency || !!method || premium !== "";
-  const currencySet=[...new Set(trades.map(t=>t.fiat_currency))].sort().join(",");
+  const offers = trades.flatMap(trade => {
+    const view = offerDisplay(trade);
+    if ((currency && trade.fiat_currency !== currency) || expiredOffer(trade, now, view) ||
+        (method && !view.methods.includes(method)) || (view.premiumBps ?? 0) > ceiling) return [];
+    const actor = actorFor(trade);
+    const title = tradeTitle(trade, actor);
+    const side = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
+    if (direction !== "all" && side !== direction) return [];
+    return [{trade, view, side, own:actor === trade.maker}];
+  });
+  const currencySet=[...new Set(offers.map(({trade})=>trade.fiat_currency))].sort().join(",");
   const [rates,setRates]=useState<Record<string,ExchangeRate>>({});
   const quotePeriod=Math.floor(now/300000);
   useEffect(()=>{
@@ -176,19 +191,13 @@ export function MarketOffers({
     }
     return ()=>abort.abort();
   },[readRate,currencySet,quotePeriod]);
-  const shown = trades.flatMap(trade => {
-    const view = offerDisplay(trade);
-    const actor = actorFor(trade);
-    const title = tradeTitle(trade, actor);
-    const side = title.startsWith("Buy ") ? "buy" : title.startsWith("Sell ") ? "sell" : "manage";
-    if ((direction !== "all" && side !== direction) || (currency && trade.fiat_currency !== currency) ||
-        expiredOffer(trade, now, view) || (method && !view.methods.includes(method)) ||
-        (view.premiumBps ?? 0) > ceiling) return [];
+  const shown = offers.flatMap(offer => {
+    const {trade,view}=offer;
     const rate=rates[trade.fiat_currency];
     const priced=rate&&now-Date.parse(rate.as_of)<900000&&view.minimumFiat&&trade.maximum_fiat_minor;
     const range=priced?quotedOfferRange(view.minimumFiat!,trade.maximum_fiat_minor!,rate,view.premiumBps??0,trade.maker_bond_sats,trade.maker_role==="seller",trade.economics):undefined;
-    if(priced&&!range&&actor!==trade.maker)return [];
-    return [{trade, view, side, range, own:actor === trade.maker}];
+    if(priced&&!range&&!offer.own)return [];
+    return [{...offer,range}];
   });
   if (sort === "expiry") shown.sort((a,b) => (a.view.publicUntil ?? Infinity) - (b.view.publicUntil ?? Infinity));
   if (sort === "premiumLow" || sort === "premiumHigh") {
@@ -202,7 +211,7 @@ export function MarketOffers({
           {(["all","buy","sell"] as const).map(value => <Button key={value} variant="quiet" aria-pressed={direction === value}
             onClick={() => onFilter({ ...filter, direction:value })}>{value === "all" ? "All offers" : value === "buy" ? "Buy BTC" : "Sell BTC"}</Button>)}
         </div>
-        {onOwnOffers && <Button variant="quiet" className="market-own-offers" onClick={onOwnOffers}>Your offers</Button>}
+        {onOwnOffers && <Button variant="quiet" className="market-own-offers" onClick={onOwnOffers}>Your offers<ChevronRight aria-hidden="true"/></Button>}
       </div>
       <div className="market-filters" role="group" aria-label="Filter and sort offers">
         <label className="market-filter-field">Currency
@@ -249,7 +258,11 @@ export function MarketOffers({
       </div>
       {shown.length > 0 && <div className="market-book">
         <div className="market-columns" aria-hidden="true">
-          <span>Side</span><span>Fiat amount</span><span>Payment method</span><span>Premium</span><span>Listing time</span>
+          <span>Side</span>
+          <span className="market-number">Fiat amount</span>
+          <span className="market-number">Premium</span>
+          <span>Payment method</span>
+          <span className="market-number">Listing time</span>
         </div>
         {shown.map(({trade,view,side,range,own}) => {
           const DirectionIcon = side === "buy" ? ArrowDownLeft : side === "sell" ? ArrowUpRight : Settings2;
@@ -258,9 +271,11 @@ export function MarketOffers({
           return <article key={trade.id} data-offer-id={trade.id}>
             <button type="button" className="market-row" data-side={side} onClick={() => onOpen(trade,method && methods.includes(method)?method:undefined)}>
               <span className="market-side"><DirectionIcon aria-hidden="true" />{side === "manage" ? "Manage" : side === "buy" ? "Buy" : "Sell"}<span className="sr-only">{side === "manage" ? " offer" : " Bitcoin"}</span></span>
-              <strong className="market-amount">{amount}</strong>
+              <span className="market-price">
+                <strong className="market-amount">{amount}</strong>
+                <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>
+              </span>
               <OfferMethods methods={methods} />
-              <span className="market-premium"><span className="sr-only">Premium </span>{premiumPercent(view.premiumBps)}</span>
               <span className="market-expiry"><ListingClock compact end={view.publicUntil} now={now}/></span>
               {own && side !== "manage" && <span className="sr-only">Manage offer</span>}
               <ChevronRight className="market-review" aria-hidden="true" />
@@ -384,8 +399,8 @@ export function OwnedOffers({
             return (
               <article className="managed-offer" data-owned-offer={trade.id} key={trade.id}>
                 <div className="offer-person">
+                  <strong>{trade.maker_role === "buyer" ? "Buy Bitcoin" : "Sell Bitcoin"} <small>· {trade.id.slice(-6)}</small></strong>
                   <Persona publicKey={trade.maker} appearance={view.appearance} name="short" tint />
-                  <strong>{trade.maker_role === "buyer" ? "Buy Bitcoin" : "Sell Bitcoin"}</strong>
                 </div>
                 <OfferAmount trade={trade} />
                 <div className="offer-state">
@@ -462,54 +477,82 @@ export function OwnedOffers({
   );
 }
 
+// A reminder is display context only. Use the room's actual payment window,
+// never infer a countdown from the offer duration or the chat deadline.
+function TradeStatus({trade, actor, parsed, attention, offer, highlight}:{
+  trade:Trade; actor?:string; parsed?:TradeDetails; attention?:Attention; offer:boolean; highlight:boolean;
+}) {
+  const end = highlight && attention?.deadline ? new Date(attention.deadline * 1000) : undefined;
+  const now = useNow(offer || end ? 30_000 : 0, end?.getTime());
+  const deadline = end && end.getTime() > now ? end : undefined;
+  const payment = attention?.reminder?.kind === "payment_due";
+  const label = offer ? offerStatus(trade, now) : attention?.label ?? tradeStatus(trade, actor, parsed);
+  const tone = attention ? attention.rank === 0 || deadline ? "caution" : attention.rank === 5 ? "neutral" : "accent" : statusTone(trade);
+  return <span className="status-label" data-tone={tone}>
+    {deadline && <Clock3 aria-hidden="true"/>}
+    <span>{label}{payment && deadline && <> <time dateTime={deadline.toISOString()}>
+      {deadline.toLocaleString(undefined, {
+        ...(deadline.toDateString() === new Date(now).toDateString() ? {} : {month:"short", day:"numeric"}),
+        hour:"numeric", minute:"2-digit"
+      })}
+    </time></>}</span>
+  </span>;
+}
+
 export function TradeListRow({
   trade,
   actor,
   onOpen,
   offer = false,
+  attention,
+  highlight = false,
+  hideAmounts = false,
 }: {
   trade: Trade;
   actor?: string;
   onOpen: () => void;
   offer?: boolean;
+  attention?: Attention;
+  highlight?: boolean;
+  hideAmounts?: boolean;
 }) {
-  const now = useNow(offer ? 30000 : 0);
-  const parsed = trade.details ? (JSON.parse(trade.details) as TradeDetails) : undefined;
+  const parsed = useMemo(() => trade.details ? JSON.parse(trade.details) as TradeDetails : undefined, [trade.details]);
   const people = tradePeople(trade, actor, parsed);
+  const closed = closedTrade(trade, actor, parsed);
+  const myTurn = attention && attention.rank < 5;
+  const action = activityAction(trade, actor);
+  const status = <TradeStatus {...{trade, actor, parsed, attention, offer, highlight}} />;
   return (
     <button
       type="button"
-      className="trade-history-row"
+      className={highlight ? "trade-history-row is-priority" : "trade-history-row"}
       data-activity-trade={trade.id}
       onClick={onOpen}
     >
-      <span className="history-personas" aria-label={offer ? undefined : "You and your trading partner"}>
-        <Persona
-          publicKey={people.own?.actor ?? trade.maker}
-          appearance={people.own?.appearance}
-          name={false}
-          tint
-        />
-        {people.peer && (
-          <Persona
-            publicKey={people.peer.actor}
-            appearance={people.peer.appearance}
-            name={false}
-            tint
-          />
-        )}
+      <span className="history-personas" aria-label={people.own && people.peer ? "You and your trading partner" : undefined}>
+        {people.own ? <>
+          <Persona publicKey={people.own.actor} appearance={people.own.appearance} name={false} tint
+            facing={people.peer ? "right" : undefined}
+            mood={closed ? "serene" : myTurn ? "attentive" : "curious"} />
+          {people.peer && <Persona publicKey={people.peer.actor} appearance={people.peer.appearance}
+            name={false} tint facing="left" mood={closed ? "serene" : myTurn ? "curious" : "attentive"} />}
+        </> : offer && trade.listing_display?.appearance ?
+          <Persona publicKey={trade.maker} appearance={trade.listing_display.appearance} name={false} tint /> :
+          // History summaries omit appearance seeds. Never invent a face from an actor key.
+          <Handshake aria-hidden="true" />}
       </span>
-      <span>
-        <strong>{activityAction(trade, actor)}</strong>
-        {offer ? <small>
-          {offerFiat(trade)} {trade.fiat_currency} · {sats(trade.maker_bond_sats)} sats locked
-        </small> : <small>
-          {fiat(trade.fiat_minor, trade.fiat_currency)} {trade.fiat_currency} ·{" "}
-          {estimatedTrade(trade) ? "≈ " : ""}
-          {sats(trade.principal_sats)} sats · {trade.id.slice(-6)}
-        </small>}
+      <span className="trade-row-action">
+        {highlight && status}
+        <strong>{action} <small><span aria-hidden="true">· </span><span className="sr-only">Trade ID </span>{trade.id.slice(-6)}</small></strong>
+        {!highlight && status}
       </span>
-      <span className="status-label" data-tone={statusTone(trade)}>{offer ? offerStatus(trade, now) : tradeStatus(trade, actor, parsed)}</span>
+      <span className="trade-row-amount">
+        {hideAmounts ? <span aria-label="Amounts hidden">•••••</span> : <>
+          <strong>{offer ? offerFiat(trade) : fiat(trade.fiat_minor, trade.fiat_currency)} {trade.fiat_currency}</strong>
+          <small>{offer ? `${sats(trade.maker_bond_sats)} sats locked` :
+            `${estimatedTrade(trade) ? "≈ " : ""}${sats(trade.principal_sats)} sats`}</small>
+        </>}
+      </span>
     </button>
   );
 }
@@ -517,6 +560,7 @@ export function TradeListRow({
 export function TradeList({
   trades,
   actorFor,
+  priorities,
   onOpen,
   page,
   onMore,
@@ -525,6 +569,7 @@ export function TradeList({
   showContinuation = true,
 }: {
   trades: Trade[];
+  priorities?: ReadonlyMap<string,Attention>;
   actorFor: (trade: Trade) => string | undefined;
   onOpen: (trade: Trade) => void;
   page: ListPage;
@@ -543,6 +588,7 @@ export function TradeList({
             key={trade.id}
             trade={trade}
             actor={actorFor(trade)}
+            attention={priorities?.get(trade.id)}
             onOpen={() => onOpen(trade)}
           />
         ))}

@@ -24,6 +24,8 @@ Take Rabbit’s original deposit. Rabbit needs 5,000 sats to accept Owl’s offe
 
 On Ark you can spend a payment before it settles on the Bitcoin blockchain. Until the batch containing your funds confirms, you rely on the provider to avoid signing a conflicting payment.
 
+During a trade, Arket checks the provider’s signature on the payout before sending the traders’ [checkpoint signatures](checkpoints.md#why-does-arket-use-two-steps).
+
 Each VTXO also has an expiry date. [Wallet renewal](../wallet/renewal.md) moves your sats into new VTXOs so you can keep spending them on Ark.
 
 ## What if the provider goes offline?

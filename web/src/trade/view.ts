@@ -41,7 +41,11 @@ const labels:Record<Trade["state"],string>={
  cancelling:"Cancellation requested",refunding:"Returning locked funds",refunded:"Cancelled",disputed:"Dispute open",
  adjudicating:"Settling dispute",resolved:"Dispute settled",
 };
-export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation">)=>trade.state==="refunding"&&closedTrade(trade,actor,parsed)?"Cancelled":labels[trade.state];
+export const tradeStatus=(trade:Trade,actor?:string,parsed?:Pick<TradeDetails,"outcome"|"earlyCancellation">)=>{
+ if(trade.state!=="refunding"||!closedTrade(trade,actor,parsed))return labels[trade.state];
+ const early=(parsed??JSON.parse(trade.details!)).earlyCancellation;
+ return early?.makerTimeout&&!early.penalty?.observed?"Funds returned · compensation pending":"Cancelled";
+};
 export const statusTone=(trade:Pick<Trade,"state">)=>trade.state==="matched"?"caution":["funded","completed","withdrawn"].includes(trade.state)?"positive":["payment_sent","releasing","withdrawing"].includes(trade.state)?"accent":"neutral";
 export const estimatedTrade=(trade:Pick<Trade,"state">)=>trade.state==="draft"||trade.state==="listed"||trade.state==="paused";
 export const chatWritable=(trade:Pick<Trade,"state">)=>["funded","payment_sent","cancelling"].includes(trade.state);

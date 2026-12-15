@@ -207,7 +207,7 @@ test("authenticated cursor reset reconciles an active trade that completed while
   await navigate(page,"Activity");
   await expect(page.locator("[data-activity-trade]")).toHaveCount(1);
   await expect(page.locator("[data-activity-trade]").locator(".status-label")).toHaveText("Completed");
-  await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true}).locator(".nav-count")).toHaveCount(0);
  }finally{release.resolve();await context.close();await f.close();}
 });
 

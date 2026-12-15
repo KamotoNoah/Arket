@@ -136,6 +136,9 @@ export function checkBoundaries(sources, options = compilerOptions) {
   for (const entry of [
     "web/src/trade/view.ts",
     "web/src/trade/lifecycle.ts",
+    "web/src/trade/market-reads.ts",
+    "web/src/trade/attention.ts",
+    "web/src/trade/funding-request.ts",
     "web/src/trade/update-view.ts",
     "web/src/trade/terms.ts",
     "web/src/trade/catalog.ts",
@@ -145,6 +148,7 @@ export function checkBoundaries(sources, options = compilerOptions) {
     walk(
       entry,
       (path) =>
+        path === "@arkade-os/sdk" ||
         path.startsWith("web/src/wallet/") ||
         path === "web/src/service.ts" ||
         liveOwners.has(path) ||

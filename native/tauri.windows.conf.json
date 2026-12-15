@@ -2,6 +2,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "windows": { "nsis": { "installerHooks": "payment-links.nsh" } },
     "icon": ["generated-icons/icon.ico"],
     "resources": { "tools/bin/arti.exe": "arti.exe" }
   }

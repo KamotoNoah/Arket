@@ -86,6 +86,7 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
   const d=entry.parsed,own=d.locks.filter(lock=>contributionOwner(lock.role,trade.maker_role)===role);
   const contributed=own.reduce((sum,lock)=>sum+lock.value,0);
   let locked=contributed,spent=0,payout=0,returned=0,penalty=0,fee=0,complete=false,observedAny=false,txid:string|undefined;
+  let compensation:NonNullable<WalletActivity["breakdown"]>["compensation"];
   const principal=role==="seller"&&sellerFunded(trade,d)?Number(trade.principal_sats):0,deposit=contributed-principal;
   try{
   if(d.earlyCancellation){
@@ -98,6 +99,9 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
     if(!id){unresolved=true;continue;}
     const spendsOwn=owner===actor;
     if(!spendsOwn&&!amount)continue;
+    // Show the exact destination amount separately. It only enters payout
+    // and net after the wallet has observed this specific spend.
+    if(!spendsOwn)compensation={amount,received:evidence.has(id)};
     txid??=id;
     if(!evidence.has(id)){unresolved=true;continue;}
     payout+=amount;observedAny=true;txid=id;
@@ -128,7 +132,7 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
   if(locked)rows.push({id:`trade:${trade.id}:locked`,kind:"Trade lock",tradeID:trade.id,eventSequence:trade.event_seq,direction:"out",amount:locked,status:"waiting",tradeStatus:"Awaiting settlement or return",createdAt});
   if(complete||txid)rows.push({id:`trade:${trade.id}`,kind:"Trade",tradeID:trade.id,eventSequence:trade.event_seq,txid,direction:net<0?"out":"in",amount:Math.abs(observedAny?net:0),net:observedAny?net:undefined,
     status:complete?"completed":"submitted",tradeStatus:complete?"Trade settled":observedAny?locked?"Partial return observed. Remaining funds stay locked.":"Return observed. Waiting for compensation.":"Trade outcome unverified",createdAt:evidence.get(txid??"")?.createdAt??createdAt,
-    breakdown:observedAny?{tradeAmount:Number(trade.principal_sats),principal,deposit,returned,penalty,fee,payout}:undefined});
+    breakdown:observedAny?{tradeAmount:Number(trade.principal_sats),principal,deposit,returned,penalty,fee,payout,compensation}:undefined});
  }
  return {rows,covered:bindings.covered};
 }

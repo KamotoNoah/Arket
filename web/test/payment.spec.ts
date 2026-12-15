@@ -35,7 +35,9 @@ test("ordinary amount review remains actionable and spends nothing on validation
     await expect(page.getByRole("button",{name:"Review payment",exact:true})).toBeDisabled();
     await expect(page.getByText(/at least 330 sats/).first()).toBeVisible();
     await page.getByLabel("Amount in sats").fill("100000");
+    await expect(page.getByText("58,000 sats short",{exact:true})).toBeVisible();
     await page.getByRole("button",{name:"Review payment",exact:true}).click();
+    await expect(page.getByText("58,000 sats short",{exact:true})).toBeVisible();
     await page.getByRole("button",{name:"Send 100000 sats",exact:true}).click();
     await expect(page.getByRole("alert")).toContainText("available, unreserved Ark funds");
     expect(f.calls.submitArk).toBe(0);expect(f.calls.finalizeArk).toBe(0);

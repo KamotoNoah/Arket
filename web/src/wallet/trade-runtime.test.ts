@@ -15,7 +15,6 @@ import {
   type SignedTradeCommand,
   type TradeCommand,
   type TradeMember,
-  currentEscrowRenewal,needsEscrowRenewal,
   details,
   rulingDigest, rulingSelectionBytes,
   releaseApproval,
@@ -25,6 +24,7 @@ import {
   bondPairingTrade,
   checkpointTrade,
 } from "../trade/model";
+import {currentEscrowRenewal,needsEscrowRenewal} from "../trade/lifecycle";
 import {returnContributions} from "../trade/terms";
 import {paidTradeFixture,tradeCryptoFixture,disputeCryptoFixture,preparedPayoutFixture,withdrawalCryptoFixture,ruleFixture,approveFixtureRuling,renewalConsent,reportPaymentFixture,renewEscrowFixture,signDirectFixture} from "../../test/trade-fixture";
 import {earlyCancelFixture} from "../../test/early-cancel-fixture";
@@ -431,7 +431,8 @@ test("offer controls follow the signed maker key even when recovery installed a 
   });
   const commands=tradeCommands(f.seller,"01".repeat(32),undefined,async()=>service);
   await assert.rejects(commands.availability(listing({...d.maker,key:d.taker!.key}),"pause"),/deposit key/);
-  await assert.rejects(commands.availability(listing({...d.maker,address:d.taker!.address}),"pause"),/membership/);
+  await assert.rejects(commands.availability(listing({...d.maker,address:d.taker!.address}),"pause"),/receiving key/);
+  await assert.rejects(commands.availability(listing({...d.maker,address:d.taker!.address,payoutKey:d.taker!.payoutKey}),"pause"),/membership/);
   await assert.rejects(commands.availability({...current,details:JSON.stringify({...details(current),generation:crypto.randomUUID()})},"pause"),/signed participant/);
   assert.equal(calls,0);
   assert.equal((await commands.availability(current,"pause")).trade?.state,"paused");
@@ -1370,4 +1371,33 @@ test("an attempted take with an idle writer resumes the saved operation",async()
   await assert.rejects(session.action({trade:trade,action:"match"}),/Checking your saved contribution/);
   assert.deepEqual(resumed,[operation]);
  }finally{session.close();}
+});
+
+for(const stale of ["direct","receipt","newer trade"])
+test(`a definitive ${stale} refusal retires the expired free renewal after an outage`,async t=>{
+  const f=await disputeCryptoFixture();
+  const {buyer,buyerMember,trade}=f,d=details(trade),prior=walletNetwork.arbiter;
+  t.after(()=>{walletNetwork.arbiter=prior;f.close();});
+  walletNetwork.arbiter=d.arbiter;
+  await writeMember(buyerMember);
+  const payload={generation:d.generation,locks:d.locks,dispute:d.dispute!.command.command_id,
+    refresh:await signDisputeRefresh(buyer,buyerMember,trade)};
+  let attempts=0;
+  const channel=serviceUnit(async operation=>{
+    if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+    if(operation==="authorize")return new Response(null,{status:204});
+    if(operation==="command"){
+      attempts++;
+      if(stale!=="direct")throw new Error("Approval reply lost.");
+    }else assert.equal(operation,"receipt");
+    return Response.json({code:"renewal_expired",message:"Expired approval."},{status:409});
+  });
+  const open=()=>tradeCommands(buyer,"01".repeat(32),undefined,async()=>channel);
+  await assert.rejects(open().post(trade,"renew_escrow",payload),stale==="direct"?/Expired approval/:/Approval reply lost/);
+  const current=stale==="newer trade"?{...trade,revision:String(BigInt(trade.revision)+1n)}:trade;
+  const resume=()=>open().resumeBatchApproval(current,"renew_escrow");
+  if(stale==="receipt")await assert.rejects(resume(),/Expired approval/);
+  assert.equal(await resume(),undefined);
+  assert.equal(await resume(),undefined);
+  assert.equal(attempts,1);
 });

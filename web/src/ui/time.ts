@@ -7,8 +7,9 @@ export function useNow(intervalMs = 30_000, nextChangeAt?: number): number {
   useEffect(() => {
     if(intervalMs<=0)return;
     setNow(Date.now());
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
+      if (document.visibilityState === "hidden") return;
       const remaining = (nextChangeAt ?? 0) - Date.now();
       timer = setTimeout(() => {
         setNow(Date.now());
@@ -16,8 +17,8 @@ export function useNow(intervalMs = 30_000, nextChangeAt?: number): number {
       }, remaining > 0 ? Math.min(intervalMs, remaining) : intervalMs);
     };
     const refresh = () => {
-      if (document.visibilityState !== "visible") return;
       clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
       setNow(Date.now());
       schedule();
     };

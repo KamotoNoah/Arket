@@ -38,7 +38,7 @@ If Rabbit used Lightning to fund the wallet, that payment finished before the tr
 
 Renewal replaces both Ark outputs with new ones of the same value under the same rules. If that happens before the buyer reports payment, the buyer’s unlocked wallet prepares a fresh payout automatically.
 
-When you confirm **I’ve sent**, you also approve the same amounts and destinations after renewal. Once the seller sees the full payment, they can release the Bitcoin with Arket’s arbitrator and the Ark provider while you’re offline.
+When you confirm **I’ve sent**, you also approve the same amounts for the same recipients after renewal. Once the seller sees the full payment, they can release the Bitcoin with Arket’s arbitrator and the Ark provider while you’re offline.
 
 Your payment deadline stays the same. If you already reported payment, **don’t pay again**.
 
@@ -49,6 +49,12 @@ Your payment deadline stays the same. If you already reported payment, **don’t
 The buyer’s initial approval covers one free renewal while both traders are offline. After a renewal, either trader’s unlocked wallet can authorize the next eligible free renewal, even from Home.
 
 If the provider requires a fee, choose **Review escrow renewal fee** or, in a dispute, **Review required escrow renewal** when offered. The fee comes from the approving trader’s wallet. The amounts in escrow stay intact.
+
+### Inspect: Why is my renewal pending?
+
+If the connection drops, Arket can check and retry an approved renewal while both wallets are offline. After a long outage, either trader may need to unlock their wallet to refresh that permission. If the batch may already be signed, Arket waits for Ark to confirm what happened. Leave the original trade in place.
+
+If Ark changes its signing key, open the latest Arket version and unlock your wallet. One trader can authorize the move while Ark still accepts the old key. The recipients, amounts and payment deadline stay the same. Wait for the trade to say it’s ready before sending money.
 
 ## What does a dispute request authorize?
 

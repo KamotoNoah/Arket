@@ -1,4 +1,4 @@
-import {openDisclosure,openSettingsSection} from "./helpers";
+import {openDisclosure,openSettingsSection,enterRestorePhrase} from "./helpers";
 import { expect, test } from "@playwright/test";
 import { relayFixture } from "./relay-fixture";
 import { password, openSettings,navigate,readRecoveryPhrase} from "./helpers";
@@ -127,9 +127,7 @@ test("large archives join stale local heads and restore without accepting a miss
     await peer
       .getByRole("button", { name: "Restore wallet", exact: true })
       .click();
-    await peer.getByLabel("What are you restoring?",{exact:true}).selectOption("ordinary");
-    await peer.getByRole("checkbox",{name:/Arket trade recovery is not included/}).check();
-    await peer.getByLabel("Recovery phrase", { exact: true }).fill(phrase);
+    await enterRestorePhrase(peer, phrase, true);
     await peer.getByLabel("Choose a wallet password").fill(password);
     await peer.getByRole("button", { name: "Restore my wallet" }).click();
     await expect(

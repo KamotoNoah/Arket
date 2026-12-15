@@ -16,3 +16,9 @@ const (
 	Checkpoint     = "039e0440b27520b43a8363118c084a04d4f6a50ebfa58e81957f8cceceb2aee0ab64c9fd2d9977ac"
 	ForfeitAddress = "bc1qzzdzp5c443vsetzatf2ra6hku322y7e5aq50rs"
 )
+
+// Previous signing keys, most recently retired first. Never active pins.
+var retiredSigners = [...]string{
+	"022b74c2011af089c849383ee527c72325de52df6a788428b68d49e9174053aaba",
+	"0239c196415da47b26456a101daaa12ba9e445bfe153197f1e2b750bf40e52092e",
+}

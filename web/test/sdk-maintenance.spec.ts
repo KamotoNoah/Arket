@@ -21,7 +21,7 @@ test("manual renewal explains when eligible funds cannot form a batch",async({br
   const change=await f.fundVirtual(script,277);
   const small=f.coins.find(coin=>coin.outpoint.txid===change)!;
   small.isSwept=true;f.hint();
-  await expect(page.getByText("277 sats below the spending minimum",{exact:true})).toBeVisible();
+  await expect(page.locator(".balance-details > div").filter({hasText:"Below minimum"}).locator("dd")).toHaveText("277 sats");
   await navigate(page,"Settings");
   await openDisclosure(page,"Payment recovery details");
   const renew=page.getByRole("button",{name:"Renew expiring Ark funds",exact:true});
@@ -33,7 +33,7 @@ test("manual renewal explains when eligible funds cannot form a batch",async({br
   await expect(page.locator("[data-wallet-balance]")).toContainText("134,793");
   await expect(page.getByRole("button",{name:"Send",exact:true})).toBeEnabled();
   small.isSpent=true;f.hint();
-  await expect(page.getByText("277 sats below the spending minimum",{exact:true})).toHaveCount(0);
+  await expect(page.locator(".balance-details > div").filter({hasText:"Below minimum"})).toHaveCount(0);
   await navigate(page,"Settings");
   if(!await renew.isVisible())await openDisclosure(page,"Payment recovery details");
   await renew.click();

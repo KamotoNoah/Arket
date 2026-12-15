@@ -14,13 +14,12 @@ authority, start with [How Arket works](docs/README.md). This file remains the p
 
 ### Installed client
 
-The private Linux and Android Tauri shells bundle the same worker and frontend,
-without the trade lab. They use a build-trusted public Mutinynet descriptor with
-absolute WSS routes. Linux development can use loopback WS. Browser origin checks
-and the coordinator's authority are unchanged. Each installed WebView has its own profile. On Android, the bundled app
-uses the stable `https://tauri.localhost` origin and excludes app data from OS
-backup and device transfer. Use authenticated restore, not a vault copy or concurrent
-spending from both profiles.
+The Tauri shells for desktop and Android and the SwiftUI iPhone shell bundle the
+same worker and wallet UI. The trade lab is excluded. A build-trusted descriptor
+pins the network, coordinator identity and relay routes. Mainnet and Mutinynet
+have separate application IDs and data. Each installed WebView has its own
+profile. Android uses `https://tauri.localhost` and excludes app data from OS
+backup and device transfer. Use authenticated restore to move between profiles.
 
 Build the web app, Linux and Android from the same source snapshot for each
 coordinated release. Keep wallet and marketplace behavior aligned and point all
@@ -54,6 +53,8 @@ advertised routes. The native build may set `ARKET_NATIVE_TOR_RELAY` to the comp
 Tor route list for the same pinned coordinator.
 
 The Android app reaches the Arket relay through Direct WSS or the onion service.
+On activity launch, AndroidX WebKit prepares the browser engine asynchronously
+before Tauri creates the view. The reminder receiver never starts WebView.
 The APK opens its wallet after the user chooses a route.
 With stock Arti bundled, Tor applies one process-wide WebView
 SOCKS rule without bypasses before opening the Tor wallet page. A saved Tor choice starts
@@ -72,19 +73,48 @@ supported proxy and bundled executable Android cannot select Tor, and a previous
 Tor mode fails closed instead of opening Direct. Neither shell has a native signer or
 HTTP/WebSocket executor.
 
-Android biometric unlock is an optional local vault access method. Explicit password
-enrollment verifies the existing vault in the wallet worker independently of network
-opening and the financial queue. The Android device-vault
-bridge (`native/android/DeviceVault.kt`) wraps only the current vault’s AES key. The password,
-recovery phrase and signing keys stay outside the bridge. The Android Keystore key is non-exportable,
-hardware-backed and bound to that vault instance. Each use requires strong biometric authentication.
-No device-PIN
-substitution or payment authorization. Enrollment is offered as a step after Create and
-Restore (or by sending the user to Android's own biometric enrollment when none is
-enrolled), and with access enabled the locked screen prompts once per launch and on each
-explicit unlock; a cancelled, invalidated or unavailable prompt is not re-shown
-automatically and leaves password unlock available; removal or logout deletes the
-wrapping key.
+### Installed wallet access
+
+The optional biometric bridge on Android and iPhone handles only the current
+vault's AES key. The worker verifies the password for enrollment and authenticates
+the encrypted vault on each unlock. The Android Keystore wraps the key using
+hardware-backed strong biometric authentication. Registering a fingerprint
+in system settings does not enable wallet access. Arket checks the generated
+key's hardware protection before asking to wrap the vault key, and discards
+an unsupported key. iPhone stores the vault key in a local,
+passcode-protected Keychain item restricted to the current biometric enrollment.
+Neither bridge receives a signing key, phrase or password. Removing biometric
+access or logging out removes the device credential. A failed prompt leaves
+password unlock available. No payment command accepts a biometric result.
+
+Device lock signals cancel pending unlocks and invalidate the worker session.
+On phones a process restart requires authentication. The switcher conceals the
+wallet on both platforms. Android also uses a secure window around secrets.
+iPhone hides secrets during recording or mirroring but cannot veto screenshots.
+Protected copies request local handling and expiry after one minute. Android and
+desktop check ownership before clearing. OS clipboard history, third-party
+managers and copies made elsewhere can outlive the app.
+
+### Installed window, payment input and resume
+
+The desktop window restores its bounds and maximized state. A second launch
+focuses the existing profile. Close-to-tray is off by default. It requires a
+usable tray and allows only the existing unlocked worker to keep running.
+Lock still ends signing. Quit exits the process. The tray shows at most one dot.
+With no live work, a hidden installed wallet pauses market polling while retaining
+the cursor. Foreground and network signals use the existing reconnect and
+reconciliation path. They never select another connection mode.
+
+A payment URI, shared text or QR image can fill Send after unlock. Native inputs
+expire after ten minutes. The iPhone Share extension transfers a candidate string
+through a protected App Group file, never the image or wallet data. The desktop
+accepts a single dropped raster image. Decoding, network and amount checks,
+quote selection and final approval stay in the normal wallet flow.
+
+The mobile trade room saves an expiring, account-scoped locator and scroll offsets
+when switching apps. The wallet resolves the locator against its own trades.
+A new revision opens the updated room without restoring old offsets. Copying an
+amount or chat message never reports a payment.
 
 ## Ownership and code map
 
@@ -95,21 +125,16 @@ the signed escrow policy. On restart, read-only checks verify the constraint,
 trade and standing columns before any wallet work. An incompatible database
 requires a fresh deployment. Startup leaves existing records untouched.
 
-One browser worker owns an unlocked SDK wallet, one `createSwapClient` and the SDK's
-ordinary maintenance manager. An unlocked session persists on its device until the
-chosen idle deadline (`web/src/wallet/reload-session.ts`: 5, 15 or 30 minutes, 1, 4, 12
-or 24 hours, or only on explicit lock): the phrase is sealed under a fresh random
-ticket, the capsule is stored in the vault record wrapped by a non-extractable key
-beside it, and the ticket with the last trusted activity is kept in local storage.
-Reloads, OS tab or WebView eviction, backgrounding and reopening the app or browser
-continue the same unlocked wallet after reacquiring the local writer lock. Explicit
-lock, logout and an expired deadline delete both halves; a capsule without a valid
-ticket, or a deadline that passed while closed, returns to password or biometric
-unlock. This is the accepted tradeoff for staying open: the device profile holds the
-sealed session until the deadline, so a stolen unlocked profile remains spendable for
-that window, which the lock option controls. The device-local timeout counts trusted
-input across reopenings, and the return address holds only an account-scoped screen
-and trade locator that the new session must authorize before displaying.
+One worker owns an unlocked SDK wallet, one `createSwapClient` and the SDK's
+ordinary maintenance manager. The inactivity timer counts trusted input. It can
+be set to 5, 15 or 30 minutes, 1, 4, 12 or 24 hours, or disabled. On desktop and
+in the browser, the worker can seal the phrase under a fresh random ticket.
+The vault record holds the capsule wrapped by a non-extractable key and local
+storage holds the ticket and last trusted activity. A reopen must reacquire
+the writer lock and meet the original deadline. An unlocked device profile
+can still spend within this window. Explicit lock, logout and expiry remove the
+session. Mobile clients omit the reload ticket. A remembered screen or trade
+does not bypass fresh authorization.
 
 One writer per browser profile is kept by the local Web Lock: a new tab asking for an
 unlocked wallet asks an idle unlocked tab to yield over a `BroadcastChannel`. The
@@ -226,6 +251,12 @@ the first disclosure.
   (set-equivalent order), destination, gross/net, fee and change at confirmation. Publish
   the returned withdrawal intent ID before observing Bitcoin output and Ark input
   retirement; SDK completion is distinct from broadcast and Bitcoin confirmation.
+
+The SDK owns one maintenance poll with its own failure backoff. When receiving
+is enabled the next delay is 20 seconds at rest and 10 seconds while Receive
+is open or a Bitcoin deposit is pending. With receiving disabled the SDK uses
+its default delay. Opening Receive never starts a second poll. The wallet
+still listens for incoming transfers on its existing subscription.
 
 Release busy state and wake deferred work when an SDK effect ends; a failed display
 refresh never turns durable success into uncertain dispatch. A proven pre-transport abort
@@ -419,23 +450,40 @@ listing data only, while private rows project committed action, state, sequence,
 roles through the event's original audience and current persona grants, with device-local
 encrypted read-through sequences (`tradeUpdateRead` in `web/src/wallet/storage.ts`).
 
-Installed desktop, Android and browser wallets show local system notifications for selected
-private trade events while the unlocked wallet is out of focus. They use the same
-authenticated observer over Direct or Tor on either network. Reauthorization checks
-the latest event per granted trade against the first session cursor and per-trade
-sequences. Browsing history is silent. A tap opens the updates inbox without
-marking anything read. The native bridge accepts fixed message categories and an
-optional locally rendered portrait for Android and Linux. It sends no push tokens,
-chat text, amounts, trade IDs or URLs to a notification service.
+Installed apps and supported browsers show live alerts while the unlocked wallet
+is out of focus and connected. The existing authenticated observer works over
+Direct or Tor. Reauthorization checks the latest event per granted trade against
+the first session cursor and per-trade sequences. Browsing history is silent.
+A tap can open a known room after unlock or the inbox. It grants no approval.
+Mobile alerts use a salted local tag that resolves only against loaded trades.
+The native bridge accepts fixed categories and an optional locally rendered
+portrait on Android and Linux. Discreet mode omits the portrait and event type.
+No push token, trade ID, amount or chat content goes to a notification service.
 
-Android asks for notification permission when an active offer or trade is present.
-With permission, a quiet foreground service can keep the existing subscription
-running while the app is in the background. It stops on return, wallet lock,
-the last active trade closing, task removal or timeout. It holds no keys, opens
-no connections and cannot restart a closed wallet. System suspension, offline
-periods and denied permissions can delay or prevent alerts. The inbox remains
-available on return. iOS uses only the in-app inbox and cues. These clients
-do not use Firebase Cloud Messaging, APNs or Web Push.
+The current session and verified trade revision also gate local deadlines.
+The maker and buyer warnings start in the last fifth of the recorded funding
+and payment windows, capped at five and fifteen minutes. A listed maker can
+get an expiry warning up to thirty minutes before delisting. A taker can get
+a recovery reminder at the funding cutoff. An eligible escrow still awaiting
+renewal can trigger a check one day before expiry.
+
+The wallet replaces up to 48 pending reminders when the plan changes. A
+successful schedule suppresses duplicate live reminders. A failed request
+leaves live alerts available. Android keeps one inexact alarm and rechecks the
+latest plan on delivery or reboot. iPhone, macOS and Windows use OS scheduling.
+Linux keeps one process timer while Arket is open, including in the tray.
+Each desktop reconciles delivered deadline alerts against the current plan
+without withdrawing a newer live update.
+Known deadlines can survive wallet lock. Logout clears the plan. While offline
+a device can miss a cancellation or replacement, so reminders always require
+checking the current trade. They create no coordinator events or signatures.
+
+Android and iPhone expose notification settings and a test in Trade updates.
+Android can keep the existing subscription alive with a quiet foreground
+service on leaving the app. This stops on return, lock, closure of the last
+active trade, task removal or timeout. It holds no keys, opens no connections
+and cannot restart a closed wallet. Suspension, denied permission or an outage
+can delay or prevent live alerts. There is no FCM, APNs or Web Push service.
 
 On supported secure browser origins, the Trade updates inbox offers a one-time
 permission request. The unlocked tab posts alerts directly with the Notifications
@@ -570,9 +618,9 @@ trade-row lock (`arket.ruling-selection.v1`). That trader must then sign the spe
 Bitcoin preparation binds `bitcoinSelection: true` in `accept_ruling` and checks the
 operator authorization against the current ruling ID.
 
-Opening a dispute also signs a zero-fee `DisputeRefresh` (`register` intent proof and
+Opening a dispute also signs a zero-fee `DisputeRefresh` (registration, queue proofs and
 `SIGHASH_ALL | SIGHASH_ANYONECANPAY` partial forfeit PSBTs) over both paired escrow
-outputs, preserving both scripts and amounts and naming the arbiter as batch cosigner
+outputs, preserving both amounts and naming the arbiter as batch cosigner
 (`server/internal/market/dispute.go`, `server/internal/httpapi/arbiter.go`). This allows
 `dispute` admission after VTXO expiry if both outputs remain unspent. Signing a
 ruling requires both current outputs to cover another 48 hours; reviewing an expiring
@@ -583,20 +631,70 @@ has at least 30 seconds of its own, even when the three-minute batch deadline ex
 Allow four minutes for the coordinator to stop gracefully when configuring a service
 manager.
 
-Before registering with Ark and again before signing, the coordinator writes a
-fresh random identifier for that step into the existing SQL receipt. A lost
-database reply lets the original worker continue only if it reads back the
-exact checkpoint and identifier. This adds no extra query on success. A lost
-provider reply can still leave the registration ID unknown and the funds
-reserved.
+Each renewal includes two short-lived [queue authorizations](web/src/trade/renewal-queue.ts).
+The wallet signs lookup and deletion for the two escrow outpoints only. It stores
+the signatures and expiry. The [coordinator](server/internal/market/renewal_queue.go)
+reconstructs the messages and verifies the signatures against the registration.
+Neither proof has a payout or includes a fee sponsor. The wallet allows 48 hours
+past the earliest expiry it observed on Ark or the signing time, whichever is
+later. Without that observation the wallet uses 45 days from signing, regardless
+of the coordinator's displayed deadline. Admission checks coverage.
+The coordinator stops starting batches ten minutes before permission expires.
+After a long outage, either participant can sign again for the same coins.
+Only a fresh, validated lookup and cancellation proof can clear a stale request.
+A saved ID can still resume. If signing shares might have left, the coordinator
+keeps observing the original batch. Proof expiry never invalidates a completed
+renewal.
 
-Before the signing checkpoint, a restarted coordinator can rejoin a saved registration when the provider announces
-it on the new stream. Stock Arkade requeues unconfirmed intents and can reject
-another registration for those inputs. If the provider accepts confirmation and
-then times out waiting for nonces, the round fails and the coordinator can remain
-pending without a new announcement. After the signing checkpoint the coordinator
-observes the exact batch. Another renewal requires one participant's exact authorization over both current inputs. A ruling
-awaiting trader approval can be reissued after renewal with the original
+[Recovery](server/internal/httpapi/renewal_recovery.go) uses the same SQL receipt
+throughout. A registration attempt gets a fresh owner token. The worker
+has three minutes to finish. A missing registration receipt gets another
+30 seconds for a late reply. Binding a commitment before nonce exchange
+starts a new three-minute signing deadline. A lost database reply allows
+continuation only after the worker reads back its own checkpoint.
+
+| Last durable step | How the coordinator recovers |
+|---|---|
+| Registration started | Keep all inputs reserved. After the session and receipt deadline, look up the exact signed request. |
+| Registration ID saved | Rejoin that registration. If it has left the queue, wait for the session to end. |
+| Commitment and leaf saved before nonces | After the session, a conditional SQL update can fence the previous worker if it never released signing shares. |
+| Signing shares may have left | Observe only that commitment and leaf. Require the original inputs to be retired and the exact replacement outputs to be observed. |
+
+Before retrying, the new owner checks the queue again. Only an exact match
+permits deletion. Ark matches overlapping inputs at deletion time. Its
+[API](https://github.com/arkade-os/arkd/blob/v0.9.28/internal/core/application/service.go#L3198)
+cannot atomically compare and delete an exact registration. Arket keeps the
+inputs reserved and stops if inspection shows another request. Up to six
+deletion attempts, five seconds apart, recheck the queue even after a lost
+response. The coordinator rechecks the escrow and fee
+inputs before registration. An empty queue alone can never prove failure.
+If the fee or signer has changed, retiring a recovered approval also releases
+its exact sponsor reservation in the same SQL transaction. A new fee needs
+a new approval. A cleared free renewal can resume when it is free again.
+An unresolved signed batch stays reserved and may require provider reconciliation.
+
+**Provider key rotation.** The [wallet](web/src/deployment.ts) and
+[coordinator](server/internal/deployment/signers.go) pin one active signer and
+an ordered list of retired keys per network. New deposits and matches require
+the active key. An unmatched maker can request the deposit back and relist.
+Saved operations keep their original terms for reconciliation.
+A funded escrow can move forward to the active key before its usual renewal window
+when Ark still advertises the old key and permits migration. One participant
+authorizes the new scripts. The wallet and coordinator require one entry for
+the retired signer in the provider’s live response. A dated cutoff must leave
+time for a full session. A zero cutoff allows immediate migration while the
+key remains listed. An unrecognized successor needs a reviewed profile update.
+A previous approval cannot be redirected.
+
+The trade retains its original operator and records the replacement signer on
+both locks. The wallet and coordinator independently rebuild both contracts,
+preserving their amounts, participants, spending paths and time limits. They
+verify each original receiving key, optional delegate and fee destination
+before deriving the corresponding scripts for the new signer. Renewal proofs
+link the replacements to the original payment report. No extra spending branch
+is added. A further renewal needs a signature over the new pair.
+
+A ruling awaiting trader approval can be reissued after renewal with the original
 allocation, permitted executors and evidence. Accepted payout recovery keeps
 its exact operation.
 
@@ -620,7 +718,7 @@ The coordinator fences the original payout under the same operation and input
 locks used for dispatch before any batch effect. Once the renewal is accepted, a
 revised expiry estimate cannot cancel it. Batch registration still requires the
 exact unspent contributions and a fee matching the signed approval. Observed renewal preserves the
-two scripts and values, the original signed award and the selected executor.
+two contributions, the original signed award and the selected executor.
 The replacement payout binds the renewed outpoints and requires fresh exact
 consent from that executor. A payout with unresolved dispatch stays pending.
 
@@ -640,7 +738,7 @@ lock used for marketplace dispatch. A durable refusal before registration
 releases the fee input. A started registration keeps its original inputs
 reserved until the provider outcome is reconciled. For a missing registration
 reply, the arbiter review shows the original Ark intent proof transaction ID
-for out-of-band provider reconciliation. Automatic free renewals
+for provider reconciliation if automatic recovery cannot finish. Free renewals
 use the existing fee check and batch receipt.
 
 Opening a unilateral exit never starts a renewal. Under the trade row lock,
@@ -743,8 +841,11 @@ pairs the deposit and funds the principal in one transaction. The buyer checks
 the maker's signed receipt and observes the output. Fiat instructions require
 verified pairing, all three contributions and the buyer's payout authorization.
 
-A seller offering one fixed fiat amount can [set aside the quoted sats](web/src/wallet/sale-reserve.ts)
-in output 1 of the publication transaction. Output 0 is the deposit. Output 1
+**Fund sales automatically** defaults to off. Each wallet stores its
+[preference](web/src/wallet/storage.ts) encrypted on that device. It applies
+to new fixed-amount sell offers. Existing authorizations keep their terms.
+When enabled, the seller sees the [reserve](web/src/wallet/sale-reserve.ts)
+before publishing. Output 0 of that transaction is the deposit. Output 1
 belongs to the seller's wallet and shares its trade payout address, so anyone
 who sees the transaction can link the two amounts. The encrypted journal
 excludes the reserve from ordinary spending across restarts until the wallet
@@ -773,8 +874,10 @@ alongside the independent taker return. The background worker recovers pending
 operator replies by exact transaction ID and saves the verified final checkpoint
 before dispatch. Both legs must be observed before the trade becomes refunded.
 
-If the maker authorized pairing before the cutoff, the unlocked taker wallet
-checks again at the funding deadline. If the output is still absent, the
+If the maker authorized pairing before the cutoff, the maker submits completion
+as soon as the provider confirms it. The taker waits up to two seconds for that
+update before independently checking the same operation. A newer paired state
+or the original funding deadline ends the wait immediately. If the output is still absent at the cutoff, the
 coordinator can finish the retained spend. It first looks up the exact pending
 Ark transaction. Only a successful empty lookup permits submission of the saved
 transaction with checkpoint signatures withheld. The coordinator verifies the
@@ -843,7 +946,7 @@ The buyer, seller and Ark provider sign this spend.
 Renewal replaces the inputs, so the buyer's original spending signatures no
 longer apply. Before reporting payment the buyer's wallet can sign the same
 payout for the new inputs. The signed `paid` report always authorizes the
-same amounts and destinations after renewal. When there is no current buyer-signed payout,
+same amounts and recipient keys after renewal. When there is no current buyer-signed payout,
 the seller submits the exact replacement proposal and the matching
 `renewedRelease` digest. The wallet and coordinator verify the buyer's report
 and trace each signed renewal back to the original two outputs. Both approvals
@@ -929,8 +1032,8 @@ verification, maturity and fee consent:
   conflict only after checking the spender's transaction ID and exact prevout.
 - **Swept escrow.** A recoverable, unspent contribution can use a participant-authorized
   batch. The coordinator resumes from its durable registration and signing receipts.
-  A lost registration reply can still leave the provider's intent ID unknown.
-  Restoring the wallet preserves the reservation until the outcome is established.
+  With a missing registration ID, bounded queue permissions can clear a stale
+  request before signing shares leave. Wallet restore keeps uncertain inputs reserved.
 - **Nostr dispute-package delivery.** `web/src/wallet/operator-delivery.ts` and
   `web/src/wallet/relay-delivery.ts` wrap bounded delivery parts with NIP-59 (`kind 58724`
   rumors, pinned-arbiter `kind 13` seals and `kind 1059` outer wraps per
@@ -950,6 +1053,13 @@ verification, maturity and fee consent:
 ## Responsiveness and performance
 
 Read-only observation and history never occupy the financial queue.
+An unlocked Market and its listing share a currency read for at most 30 seconds
+and never past the take cutoff. Manual refresh, offer renewal and returning from
+Receive request a new quote. A shortfall opens Receive with the difference
+from spendable funds. The local selection expires on a revision change, leaving
+the trade or locking. No reservation hides the listing. Funding still requires
+an explicit review and independent wallet verification.
+
 `web/src/trade/market-reads.ts` coalesces in-flight reads, checks room revisions and notification event sequences independently, and merges complete
 authenticated action replies directly into the projection; `web/src/wallet/trade-follow-up.ts`
 tracks recovery-context and standing completion separately in a 256-trade finished

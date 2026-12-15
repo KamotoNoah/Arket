@@ -15,7 +15,7 @@ test("Android trade sync stays private and stops with the wallet task", t => {
   writeFileSync(descriptor, JSON.stringify({relays:["wss://relay.example.test/"]}));
   writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <application android:usesCleartextTraffic="\${usesCleartextTraffic}"></application>
+    <application android:usesCleartextTraffic="\${usesCleartextTraffic}"><activity android:name=".MainActivity"></activity></application>
 </manifest>`);
   const generate = () => {
     execFileSync(process.execPath, [fileURLToPath(new URL("./native-android-manifest.mjs", import.meta.url)), manifest, descriptor]);
@@ -31,5 +31,9 @@ test("Android trade sync stays private and stops with the wallet task", t => {
   assert.match(services[0], /android:exported="false"/);
   assert.match(services[0], /android:stopWithTask="true"/);
   assert.match(services[0], /android:foregroundServiceType="dataSync"/);
-  assert.doesNotMatch(result, /WAKE_LOCK|RECEIVE_BOOT_COMPLETED|android:process=/);
+  assert.match(result, /<receiver android:name="org\.arket\.wallet\.TradeReminders" android:exported="false">[^]*BOOT_COMPLETED[^]*<\/receiver>/);
+  assert.equal(result.match(/<receiver\b/g)?.length,1);
+  assert.doesNotMatch(result, /WAKE_LOCK|SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM|android:process=/);
+  assert.deepEqual([...result.matchAll(/android:scheme="([^"]+)"/g)].map(match=>match[1]),["bitcoin","lightning","ark"]);
+  assert.deepEqual([...result.matchAll(/android:mimeType="([^"]+)"/g)].map(match=>match[1]),["text/plain","image/png","image/jpeg","image/webp"]);
 });

@@ -1,6 +1,33 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {RequestError,savedTradeFailure} from "./client";
+import {marketRates,RequestError,savedTradeFailure} from "./client";
+
+test("opening a listing shares the market read while cancellation, expiry and retries stay independent",async t=>{
+ const now=Date.now();
+ t.mock.timers.enable({apis:["Date"],now});
+ let count=0,age=0,fail=false;
+ const rate=marketRates(async currency=>{
+   count++;
+   if(fail)throw new Error("unavailable");
+   return {currency,signature:"",source:"market",rate:String(count),as_of:new Date(Date.now()-age).toISOString()};
+ });
+ const market=new AbortController(),room=new AbortController().signal;
+ const list=rate("EUR",market.signal),listing=rate("EUR",room);
+ market.abort();
+ await assert.rejects(list,{name:"AbortError"});
+ assert.equal((await listing).rate,"1");
+ assert.equal((await rate("EUR",room)).rate,"1");
+ assert.equal((await rate("USD",room)).rate,"2");
+ assert.equal((await rate("EUR",room,true)).rate,"3","explicit refresh after funding");
+ t.mock.timers.tick(30_000);
+ age=14*60_000-1000;
+ assert.equal((await rate("EUR",room)).rate,"4");
+ t.mock.timers.tick(1000);
+ fail=true;
+ await assert.rejects(rate("EUR",room),/unavailable/);
+ fail=false;
+ assert.equal((await rate("EUR",room)).rate,"6");
+});
 
 test("saved-trade causes distinguish unavailable, missing and unauthorized records without exposing error bodies",()=>{
   const secret="private provider body";

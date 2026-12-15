@@ -1,0 +1,361 @@
+/* The same deal reads left to right on Home, in Your trades, and in Activity.
+   Allow either column to wrap before any identifier or amount is clipped. */
+.trade-history-row {
+  --row-background: var(--background);
+  --portrait-size: 36px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(42%);
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 76px;
+  padding: var(--s3) 0;
+  text-align: start;
+  color: var(--text);
+  background: var(--row-background);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  transition: background-color var(--fast) var(--ease);
+}
+.trade-history-row.is-priority {
+  --row-background: var(--surface);
+  border: 0;
+  border-radius: var(--r2);
+  padding-inline: var(--s3);
+  min-height: 78px;
+}
+.trade-history-row:is(:hover, :focus-visible) { --row-background: var(--surface); }
+.trade-history-row.is-priority:is(:hover, :focus-visible) { --row-background: var(--raised); }
+.history-personas {
+  display: flex;
+  align-items: center;
+  min-width: var(--portrait-size);
+}
+.history-personas > svg { margin-inline: auto; color: var(--muted); }
+.history-personas .identity + .identity { margin-inline-start: calc(var(--portrait-size) * -.42); }
+.history-personas .identity-portrait { isolation: isolate; }
+.trade-row-action, .trade-row-amount {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  font-size: var(--type-size-body);
+  font-variant-numeric: var(--type-figures-data);
+  overflow-wrap: anywhere;
+  line-height: var(--type-leading-ui);
+}
+.trade-row-amount { text-align: end; }
+.trade-row-amount small, .trade-row-action small {
+  color: var(--muted);
+  font-size: var(--type-size-label);
+  font-weight: var(--type-weight-regular);
+}
+.trade-row-action small { white-space: nowrap; font-size: var(--type-size-meta); }
+.trade-row-action .status-label {
+  background: transparent;
+  border: 0;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  font-size: var(--type-size-label);
+  font-weight: var(--type-weight-regular);
+  white-space: normal;
+  gap: var(--s1);
+}
+.trade-row-action .status-label::before { content: none; }
+.trade-row-action .status-label svg { width: 14px; height: 14px; }
+.is-priority .trade-row-action strong { font-size: var(--type-size-label); font-weight: var(--type-weight-regular); }
+.is-priority .status-label { font-weight: var(--type-weight-semibold); }
+@media (max-width: 440px) {
+  .trade-history-row { --portrait-size: 32px; gap: var(--s2); }
+  .trade-history-row.is-priority { padding-inline: var(--s2); }
+}
+@media (max-width: 360px), (min-width: 568px) and (max-width: 740px) and (max-height: 540px) {
+  .trade-history-row { --portrait-size: 28px; gap: 6px; }
+  .trade-history-row.is-priority { padding-inline: var(--s2); }
+  .trade-row-action, .trade-row-amount { font-size: var(--type-size-label); }
+  .trade-row-amount small, .trade-row-action .status-label { font-size: .8125rem; }
+}
+.home-priority, .home-trades { container: home-list / inline-size; }
+@container home-list (max-width: 290px) {
+  .trade-history-row { grid-template-columns: auto minmax(0, 1fr); }
+  .history-personas { grid-row: span 2; }
+  .trade-row-amount {
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--s2);
+    text-align: start;
+  }
+  .home-section-heading { flex-wrap: wrap; gap: 0; }
+}
+@container (min-width: 700px) {
+  .trade-history-list .trade-history-row { grid-template-columns: 60px minmax(0, 1fr) minmax(11rem, 32%); gap: var(--s4); }
+  .trade-history-list .trade-row-action { grid-template-columns: 1fr 1fr; align-items: center; gap: var(--s3); }
+  .trade-history-list .trade-row-action small { margin-inline-start: var(--s1); font-size: var(--type-size-label); }
+  .trade-history-list :is(.trade-row-action, .trade-row-amount) { font-size: var(--type-size-reading); }
+}
+
+/* Compare sides and prices without introducing identities on the public book. */
+.market-toolbar { gap: var(--s1); border: none; }
+.market-directions { background: var(--surface); border-radius: var(--r2); padding: 3px; }
+.market-directions .button { border: 0; border-radius: var(--r1); padding-inline: var(--s3); }
+.market-directions .button[aria-pressed="true"] { background: var(--hover); font-weight: var(--type-weight-semibold); }
+.market-toolbar .market-own-offers { gap: var(--s1); }
+.market-own-offers svg { width: 16px; }
+.market-filter-field { font-size: var(--type-size-label); }
+.market-select select, .market-premium-input input { background: var(--surface); padding-inline-start: var(--s3); }
+.market-results, .market-results .button { min-height: 44px; }
+.market-results .caption, .market-columns { font-size: var(--type-size-label); }
+.market-row { min-height: 66px; }
+.market-side > svg { width: 17px; height: 17px; }
+.market-method .payment-method-label { gap: 6px; }
+.market-amount { font-size: var(--type-size-reading); }
+.market-method, .market-expiry { font-size: var(--type-size-label); }
+@container (max-width: 374px) {
+  .market-directions .button, .market-toolbar .market-own-offers { padding-inline: 6px; font-size: var(--type-size-label); }
+  .market-directions { flex: 1; }
+  .market-directions .button { flex: 1; }
+  .market-toolbar .market-own-offers > svg { display: none; }
+  .market-row .market-method, .market-expiry { font-size: .8125rem; }
+}
+@container (min-width: 600px) {
+  .market-columns, .market-row {
+    column-gap: clamp(10px, 1.8cqw, 24px);
+  }
+  .market-columns { padding-block: var(--s3); }
+  .market-row { min-height: 62px; }
+}
+
+/* Use the real portrait selection where a name can still change. The attached
+   payment review stays visible underneath, with all signing rules unchanged. */
+.offer-persona-choice {
+  --portrait-size: 56px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--s3);
+  padding-block: var(--s2);
+  container-type: inline-size;
+}
+.persona-preview { grid-column: 1 / 3; }
+.persona-preview .identity { width: 100%; }
+.persona-preview .identity-name {
+  flex: 1;
+  max-width: none;
+  color: var(--text);
+  font-size: var(--type-size-reading);
+  font-weight: var(--type-weight-semibold);
+  line-height: var(--type-leading-heading);
+}
+.offer-persona-choice .button {
+  min-height: 44px;
+  padding-inline: var(--s2);
+  gap: 6px;
+  font-size: var(--type-size-label);
+}
+.offer-persona-choice .button svg { width: 16px; }
+.offer-persona-choice .caption {
+  grid-column: 1 / -1;
+  margin-top: var(--s2);
+  color: var(--muted);
+  font-size: var(--type-size-label);
+}
+@container (max-width: 420px) {
+  .persona-preview, .persona-preview .identity { display: contents; }
+  .persona-preview .identity-portrait { grid-column: 1; grid-row: 1 / 3; }
+  .persona-preview .identity-name { grid-column: 2 / -1; font-size: var(--type-size-body); }
+  .offer-persona-choice .button {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    padding-inline: 0;
+    justify-self: start;
+  }
+}
+.offer-progress { display: flex; align-items: center; gap: var(--s3); }
+.offer-progress small { color: var(--muted); font-size: var(--type-size-label); }
+.offer-progress > span { display: flex; flex: 1; gap: var(--s1); }
+.offer-progress > span > span { height: 3px; flex: 1; border-radius: 2px; background: var(--border); }
+.offer-progress .is-reached { background: var(--text); }
+.offer-side .choice-option { border-radius: var(--r2); padding: var(--s4); }
+.offer-side .choice-option:has(:checked) { border-color: var(--text); }
+.offer-side .choice-option:first-of-type svg { color: var(--positive); }
+.offer-side .choice-option:last-of-type svg { color: var(--negative); }
+.offer-side .choice-option strong { font-size: var(--type-size-reading); }
+.offer-side .choice-option small { font-size: var(--type-size-label); }
+.offer-review-heading .icon-button, .offer-duration-presets button { min-height: 44px; min-width: 44px; }
+.offer-review-heading h4 { font-size: var(--type-size-reading); }
+.offer-money-fields input, .offer-price-fields input { font-variant-numeric: var(--type-figures-data); }
+.offer-rate { min-height: 70px; }
+
+/* Keep the trade and receipt on one reading measure. The identity, chat,
+   reviewed amounts and next action share the same edges. */
+.trade-detail {
+  width: min(100%, 608px);
+  margin-inline: auto;
+  background: transparent;
+  border: 0;
+  container-type: inline-size;
+}
+.detail-navigation { padding-inline: var(--s6); }
+.detail-heading .button { width: 44px; min-width: 44px; margin-inline-start: -10px; }
+.detail-title h2 {
+  flex-wrap: wrap;
+  white-space: normal;
+  row-gap: 2px;
+  font-size: var(--type-size-section);
+}
+.detail-title h2 > .detail-amount {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-weight: var(--type-weight-medium);
+  font-size: var(--type-size-reading);
+}
+.detail-payment-context { white-space: normal; overflow-wrap: anywhere; }
+.detail-context { flex-direction: column; align-items: flex-end; }
+.trade-number, .detail-payment-context, .trade-deadline { font-size: var(--type-size-label); }
+.trade-deadline small { color: inherit; font-size: inherit; }
+.trade-deadline:is(.is-urgent, .is-expired) { color: var(--negative); }
+.trade-deadline.is-warn { color: var(--caution); }
+.trade-introduction { --trade-portrait: 72px; }
+.trade-personas { align-items: stretch; gap: var(--s4); margin-block: var(--s2) 0; }
+.trade-persona .identity-name {
+  display: block;
+  overflow: visible;
+  font-weight: var(--type-weight-semibold);
+  font-size: var(--type-size-reading);
+  line-height: var(--type-leading-heading);
+}
+.trade-persona > span:not(.identity) { font-size: var(--type-size-label); }
+.trade-window { justify-self: start; line-height: var(--type-leading-ui); }
+.progress-rail {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--s1);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.progress-rail li {
+  display: grid;
+  gap: 6px;
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--type-size-label);
+}
+.progress-rail li::before {
+  content: "";
+  height: 3px;
+  background: var(--border);
+  border-radius: 2px;
+}
+.progress-rail .is-current { color: var(--text); font-weight: var(--type-weight-semibold); }
+.progress-rail :is(.is-current, .is-done)::before { background: var(--text); }
+.trade-principal { gap: var(--s3); }
+.trade-principal > div { gap: var(--s1); }
+.trade-principal span { font-size: var(--type-size-label); color: var(--muted); }
+.trade-principal strong { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: var(--type-figures-data); }
+.trade-principal > div:last-child { text-align: end; }
+.trade-principal > div:last-child strong { color: var(--text); font-weight: var(--type-weight-medium); }
+.trade-principal .trade-estimate-note { font-size: var(--type-size-meta); }
+.trade-payment-terms .trade-payment-method { min-height: 22px; }
+.trade-payment-terms .trade-payment-method .method-asset { width: 22px; height: 22px; }
+.trade-actions { gap: var(--s3); }
+.trade-actions > :is(.offer-rate, .method-choices, .form-field, .button-primary),
+.trade-actions > .receipt, .trade-actions > .receipt > .button-primary { width: 100%; }
+.trade-actions .offer-rate, .trade-actions .method-choices { text-align: start; }
+.trade-actions .method-choices label { flex: 1 1 16rem; min-height: 44px; padding: var(--s2); }
+.method-choices label:has(:checked) { background: var(--surface); border-color: var(--control); }
+.method-choices small { margin-inline-start: auto; color: var(--muted); font-variant-numeric: var(--type-figures-data); }
+.trade-actions > .receipt { max-width: 100%; }
+.trade-actions > .receipt h3 { font-size: var(--type-size-section); }
+.trade-actions > .receipt .value-list dd {
+  font-size: var(--type-size-reading);
+  font-weight: var(--type-weight-medium);
+  font-variant-numeric: var(--type-figures-data);
+}
+.trade-chat-area > header { margin-bottom: var(--s2); }
+.chat-message { background: var(--surface); border-radius: var(--r2); padding: var(--s3); }
+.chat-message > p { color: var(--text); font-size: var(--type-size-body); }
+.chat-message-author { margin-bottom: var(--s1); }
+.chat-message-author :is(small, .identity-name) { color: var(--muted); font-size: var(--type-size-label); }
+.chat-message-author .copy-detail { min-width: 44px; min-height: 44px; }
+.chat-compose > :is(.feedback, .chat-message) { grid-column: 1 / -1; }
+.chat-compose textarea { min-height: 50px; padding: var(--s2) var(--s3); }
+.chat-compose > .button { min-height: 54px; }
+@container (max-width: 580px) {
+  .trade-detail > :is(.detail-navigation, .trade-introduction, .trade-terms, .trade-actions, .trade-chat-area, .dispute-evidence, .disclosure, .settings-section) {
+    padding-inline: 0;
+  }
+  .trade-detail > :is(.trade-room-instructions, .trade-action-feedback) { width: 100%; }
+  .trade-introduction { --trade-portrait: 52px; padding-block: var(--s3); }
+  .trade-introduction.is-conversation { --trade-portrait: 44px; gap: var(--s2); padding-block: var(--s3); }
+  .trade-personas { gap: var(--s3); }
+  .trade-persona { padding-inline-start: calc(var(--trade-portrait) + var(--s2)); }
+  .trade-persona .identity-name { font-size: var(--type-size-label); }
+  .trade-persona > span:not(.identity), .progress-rail li { font-size: var(--type-size-meta); }
+  .trade-chat-area { padding-block: var(--s2); }
+  .trade-terms, .trade-actions, .trade-actions.is-conversation { padding-block: var(--s3); }
+  .trade-deadline, .detail-payment-context, .trade-number { font-size: .8125rem; }
+  .trade-principal span { font-size: .8125rem; }
+  .trade-principal .trade-estimate-note { margin-top: 0; }
+  .detail-title h2 { font-size: var(--type-size-reading); }
+  .detail-title h2 > .detail-amount { font-size: var(--type-size-label); }
+  .detail-navigation, .detail-heading { gap: 6px; }
+  .detail-navigation { padding-block: var(--s2); }
+  .chat-transcript { max-height: clamp(128px, 26dvh, 240px); margin-block-end: var(--s2); }
+  .chat-message { max-width: 92%; padding: var(--s2) var(--s3); }
+  .chat-message-author :is(small, .identity-name) { font-size: .8125rem; }
+}
+@container (max-width: 340px) {
+  .trade-personas:not(.is-single) { --trade-portrait: 40px; gap: var(--s2); }
+  .trade-persona .identity-name { font-size: .8125rem; }
+  .trade-persona > span:not(.identity) { font-size: var(--type-size-meta); }
+  .detail-title h2, .detail-payment-context { line-height: var(--type-leading-heading); }
+  .detail-title h2 > .detail-amount { flex-basis: 100%; }
+  .trade-deadline { font-size: var(--type-size-meta); }
+  .trade-principal strong { font-size: var(--type-size-section); }
+  .trade-principal small { font-size: var(--type-size-meta); }
+}
+
+/* An offer is still yours while paused. Put the same face and ID next to
+   every set of management actions, even on compact screens. */
+.managed-offer .offer-person {
+  display: grid;
+  position: relative;
+  align-content: center;
+  padding-inline-start: 54px;
+  min-height: 44px;
+  gap: 3px;
+}
+.offer-person strong small { color: var(--muted); font-weight: var(--type-weight-regular); white-space: nowrap; }
+.offer-person .identity { display: contents; }
+.offer-person .identity-portrait {
+  --portrait-size: 44px;
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.offer-person .identity-name, .offer-fiat { font-size: var(--type-size-label); }
+.managed-offer .offer-summary { gap: var(--s1); }
+.offer-summary strong { overflow-wrap: anywhere; }
+.managed-offer .offer-state { font-variant-numeric: var(--type-figures-data); }
+.offer-actions { grid-template-columns: repeat(auto-fit, minmax(85px,1fr)); }
+.offer-actions .button { padding-inline: var(--s1); font-size: var(--type-size-label); }
+@container (max-width: 680px) {
+  .managed-offer { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s3); align-items: start; }
+  .managed-offer .offer-summary { text-align: end; }
+  .managed-offer .offer-summary .market-method { justify-content: end; }
+  .managed-offer .offer-state { display: flex; align-items: center; gap: var(--s3); justify-content: space-between; font-size: var(--type-size-label); }
+  .offer-state strong { text-align: end; }
+  .managed-offer :is(.offer-state, .offer-actions) { grid-column: 1 / -1; }
+}
+@container (max-width: 344px) {
+  .managed-offer { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  .managed-offer .offer-summary { grid-template-columns: minmax(0, 1fr) auto; text-align: start; }
+  .managed-offer .offer-summary .market-method { grid-column: 1 / -1; justify-content: start; }
+  .offer-actions { gap: var(--s1); }
+  .market-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  .market-select select, .market-premium-input input { font-size: var(--type-size-label); padding-inline-start: var(--s2); }
+}

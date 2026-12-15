@@ -1,8 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createPersona} from "./animals/identity.mjs";
-import {ANIMALS, PALETTES} from "./animals/catalog.mjs";
-import {composeSvg} from "./animals/art.mjs";
+import {ACCENTS, ANIMALS, BACKGROUNDS, PALETTES, PATTERNS} from "./animals/catalog.mjs";
+import {composeSvg, hallmarkSvg, portraitArt} from "./animals/art.mjs";
 import {TITLES, MIDDLE_WORDS} from "./animals/words.mjs";
 
 test("persona names have 2,097,152 combinations of short, distinct words", () => {
@@ -50,4 +50,41 @@ test("every rendered background supplies its persona's colour word", async () =>
     assert.ok(composeSvg(persona, "AA==").includes(`fill="${palette.base}"`));
   }
   assert.equal(seen.size, PALETTES.length);
+});
+
+test("only the original animal is raster, and its SVG print matches the receipt", async () => {
+  const persona = await createPersona("help-3");
+  const {frame, seal} = portraitArt(persona);
+  const icon = composeSvg(persona, "AA==");
+  assert.ok(icon.includes(frame) && icon.includes(seal));
+  assert.equal(icon.match(/<image /g)?.length, 1);
+  assert.doesNotMatch(frame + seal, /<image|data:|<script/);
+  assert.ok(seal.includes(hallmarkSvg(persona, 15)));
+  assert.doesNotMatch(seal, /<circle|<rect/);
+  assert.ok(!icon.includes(persona.identifier));
+  assert.throws(() => composeSvg(persona, '"/><script/>'));
+  assert.throws(() => hallmarkSvg({...persona, mark: [1, 2]}));
+  for (let i = 0; i < persona.mark.length; i++) {
+    const mark = [...persona.mark];
+    mark[i] ^= 1;
+    assert.notEqual(portraitArt({...persona, mark}).seal, seal);
+  }
+});
+
+test("the scene, texture and accent vary independently without changing the print", async () => {
+  const persona = await createPersona("help-6");
+  const {seal} = portraitArt(persona);
+  for (const [property, choices] of [
+    ["backgroundIndex", BACKGROUNDS],
+    ["patternIndex", PATTERNS],
+    ["accentIndex", ACCENTS],
+  ] as const) {
+    const frames = choices.map((_, index) => {
+      const art = portraitArt({...persona, [property]: index});
+      assert.equal(art.seal, seal);
+      assert.doesNotMatch(art.frame, /undefined|NaN|<filter|<image/);
+      return art.frame;
+    });
+    assert.equal(new Set(frames).size, choices.length, property);
+  }
 });

@@ -92,10 +92,10 @@ code, pre, kbd, samp {
   font-variant-numeric: normal;
 }
 
-:where(.dialog-heading, .empty-state, .onboarding-intro, .tor-splash-details, .evidence-transcript) p {
+:where(.dialog-heading, .empty-state, .tor-splash-details, .evidence-transcript) p {
   max-inline-size: var(--type-measure);
   text-wrap: pretty;
 }
-:where(.dialog-heading, .empty-state, .onboarding-intro, .tor-splash-details) p + p {
+:where(.dialog-heading, .empty-state, .tor-splash-details) p + p {
   margin-block-start: var(--type-paragraph-gap);
 }

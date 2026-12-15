@@ -22,17 +22,38 @@ function Choice({ label, options, second, choose }: {
   </div>;
 }
 
+export function CheckpointExample() {
+  const [oneStep, setOneStep] = useState(false);
+  const Icon = oneStep ? Check : LockKeyhole;
+  return <figure className="trade-example checkpoint-example" aria-label="Checkpoint signature comparison">
+    <h2>What the provider receives first</h2>
+    <Choice label="Compare release methods" options={["Arket · 2 steps", "1 step"]} second={oneStep} choose={setOneStep} />
+    <div aria-live="polite" aria-atomic="true">
+      <dl>
+        <div><dt>Payout</dt><dd><Check aria-hidden="true" />Both signatures</dd></div>
+        <div><dt>Checkpoints</dt><dd><Icon aria-hidden="true" />
+          {oneStep ? "Both signatures" : "Unsigned"}
+        </dd></div>
+      </dl>
+      <strong>If the provider won’t sign the payout</strong>
+      <p>{oneStep
+        ? "It can still sign and publish the checkpoints. If they confirm on Bitcoin, it could claim the sats after a delay."
+        : "It can’t move the sats out of escrow with these checkpoints. It still needs both traders’ signatures on them."}</p>
+    </div>
+  </figure>;
+}
+
 export function TradePartners() {
   return <section className="trade-example help-partners" aria-label="Example trade">
     <h2>How much each needs in Arket</h2>
     <div className="help-partners-pair">
       <div>
-        <Persona publicKey={samples[0]} name="short" size={72} tint />
+        <Persona publicKey={samples[0]} name="short" size={72} tint facing="right" mood="curious" />
         <p>Buyer</p>
         <strong>{sats(deposit)} sats</strong>
       </div>
       <div>
-        <Persona publicKey={samples[1]} name="short" size={72} tint />
+        <Persona publicKey={samples[1]} name="short" size={72} tint facing="left" mood="curious" />
         <p>Seller</p>
         <strong>{sats(sale + deposit)} sats</strong>
       </div>
@@ -67,11 +88,17 @@ const samples = ["help-3", "help-6", "help-4", "help-9", "help-0", "help-2"];
 
 export function PersonaPreview() {
   const [index, setIndex] = useState(0);
+  const [mood, setMood] = useState<"attentive" | "curious" | "serene">("attentive");
   return <div className="trade-example help-persona">
-    <div aria-live="polite"><Persona publicKey={samples[index]} size={96} tint /></div>
-    <div className="persona-controls">
+    <div aria-live="polite">
+      <Persona publicKey={samples[index]} mood={mood} tint />
       <p>Standing · <strong>Established</strong></p>
-      <Button onClick={() => setIndex((index + 1) % samples.length)}>Change persona</Button>
+    </div>
+    <Button onClick={() => setIndex((index + 1) % samples.length)}>Change persona</Button>
+    <div className="example-choice" role="group" aria-label="Example trade stage">
+      {([["attentive", "Your turn"], ["curious", "Waiting"], ["serene", "Closed"]] as const)
+        .map(([value, label]) => <button key={value} type="button" aria-pressed={mood === value}
+          onClick={() => setMood(value)}>{label}</button>)}
     </div>
   </div>;
 }

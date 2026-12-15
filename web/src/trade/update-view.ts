@@ -1,6 +1,8 @@
+import type {TradeReminder} from "./attention";
 import type {components} from "../api.gen";
 
 export type TradeUpdate = components["schemas"]["TradeUpdate"];
+export type TradeCue=TradeUpdate|TradeReminder;
 export type TradeUpdatePage = { updates:TradeUpdate[]; next?:string };
 
 const titles = {
@@ -47,7 +49,14 @@ const confirmed:Record<string,string> = {
   resolved:"Dispute payment confirmed",
 };
 
-export function presentTradeUpdate(event:TradeUpdate){
+export function presentTradeUpdate(event:TradeCue){
+  if("kind" in event)return {title:{
+    funding_due:"Funding deadline soon. Check your trade.",
+    payment_due:"Your payment window is ending soon.",
+    recover:"Your locked funds are ready to return.",
+    offer_due:"Your offer is ending soon.",
+    escrow_due:"Check whether escrow renewal needs your attention.",
+  }[event.kind],attention:true};
   const {action,source,state}=event, other=source==="peer";
   let title=Object.hasOwn(titles,action)?titles[action as keyof typeof titles]:"Trade updated";
   let attention=false;

@@ -171,18 +171,23 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         const contribution=attempts.get(loser)!;
         const payout=financialPSBT(contribution.payout.signedArkTx);
         for(const lock of contribution.locks)expect(f.coins.find(c=>c.outpoint.txid===contribution.operation&&c.outpoint.vout===lock.vout)).toMatchObject({script:lock.script,amount:String(lock.value),isSpent:false});
-        await second.context.close();
-        // The restored device may claim the return only after the old device's lease expires.
-        await f.expireWriter(second.keys.coordinationPublicKey,{trade_id:id,generation:paired.generation});
-        await Promise.all([maker,first].map(({page})=>page.goto("about:blank")));
+        if(interrupted){
+          // No retry button, reload or further approval from the losing taker.
+          await navigate(second.page,"Home");
+          await expect(second.page.getByText(/Checking your (saved contribution|refund)/)).toBeVisible({timeout:45000});
+        }else{
+          await second.context.close();
+          // The restored device may claim the return only after the old device's lease expires.
+          await f.expireWriter(second.keys.coordinationPublicKey,{trade_id:id,generation:paired.generation});
+          await Promise.all([maker,first].map(({page})=>page.goto("about:blank")));
+        }
         holdLoser=false;
-        const restored=await browser.newContext({viewport});
+        const restored=interrupted?undefined:await browser.newContext({viewport});
         try{
-          await observeWallet(restored);
-          const page=await restored.newPage();
-          await page.goto(f.url);
+          if(restored)await observeWallet(restored);
+          const page=restored?await restored.newPage():second.page;
           const callStart=f.serviceCalls.length;
-          await restoreWallet(page,second.phrase);
+          if(restored){await page.goto(f.url);await restoreWallet(page,second.phrase);}
           try{
             await expect.poll(()=>f.coins.find(c=>c.outpoint.txid===payout.id&&c.outpoint.vout===0),{timeout:45000}).toMatchObject({script:hex(payout.getOutput(0).script!),amount:String(contribution.locks.reduce((sum,lock)=>sum+lock.value,0)),isSpent:false});
           }catch(error){
@@ -191,6 +196,10 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
             throw new Error(`Refund pending after ${restoredChecks} checks. Restoring ${!!state.marketRecoveryRequired}, stage ${state.tradeProgress?.stage}, calls ${activity}`,{cause:error});
           }
           expect(restoredChecks).toBeGreaterThanOrEqual(2);
+          if(!restored){
+            await expect(page.getByText(/Your 5,000 sats have been returned/)).toBeVisible({timeout:30000});
+            await expect(page.locator("[data-wallet-balance]")).toContainText("400,000");
+          }
           expect(f.calls.finalizeArk).toBe(before+4);
           for(const lock of contribution.locks){
             const checkpoint=contribution.payout.checkpointTxs.map(financialPSBT).find(tx=>tx.getInput(0).index===lock.vout)!;
@@ -198,8 +207,8 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
           }
           for(const lock of attempts.get(winner)!.locks)expect(f.coins.find(c=>c.outpoint.txid===attempts.get(winner)!.operation&&c.outpoint.vout===lock.vout)?.isSpent).toBe(false);
           expect((await f.trade(id)).taker).toBe(winner);
-        }finally{await restored.close();}
-        for(const {page} of [maker,first]){await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);}
+        }finally{await restored?.close();}
+        if(restored)for(const {page} of [maker,first]){await page.goto(f.url);await unlockWallet(page);await openSavedTrade(page,id);}
       }finally{remove();}
     }
 
@@ -224,7 +233,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
     expect(standingCommands.get(`1:${firstTrade}`)?.size).toBe(1);
 
     await navigate(first.page,"Market");
-    const secondTrade = await runTrade(first.page,!interrupted);
+    const secondTrade = await runTrade(first.page,true);
     expect(admittedTakes.get(firstTrade+":"+tradeIdentity(first.keys,firstTrade).actor)).toEqual({new:true});
     expect(admittedTakes.get(secondTrade+":"+tradeIdentity(first.keys,secondTrade).actor)).toMatchObject({count:1,serial:expect.any(String),signature:expect.any(String)});
     await expectStanding(maker.page,2);

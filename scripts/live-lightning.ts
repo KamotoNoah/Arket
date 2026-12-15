@@ -1,4 +1,4 @@
-import {chooseReceiveFormat} from "./live-browser";
+import {chooseReceiveFormat,enterRestorePhrase} from "./live-browser";
 import {CoordinatorChannel,fetchServiceConnection} from "../web/src/service";
 import {createInterface} from "node:readline";
 import {mkdir} from "node:fs/promises";
@@ -256,8 +256,8 @@ async function main(){
       await expect.poll(async()=>await restore.isVisible()||await locked.isVisible()||(await walletState(page))?.status==="unlocked",{timeout:30000}).toBe(true);
       if(await restore.isVisible()){
         await restore.click();
-        if(opt.ordinaryImport){await page.getByLabel("What are you restoring?",{exact:true}).selectOption("ordinary");await page.getByRole("checkbox",{name:/Arket trade recovery is not included/}).check();}
-        await page.getByLabel("Recovery phrase",{exact:true}).fill(phrase);await page.getByLabel("Choose a wallet password").fill(password);
+        await enterRestorePhrase(page,phrase,opt.ordinaryImport);
+        await page.getByLabel("Choose a wallet password").fill(password);
         await page.getByRole("button",{name:"Restore my wallet",exact:true}).click();
       }else if(await locked.isVisible()){await locked.fill(password);await page.getByRole("button",{name:"Unlock wallet",exact:true}).click();}
       await expect.poll(async()=>!!(await walletState(page))?.connected,{timeout:120000}).toBe(true);

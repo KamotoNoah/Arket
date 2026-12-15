@@ -11,16 +11,27 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
  test.setTimeout(180000);
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:maker==="buyer"?1440:390,height:900},reducedMotion:"reduce"}),page=await context.newPage();
  const otherContext=await browser.newContext(),other=await otherContext.newPage();
+ async function fund(wallet:typeof page,extraOutputs=0){
+  await wallet.goto(f.url);
+  const phrase=await createWallet(wallet);
+  await connectWallet(wallet);await navigate(wallet,"Home");
+  await wallet.getByRole("button",{name:"Receive",exact:true}).click();
+  const address=receiveArkAddress((await wallet.locator("[data-receive-code]").textContent())!);
+  await wallet.keyboard.press("Escape");
+  await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,extraOutputs);
+  await expect(wallet.locator("[data-wallet-balance]")).toContainText("250,000");
+  return phrase;
+ }
  try{
-  await page.goto(f.url);const phrase=await createWallet(page);await connectWallet(page);await navigate(page,"Home");
-  await page.getByRole("button",{name:"Receive",exact:true}).click();const address=receiveArkAddress((await page.locator("[data-receive-code]").textContent())!);await page.keyboard.press("Escape");
-  await f.fundVirtual(ArkAddress.decode(address).pkScript,250000,1200);await expect(page.locator("[data-wallet-balance]")).toContainText("250,000");
+  const phrase=await fund(page,1200);
   await navigate(page,"Market");await page.locator("header.page-title").getByRole("button",{name:"Create offer",exact:true}).click();await prepareOfferReview(page,{role:maker});
   await confirmOffer(page);await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
   const room=page.locator("[data-trade-state]");await expect(room).toHaveAttribute("data-trade-state","listed");const id=(await room.getAttribute("data-trade-id"))!;
   const before=await f.trade(id),locked=JSON.parse(before.details!).locks;
-  await other.goto(f.url);await createWallet(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
-  await other.locator(`[data-offer-id="${id}"]`).click();await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toBeEnabled();
+  await fund(other);await navigate(other,"Market");await expect(other.locator(`[data-offer-id="${id}"]`)).toBeVisible();
+  await other.locator(`[data-offer-id="${id}"]`).click();
+  const accept=other.getByRole("button",{name:`Lock ${maker==="buyer"?"105,000":"5,000"} sats and accept offer`,exact:true});
+  await expect(accept).toBeEnabled();
   const effects={submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register},calls:string[]=[];
   const stop=f.serviceHook(async(request,phase)=>{if(phase==="request"&&request.operation==="command"){const action=JSON.parse(request.payload).command.action;if(["pause","resume"].includes(action))calls.push(action);}});
   const held=f.holdVtxoReadAfter(0);
@@ -41,6 +52,7 @@ for(const maker of ["buyer","seller"] as const)test(`offer availability keeps th
   expect(f.calls.coordinatorVtxos).toBe(coordinatorReads);
   expect({submit:f.calls.submitArk,finalize:f.calls.finalizeArk,register:f.calls.register}).toEqual(effects);expect(calls).toEqual(["pause"]);
   await expect(other.getByRole("button",{name:/^Lock [\d,]+ sats and accept offer$/})).toHaveCount(0);
+  await expect(other.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
   await expect(own).toContainText("5,000 sats locked");
   await own.getByRole("button",{name:"Open offer",exact:true}).click();
   await page.getByRole("button",{name:"Back to your trades",exact:true}).click();

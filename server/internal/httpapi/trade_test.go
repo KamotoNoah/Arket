@@ -6,12 +6,14 @@ import (
 	"arket/server/internal/market"
 	"arket/server/internal/store"
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/arkade-os/arkd/pkg/ark-lib/intent"
 	"github.com/arkade-os/arkd/pkg/client-lib/client"
 	"github.com/arkade-os/arkd/pkg/client-lib/indexer"
 	"github.com/arkade-os/arkd/pkg/client-lib/types"
@@ -21,7 +23,6 @@ import (
 	"github.com/btcsuite/btcd/btcutil/psbt"
 	btcwire "github.com/btcsuite/btcd/wire"
 	"net/http/httptest"
-	"os/exec"
 	"reflect"
 	"slices"
 	"sort"
@@ -141,8 +142,7 @@ func TestWithdrawalReservesAgainstMatchAndRetainsExactReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.Command(t.Context(), `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{process.stdout.write(JSON.stringify({trade:f.trade,payout:f.unsigned,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("public SDK fixture failed")
@@ -296,7 +296,7 @@ func tradeSigned(b *browser, t wire.Trade, action wire.TradeCommandAction, paylo
 
 func signFixtureTrade(b *browser, t wire.Trade, action wire.TradeCommandAction, payload any) wire.SignedTradeCommand {
 	raw, _ := json.Marshal(payload)
-	c := wire.TradeCommand{Network: "mutinynet", Coordinator: market.Coordinator, CommandId: randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12], TradeId: t.Id, Actor: b.actor, ExpectedRevision: t.Revision, Action: action, Payload: string(raw)}
+	c := wire.TradeCommand{Network: market.Network, Coordinator: market.Coordinator, CommandId: randomToken()[:8] + "-0000-4000-8000-" + randomToken()[:12], TradeId: t.Id, Actor: b.actor, ExpectedRevision: t.Revision, Action: action, Payload: string(raw)}
 	signed := wire.SignedTradeCommand{Command: c, Signature: hex.EncodeToString(ed25519.Sign(b.key, market.TradeCommandBytes(c)))}
 	config := b.api.walletNetworkCall()
 	if config.Arbiter == nil {
@@ -312,7 +312,7 @@ func signFixtureTrade(b *browser, t wire.Trade, action wire.TradeCommandAction, 
 	// use real encrypted bundles and genuinely discarded signers/storage.
 	encrypted := `{"event":{"content":"fixture-ciphertext"}}`
 	h := sha256.Sum256([]byte(encrypted))
-	recovery := wire.CoordinatorRecovery{Network: "mutinynet", Coordinator: market.Coordinator, Authority: *config.Arbiter,
+	recovery := wire.CoordinatorRecovery{Network: market.Network, Coordinator: market.Coordinator, Authority: *config.Arbiter,
 		Account: b.actor, Actor: b.actor, TradeId: c.TradeId, Generation: generation, OperationId: c.CommandId,
 		Phase: string(action), RequestDigest: market.TradeDigest(c), Recipient: b.actor, Payload: encrypted, Digest: hex.EncodeToString(h[:])}
 	recovery.Signature = hex.EncodeToString(ed25519.Sign(b.key, market.RecoveryBytes(recovery)))
@@ -340,7 +340,7 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return market.Participant{Actor: actor, BitcoinAddress: address.EncodeAddress(), Key: hex.EncodeToString(schnorr.SerializePubKey(key.PubKey())), Chat: hex.EncodeToString(schnorr.SerializePubKey(chat.PubKey())), Address: fee}
+		return market.Participant{Actor: actor, BitcoinAddress: address.EncodeAddress(), Key: hex.EncodeToString(schnorr.SerializePubKey(key.PubKey())), Chat: hex.EncodeToString(schnorr.SerializePubKey(chat.PubKey())), Address: fee, PayoutKey: api.TradeAuthority.PublicKey}
 	}
 	draft := wire.Trade{Id: "10000000-0000-4000-8000-" + randomToken()[:12], Revision: "0"}
 	p := person(maker.actor)
@@ -381,9 +381,8 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	if reader.reads != reads {
 		t.Fatal("exact publish retry rescanned Ark")
 	}
-	checkpoint := exec.Command("node", "--import", "tsx", "--input-type=module", "-e",
+	checkpoint := walletfixture.Command(t.Context(),
 		`import {fixtureCheckpointScript} from './web/test/trade-fixture.ts'; console.log(await fixtureCheckpointScript());`)
-	checkpoint.Dir = "../../.."
 	checkpointHex, err := checkpoint.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -534,29 +533,37 @@ func fundedCancellation(t *testing.T, role string, state wire.TradeState) cancel
 
 func fundedCancellationFixture(t *testing.T, role string, state wire.TradeState, batchOwner string, nextRenewal, paired bool) cancellationFixture {
 	t.Helper()
+	return escrowFixture(t, role, state, batchOwner, nextRenewal, paired, "", false)
+}
+
+func escrowFixture(t *testing.T, role string, state wire.TradeState, batchOwner string, nextRenewal, paired bool, retired string, expired bool) cancellationFixture {
+	t.Helper()
 	db, _ := setup(t)
 	authority, err := market.NewAuthority("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Public SDK templates share exact input scripts and the coordinator's arbiter.
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
-import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
+	cmd := walletfixture.Command(t.Context(), `
+import {unhex} from './web/src/protocol.ts';
+import {tradeCryptoFixture,originalRefresh} from './web/test/trade-fixture.ts';
 import {settlementPlan} from './web/src/trade/model.ts';
 import {signPayout,signDisputeRefresh} from './web/src/wallet/trade.ts';
-const [role,authority,paired,batchOwner,nextRenewal]=process.argv.slice(1);
-const f=await tradeCryptoFixture(role,authority,undefined,undefined,paired==="true");
+const [role,authority,paired,batchOwner,nextRenewal,retired,expired]=process.argv.slice(1);
+const f=await tradeCryptoFixture(role,authority,undefined,undefined,paired==="true",retired?{async xOnlyPublicKey(){return unhex(retired);}}:undefined);
 try{
   const normal=structuredClone(f.trade);
-  const nextRefresh=nextRenewal==="true"?await signDisputeRefresh(f.seller,f.sellerMember,
+  const nextRefresh=retired||expired==="true"?await signDisputeRefresh(f.seller,f.sellerMember,normal):nextRenewal==="true"?await signDisputeRefresh(f.seller,f.sellerMember,
     {...normal,details:JSON.stringify({...f.data,locks:f.data.locks.map((l,vout)=>({...l,txid:"e2".repeat(32),vout}))})}):undefined;
-  const refresh=batchOwner
+  const liveClock=Date.now;
+  if(expired==="true")Date.now=()=>liveClock()-46*86400_000;
+  const refresh=retired?await originalRefresh(f):batchOwner
     ? await signDisputeRefresh(f[batchOwner],f[batchOwner+"Member"],settlementPlan(normal,{outcome:"early_refund",actor:f[batchOwner+"Member"].actor}))
     : f.data.makerBondPaired?await signDisputeRefresh(f.buyer,f.buyerMember,normal):undefined;
+  Date.now=liveClock;
   const refund=await signPayout(f.wallet,f.buyer,f.buyerMember,settlementPlan(normal,{outcome:"refund"}));
   process.stdout.write(JSON.stringify({trade:normal,nextRefresh,refresh,release:f.early,refund,checkpoint:f.checkpointTapscript}));
-}finally{f.close();}`, role, authority.PublicKey, strconv.FormatBool(paired), batchOwner, strconv.FormatBool(nextRenewal))
-	cmd.Dir = "../../.."
+}finally{f.close();}`, role, authority.PublicKey, strconv.FormatBool(paired), batchOwner, strconv.FormatBool(nextRenewal), retired, strconv.FormatBool(expired))
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("SDK fixture failed: %v %s", err, raw)
@@ -1193,8 +1200,7 @@ func TestDisputeExactRulingAuthorizationAndReceipts(t *testing.T) {
 				d.Approvers = "either"
 				market.PutDetails(&proposal, d)
 				encoded, _ := json.Marshal(proposal)
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const t=JSON.parse(process.argv[1]),w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
-				cmd.Dir = "../../.."
+				cmd := walletfixture.Command(t.Context(), `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';const t=JSON.parse(process.argv[1]),w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
 				raw, e := cmd.Output()
 				if e != nil {
 					t.Fatal("SDK ruling template failed")
@@ -1456,20 +1462,65 @@ func TestFullChatBudgetComposesWithMultipartEvidenceAndExactRetry(t *testing.T) 
 }
 
 type mockDisputeRefresher struct {
-	info                  client.Info
-	calls                 int
-	registrationLost      bool
-	lateRegistrationReply bool
-	stopAfterRegistration bool
-	resumes               int
-	pause                 chan struct{}
-	delayIndex            bool
-	published             []types.Vtxo
-	commitmentTxid        string
-	leafTxid              string
-	reader                *tradeIndexer
-	locks                 []market.Lock
-	check                 func(cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo)
+	queuedProof              string
+	queueReads, queueCancels int
+	minimumFee               int64
+	queueOperator            *btcec.PublicKey
+	stopAfterNonces          bool
+	conflict                 bool
+	info                     client.Info
+	calls                    int
+	registrationLost         bool
+	lateRegistrationReply    bool
+	stopAfterRegistration    bool
+	resumes                  int
+	pause                    chan struct{}
+	delayIndex               bool
+	published                []types.Vtxo
+	commitmentTxid           string
+	leafTxid                 string
+	reader                   *tradeIndexer
+	locks                    []market.Lock
+	check                    func(cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo)
+}
+
+func (m *mockDisputeRefresher) QueuedRenewal(ctx context.Context, proof, message, registration, registerMessage string) (bool, error) {
+	m.queueReads++
+	if m.queueOperator == nil || !strings.HasPrefix(message, `{"type":"get-intent",`) || intent.Verify(proof, message, []*btcec.PublicKey{m.queueOperator}) != nil {
+		return false, errors.New("invalid queue inspection")
+	}
+	if m.conflict || m.queuedProof != "" && m.queuedProof != registration {
+		return false, errors.New("different queued intent")
+	}
+	return m.queuedProof != "", nil
+}
+func (m *mockDisputeRefresher) CancelQueuedRenewal(ctx context.Context, proof, message string) error {
+	if m.queueOperator == nil || m.queuedProof == "" || !strings.HasPrefix(message, `{"type":"delete",`) || intent.Verify(proof, message, []*btcec.PublicKey{m.queueOperator}) != nil {
+		return errors.New("invalid cancellation")
+	}
+	m.queueCancels++
+	m.queuedProof = ""
+	return nil
+}
+
+func expireRenewalSession(t *testing.T, db *store.Store, trade wire.Trade, d market.TradeDetails, m *mockDisputeRefresher) store.RefreshAttempt {
+	t.Helper()
+	saved, err := db.DisputeRefreshAttempt(t.Context(), trade, d)
+	if err != nil || saved == nil || saved.RecoverAt == 0 {
+		t.Fatalf("missing recovery window: %v", err)
+	}
+	before, _ := json.Marshal(saved)
+	saved.RecoverAt = time.Now().Unix() - 1
+	after, _ := json.Marshal(saved)
+	changed, err := db.Pool.Exec(t.Context(), `UPDATE arket_v1.commands SET result=$1 WHERE result=$2 AND actor=$3 AND status=202`, after, before, d.Arbiter)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("expire original session: %v", err)
+	}
+	m.queueOperator, err = market.Key(d.EscrowSigner())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *saved
 }
 
 func (m *mockDisputeRefresher) Ready(context.Context) error { return nil }
@@ -1482,17 +1533,20 @@ func (m *mockDisputeRefresher) FinalizeTx(context.Context, string, []string) err
 func (m *mockDisputeRefresher) GetInfo(context.Context) (*client.Info, error) {
 	return &m.info, nil
 }
-func (m *mockDisputeRefresher) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64) error {
-	return ark.CheckSponsoredRenewalFee(ctx, m, proof, coins, fee)
+func (m *mockDisputeRefresher) CheckSponsoredRenewalFee(ctx context.Context, proof *psbt.Packet, coins []types.Vtxo, fee int64, rotation *ark.SignerRotation) error {
+	return ark.CheckSponsoredRenewalFee(ctx, m, proof, coins, fee, rotation)
 }
 func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btcec.PrivateKey, proof, message string, forfeits []string, coins []types.Vtxo, checkpoints ark.RefreshCheckpoints) (string, string, error) {
 	if checkpoints.IntentID == "" {
+		if checkpoints.FeeSats < m.minimumFee {
+			return "", "", &ark.RefreshFeeRequired{Sats: m.minimumFee}
+		}
 		if checkpoints.FeeSats > 0 {
 			packet, err := market.ParsePSBT(proof)
 			if err != nil {
 				return "", "", err
 			}
-			if err := m.CheckSponsoredRenewalFee(ctx, packet, coins, checkpoints.FeeSats); err != nil {
+			if err := m.CheckSponsoredRenewalFee(ctx, packet, coins, checkpoints.FeeSats, checkpoints.Rotation); err != nil {
 				return "", "", err
 			}
 		}
@@ -1501,6 +1555,7 @@ func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btc
 		}
 		m.calls++
 		if m.registrationLost {
+			m.queuedProof = proof
 			return "", "", errors.New("lost registration reply")
 		}
 		if m.pause != nil {
@@ -1529,6 +1584,12 @@ func (m *mockDisputeRefresher) RefreshDispute(ctx context.Context, cosigner *btc
 		m.resumes++
 	}
 	if err := checkpoints.BeforeSigning(ctx, m.commitmentTxid, m.leafTxid); err != nil {
+		return "", "", err
+	}
+	if m.stopAfterNonces {
+		return "", "", errors.New("lost signing session before shares")
+	}
+	if err := checkpoints.BeforeSignatures(ctx); err != nil {
 		return "", "", err
 	}
 	if m.check != nil {
@@ -1698,7 +1759,34 @@ func testSponsoredRenewal(t *testing.T, f cancellationFixture, trade wire.Trade,
 		if string(f.seller.call(t, "receipt", signed, 200, nil)) != string(body) {
 			t.Fatal("late fee refusal rewrote the paid receipt")
 		}
-		return
+		expireRenewalSession(t, f.db, trade, d, batch)
+		if _, status := review(); status == "" || batch.calls != 2 || batch.queueCancels != 1 {
+			t.Fatalf("sponsored registration did not recover: %q calls=%d cancels=%d", status, batch.calls, batch.queueCancels)
+		}
+		checkReserved(true)
+		// Lose the second reply too, then reprice the renewal. Neither a
+		// queue conflict nor the earlier price can release the sponsor.
+		expireRenewalSession(t, f.db, trade, d, batch)
+		batch.info.Fees.IntentFees.IntentOffchainInputProgram = "2.0"
+		batch.conflict = true
+		if _, status := review(); status == "" || batch.queueCancels != 1 {
+			t.Fatal("conflicting registration was cleared")
+		}
+		checkReserved(true)
+		batch.conflict = false
+		if _, status := review(); status == "" || batch.calls != 2 || batch.queueCancels != 2 {
+			t.Fatalf("repriced sponsorship was not retired: %q", status)
+		}
+		checkReserved(false)
+		f.seller.call(t, "receipt", signed, 409, nil)
+		// A fresh approval can reuse the exact same unspent wallet input.
+		batch.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
+		batch.registrationLost = false
+		signed, body = approve()
+		if _, status := review(); status == "" || batch.calls != 3 {
+			t.Fatalf("could not reuse the cleared sponsor: %q", status)
+		}
+		checkReserved(true)
 	}
 	// Both observed replacements are insufficient until the sponsor's
 	// change is visible with the exact amount, destination and commitment.
@@ -1709,7 +1797,11 @@ func testSponsoredRenewal(t *testing.T, f cancellationFixture, trade wire.Trade,
 	})
 	updated, status := review()
 	after, err := market.ReadDetails(updated)
-	if err != nil || status != "" || batch.calls != 1 || after.RefreshProof == nil || after.Locks[0].Txid != batch.leafTxid {
+	wantCalls := 1
+	if lost {
+		wantCalls = 3
+	}
+	if err != nil || status != "" || batch.calls != wantCalls || after.RefreshProof == nil || after.Locks[0].Txid != batch.leafTxid {
 		t.Fatalf("missing paid renewal completion: %q, %v", status, err)
 	}
 	if old, current := market.CurrentEscrowRenewal(after); current || !old.ReplacedBy(updated, after) {
@@ -1778,7 +1870,7 @@ func openRulingExit(t *testing.T, api *API, trade wire.Trade) wire.Trade {
 
 func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 	for _, openerRole := range []string{"buyer", "seller"} {
-		for _, mode := range []string{"expired", "swept", "lost-registration", "accepted", "accepted-resume-registration", "accepted-revised-expiry", "accepted-dispatched", "accepted-lost-registration", "sponsored-change", "sponsored-lost-registration"} {
+		for _, mode := range []string{"expired", "swept", "lost-registration", "lost-nonces", "accepted", "accepted-resume-registration", "accepted-revised-expiry", "accepted-dispatched", "accepted-lost-registration", "sponsored-change", "sponsored-lost-registration"} {
 			accepted := strings.HasPrefix(mode, "accepted")
 			sponsored := strings.HasPrefix(mode, "sponsored")
 			if accepted && openerRole != "seller" || sponsored && openerRole != "buyer" {
@@ -1786,7 +1878,7 @@ func TestDisputeRefreshAdmissionAndArbiterReviewRefresh(t *testing.T) {
 			}
 			t.Run(openerRole+"/"+mode, func(t *testing.T) {
 				f := fundedCancellation(t, "buyer", "payment_sent")
-				cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `
+				cmd := walletfixture.Command(t.Context(), `
 import {DefaultVtxo, SingleKey} from '@arkade-os/sdk';
 import {tradeCryptoFixture} from './web/test/trade-fixture.ts';
 import {signDisputeRefresh} from './web/src/wallet/trade.ts';
@@ -1808,7 +1900,6 @@ try {
  }
  process.stdout.write(JSON.stringify({trade:f.trade,refresh,again,sponsored,checkpoint:f.checkpointTapscript}));
 }finally{f.close();}`, openerRole, f.authority.PublicKey, strconv.FormatBool(sponsored))
-				cmd.Dir = "../../.."
 				raw, err := cmd.Output()
 				if err != nil {
 					t.Fatalf("TS dispute refresh fixture failed: %v", err)
@@ -1910,7 +2001,7 @@ try {
 					return
 				}
 				refresher := &mockDisputeRefresher{
-					delayIndex: true, registrationLost: mode == "lost-registration",
+					delayIndex: true, registrationLost: mode == "lost-registration", stopAfterNonces: mode == "lost-nonces",
 					commitmentTxid: strings.Repeat("c1", 32),
 					leafTxid:       strings.Repeat("e2", 32),
 					reader:         f.reader,
@@ -1919,7 +2010,7 @@ try {
 						if hex.EncodeToString(cosigner.PubKey().SerializeCompressed()) != "02"+f.authority.PublicKey {
 							t.Fatal("cosigner pubkey differs from arbiter")
 						}
-						if err := market.ValidateDisputeRefresh(current, d, originalLocks, opener.actor, market.DisputeRefresh{Proof: proof, Message: message, Forfeits: forfeits}, d.Arbiter); err != nil {
+						if err := market.ValidateDisputeRefresh(current, d, originalLocks, opener.actor, market.DisputeRefresh{Proof: proof, Message: message, Forfeits: forfeits, Queue: fixture.Refresh.Queue}, d.Arbiter); err != nil {
 							t.Fatalf("co-signed dispute refresh invalid: %v", err)
 						}
 						// A second review during the first ceremony can only observe the claim.
@@ -2042,10 +2133,55 @@ try {
 						t.Fatalf("missing exact intent proof reference: %v", err)
 					}
 					opener.call(t, "arbiter", arbiterSigned(t, f.authority, later, "review", map[string]any{"at": time.Now().Unix()}), 200, nil)
-					if refresher.calls != 1 {
-						t.Fatal("lost registration was repeated")
+					if refresher.calls != 1 || refresher.queueReads != 0 {
+						t.Fatal("lost registration was repeated before the signing session ended")
 					}
-					return
+				}
+				wantCalls := 1
+				if refresher.registrationLost || refresher.stopAfterNonces {
+					saved := expireRenewalSession(t, f.db, later, old, refresher)
+					fresh.Offchain = refresher
+					refresher.conflict = true
+					if _, status, err := fresh.reviewEscrowFunding(t.Context(), later, old); err != nil || status == "" || refresher.calls != 1 || refresher.queueCancels != 0 {
+						t.Fatal("conflicting queue entry was disturbed")
+					}
+					wantCancels := 0
+					if refresher.registrationLost {
+						wantCancels++
+					}
+					refresher.registrationLost, refresher.stopAfterNonces, refresher.conflict = false, false, false
+					if _, status, err := fresh.reviewEscrowFunding(t.Context(), later, old); err != nil || status == "" {
+						t.Fatalf("new session failed: %v", err)
+					}
+					fresh.WaitDisputeRenewals()
+					wantCalls++
+					if refresher.calls != wantCalls || refresher.queueCancels != wantCancels || refresher.queueReads < 3 {
+						t.Fatalf("recovery calls=%d deletes=%d reads=%d", refresher.calls, refresher.queueCancels, refresher.queueReads)
+					}
+					if saved.Commitment != "" {
+						if err := f.db.ReleaseRefreshSignatures(t.Context(), later, old, saved); err == nil {
+							t.Fatal("a retired nonce session sent signatures")
+						}
+					} else if err := f.db.SaveDisputeRefreshRegistration(t.Context(), later, old, saved, "late"); err == nil {
+						t.Fatal("a stale receipt overwrote the recovery session")
+					}
+					later, err = f.db.PublicTrade(t.Context(), current.Id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					old, err = market.ReadDetails(later)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				released := expireRenewalSession(t, f.db, later, old, refresher)
+				beforeReads := refresher.queueReads
+				if !released.SignaturesReleased || released.CanRecover(time.Now().Unix()) {
+					t.Fatal("released shares became recoverable")
+				}
+				fresh.Offchain = refresher
+				if _, _, err := fresh.reviewEscrowFunding(t.Context(), later, old); err != nil || refresher.queueReads != beforeReads || refresher.calls != wantCalls {
+					t.Fatal("in-flight batch was replaced")
 				}
 				if len(old.Evidence) != 2 {
 					t.Fatal("concurrent evidence missing")
@@ -2058,7 +2194,7 @@ try {
 					t.Fatal("fresh owner failed to reconcile finalized renewal")
 				}
 				opener.call(t, "arbiter", arbiterSigned(t, f.authority, current, "review", map[string]any{"at": time.Now().Unix()}), 200, &reviewOut)
-				if refresher.calls != 1 {
+				if refresher.calls != wantCalls {
 					t.Fatal("review repeated escrow registration")
 				}
 				refreshedTrade := reviewOut.Trade
@@ -2147,8 +2283,7 @@ try {
 				buildBundles := func(proposal wire.Trade, details market.TradeDetails) map[string]market.Submission {
 					market.PutDetails(&proposal, details)
 					encoded, _ := json.Marshal(proposal)
-					bundleCmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {verifyDispute} from './web/src/trade/model.ts';const t=JSON.parse(process.argv[1]);verifyDispute(t);const w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
-					bundleCmd.Dir = "../../.."
+					bundleCmd := walletfixture.Command(t.Context(), `import {CSVMultisigTapscript} from '@arkade-os/sdk';import {payoutTemplate} from './web/src/trade/model.ts';import {psbtString} from './web/src/wallet/psbt.ts';import {verifyDispute} from './web/src/trade/model.ts';const t=JSON.parse(process.argv[1]);verifyDispute(t);const w={serverUnrollScript:CSVMultisigTapscript.decode(Uint8Array.from(Buffer.from(process.argv[2],'hex')))},bundles={};for(const executor of ['buyer','seller']){const d=JSON.parse(t.details);d.executor=executor;t.details=JSON.stringify(d);const x=payoutTemplate(w,t);bundles[executor]={signedArkTx:psbtString(x.arkTx),checkpointTxs:x.checkpoints.map(psbtString),pendingProof:psbtString(x.proof)}}process.stdout.write(JSON.stringify(bundles));`, string(encoded), f.authority.CheckpointScript)
 					bundleRaw, e := bundleCmd.Output()
 					if e != nil {
 						t.Fatalf("TS verifyDispute + payoutTemplate on refreshed locks failed: %v", e)
@@ -2406,8 +2541,7 @@ func TestSweptMakerBondReturnsOnlyToOriginalWallet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "--import", "tsx", "--input-type=module", "-e", `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{const refresh=await signDisputeRefresh(f.maker,f.member,f.trade);process.stdout.write(JSON.stringify({trade:f.trade,refresh,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
-	cmd.Dir = "../../.."
+	cmd := walletfixture.Command(t.Context(), `import {withdrawalCryptoFixture} from './web/test/trade-fixture.ts';import {signDisputeRefresh} from './web/src/wallet/trade.ts';const f=await withdrawalCryptoFixture('buyer',process.argv[1]);try{const refresh=await signDisputeRefresh(f.maker,f.member,f.trade);process.stdout.write(JSON.stringify({trade:f.trade,refresh,checkpoint:f.checkpointTapscript}));}finally{f.close();}`, authority.PublicKey)
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("SDK maker proof: %v, %s", err, raw)

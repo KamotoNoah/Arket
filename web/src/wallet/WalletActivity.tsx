@@ -1,14 +1,16 @@
 import {showReceiveReceipts} from "./receive-observations";
+import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { wallet } from "./client";
 import {ActivityRow,ActivityReceipt,type Confirmation} from "./ActivityView";
 import {LightningReceipt} from "./LightningReceipt";
 import { Button, Empty, Notice } from "../ui/controls";
-import { SuccessSplash, type PaymentSplash } from "../ui/SuccessSplash";
+import { SuccessSplash } from "../ui/SuccessSplash";
+import { feedbackHaptic } from "../ui/feedback";
 import type { WalletState } from "./types";
 import type {Trade} from "../protocol";
 import {participantRole} from "../trade/lifecycle";
-import {celebratable,activityOrder} from "./activity-presentation";
+import {celebratable,activityOrder,markPaymentSeen} from "./activity-presentation";
 import type {
   WalletActivity as Entry,
   ActivityList,
@@ -51,6 +53,7 @@ const noBindings={txids:[] as string[],spends:[] as import("../trade/activity").
 export function WalletActivity({
   state,
   visible,
+  hideSplashAmount,
   openWallet,
   onSettings,
   list = true,
@@ -58,6 +61,7 @@ export function WalletActivity({
 }: {
   state: WalletState;
   visible: boolean;
+  hideSplashAmount?: boolean;
   openWallet: () => void;
   onSettings: () => void;
   // Home keeps this owner for its observed-payment confirmation and renders no
@@ -69,7 +73,7 @@ export function WalletActivity({
     [localRows,setLocalRows]=useState<Entry[]>([]),
     [loaded, setLoaded] = useState(false),
     [loading, setLoading] = useState(false),
-    [splash, setSplash] = useState<PaymentSplash>();
+    [splashID, setSplashID] = useState<string>();
   // Rows already settled when this wallet opened, or already celebrated. Old
   // history must not applaud, and one row must not fire twice across refreshes.
   const settledBefore = useRef<Set<string> | null>(null);
@@ -96,31 +100,28 @@ export function WalletActivity({
   const [error, setError] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [selected,setSelected]=useState<string>();
-  useEffect(()=>{setSelected(undefined);},[visible,state.accountID,state.sessionActor]);
+  const splash = splashID ? items.find(row => row.id === splashID && celebratable(row)) : undefined;
+  const homeReceipt = !list && selected ? items.find(row => row.id === selected) : undefined;
+  useEffect(()=>{
+    setSelected(undefined);
+    setSplashID(undefined);
+  },[visible,list,state.accountID,state.sessionActor]);
   useEffect(() => {
     settledBefore.current = null;
-    setSplash(undefined);
   }, [state.accountID]);
   // One quiet celebration when the projection newly observes a payment. It is
   // feedback only: the row below stays the durable statement of what happened.
   useEffect(() => {
     if (!state.accountID || !loaded) return;
-    const settled = items.filter((row) => celebratable(row));
-    if (!settledBefore.current) {
-      settledBefore.current = new Set(settled.map((row) => row.id));
-      return;
-    }
-    const fresh = settled.filter((row) => !settledBefore.current!.has(row.id));
-    for (const row of fresh) settledBefore.current!.add(row.id);
-    if(visible&&fresh.length&&showReceiveReceipts(state.accountID,fresh))return;
-    // A burst is one batch of provider work, not one payment: stay quiet.
-    if (visible && fresh.length === 1)
-      setSplash({
-        id: fresh[0].id,
-        direction: fresh[0].direction,
-        amount: fresh[0].amount,
-        channel: fresh[0].kind === "Ark transfer" ? "Ark" : "Lightning",
-      });
+    const initial = !settledBefore.current;
+    const seen = settledBefore.current ??= new Set<string>();
+    const fresh = items.filter(row => celebratable(row) && markPaymentSeen(seen, row));
+    if (initial || !visible || !fresh.length) return;
+    if (fresh.some(row => row.direction === "in")) feedbackHaptic("confirm", 650);
+    if (showReceiveReceipts(state.accountID, fresh)) return;
+    // Don't interrupt another dialog or present a batch as a single payment.
+    if (fresh.length === 1 && !document.querySelector("dialog[open]"))
+      setSplashID(fresh[0].id);
   }, [items, loaded, visible, state.accountID]);
   const failed = useRef<{ before?: string; refresh: boolean } | undefined>(
     undefined,
@@ -173,7 +174,7 @@ export function WalletActivity({
       // already displayed rows can still be genuine new completions.
       if (before && settledBefore.current) {
         for (const row of result.items) {
-          if (celebratable(row)) settledBefore.current.add(row.id);
+          if (celebratable(row)) markPaymentSeen(settledBefore.current, row);
         }
       }
       displayed.current = mergeActivityPage(displayed.current, result);
@@ -236,8 +237,13 @@ export function WalletActivity({
   return (
     <>
     {visible && splash && (
-      <SuccessSplash splash={splash} onDone={() => setSplash(undefined)} />
+      <SuccessSplash key={splash.id}
+        splash={{id:splash.id, amount:splash.amount, direction:splash.direction,
+          channel:splash.kind==="Ark transfer"?"Ark":"Lightning"}}
+        hideAmount={hideSplashAmount} onDone={() => setSplashID(undefined)}
+        onReceipt={() => {setSplashID(undefined);setSelected(splash.id);}} />
     )}
+    {visible && homeReceipt && <ActivityReceipt row={homeReceipt} onClose={()=>setSelected(undefined)}/>}
     {list && <section aria-label="Wallet activity" aria-busy={loading} hidden={!visible}>
       <div className="activity-toolbar">
         <p className="caption">
@@ -249,6 +255,7 @@ export function WalletActivity({
           disabled={loading || !state.connected}
           onClick={() => void load(undefined, true)}
         >
+          <RefreshCw aria-hidden="true" className={loading?"pending-icon":undefined}/>
           Refresh
         </Button>
       </div>

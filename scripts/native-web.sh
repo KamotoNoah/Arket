@@ -56,5 +56,8 @@ build_linux_desktop() {
       "--remap-path-prefix=" + path + "=" + [".", "cargo", "target"][i])));
   ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}")
   cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
-    build --locked --release --manifest-path native/Cargo.toml
+    build --locked --release --manifest-path native/Cargo.toml || return
+  local dest="${CARGO_TARGET_DIR:-native/target}/release"
+  install -m 755 native/install-links.sh "$dest/install-links.sh"
+  install -m 644 native/icons/icon.png "$dest/arket-icon.png"
 }

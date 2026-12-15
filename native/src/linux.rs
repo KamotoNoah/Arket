@@ -4,8 +4,16 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 mod connection;
 #[path = "desktop_notice.rs"]
 mod desktop_notice;
+#[path = "payment_request.rs"]
+mod payment_request;
+#[cfg_attr(target_os = "linux", path = "platform/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+#[cfg_attr(windows, path = "platform/windows.rs")]
+mod platform;
 #[path = "tor.rs"]
 mod tor;
+#[path = "workspace.rs"]
+mod workspace;
 
 use std::{
     fs::{self, File},
@@ -14,9 +22,8 @@ use std::{
     sync::Mutex,
 };
 use tauri::{
-    menu::{Menu, MenuItem, Submenu},
-    webview::NewWindowResponse,
-    AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    webview::NewWindowResponse, AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 use tor::TorProxy;
 
@@ -65,11 +72,19 @@ fn saved_choice(directory: &Path) -> io::Result<Option<Choice>> {
 }
 
 fn local_origin(url: &tauri::Url) -> bool {
+    if url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
     if cfg!(windows) {
         url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
     } else {
         url.scheme() == "tauri" && url.host_str() == Some("localhost")
     }
+}
+
+fn wallet_page(url: &tauri::Url) -> bool {
+    // WebKitGTK reports the bundled index as tauri://localhost with no slash.
+    local_origin(url) && matches!(url.path(), "" | "/" | "/index.html")
 }
 
 fn local_window<'a>(
@@ -79,7 +94,11 @@ fn local_window<'a>(
 ) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .on_navigation(move |url| {
-            local_origin(url) && (page != "connection.html" || url.path() == "/connection.html")
+            if page == "connection.html" {
+                local_origin(url) && url.path() == "/connection.html"
+            } else {
+                wallet_page(url)
+            }
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
 }
@@ -92,11 +111,8 @@ async fn open_telegram(
     window: WebviewWindow,
     state: State<'_, Connection>,
 ) -> Result<(), &'static str> {
-    if window.label() != "main"
+    if workspace::wallet_only(&window).is_err()
         || !window.is_focused().unwrap_or(false)
-        || !window.url().is_ok_and(|url| {
-            local_origin(&url) && url.port().is_none() && matches!(url.path(), "/" | "/index.html")
-        })
         || state.runtime.lock().unwrap().choice.is_none()
         || !crate::telegram_link::valid(&link)
     {
@@ -165,7 +181,10 @@ fn open_wallet(
         #[cfg(target_os = "linux")]
         let binary = PathBuf::from("/usr/bin/arti");
         #[cfg(not(target_os = "linux"))]
-        let binary = app.path().resource_dir()?.join(if cfg!(windows) { "arti.exe" } else { "arti" });
+        let binary =
+            app.path()
+                .resource_dir()?
+                .join(if cfg!(windows) { "arti.exe" } else { "arti" });
         Some(TorProxy::start(
             &binary,
             &directory.join("tor"),
@@ -174,23 +193,21 @@ fn open_wallet(
     } else {
         None
     };
-    let item = MenuItem::with_id(
-        app,
-        "connection-settings",
-        "Connection…",
-        true,
-        Some("Ctrl+,"),
-    )?;
-    let submenu = Submenu::with_items(app, "Settings", true, &[&item])?;
-    let help_center = MenuItem::with_id(app, "help-center", "Help Center", true, None::<&str>)?;
-    let help = Submenu::with_items(app, "Help", true, &[&help_center])?;
-    let menu = Menu::with_items(app, &[&submenu, &help])?;
+    let menu = workspace::menu(app)?;
     let mut builder = local_window(app, "main", "index.html")
-        .title("Arket · Mutinynet")
+        .title(if app.config().identifier == "org.arket.mainnet" {
+            "Arket · Mainnet"
+        } else {
+            "Arket · Mutinynet"
+        })
         .inner_size(1080.0, 760.0)
         .min_inner_size(360.0, 520.0);
     #[cfg(target_os = "macos")]
-    app.set_menu(menu)?;
+    {
+        app.set_menu(menu)?;
+        builder = builder
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+    }
     #[cfg(not(target_os = "macos"))]
     {
         builder = builder.menu(menu);
@@ -208,7 +225,9 @@ fn open_wallet(
             );
         }
     }
-    builder.build()?;
+    let _wallet = builder.build()?;
+    #[cfg(windows)]
+    platform::watch(&_wallet);
     Ok(proxy.map(|(process, _)| process))
 }
 
@@ -240,19 +259,25 @@ fn tor_progress(state: State<'_, Connection>) -> (u8, String, bool) {
 
 // Logout hands the installation back to its connection choice. No wallet
 // page stays open, and the previous choice is not reused for the next wallet.
-#[cfg_attr(windows, tauri::command(async))]
-#[cfg_attr(not(windows), tauri::command)]
-fn leave_wallet(window: WebviewWindow, state: State<'_, Connection>) -> Result<(), &'static str> {
+#[tauri::command]
+async fn leave_wallet(
+    window: WebviewWindow,
+    state: State<'_, Connection>,
+) -> Result<(), &'static str> {
     if window.label() != "main" {
         return Err("Open the wallet first.");
     }
+    let app = window.app_handle();
+    desktop_notice::reset(app).await;
+    app.state::<payment_request::Inbox>().clear();
+    workspace::disable(app);
     let mut runtime = state.runtime.lock().unwrap();
     #[cfg(not(windows))]
     open_connection(window.app_handle()).map_err(|_| "Could not open Connection settings.")?;
     runtime.tor.take();
     #[cfg(not(windows))]
     if let Some(main) = window.app_handle().get_webview_window("main") {
-        main.close().map_err(|_| "Could not close the wallet.")?;
+        main.destroy().map_err(|_| "Could not close the wallet.")?;
     }
     match fs::remove_file(state.directory.join("connection")) {
         Ok(()) => (),
@@ -311,20 +336,36 @@ fn set_connection(
 }
 
 pub fn run() {
+    use tauri_plugin_window_state::StateFlags;
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![connection_choice, set_connection, tor_progress, leave_wallet, open_telegram, desktop_notice::trade_notification])
-        .on_menu_event(|app, event| {
-            let script = if event.id() == "connection-settings" {
-                "window.dispatchEvent(new Event('arket-connection-settings'))"
-            } else if event.id() == "help-center" {
-                "window.dispatchEvent(new Event('arket-help-center'))"
-            } else {
-                return;
-            };
-            if let Some(wallet) = app.get_webview_window("main") {
-                let _ = wallet.eval(script);
-            }
-        })
+        .manage(workspace::Workspace::default())
+        .manage(payment_request::Inbox::default())
+        .manage(desktop_notice::Schedule::default())
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            payment_request::launch(app, args.into_iter().skip(1));
+            workspace::focus(app);
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .with_filter(|label| label == "main")
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            connection_choice,
+            set_connection,
+            tor_progress,
+            leave_wallet,
+            open_telegram,
+            desktop_notice::trade_notification,
+            desktop_notice::sync_reminders,
+            workspace::desktop_status,
+            workspace::copy_private,
+            workspace::protect_screen,
+            payment_request::take_payment_request
+        ])
+        .on_menu_event(workspace::menu_event)
+        .on_window_event(workspace::window_event)
         .setup(|app| {
             let directory = app.path().app_config_dir()?;
             let mut builder = fs::DirBuilder::new();
@@ -349,6 +390,13 @@ pub fn run() {
                 }
                 Err(err) => return Err(err.into()),
             }
+            platform::init(app.handle());
+            payment_request::launch(
+                app.handle(),
+                std::env::args_os()
+                    .skip(1)
+                    .map(|s| s.into_string().unwrap_or_default()),
+            );
             let choice = saved_choice(&directory)?;
             let mut runtime = Runtime { choice, tor: None };
             if let Some(choice) = choice {
@@ -370,6 +418,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to start Arket")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            match &event {
+                RunEvent::Reopen { .. } => workspace::focus(app),
+                RunEvent::Opened { urls, .. } => {
+                    payment_request::launch(app, urls.iter().map(ToString::to_string));
+                    workspace::focus(app);
+                }
+                _ => {}
+            }
             if matches!(event, RunEvent::Exit) {
                 let state = app.state::<Connection>();
                 state.runtime.lock().unwrap().tor.take();
@@ -389,5 +446,28 @@ mod tests {
         assert!(Choice::parse("fallback").is_err());
         assert!(Choice::parse("tor").unwrap() == Choice::Tor);
         assert!(Choice::parse("direct").unwrap() == Choice::Direct);
+    }
+
+    #[test]
+    fn desktop_bridge_accepts_only_the_bundled_wallet_page() {
+        let origin = if cfg!(windows) {
+            "http://tauri.localhost"
+        } else {
+            "tauri://localhost"
+        };
+        let allowed = |address: &str| wallet_page(&tauri::Url::parse(address).unwrap());
+        for suffix in ["", "/", "/index.html", "/#help"] {
+            assert!(allowed(&format!("{origin}{suffix}")));
+        }
+        for suffix in [
+            ":8181/",
+            "/connection.html",
+            "/assets/index.html",
+            ".example/",
+        ] {
+            assert!(!allowed(&format!("{origin}{suffix}")));
+        }
+        assert!(!allowed(&origin.replace("://", "://user@")));
+        assert!(!allowed("https://localhost/"));
     }
 }

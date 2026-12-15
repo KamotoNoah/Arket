@@ -28,10 +28,17 @@ for(const width of [1440,390])test(`ordinary receipts survive reload and open wi
     // row below stays the durable statement of what happened.
     const splash=payer.getByRole("status").filter({hasText:"Payment received"});
     await expect(splash).toBeVisible({timeout:30000});
-    await expect(splash).toContainText("42,000");
+    await expect(splash).toContainText("+42,000");
     await expect(splash).toContainText("sats");
     await expect(splash).toContainText("Ark");
     await uiCapture(payer,"splash","received",true);
+    if(width===390){
+      await payer.locator(".splash-card").getByRole("button",{name:"View receipt"}).click();
+      const receipt=payer.getByRole("dialog",{name:"Bitcoin received"});
+      await expect(receipt.getByText("42,000 sats",{exact:true})).toBeVisible();
+      await receipt.getByRole("button",{name:"Done"}).click();
+      await expect(payer.locator("[data-wallet-balance]")).toBeVisible();
+    }
     await expect(payer.locator(".splash-card")).toHaveCount(0,{timeout:15000});
     for(const amount of [10000,11000])await runWalletJourney(receiver,payer,{rail:"ark",amount},()=>{});
     for(const [role,page] of [["sender",payer],["recipient",receiver]] as const){
@@ -211,6 +218,28 @@ test("a completion crossing the first page boundary updates in place without los
     await expect(f.activity.locator("[data-wallet-activity-id]")).toHaveCount(51);
     expect(await first!.evaluate(node=>node.isConnected)).toBe(true);
     expect(Math.abs((await f.row("entry-6").boundingBox())!.y-anchor!.y)).toBeLessThan(2);
+    await f.unchanged();
+  }finally{await f.close();}
+});
+
+test("a new credit opens its own receipt and a second payment leaves that receipt alone",async({browser})=>{
+  const rows=pending(2).map((row,i)=>({...row,direction:"in" as const,amount:i?900:12500}));
+  const f=await pagedWallet(browser,rows.length,rows);
+  try{
+    await f.page.emulateMedia({reducedMotion:"reduce"});
+    const card=f.page.locator(".splash-card");
+    await expect(card).toHaveCount(0);
+    f.complete("entry-0");await f.hint();
+    await expect(card).toContainText("+12,500");
+    expect(await card.evaluate(node=>node.getAnimations({subtree:true}).length)).toBe(0);
+    await card.getByRole("button",{name:"View receipt"}).press("Enter");
+    const receipt=f.page.getByRole("dialog",{name:"Bitcoin received"});
+    await expect(receipt.getByText("12,500 sats",{exact:true})).toBeVisible();
+    f.complete("entry-1");await f.hint();
+    await expect(f.row("entry-1")).toHaveAttribute("data-status","completed");
+    await expect(receipt.getByText("12,500 sats",{exact:true})).toBeVisible();
+    await receipt.getByRole("button",{name:"Done"}).click();
+    await expect(card).toHaveCount(0);
     await f.unchanged();
   }finally{await f.close();}
 });

@@ -36,6 +36,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   clockOffset?:number;extraServiceRelays?:string[];bitcoinDisputes?:boolean;telegram?:boolean;
   verifyArkScripts?:boolean;
   signedSwapCheckpoint?:(script:string)=>boolean;
+  beforeArkFinalize?:()=>Promise<void>;
   bitcoinHandler?:(request:import("node:http").IncomingMessage,response:import("node:http").ServerResponse)=>Promise<boolean>}={}){
   // The suite runner prebuilds once. Direct SDK/test callers build on first
   // use and publish atomically when several processes share a checkout.
@@ -72,7 +73,9 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
   const raw=new Map<string,string>(),deposits=new Map<string,{txid:string;vout:number;value:number;status:typeof status;spent:boolean}[]>();
   const coins:{outpoint:{txid:string;vout:number};amount:string;script:string;commitmentTxids:string[];createdAt:string;expiresAt:string;
     isPreconfirmed:boolean;isSwept:boolean;isUnrolled:boolean;isSpent:boolean;spentBy:string;settledBy:string;arkTxid:string}[]=[];
-  const requiresForfeit=(coin:typeof coins[number])=>!coin.isSwept && Number(coin.expiresAt)>Math.floor(Date.now()/1000);
+  // Ark still allocates a connector to an expired contract coin until it is
+  // swept. The indexer can already list that same coin as recoverable.
+  const requiresForfeit=(coin:typeof coins[number])=>!coin.isSwept&&!coin.isUnrolled;
   const historical:typeof coins=[];
   const stream=new Set<ServerResponse>(),hints=new Set<ServerResponse>();
   const bitcoinRequests:string[]=[];
@@ -320,6 +323,7 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           }
           return json(result);
         }
+        if(options.beforeArkFinalize)await options.beforeArkFinalize();
         calls.finalizeArk++;const result=pending.get(data.arkTxid);
         if(!result)throw new Error("missing pending Ark claim");
         const tx=decode(result.finalArkTx),now=Math.floor(Date.now()/1000);
@@ -400,9 +404,10 @@ export async function boardingFixture(options:{fundingLifetime?:number;executor?
           const matches=url.searchParams.getAll("scripts").includes(coin.script)||
             url.searchParams.getAll("outpoints").includes(`${coin.outpoint.txid}:${coin.outpoint.vout}`);
           if(!matches||!options.signedSwapCheckpoint?.(coin.script))return matches;
-          if(url.searchParams.get("spendableOnly")==="true")return !coin.isSpent&&requiresForfeit(coin);
+          const expired=Number(coin.expiresAt)<=Math.floor(Date.now()/1000);
+          if(url.searchParams.get("spendableOnly")==="true")return !coin.isSpent&&!coin.isSwept&&!expired;
           if(url.searchParams.get("spentOnly")==="true")return coin.isSpent;
-          if(url.searchParams.get("recoverableOnly")==="true")return !coin.isSpent&&!requiresForfeit(coin);
+          if(url.searchParams.get("recoverableOnly")==="true")return !coin.isSpent&&(coin.isSwept||expired);
           return true;
         })});
       }

@@ -184,8 +184,9 @@ saves the exact operation before dispatch. The Go service
 checks scoped execution authority and retains the encrypted recovery record.
 It forwards the authorized SDK submit/finalize requests to the Ark provider.
 
-**Optional automatic funding.** A seller listing one fixed fiat amount can
-set aside the quoted sale amount when publishing. For a 100,000-sat quote
+**Optional automatic funding.** Sellers can enable **Fund sales automatically**
+in Wallet settings. It is off by default. Before publishing a new fixed-amount offer,
+the seller reviews the reserve at the current rate. For a 100,000-sat quote
 and a 5,000-sat bond, the transaction locks 5,000 sats under the offer
 contract and sends 100,000 sats to the seller's own trade address. Only the
 bond is subject to the no-show penalty. The seller needs both amounts up front, and
@@ -456,7 +457,7 @@ a matching total does not make different destination scripts interchangeable.
 | --- | --- | --- |
 | Pair maker bond | The buyer-maker moves the full deposit. The seller-maker combines the deposit and wallet funds into one output for deposit plus principal. Any change goes to the maker’s signed address. | Maker + A + P on the deposit. Wallet owner + P on added inputs. [Wallet](web/src/wallet/mixed-pairing.ts) · [Coordinator](server/internal/market/mixed_pairing.go) |
 | Normal release | Both paired locks → buyer's script: principal + buyer bond − buyer fee; seller's script: seller bond − seller fee; coordinator's fee script: both fees. | B + S + P. Buyer signs first; seller signs the saved transaction after confirming fiat receipt. [Output and signature checks](server/internal/market/funded.go); [same-total wrong-recipient test](server/internal/market/funded_test.go); [wallet signing and recovery](web/src/wallet/trade.ts). |
-| Release after verified renewal | Both replacement locks → the same amounts and scripts as normal release, including both fees. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
+| Release after verified renewal | Both replacement locks → the same amounts and recipients as normal release, including both fees. A verified provider key change also updates the receiving scripts. | S + A + P. The buyer's signed payment report and the seller's exact proposal must agree. [Coordinator checks](server/internal/market/renewed_release.go) · [Wallet signing and recovery tests](web/src/wallet/renewed-release.test.ts) |
 | Dispute payout | Both paired locks → buyer, seller and arbiter scripts with the exact sats derived from the signed allocation matrix; omit zero awards. | Selected trader + A + P. The other trader cannot replace the selected executor, even if both were eligible. [Ruling verification](server/internal/market/dispute.go); [competing approvals](server/internal/httpapi/trade_test.go); [wallet branch tests](web/src/wallet/dispute.test.ts). |
 | Unmatched withdrawal | Original publication deposit → full value to the maker's script. | Maker + A + P, or A + P for the [timed return](server/internal/market/maker_penalty.go). |
 | Losing take or maker timeout | Taker output → full contribution to the taker's script. | Taker + A + P. [Losing take](server/internal/market/take.go) · [Timeout claim](server/internal/market/early_cancel.go) |
@@ -595,14 +596,19 @@ The wallet prefers longer-lived funding inputs for escrow.
 
 - **Permission.** The buyer signs a zero-fee renewal with the initial
   payout. An opening dispute supplies a new permission for that pair.
-  The trader signs the registration and partial forfeits. The arbitrator
-  co-signs. The provider executes the batch.
+  The trader signs the registration, partial forfeits and expiring proofs
+  for queue lookup and cancellation. The arbitrator co-signs. The provider
+  executes the batch.
 - **Timing.** The coordinator can use a saved free permission within
   48 hours of the earliest expiry, or for recoverable swept outputs.
   Both traders can be offline for that batch. A ruling needs at least
   48 hours of observed escrow lifetime.
+- **Provider rotation.** An unlocked participant can authorize an earlier
+  renewal to a pinned successor while Ark still accepts the old key. Both
+  escrow scripts and the receiving scripts change only the provider key.
+  [Wallet checks](web/src/trade/model.ts) · [Coordinator checks](server/internal/market/rotation.go).
 - **Continuity.** Arket verifies that the recorded batch retired both inputs
-  and recreated both scripts and amounts. A renewal clears obsolete payout
+  and recreated both amounts under the approved scripts. A renewal clears obsolete payout
   signatures and retires any pending cancellation proposal. The original
   deadlines and any signed payment report survive.
 - **Next approval.** Each replacement pair needs a new signature. Either
@@ -611,9 +617,10 @@ The wallet prefers longer-lived funding inputs for escrow.
   selected trader's explicit review.
 - **Fees.** The coordinator rechecks the provider's policy. Any charge
   requires a separate wallet input and approval of the exact fee and change.
-  Before registration a verified change can retire that approval. A lost
-  registration reply can leave the batch pending indefinitely. Retries use
-  the original receipt and keep uncertain inputs reserved.
+  A verified fee change can retire an unstarted approval. After an interrupted
+  registration, the same reservation stays in place until the original
+  batch completes or [queue recovery](server/internal/httpapi/renewal_recovery.go)
+  establishes that signing cannot complete and clears the stale request.
 
 Before the payment report, the buyer's wallet can sign a replacement payout.
 After the report the seller can follow [Step 6](#step-6-the-seller-confirms-receipt-and-releases)
@@ -669,8 +676,9 @@ verified payout to the coordinator. Completion needs the required signatures,
 transaction history, usable delayed inputs and Bitcoin confirmation.
 
 A phrase restores keys. Recovering an interrupted operation also requires
-the signed history and any necessary provider records. A lost registration
-reply can leave the intent ID unknown. Recovering that ID alone cannot
-reconstruct a lost one-time MuSig signing session. Arket keeps the original
-authorization and input reservations while the outcome is uncertain.
+the signed history and any necessary provider records. A lost renewal
+registration reply can usually be recovered before private signing shares
+leave the coordinator. Recovering the intent ID alone cannot reconstruct a
+lost one-time MuSig signing session. Arket keeps the original authorization
+and input reservations while the outcome is uncertain.
 Standalone recovery without Arket remains outside the supported workflow.

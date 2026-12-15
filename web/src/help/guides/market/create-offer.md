@@ -16,7 +16,9 @@ With **Amount range**, you still get one trade. If you offer $50 to $100 and som
 
 ## Can my wallet fund a sale automatically?
 
-For a single amount, choose **Set aside** when reviewing your sell offer. Only the deposit goes into escrow at publication. The sale amount stays in your wallet, reserved for this offer. Anyone who sees the transaction can link the two amounts.
+By default, you [fund the sale yourself](../start/first-trade.md#secure-the-trade) after a buyer accepts. To automate this step, turn on **Settings → Wallet settings → Fund sales automatically**. It applies to new fixed-amount sell offers from this wallet on this device. Existing offers keep their original terms.
+
+Check the amount marked **Reserved for automatic funding** before you publish. Only the deposit goes into escrow at publication. The sale amount stays in your wallet, but you can’t spend it elsewhere while it’s reserved. Pausing keeps the reservation. Closing an unmatched offer frees the sats. Anyone who sees the transaction can link the two amounts.
 
 On a match, your unlocked wallet checks the buyer’s deposit and the new price. If the sale needs more sats, would leave 1–329 sats in change, or can’t use the reserved funds, review funding in **Your trades**. Always check your bank before releasing Bitcoin.
 
@@ -36,7 +38,9 @@ Your [Ark funds](../wallet/renewal.md) need to last past both deadlines, with ti
 
 Keep account details out of **Public instructions**. Share them in [trade chat](../how/nostr.md#where-should-i-share-payment-details) after a match.
 
-**Create offer draft** saves your terms privately until the draft expires. Find it in **Your trades → Unpublished offers**. Lock your deposit to publish.
+Check your terms on the review screen. Choose **Change persona** to get a new name and portrait for this offer. **Create offer draft** saves your terms privately until the draft expires. Find it in **Your trades → Unpublished offers**.
+
+Lock your deposit to publish. If you need more sats, [add them from the draft](../wallet/receive.md#fund-a-trade) and review the deposit when they arrive.
 
 If you’ll be away, choose **Pause offer** under **Your trades → Your public offers**. The listing clock keeps running and your deposit stays locked. Resume before expiry or [close for a full return](../problems/cancel-dispute.md#can-i-get-my-deposit-back).
 

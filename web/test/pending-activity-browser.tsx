@@ -1,5 +1,6 @@
 import {fetchRate,fetchWindowPolicies} from "../src/trade/client";
-import {act,useState} from "react";
+import {useState} from "react";
+import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
 import {OfferWizard} from "../src/trade/OfferWizard";
 import {WalletActivity} from "../src/wallet/WalletActivity";
@@ -10,11 +11,10 @@ import type {WalletState} from "../src/wallet/types";
 import {paymentMethods} from "../src/trade/catalog";
 import {offerPresets} from "../src/wallet/storage";
 import {deriveKeys,newPhrase} from "../src/wallet/keys";
-import "../src/ui/app.css";
+import "../src/ui/screens.css";
 
 const deferred=()=>{let resolve!:()=>void;return {promise:new Promise<void>(done=>resolve=done),resolve:()=>resolve()};};
 const setup=()=>{
- Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
  document.body.replaceChildren();
  const host=document.createElement("div");document.body.append(host);return createRoot(host);
 };
@@ -58,9 +58,9 @@ export async function templateFixture(){
  function Screen(){const [scope,setScope]=useState({account:"A",open:false,draft:0});show=(account,open)=>{if(activeAccount!==account){activeAccount=account;session++;}setScope(old=>({...old,account,open}));};
   return <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} key={`${scope.account}:${scope.draft}`} {...scope} presetStore={stores.get(scope.account)} creating={false} error="" onCreate={async()=>{stats.offers++;setScope(old=>({...old,open:false,draft:old.draft+1}));}} onClose={()=>show(scope.account,false)}/>;
  }
- await act(async()=>root.render(<Screen/>));
+ flushSync(()=>root.render(<Screen/>));
  return {stats,saved:(account:string)=>offerPresets(keys.get(account)!),failRead:()=>{failed=true;},holdRead:()=>readGate=gate(),holdWrite:(fail=false)=>{writeGate=gate();writeGate.fail=fail;return writeGate;},
-  show:async(account="A",open=true)=>{await act(async()=>show(account,open));},close:async()=>{session++;await act(async()=>root.unmount());wallet.service=original;indexedDB.open=nativeOpen;}};
+  show:(account="A",open=true)=>flushSync(()=>show(account,open)),close:()=>{session++;root.unmount();wallet.service=original;indexedDB.open=nativeOpen;}};
 }
 
 export async function pendingActivityFixture(){
@@ -78,9 +78,9 @@ export async function pendingActivityFixture(){
   update=(next?:string)=>setState(old=>next?{...old,accountID:next,activityRevision:0}:{...old,activityRevision:(old.activityRevision??0)+1});
   return <WalletActivity key={state.accountID} state={state} visible openWallet={()=>{stats.financial++;}} onSettings={()=>{}}/>;
  }
- await act(async()=>root.render(<Screen/>));
- return {stats,release:async(error=false)=>{fail=error;await act(async()=>gate.resolve());},
-  hint:async()=>{await act(async()=>update());},settle:async()=>{fail=false;settled=true;await act(async()=>active.tradeHint(input.script));},
-  replace:async()=>{active.close();account="B";gate=deferred();fail=false;settled=false;active=create(account);await act(async()=>update(account));},
-  close:async()=>{active.close();gate.resolve();await act(async()=>root.unmount());wallet.activity=original;}};
+ flushSync(()=>root.render(<Screen/>));
+ return {stats,release:(error=false)=>{fail=error;gate.resolve();},
+  hint:()=>flushSync(()=>update()),settle:()=>{fail=false;settled=true;return active.tradeHint(input.script);},
+  replace:()=>{active.close();account="B";gate=deferred();fail=false;settled=false;active=create(account);flushSync(()=>update(account));},
+  close:()=>{active.close();gate.resolve();root.unmount();wallet.activity=original;}};
 }

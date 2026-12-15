@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"arket/server/internal/wire"
+	"arket/server/test/walletfixture"
 )
 
 func TestWalletCoordinatorFundingBoundaries(t *testing.T) {
-	cmd := marketSDKFixture(`import {fundingBoundaries} from './web/test/funding-boundaries.ts'; console.log(JSON.stringify(await fundingBoundaries()));`)
+	cmd := walletfixture.Command(t.Context(), `import {fundingBoundaries} from './web/test/funding-boundaries.ts'; console.log(JSON.stringify(await fundingBoundaries()));`)
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("wallet boundaries: %v\n%s", err, raw)

@@ -491,13 +491,15 @@ export class CoordinatorChannel{
   if(response.status>=400)throw new ServiceError(response.status,result.code??"unavailable",result.message??"The trade service could not complete this request.");
   return (response.status===204?undefined:result) as T;
  }
- observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void){
+ observe(after:string,onChange:(change:import("./protocol").Change)=>void,onState:(error?:Error)=>void,idle=()=>false){
   let stopped=false,cursor=after,running=false,again=false,attempt=0;
   let retry:ReturnType<typeof setTimeout>|undefined;
   const abort=new AbortController();
   const owned=()=>!stopped&&!this.closed;
   const refresh=async()=>{
-   if(!owned())return;
+   // A hidden installed wallet with no open commitments can defer public
+   // listing hints. Keep the authenticated cursor for one replay on wake.
+   if(!owned()||idle())return;
    clearTimeout(retry);
    if(running){again=true;return;}
    running=true;
@@ -523,6 +525,9 @@ export class CoordinatorChannel{
      again||=page.more;
      attempt=0;
      onState();
+     // If the wallet went idle during this read, keep its verified cursor.
+     // The next wake picks up any remaining pages from that exact position.
+     if(idle()){again=false;return;}
     }while(again&&owned());
     if(owned())retry=setTimeout(wake,5*60_000);
    }catch(error){

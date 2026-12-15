@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TorRoute } from "../wallet/types";
-import { resetTorConnection } from "../ConnectionChoice";
+import { ConnectionBrand, resetTorConnection } from "../ConnectionChoice";
 import { Button, Notice } from "./controls";
 
 const shell = (globalThis as { __TAURI__?: { core: { invoke<T>(command: string): Promise<T> } } }).__TAURI__?.core;
@@ -9,7 +9,7 @@ const waitingLines = [
   "Taking the scenic route",
   "Peeling another onion layer",
   "Lacing up the fox’s boots",
-  "Knocking on the back door",
+  "Lighting the market lanterns",
 ];
 
 export function useTorBootstrap(route: TorRoute | undefined) {
@@ -52,7 +52,7 @@ export function TorSplash({ route, report, online }: { route: TorRoute; report?:
     : percent ? "Connecting to Tor" : "Starting Tor";
   const waiting = online && route !== "retrying";
   return <div className="tor-splash">
-    <img src="/assets/brand/wordmark.svg" width="120" alt="" />
+    <ConnectionBrand/>
     <h1 aria-live="polite"><span key={title} className="progress-status-text">{title}</span></h1>
     <div className="tor-splash-meter">
       {waiting && <div className="tor-splash-lines" aria-hidden="true">

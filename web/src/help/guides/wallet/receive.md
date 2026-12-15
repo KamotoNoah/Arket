@@ -6,11 +6,17 @@ You trade with sats in your Ark wallet. Open Receive to see which methods your p
 
 To buy 100,000 sats by taking a seller’s offer, you’ll need [5,000 sats for the deposit](../market/deposits-fees.md) in your available balance.
 
-On Home, choose **Receive**. Scan the **Unified** QR code with the wallet you’re sending from. If it can’t read the code, open **Choose another QR format**.
+If you have 2,500 sats available, tap **Receive 2,500 sats** in the offer. The QR code includes the shortfall. A partial deposit reduces the suggested amount. Check any earlier invoice or shared code before paying again.
+
+Keep the trade open. Once the funds are spendable, check the price and approve the exact amount to lock. Someone else can still take the offer. If it closes, the sats stay in your wallet.
+
+You can also choose **Receive** on Home. Scan the **Unified** QR code with the wallet you’re sending from. If it can’t read the code, open **Choose another QR format**.
 
 On devices that support sharing, tap the QR code to share the payment details. You can also copy them using the button below the code.
 
 ![The QR menu with Unified selected and separate options for Ark, Bitcoin and Lightning.](../../../../public/assets/help/screens/receive-methods.webp "The Unified code can include an Ark address, a Bitcoin address and a Lightning request.")
+
+## Choose how to receive
 
 From another **Ark** wallet on the same network, send directly to your Ark address.
 
@@ -21,6 +27,12 @@ A receiving fee can leave you short of the deposit. Check **You receive in Ark**
 For an **on-chain deposit**, choose **Bitcoin**. Keep Arket open after confirmation so it can convert the deposit to Ark. Only free conversions run automatically. Otherwise, **Review conversion** shows the fee and what you’ll receive.
 
 > If Arket shows **Mutinynet**, use test sats only.
+
+## Open a request to pay someone
+
+Share a single address, invoice or QR image with Arket on your phone. If you use an iPhone, open Arket after sharing. On desktop, drop a QR image into the wallet or open a payment link with Arket.
+
+Unlock the wallet and check **Send**. Verify the recipient, amount and fee before you approve. If you were already reviewing something else, finish or close it first. You can always paste the request into an empty recipient field.
 
 ## Withdraw to a Bitcoin address
 

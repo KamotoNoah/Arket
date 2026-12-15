@@ -6,6 +6,18 @@ import type {WalletState} from "../web/src/wallet/types";
 // progress blocks a runner; this helper never retries a financial command.
 export const walletIdle=(page:Page,timeout=120000)=>expect(page.locator(".loading-status:visible")).toHaveCount(0,{timeout});
 
+export async function enterRestorePhrase(page: Page, phrase: string, ordinary = false) {
+  await page.getByRole("button", { name: ordinary ? "Import an ordinary wallet" : "Restore an Arket account", exact: true }).click();
+  if (ordinary) {
+    const confirm = page.getByRole("button", { name: "Continue with import", exact: true });
+    await expect(confirm).toBeDisabled();
+    await page.getByRole("checkbox", { name: /Arket trade recovery is not included/ }).check();
+    await confirm.click();
+  }
+  await page.getByLabel("Word 1", { exact: true }).fill(phrase);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+}
+
 export async function chooseReceiveFormat(scope:Page|Locator,name:"Ark"|"Bitcoin"|"Lightning"|"Unified"){
  const formats=scope.locator("details:has([aria-label='Receive method'])");
  await formats.waitFor();
@@ -59,14 +71,13 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
   await dialog.getByLabel("Public instructions",{exact:true}).fill(options.contractDescription);
  }
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- await expect(dialog.getByRole("button",{name:"Confirm offer terms",exact:true})).toBeVisible();
+ await expect(dialog.getByRole("button",{name:"Create offer draft",exact:true})).toBeVisible();
 }
 
 // Persona confirmation creates only the unfunded draft. The separate exact
 // deposit approval remains confirmTradeAction's responsibility.
 export async function confirmOffer(page:Page){
  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
- await dialog.getByRole("button",{name:"Confirm offer terms",exact:true}).click();
  await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();
 }
 

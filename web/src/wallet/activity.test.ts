@@ -1,7 +1,7 @@
 import {walletSnapshotWriter} from "./storage";
 import {toAtomicDecimal} from "@arkade-os/swap";
 import type {WalletActivity} from "./activity";
-import {celebratable} from "./activity-presentation";
+import {celebratable,markPaymentSeen} from "./activity-presentation";
 import {fixtureSwap} from "../../test/swap-record";
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -591,6 +591,16 @@ test("only an observed Ark or Lightning payment may celebrate",()=>{
   assert.equal(celebratable(row({status:"prepared"})),false);
   assert.equal(celebratable(row({status:"submitted"})),false);
   assert.equal(celebratable(row({status:"refunded"})),false);
+});
+
+test("a Lightning receipt replacing a raw Ark credit does not announce it again",()=>{
+  const seen=new Set<string>();
+  const raw=row({txid:"ab".repeat(32)});
+  const grouped=row({id:"lightning:42",kind:"Lightning receive",status:"completed",txid:raw.txid});
+  assert.equal(markPaymentSeen(seen,raw),true);
+  assert.equal(markPaymentSeen(seen,grouped),false);
+  assert.equal(markPaymentSeen(seen,{...grouped,txid:undefined}),false);
+  assert.equal(markPaymentSeen(seen,row({id:"same-amount",txid:"cd".repeat(32)})),true);
 });
 
 test("wallet display cache coalesces duplicate writes and retries the latest failed write",async()=>{

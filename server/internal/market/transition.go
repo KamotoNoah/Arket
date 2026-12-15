@@ -377,6 +377,7 @@ func CommitLockedTrade(
 		if c.Action == "evidence" && d.RefreshProof == nil {
 			d.Locks = currentDetails.Locks
 			d.RefreshProof = currentDetails.RefreshProof
+			d.DisputeRotations = currentDetails.DisputeRotations
 			PutDetails(next, d)
 		} else if c.Action == "ruling" && !slices.Equal(d.Locks, currentDetails.Locks) {
 			return wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."}, nil
