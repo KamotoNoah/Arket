@@ -350,6 +350,19 @@ export async function marketReadProbe(){
   await show("older-missing-reply");await until(()=>!!market.error);
   await emit("70");await until(()=>!market.error);await flush();
   samples.push({fixture:"missing recipient check remains retryable",summaryReads:oldReads().slice(offset).filter(row=>row.summary).length,detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,errorCleared:!market.error});
+  const checked:string[]=[];
+  wallet.tradeObserved=async row=>{
+   if(row.id===current.id)checked.push(row.revision);
+   return {recipientRecoveryRequired:false};
+  };
+  offset=oldReads().length;
+  await emit("71",20);await until(()=>oldReads().length>offset);
+  // The first summary still says 70. No second trade_changed arrives.
+  recipientRows[0]={...current,revision:"71"};
+  await until(()=>checked.includes("71")&&!market.privateError);await flush();
+  samples.push({fixture:"recipient catches up without another change",summaryReads:oldReads().slice(offset).filter(row=>row.summary).length,
+   detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,checked});
+  recipientRows[0]=current;
   await act(async()=>root.render(null));offset=oldReads().length;recipientNotices=0;
   let checkingRecipient=false,releaseRecipient!:()=>void;
   const recipientGate=new Promise<void>(resolve=>{releaseRecipient=resolve;});

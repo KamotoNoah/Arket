@@ -38,6 +38,10 @@ type Store struct {
 	Treasury *market.Treasury
 }
 
+type rowQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 func Open(ctx context.Context, url string) (*Store, error) {
 	p, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -344,6 +348,10 @@ func (s *Store) Listing(ctx context.Context, id string) (wire.Trade, error) {
 	return scanTrade(s.Pool.QueryRow(ctx, `SELECT `+tradeColumns+` FROM arket_v1.trades WHERE id=$1 AND state='listed' AND (coalesce((details::jsonb->>'publicUntil')::bigint,0)=0 OR (details::jsonb->>'publicUntil')::bigint>extract(epoch from clock_timestamp()))`, id))
 }
 func (s *Store) Trade(ctx context.Context, actors []string, id string, summary bool) (wire.Trade, error) {
+	return participantTrade(ctx, s.Pool, actors, id, summary)
+}
+
+func participantTrade(ctx context.Context, q rowQuerier, actors []string, id string, summary bool) (wire.Trade, error) {
 	columns, projection := tradeColumns, ""
 	if summary {
 		columns = tradeRecoverySummary
@@ -352,7 +360,7 @@ func (s *Store) Trade(ctx context.Context, actors []string, id string, summary b
 	}
 	var seq *string
 	var at *time.Time
-	trade, err := scanTrade(s.Pool.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2))`, id, actors), &seq, &at)
+	trade, err := scanTrade(q.QueryRow(ctx, `SELECT `+columns+`,recent.seq::text,recent.occurred_at FROM arket_v1.trades t`+projection+` LEFT JOIN LATERAL(SELECT seq,occurred_at FROM arket_v1.events WHERE trade_id=t.id AND kind='trade_changed' ORDER BY seq DESC LIMIT 1) recent ON true WHERE id=$1 AND (maker=ANY($2) OR taker=ANY($2))`, id, actors), &seq, &at)
 	trade.EventSeq = seq
 	if err == nil && !summary {
 		trade, err = participantView(trade, actors)

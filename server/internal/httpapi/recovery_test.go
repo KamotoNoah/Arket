@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"context"
 	"crypto/ed25519"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -89,6 +91,97 @@ func TestCoordinatorRecoveryExactDurabilityAndAuthenticatedArchive(t *testing.T)
 	}
 }
 
+func insertWriterTrade(t *testing.T, db *store.Store, c wire.WriterCommand, maker string) {
+	t.Helper()
+	details, err := json.Marshal(market.TradeDetails{Generation: c.Scope.Generation, Maker: market.Participant{Actor: maker}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,'draft','buyer',$2,100000,'USD',10000,$4,true,$3)`, c.Scope.TradeId, maker, string(details), market.PolicyID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWriterDispatchWithOneConnection(t *testing.T) {
+	for _, path := range []string{"trade", "take funding", "take return"} {
+		t.Run(path, func(t *testing.T) {
+			db, _ := setup(t)
+			cfg := db.Pool.Config()
+			cfg.MaxConns = 1
+			pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			authority, err := market.NewAuthority("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &executionTransport{}
+			api := &API{Store: &store.Store{Pool: pool}, TradeAuthority: authority, Offchain: transport}
+			device := newWriter(t, nil)
+			device.authority = authority.PublicKey
+			device.scope = scopedCommand(wire.WriterCommand{Key: device.key}, "00000001-0000-4000-8000-000000000001").Scope
+			id, payload, final := executionPayload(t)
+			submit := executionCommand(device, "1", id, "submit", payload)
+			c := submit.Authorization.Command
+			maker := device.key
+			grant := store.TakeWriterGrant{Actor: device.key, Funding: id, Return: randomToken()}
+			if path != "trade" {
+				// A taker can have a grant before becoming a participant.
+				maker = newWriter(t, nil).key
+				if path == "take return" {
+					grant.Funding, grant.Return = grant.Return, id
+				}
+				raw, err := json.Marshal(grant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(t.Context(), `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,202,$4)`,
+					market.WriterKey(c), "take-writer:"+id, randomToken(), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insertWriterTrade(t, api.Store, c, maker)
+			if out, err := api.Store.Writer(t.Context(), device.sign("claim", "0", "", "", "").Command); err != nil || out.Status != 200 {
+				t.Fatal("claim", out.Status, err)
+			}
+			execute := func(request wire.WriterExecution, want int) applicationResult {
+				t.Helper()
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				out, failure := api.executeWriterCall(ctx, request)
+				if failure != nil || out.Status != want || ctx.Err() != nil {
+					t.Fatalf("%s received %d %s, want %d: %v, %v", request.Authorization.Command.Phase, out.Status, out.Body, want, failure, ctx.Err())
+				}
+				return out
+			}
+			if path == "take return" {
+				// The grant alone cannot authorize a return.
+				if out := execute(submit, 503); !strings.Contains(string(out.Body), "financial_not_started") || transport.submits != 0 {
+					t.Fatal("return started without coordinator authorization")
+				}
+				if _, err := pool.Exec(t.Context(), `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+					authority.PublicKey, "take-return:"+grant.Funding, randomToken(), []byte("{}")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, request := range []wire.WriterExecution{submit, executionCommand(device, "1", id, "finalize", final)} {
+				first := execute(request, 200)
+				transport.preflightFail = true
+				again := execute(request, 200)
+				transport.preflightFail = false
+				if first.Replayed || !again.Replayed || string(first.Body) != string(again.Body) || first.Recovery.Signature == "" || first.Recovery.Signature != again.Recovery.Signature {
+					t.Fatal("exact replay changed the saved result or recovery receipt")
+				}
+			}
+			if transport.submits != 1 || transport.finalizes != 1 {
+				t.Fatalf("provider received %d submits and %d finalizations", transport.submits, transport.finalizes)
+			}
+		})
+	}
+}
+
 func TestCurrentTradeDispatchInterruptionAndScopedHandover(t *testing.T) {
 	for _, interrupted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "lost browser reply", true: "lost provider reply"}[interrupted], func(t *testing.T) {
@@ -108,10 +201,7 @@ func TestCurrentTradeDispatchInterruptionAndScopedHandover(t *testing.T) {
 			a.authority = authority.PublicKey
 			b.scope = scope
 			b.authority = authority.PublicKey
-			details, _ := json.Marshal(market.TradeDetails{Generation: scope.Generation, Maker: market.Participant{Actor: a.key}})
-			if _, err = db.Pool.Exec(context.Background(), `INSERT INTO arket_v1.trades(id,state,maker_role,maker,principal_sats,fiat_currency,fiat_minor,policy_id,fixture,details) VALUES($1,'draft','buyer',$2,100000,'USD',10000,$4,true,$3)`, scope.TradeId, a.key, string(details), market.PolicyID); err != nil {
-				t.Fatal(err)
-			}
+			insertWriterTrade(t, db, wire.WriterCommand{Scope: scope}, a.key)
 			requireWriter(t, server, a.sign("claim", "0", "", "", ""), 200)
 			id, payload, _ := executionPayload(t)
 			request := executionCommand(a, "1", id, "submit", payload)
@@ -250,6 +340,8 @@ func TestEncryptedRecoveryAndInputReservationCommitBeforeEffect(t *testing.T) {
 		t.Fatal("claim failed", err)
 	}
 	recovery := wire.StoredCoordinatorRecovery{Recovery: wire.CoordinatorRecovery{Account: device.key, TradeId: command.Scope.TradeId, Generation: command.Scope.Generation, OperationId: command.OperationId, Phase: "submit", Digest: randomToken(), Payload: `{"ciphertext":"fixture"}`}, Signature: "fixture storage receipt"}
+	insertWriterTrade(t, db, command, device.key)
+	dispatch := store.TradeDispatch{StoredCoordinatorRecovery: recovery, CheckTrade: func(wire.Trade, bool) error { return nil }}
 	ctx := context.Background()
 	if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION arket_v1.reject_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.command_id LIKE 'recovery:%' THEN RAISE EXCEPTION 'fixture storage unavailable'; END IF; RETURN NEW; END $$`); err != nil {
 		t.Fatal(err)
@@ -261,7 +353,7 @@ func TestEncryptedRecoveryAndInputReservationCommitBeforeEffect(t *testing.T) {
 	ready := func(context.Context) error { return nil }
 	effect := func(context.Context) ([]byte, error) { effects++; return []byte(`{}`), nil }
 	point := strings.Repeat("14", 32) + ":0"
-	if _, err := db.ExecuteWriter(ctx, command, &recovery, []byte(`{}`), ready, effect, point); err == nil || effects != 0 {
+	if _, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point); err == nil || effects != 0 {
 		t.Fatal("failed storage started an effect", err, effects)
 	}
 	var count int
@@ -282,12 +374,12 @@ func TestEncryptedRecoveryAndInputReservationCommitBeforeEffect(t *testing.T) {
 		}
 		return nil
 	}
-	first, err := db.ExecuteWriter(ctx, command, &recovery, []byte(`{}`), ready, effect, point)
+	first, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point)
 	if err != nil || first.Status != 200 || first.RecoverySignature != recovery.Signature || effects != 1 {
 		t.Fatal("durable effect failed", err, first.Status, effects)
 	}
 	// Lost response retries use the exact saved result, never another transmission.
-	second, err := db.ExecuteWriter(ctx, command, &recovery, []byte(`{}`), ready, effect, point)
+	second, err := db.ExecuteWriter(ctx, command, &dispatch, []byte(`{}`), ready, effect, point)
 	if err != nil || second.Status != 200 || string(first.Body) != string(second.Body) || effects != 1 {
 		t.Fatal("exact retry repeated an effect", err, effects)
 	}

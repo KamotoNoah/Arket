@@ -117,6 +117,7 @@ type CommandRow = {
     recovery?: {digest: string};
   };
   status: "pending" | "done" | "rejected";
+  transport?: { request: { id: string } };
   inputsRefused?: true;
 };
 
@@ -191,6 +192,18 @@ export async function retainRestoredCommand(id:string,signed:SignedTradeCommand,
 export function retainMatchReceipts(rows:readonly VerifiedMatch[],current:()=>void){
   return mergeSignedCommands(rows,current,({id,signed,receipt},existing)=>
     existing?.status==="done"?undefined:{...existing,id,signed:existing?.signed??signed,receipt,status:"done"});
+}
+
+// A delayed refusal must never overwrite a receipt or clear a newer attempt.
+// Only the reservation owner can retire previously accepted reserved inputs.
+export type CommandRefusal = {status:"rejected";transport?:undefined}|{status:"pending";transport:undefined};
+export function writeCommandRefusal(saved:CommandRow, change:CommandRefusal, current:()=>void){
+  return mergeSignedCommands([saved],current,(row,existing)=>{
+    if(!existing||existing.status==="done"||existing.inputsRefused||
+      existing.transport?.request.id!==row.transport?.request.id)
+      throw new Error("The saved command changed before the refusal was recorded.");
+    return {...existing,...change};
+  });
 }
 
 export async function rejectReservedCommand(row:{id:string;signed:SignedTradeCommand},current:()=>void){

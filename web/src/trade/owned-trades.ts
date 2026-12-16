@@ -24,7 +24,7 @@ export function ownedTrades(options:{
   const rows=new Map<string,Entry>();
   const ids=new Set<string>();
   const hints=new Map<string,TradeView>();
-  const recipients=new Map<string,bigint>();
+  const recipients=new Map<string,{revision:bigint;checked:boolean}>();
   const pendingCache=new Map<string,Trade>();
 
   function cacheDetails(trade:Trade){
@@ -57,7 +57,10 @@ export function ownedTrades(options:{
   }
 
   function hasRevision(kind:"detail"|"recipient",id:string,minimum=0n){
-    if(kind==="recipient")return (recipients.get(id)??-1n)>=minimum;
+    if(kind==="recipient"){
+      const check=recipients.get(id);
+      return !!check?.checked&&check.revision>=minimum;
+    }
     const entry=rows.get(id);
     return !!entry?.confirmed&&BigInt(entry.trade.revision)>=minimum;
   }
@@ -157,8 +160,14 @@ export function ownedTrades(options:{
     recipientHint(summary:Trade){
       if(!hasRevision("detail",summary.id,BigInt(summary.revision)))remember([summary]);
     },
+    // A change can advance the cursor before its summary or worker reply
+    // arrives. Keep the promised revision across reconnects for this account.
+    expectRecipient(id:string,revision:bigint){
+      if((recipients.get(id)?.revision??-1n)<revision)recipients.set(id,{revision,checked:false});
+    },
+    recipientTarget:(id:string)=>recipients.get(id)?.revision,
     recipientChecked(id:string,revision:bigint){
-      if(!hasRevision("recipient",id,revision))recipients.set(id,revision);
+      if((recipients.get(id)?.revision??-1n)<=revision)recipients.set(id,{revision,checked:true});
     },
   };
 }

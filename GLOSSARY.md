@@ -180,6 +180,9 @@ Signed consent kept for a later step, or for another party to execute, such as a
 **Command receipt**:
 The coordinator's stored result for one accepted command, returned again on an exact retry. It proves acceptance, never settlement.
 
+**Command refusal**:
+The coordinator's explicit rejection of a command or of one attempt to carry it out. A missing reply leaves the outcome uncertain.
+
 **Revision**:
 A trade's version. Every command names the revision it expects; the coordinator refuses a stale one under the trade-row lock.
 

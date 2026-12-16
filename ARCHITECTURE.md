@@ -232,6 +232,11 @@ After all grants arrive, the replacement page supersedes the provisional page.
 The client checks previously active or pending trades still missing from the
 authenticated reads. The same revision can satisfy that check. A live change
 promising a newer revision keeps its target across retries.
+For recipient recovery, the account projection retains the highest promised
+revision across reconnects. Private reads check the trade ID and revision
+before asking the worker to check the journal. A stale summary retries without
+another change. A recipient check covers only recovery. A pending command or
+open room still needs full details.
 
 The projection, worker and room use the same
 [trade follow-up rules](web/src/trade/follow-up.ts). The worker continues a
@@ -388,7 +393,10 @@ command's reservation. An input stays excluded while any other reservation needs
 The [coordinator](server/internal/store/trade_inputs.go) locks distinct outpoints
 in order and reads reservations in a new SQL statement after the wait. Writer
 session locks span transport. Dispatch may reuse a trade reservation only for
-the same trade, generation and operation. A confirmed seller pairing conflict
+the same trade, generation and operation. While those locks are held, dispatch
+uses the same PostgreSQL connection for replay, take grants, return authorization
+and the current participant view. The Ark provider readiness check and dispatch
+run outside a SQL transaction. A confirmed seller pairing conflict
 commits a refusal under the transaction locks. A Bitcoin dispute can retry after
 an overlap clears. A busy renewal sponsor can be retried without retiring the
 approval. A database failure leaves the wallet's inputs reserved for the original command.
@@ -435,6 +443,13 @@ loaded after interruption still perform receipt/reply recovery. Within `Financia
 `phase` supplies the exact authenticated payload already read for the current operation
 (bound to account, entity, event/digest and session), while mutable dispatch, service
 attempt, replica metadata and reservations are read or merged at their atomic boundaries.
+
+Dispatch, batch resumption and sync use the same command refusal rules. A
+retryable refusal can clear the transport attempt while preserving the signed
+command. A lost reply or unavailable coordinator preserves both. A delayed
+refusal cannot replace a newer attempt or an accepted command receipt. Only
+the reservation owner can record a subsequent definitive input refusal and
+release that command's inputs.
 
 Review preparation belongs to the current worker/trade session and the single selected
 offer or draft: terms/confirmation review coalesces one SDK descriptor allocation in the

@@ -1,7 +1,7 @@
 import type {TradeActionRequest} from "./types";
 import type {components} from "../api.gen";
 import {ownedContractHandler} from "./owned-contract";
-import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
+import {coordinator,ServiceError,type ServiceOperation,type ServiceResponse,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {inactiveDraft,satsForFiat,validContractDescription,type OfferTerms} from "../trade/catalog";
 import {depositSats,saleReserveIssue,validEconomics} from "../trade/terms";
 import {verifyRate} from "../trade/rates";
@@ -60,7 +60,7 @@ import {
 import {ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields} from "../trade/lifecycle";
 import {followUpFor} from "../trade/follow-up";
 import {psbtString, financialPSBT, selectedInputs} from "./psbt";
-import {read,writeCommand,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
+import {read,writeCommand,writeCommandRefusal,type CommandRefusal,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
 import type {StandingOwner} from "./standing-store";
 import {StandingClosurePending,type StandingWindowState,type WindowStatus} from "./standing-window";
@@ -82,7 +82,7 @@ import {
 import {closedTrade,contributionProgress} from "../trade/view";
 import {FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, type FinancialJournal} from "./financial";
 import {queueRecovery,recoveryRecord,saveRecovery,measured,recoveryDigest,localRecovery,sameRecoveryValue} from "./recovery-store";
-import {coordinatorRecovery,findStandingCheckpoint,openCoordinatorRecovery,verifyCoordinatorReceipt,type CoordinatorRecovery,type StoredCoordinatorRecovery} from "./coordinator-recovery";
+import {coordinatorRecovery,findStandingCheckpoint,openCoordinatorRecovery,verifyCoordinatorReceipt,type StoredCoordinatorRecovery} from "./coordinator-recovery";
 import {matchingTakeTerms,retainMatchReceipt,verifyMatchReceipt} from "./match-receipts";
 import {discoverMatch,pendingTakeFor,savedTake,type SavedTake} from "./pending-takes";
 import type {RecoveryOutbox} from "./recovery-outbox";
@@ -106,18 +106,14 @@ export function needsPendingDetail(saved:SavedCommand){
     !["pair_bond","renew_escrow","standing"].includes(saved.signed.command.action);
 }
 class SavedChatRefusal extends Error {}
-class RulingRevisionChanged extends Error {}
-function chatRefused(error:unknown){
- const failure=error as {status?:number;code?:string};
- return failure?.status===409&&["chat_full","chat_closed","trade_state"].includes(failure.code??"");
+// Only a coordinator response whose disposition has committed locally can
+// authorize a retry at another revision or end receipt recovery.
+class SavedCommandRefusal extends ServiceError {}
+function commandConflict<C extends string>(error:unknown,code:C):error is SavedCommandRefusal & {status:409;code:C}{
+  return error instanceof SavedCommandRefusal&&error.status===409&&error.code===code;
 }
-function standingAdmissionRefused(error:unknown){
- const failure=error as {status?:number;code?:string}|undefined;
- return failure?.status===409&&failure.code==="standing_admission";
-}
-function availabilityRefused(error:unknown){
- const failure=error as {status?:number;code?:string};
- return !!failure.status&&failure.status>=400&&failure.status<500&&["revision_changed","trade_state","trade_terms"].includes(failure.code??"");
+function tradeChanged({status,code}:Pick<ServiceError,"status"|"code">){
+  return (status===409||status===400)&&["revision_changed","trade_state","trade_terms"].includes(code);
 }
 // Funding and trade records can arrive in different orders during restore.
 // Use the verified participant's payout address and generation-specific key.
@@ -142,15 +138,26 @@ function commandEnvelope(keys:WalletKeys,member:TradeMember,command:TradeCommand
 }
 
 export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void=()=>{},access:()=>Promise<ServiceAccess>=coordinator,onReceipt?:(trade:Trade,approval?:TradeCommand["action"])=>void,standingCheckpoint?:()=>Promise<StandingWindowState>,journal?:FinancialJournal){
-  async function call<T>(operation:ServiceOperation,payload:unknown={},recovery?:CoordinatorRecovery,lifetime?:AbortSignal):Promise<T>{
+  async function request(operation:ServiceOperation,payload:unknown,lifetime?:AbortSignal){
     guard();const started=performance.now(),channel=await access();guard();
     const response=await measured(keys.accountID,"service","service read "+operation,()=>operation==="trade"||operation==="chat"?
       channel.read(operation,payload,()=>grant((payload as {id:string}).id),guard):channel.send(channel.prepare(operation,payload),lifetime));
     guard();serviceTiming(response,performance.now()-started);
+    return response;
+  }
+  async function resultOf<T>(response:ServiceResponse,saved?:SavedCommand):Promise<T>{
     const result=JSON.parse(response.payload);
-    if(response.status>=400)throw Object.assign(new Error("Financial trade: "+(result?.message??"platform is unavailable; the exact operation is retained.")),{code:result?.code,status:response.status});
-    if(recovery)verifyCoordinatorReceipt(recovery,response.recovery??null);
+    if(response.status>=400){
+      const code=result?.code??"unavailable",message="Financial trade: "+(result?.message??"platform is unavailable; the exact operation is retained.");
+      if(saved&&await retainRefusal(saved,{status:response.status,code}))
+        throw new SavedCommandRefusal(response.status,code,message);
+      throw new ServiceError(response.status,code,message);
+    }
+    if(saved?.signed.recovery)verifyCoordinatorReceipt(saved.signed.recovery,response.recovery??null);
     return (response.status===204?undefined:result) as T;
+  }
+  async function call<T>(operation:ServiceOperation,payload:unknown={},lifetime?:AbortSignal):Promise<T>{
+    return resultOf<T>(await request(operation,payload,lifetime));
   }
   async function grant(id:string){
     const channel=await access();guard();const actor=tradeActor(keys,id);
@@ -241,9 +248,8 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
         if(pending.signed.recovery&&pending.signed.recovery.generation!==generation)continue;
         if(pending.signed.command.payload!==packed)throw new Error("Financial saved reputation claim differs from its exact request.");
         try{return await sendReceipt(pending);}catch(error){
-          const code=(error as {code?:string}).code;
-          if(code==="standing_issued"){issued=error;continue;}
-          if(code!=="revision_changed")throw error;
+          if(commandConflict(error,"standing_issued")){issued=error;continue;}
+          if(!commandConflict(error,"revision_changed"))throw error;
         }
       }
       if(issued)throw issued;
@@ -252,8 +258,8 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     const saved=await saveCommand(trade,action,payload,packed,slot,()=>{created=true;});
     if(!saved.inputsRefused&&saved.receipt)return action==="match"?verifyMatchReceipt(saved,saved.receipt).receipt:saved.receipt;
     try{return await sendReceipt(saved,created);}catch(error){
-      if(!retryRevision||(error as {code?:string}).code!=="revision_changed")throw error;
-      if(action==="release"&&(error as {status?:number}).status===409&&JSON.parse(packed).renewedRelease){
+      if(!retryRevision||!commandConflict(error,"revision_changed"))throw error;
+      if(action==="release"&&JSON.parse(packed).renewedRelease){
         const current=await call<Trade>("trade",{id:trade.id});
         if(!sameReleaseAfterRenewalApproval(trade,current,saved.signed.command.actor))throw error;
         // Reuse the exact proposal. A lost reply never enters this branch.
@@ -281,7 +287,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     const payload={generation:original.generation,ruling,rulingDigest:rulingDigest(original.ruling),executor,bitcoinSelection};
     try{return (await command(trade,"accept_ruling",payload)).trade;}
     catch(error){
-      if(!(error instanceof RulingRevisionChanged))throw error;
+      if(!commandConflict(error,"revision_changed"))throw error;
       const current=await call<Trade>("trade",{id:trade.id}),latest=details(current);
       if(current.id!==trade.id||BigInt(current.revision)<=BigInt(trade.revision)||!sameSignedRuling(original,latest))
         throw new Error("Financial trade ruling changed. Review its exact outcome before approving again.");
@@ -293,34 +299,63 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       return post(current,"accept_ruling",payload);
     }
   }
-  async function retainRefusal(saved:SavedCommand,error:unknown){
-    const action=saved.signed.command.action,{code,status}=error as {code?:string;status?:number};
-    if(action==="draft"&&JSON.parse(saved.signed.command.payload).renewFrom&&(
-      availabilityRefused(error)||code==="trade_exists"&&status===409||code==="recovery_invalid"&&status===400)){
-      await writeCommand({...saved,status:"rejected"},guard);guard();
-      return true;
+  async function recordRefusal(saved:SavedCommand,change:CommandRefusal){
+    await writeCommandRefusal(saved,change,guard);
+    guard();return true;
+  }
+  // The journal can commit a pre-submission refusal just before interruption.
+  async function retireRefusedContribution(saved:SavedCommand){
+    const operation=JSON.parse(saved.signed.command.payload).operation;
+    if(journal?.operations.get(operation)?.status!=="refused")return false;
+    return recordRefusal(saved,{status:"rejected"});
+  }
+  // Dispatch and receipt recovery use the same policy. Unknown outcomes keep
+  // both the signed command and its exact attempt, even with a familiar code.
+  async function retainRefusal(saved:SavedCommand,failure:{status:number;code:string}){
+    const {status,code}=failure;
+    if(status!==409&&status!==400)return false;
+    const command=saved.signed.command,{action,payload}=command;
+    const changed=tradeChanged(failure);
+    const renewedDraft=action==="draft"&&JSON.parse(payload).renewFrom;
+    if(renewedDraft&&(changed||status===409&&code==="trade_exists"||status===400&&code==="recovery_invalid"))
+      return recordRefusal(saved,{status:"rejected"});
+    if(changed&&(offerAvailability(action)||action==="cancel_early"||action==="return_cancelled"))
+      return recordRefusal(saved,{status:"rejected",transport:undefined});
+    if(status!==409)return false;
+
+    // A seller may already have an unresolved submission for this pairing.
+    // Retire it before the reservation owner commits the exact input refusal.
+    if(action==="pair_bond"&&code==="pairing_inputs"&&journal&&reservationEntity(command)){
+      if(!ed25519.verify(unhex(saved.signed.signature),tradeCommandBytes(command),unhex(command.actor)))
+        throw new Error("The original seller approval could not be verified.");
+      await journal.retireSellerPairing(saved.signed,guard);
     }
-    if(status===409&&(action==="release"&&code==="revision_changed"||
-      action==="renew_escrow"&&code==="renewal_expired"&&!JSON.parse(saved.signed.command.payload).refresh?.feeSats)){
-      await writeCommand({...saved,status:"rejected",transport:undefined},guard);guard();
-      return true;
+    if(await journal?.reservations?.refuse(saved,failure,guard))return true;
+
+    // A funded Take stays pending until its match or exact return is known.
+    if(action==="match"&&savedTake(saved)){
+      if(code!=="take_unobserved")return false;
+      return recordRefusal(saved,{status:"pending",transport:undefined});
     }
-    if(action==="accept_ruling"&&code==="revision_changed"&&status===409){
-      await writeCommand({...saved,status:"rejected"},guard);guard();
-      throw Object.assign(new RulingRevisionChanged((error as Error).message),{code,status:409});
-    }
-    if(action==="funding"&&standingAdmissionRefused(error)){
-      await writeCommand({...saved,status:"rejected"},guard);guard();
-      return true;
-    }
-    if(await journal?.reservations?.refuse(saved,error,guard))return true;
-    if(action==="match"&&savedTake(saved))return;
-    if(["funding","match","complete","prepared","standing"].includes(action)&&code==="revision_changed"||action==="standing"&&["standing_issued","standing_changed"].includes(code??"")||action==="chat"&&chatRefused(error)){
-      await writeCommand({...saved,status:"rejected"},guard);guard();
-      if(action==="chat")throw new SavedChatRefusal(code==="chat_full"
+    if(action==="complete"&&code==="pairing_unobserved")return recordRefusal(saved,{status:"pending",transport:undefined});
+    if(action==="chat"&&["chat_full","chat_closed","trade_state"].includes(code)){
+      await recordRefusal(saved,{status:"rejected"});
+      throw new SavedChatRefusal(code==="chat_full"
         ?"This conversation has reached its size limit. Your unsent message is available to edit."
         :"The trade service declined this message. Your unsent message is available to edit.");
     }
+    if(action==="funding"&&code==="standing_admission"||
+      action==="standing"&&["standing_issued","standing_changed"].includes(code)||
+      code==="revision_changed"&&["funding","publish","match","complete","prepared","standing","accept_ruling","evidence"].includes(action))
+      return recordRefusal(saved,{status:"rejected"});
+
+    const batch=action==="renew_escrow"||action==="withdraw"&&JSON.parse(payload).refresh;
+    if((batch||action==="accept_ruling")&&(code==="trade_state"||code==="refresh_pending"))return recordRefusal(saved,{status:"pending",transport:undefined});
+    if(action==="renew_escrow"&&code==="renewal_expired"&&!JSON.parse(payload).refresh?.feeSats||
+      action==="pair_bond"&&(code==="revision_changed"||code==="funding_expired")||
+      changed&&approvalReceiptActions.has(action))
+      return recordRefusal(saved,{status:"rejected",transport:undefined});
+    return false;
   }
   async function saveReceipt(saved:SavedCommand,receipt:Receipt){
     // The recovery signature authenticates storage of the encrypted command.
@@ -336,10 +371,15 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       !(saved.signed.recovery&&(c.action==="pair_bond"&&JSON.parse(c.payload).securePrincipal||
         c.action==="standing"&&JSON.parse(c.payload).standing?.window||
         (c.action==="withdraw"||c.action==="renew_escrow"||c.action==="cancel_early"||c.action==="return_cancelled")&&JSON.parse(c.payload).refresh)))return undefined;
-    let receipt:Receipt;
-    try{receipt=await call<Receipt>("receipt",saved.signed,saved.signed.recovery);}
-    catch(error){if((error as {status?:number}).status===404)return undefined;throw error;}
-    return saveReceipt(saved,receipt);
+    const response=await request("receipt",saved.signed);
+    if(response.status===404)return undefined;
+    return saveReceipt(saved,await resultOf<Receipt>(response,saved));
+  }
+  // A passive check may continue after a recorded refusal. A sender must
+  // surface that refusal instead of treating it as a missing receipt.
+  async function recoverReceipt(saved:SavedCommand){
+    try{return await lookupReceipt(saved);}
+    catch(error){if(!(error instanceof SavedCommandRefusal))throw error;}
   }
   async function dispatchSaved(saved:SavedCommand){
     guard();const channel=await access();guard();
@@ -353,39 +393,14 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
   }
   async function sendReceipt(saved:SavedCommand,firstDispatch=false){
     if(saved.inputsRefused)throw new Error("These trade inputs were refused. Review the current trade before approving again.");
-    try{
-      const receipt=firstDispatch?undefined:await lookupReceipt(saved);
-      if(receipt)return receipt;
-    }catch(error){await retainRefusal(saved,error);throw error;}
+    if(!firstDispatch){
+      const existing=await lookupReceipt(saved);
+      if(existing)return existing;
+    }
     const first=!saved.transport;
     const sent=await dispatchSaved(saved);
     saved=sent.saved;
-    const response=sent.response,result=JSON.parse(response.payload);
-    if(response.status>=400){
-      const error=Object.assign(new Error("Financial trade: "+result.message),{code:result.code,status:response.status});
-      if(error.code==="take_unobserved"&&savedTake(saved)||
-        error.code==="pairing_unobserved"&&saved.signed.command.action==="complete"){
-        // Authenticated refusal happened before SQL admission; keep the command
-        // pending but persist a new transport attempt before the next disclosure.
-        await writeCommand({...saved,transport:undefined},guard);guard();
-      }
-      if(await retainRefusal(saved,error))throw error;
-      const action=saved.signed.command.action;
-      const batchApproval=action==="renew_escrow"||action==="withdraw"&&!!JSON.parse(saved.signed.command.payload).refresh;
-      if((batchApproval||action==="accept_ruling")&&["trade_state","refresh_pending"].includes(error.code)){
-        await writeCommand({...saved,transport:undefined},guard);guard();
-      }
-      if((offerAvailability(action)||action==="cancel_early"||action==="return_cancelled")&&availabilityRefused(error)||
-        action==="pair_bond"&&["revision_changed","funding_expired"].includes(error.code)||
-        batchApproval&&error.code==="revision_changed"){
-        // A definitive refusal permits an explicit new transport attempt over
-        // this same command. Unknown disclosure stays pending with exact bytes.
-        await writeCommand({...saved,status:"rejected",transport:undefined},guard);guard();
-      }
-      throw error;
-    }
-    if(saved.signed.recovery)verifyCoordinatorReceipt(saved.signed.recovery,response.recovery??null);
-    const receipt=result as Receipt;
+    const receipt=await resultOf<Receipt>(sent.response,saved);
     const match=saved.signed.command.action==="match";
     if(!match&&receipt?.trade)onReceipt?.(receipt.trade);
     await saveReceipt(saved,receipt);
@@ -415,16 +430,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     }else if(c.action!=="renew_escrow"||d.renewal?.command.command_id===c.command_id||
       d.readinessRenewal?.command.command_id===c.command_id||d.renewalHistory?.some(step=>step.consent.command.command_id===c.command_id))return;
     await grant(trade.id);
-    try{await lookupReceipt(saved);}
-    catch(error){
-      const {status,code}=error as {status?:number;code?:string};
-      if(c.action==="pair_bond"&&status===409&&code==="pairing_inputs"){
-        if(!ed25519.verify(unhex(saved.signed.signature),tradeCommandBytes(c),unhex(c.actor)))
-          throw new Error("The original seller approval could not be verified.");
-        await journal.retireSellerPairing(saved.signed,guard);
-      }
-      if(!await retainRefusal(saved,error))throw error;
-    }
+    await recoverReceipt(saved);
   }
   async function resumeBatchApproval(trade:Trade,action:"renew_escrow"|"withdraw"|"cancel_early"|"return_cancelled"){
     const scope={trade:trade.id,actor:tradeActor(keys,trade.id),action};
@@ -445,14 +451,8 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
           throw new Error("The saved escrow batch approval differs from the current trade.");
         return send(saved);
       }
-      try{
-        const receipt=await lookupReceipt(saved);
-        if(receipt&&BigInt(receipt.trade.revision)>revision)return receipt.trade;
-      }catch(error){
-        if(action==="renew_escrow"&&await retainRefusal(saved,error))continue;
-        if(!availabilityRefused(error))throw error;
-        await writeCommand({...saved,status:"rejected",transport:undefined},guard);
-      }
+      const receipt=await recoverReceipt(saved);
+      if(receipt&&BigInt(receipt.trade.revision)>revision)return receipt.trade;
     }
     guard();
   }
@@ -466,14 +466,14 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     async function submit(snapshot:Trade,saved?:SavedCommand){
       try{return saved?await send(saved):await post(snapshot,"complete",payload);}
       catch(error){
-        if((error as {code?:string}).code==="pairing_unobserved"&&snapshot.state==="matched"&&details(snapshot).outcome==="pairing")
+        if(commandConflict(error,"pairing_unobserved")&&snapshot.state==="matched"&&details(snapshot).outcome==="pairing")
           throw new PairingObservationPending(snapshot);
         throw error;
       }
     }
     try{return await submit(trade,pending);}
     catch(error){
-      if((error as {code?:string}).code!=="revision_changed")throw error;
+      if(!commandConflict(error,"revision_changed"))throw error;
       // Only a definitive rejection permits a command at a newer revision.
       // Lost responses retain the original signed command for receipt recovery.
       const current=await call<Trade>("trade",{id:trade.id}),original=details(trade),latest=details(current);
@@ -523,7 +523,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       return {trade:await post(trade,action,{generation:d.generation})};
     }catch(error){
       guard();
-      if(availabilityRefused(error)){
+      if(error instanceof SavedCommandRefusal){
         // The command owner retained the refusal. Read its current outcome;
         // never rebase or issue the opposite command automatically.
         guard();const current=await call<Trade>("trade",{id:trade.id});guard();
@@ -534,7 +534,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     }
   }
 
- return {call,lookupReceipt,retainRefusal,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,availability,resumeBatchApproval,reconcileReservation};
+ return {call,lookupReceipt,recoverReceipt,retainRefusal,retireRefusedContribution,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,availability,resumeBatchApproval,reconcileReservation};
 }
 export function readTradeChat(keys:WalletKeys,trade:Trade,actor:string,messages:SignedTradeCommand[],withProof:boolean){
   const peer=actor===trade.maker?trade.taker:trade.maker;
@@ -613,7 +613,7 @@ export function tradeSession(s:Session){
   // One transient handoff from a newly verified approval, not a display cache.
   // A different approval or a resumed operation falls back to the exact read.
   let approvedPayout:Trade|undefined;
-  const {call,lookupReceipt,retainRefusal,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,resumeBatchApproval,reconcileReservation}=tradeCommands(keys,s.sessionActor,guard,s.access,(trade,action)=>{
+  const {call,lookupReceipt,recoverReceipt,retireRefusedContribution,sendReceipt,saveChat,saveCommand,grant,post,acceptRuling,command,completeArk,resumeBatchApproval,reconcileReservation}=tradeCommands(keys,s.sessionActor,guard,s.access,(trade,action)=>{
     if(action){approvedPayout=trade;return;}
     // The worker clears progress on completion or failure. A later receipt
     // (including a chat acknowledgement) must never revive an old operation.
@@ -920,8 +920,7 @@ export function tradeSession(s:Session){
     if(approval?.actor===tradeActor(keys,trade.id)&&JSON.parse(approval.payload).refresh?.feeSats>0&&
       d.renewal?.command.command_id===approval.command_id&&currentEscrowRenewal(d)){
       const saved=await read<SavedCommand>("commands",tradeCommandSlot(approval));guard();
-      if(saved&&!saved.inputsRefused)try{await lookupReceipt(saved);}
-      catch(error){await retainRefusal(saved,error);throw error;}
+      if(saved&&!saved.inputsRefused)await lookupReceipt(saved);
     }
     return updated;
   }
@@ -985,7 +984,7 @@ export function tradeSession(s:Session){
   async function publish(trade:Trade,member:TradeMember){
     try{return await funding(trade,member);}
     catch(error){
-      if(!(error instanceof FundingAdmissionRefused)||!standingAdmissionRefused(error.cause))throw error;
+      if(!(error instanceof FundingAdmissionRefused)||!commandConflict(error.cause,"standing_admission"))throw error;
       if(!error.retired)throw new FinancialPending("Checking your saved deposit. Check progress before continuing.");
     }
     // The coordinator refused the first admission before any Ark submission.
@@ -1002,7 +1001,7 @@ export function tradeSession(s:Session){
       details(current).generation!==member.generation||details(current).makerConsent.signature!==details(trade).makerConsent.signature)return current;
     try{return await funding(trade,member);}
     catch(error){
-      if(error instanceof FundingAdmissionRefused&&standingAdmissionRefused(error.cause)&&error.retired)throw recoveryNeeded();
+      if(error instanceof FundingAdmissionRefused&&commandConflict(error.cause,"standing_admission")&&error.retired)throw recoveryNeeded();
       throw error;
     }
   }
@@ -1139,8 +1138,8 @@ export function tradeSession(s:Session){
       if(pending?.operation!==id||recoveryDigest({locks:pending.locks})!==recoveryDigest({locks})){
         try{current=await post(current,"funding",{operation:id,locks,standing:funding.standing});}
         catch(error){
-          if((error as {code?:string}).code==="standing_admission")throw fundingRefusal(error,"standing_admission");
-          if(!reviewed||!(error instanceof Error)||(error as {code?:string}).code!=="revision_changed")throw fundingRefusal(error,"funding_expired");
+          if(commandConflict(error,"standing_admission"))throw new FundingAdmissionRefused(error,guard);
+          if(!reviewed||!commandConflict(error,"revision_changed"))throw fundingRefusal(error,"funding_expired");
           current=await call<Trade>("trade",{id:tradeID});verifyTerms(current);
           const evidence=details(current),accepted=evidence.funding?.[actor];
           if(accepted?.operation===id&&recoveryDigest({locks:accepted.locks})===recoveryDigest({locks}))return current;
@@ -1201,7 +1200,7 @@ export function tradeSession(s:Session){
   async function takeStatus(saved:SavedCommand,fresh=false){
     const foreground=fresh?AbortSignal.timeout(5_000):undefined;
     const readStatus=async()=>{
-      const status=await call<TakeStatus>("take",{phase:"status",signed:saved.signed},undefined,foreground);
+      const status=await call<TakeStatus>("take",{phase:"status",signed:saved.signed},foreground);
       if(!status||!["matched","unknown","refused","prepared","return_authorized"].includes(status.state))
         throw new Error("Unrecognized Take decision.");
       return status;
@@ -1255,13 +1254,13 @@ export function tradeSession(s:Session){
         }
         if(confirmed)return observedTrade;
       }
-      if(observedTrade&&await retireRefusedTake(saved,operation))return observedTrade;
+      if(observedTrade&&await retireRefusedTake(saved))return observedTrade;
       const submit=journal.operations.get(operation)?.stages.get("submit")??await journal.saved(operation,"submit");
       guard();
       const funding=submit?.stage==="submit"?submit.funding?.trade:undefined;
       // A known refusal must retire the exact pending command before the
       // checks that authorize continued funding.
-      if(!observedTrade&&funding?.action==="take"&&await retireRefusedTake(saved,operation))
+      if(!observedTrade&&funding?.action==="take"&&await retireRefusedTake(saved))
         return funding.snapshot;
       if(submit?.stage!=="submit"||funding?.action!=="take"||funding.member.id!==command.trade_id||
         funding.member.actor!==command.actor||funding.snapshot.revision!==command.expected_revision||
@@ -1274,7 +1273,7 @@ export function tradeSession(s:Session){
         const phase=await journal.phase(operation,"submit");guard();
         if(phase.record?.dispatch?.state==="prepared"&&!phase.record.dispatch.response){
           await journal.refuseAdmission(operation,submit,phase.record,guard);
-          await retireRefusedTake(saved,operation);
+          await retireRefusedTake(saved);
           return trade;
         }
         // Restored or attempted dispatch needs independent evidence before releasing inputs.
@@ -1302,7 +1301,7 @@ export function tradeSession(s:Session){
             if(status&&(status.active_operation&&status.active_operation!==operation||!await authority(snapshot,operation)))
               throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
             try{await connection.resume(operation,{funding:fundingReady});}catch(error){
-              if(await retireRefusedTake(saved,operation))return false;
+              if(await retireRefusedTake(saved))return false;
               throw error;
             }
             guard();
@@ -1421,9 +1420,8 @@ export function tradeSession(s:Session){
     emitProgress(snapshot.id,`This offer was unavailable. Your ${amount} sats have been returned.`,false,false,undefined,"returned");
     void s.refresh().catch(()=>{});
   }
-  async function retireRefusedTake(saved:SavedCommand,operation:string){
-    if(journal.operations.get(operation)?.status!=="refused")return false;
-    await writeCommand({...saved,status:"rejected"},guard);
+  async function retireRefusedTake(saved:SavedCommand){
+    if(!await retireRefusedContribution(saved))return false;
     emitProgress(saved.signed.command.trade_id,"Offer not accepted. No funds were sent.",false,false,undefined,"refused");
     void s.refresh().catch(()=>{});
     return true;
@@ -1573,15 +1571,6 @@ export function tradeSession(s:Session){
     return prepared(current,settlementPlan(current,{parsed:d}),id);
   }
 
-  // An interruption can leave the market command pending after the journal
-  // records a definitive pre-submission refusal.
-  async function retireRefusedFunding(saved:SavedCommand){
-    const id=JSON.parse(saved.signed.command.payload).operation;
-    if(journal.operations.get(id)?.status!=="refused")return false;
-    await writeCommand({...saved,status:"rejected"},guard);guard();
-    return true;
-  }
-
   async function checkRenewal(id:string,generation:string){
     const trade=await call<Trade>("trade",{id});
     if(trade.id!==id||details(trade).generation!==generation)throw new Error(tradeMembershipRequired);
@@ -1600,15 +1589,10 @@ export function tradeSession(s:Session){
     for await(const saved of pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor})){
       const action=saved.signed.command.action;
       if(!["match","funding","pair_bond","payout"].includes(action))continue;
-      if(action==="funding"&&await retireRefusedFunding(saved))continue;
+      if(action==="funding"&&await retireRefusedContribution(saved))continue;
       if(saved.transport?.request.operation!=="command"&&!(action==="match"&&matchingTakeTerms(trade,saved)))continue;
       await grant(trade.id);
-      let receipt:Receipt|undefined;
-      try{receipt=await lookupReceipt(saved);}
-      catch(error){
-        if(action!=="funding"||!standingAdmissionRefused(error))throw error;
-        await retainRefusal(saved,error);continue;
-      }
+      const receipt=await recoverReceipt(saved);
       if(receipt&&BigInt(receipt.trade.revision)>BigInt(trade.revision))trade=receipt.trade;
     }
     verifyTerms(trade);
@@ -1625,7 +1609,7 @@ export function tradeSession(s:Session){
     // acknowledge the local command. Never replace its bytes on reload.
     for await(const saved of remaining?stillPending(remaining):pendingCommands<SavedCommand>({trade:trade.id,actor:member.actor})){
       const action=saved.signed.command.action;
-      if(action==="funding"&&await retireRefusedFunding(saved))continue;
+      if(action==="funding"&&await retireRefusedContribution(saved))continue;
       if(action==="match"){
         const take=savedTake(saved);
         if(take){
@@ -1635,17 +1619,12 @@ export function tradeSession(s:Session){
         continue;
       }
       if((action==="pair_bond"||action==="payout")&&trade.state!=="matched"){
-        if(saved.transport?.request.operation==="command"){await grant(trade.id);await lookupReceipt(saved);}
+        if(saved.transport?.request.operation==="command"){await grant(trade.id);await recoverReceipt(saved);}
         continue;
       }
       if(approvalReceiptActions.has(action)){
         if(saved.transport?.request.operation==="command"){
-          let receipt:Receipt|undefined;
-          try{receipt=await lookupReceipt(saved);}
-          catch(error){
-            if(!availabilityRefused(error))throw error;
-            await writeCommand({...saved,status:"rejected",transport:undefined},guard);guard();
-          }
+          const receipt=await recoverReceipt(saved);
           if(receipt&&BigInt(receipt.trade.revision)>BigInt(trade.revision)){
             if(receipt.trade.id!==trade.id||details(receipt.trade).generation!==member.generation)
               throw new Error("Financial approval receipt belongs to a different trade or generation.");
@@ -1660,7 +1639,13 @@ export function tradeSession(s:Session){
       // command/receipt on reopen before considering any further contribution.
       await grant(trade.id);
       try{const receipt=await sendReceipt(saved);if(BigInt(receipt.trade.revision)>BigInt(trade.revision))trade=receipt.trade;}
-      catch(error){if(!(action==="funding"&&standingAdmissionRefused(error))&&!availabilityRefused(error)&&!(action==="pair_bond"&&(error as {code?:string}).code==="funding_expired"))throw error;}
+      catch(error){
+        // A newer trade can still reconcile an interrupted contribution.
+        // Other input conflicts need a fresh decision before proceeding.
+        if(!(error instanceof ServiceError&&tradeChanged(error))&&
+          !(action==="funding"&&commandConflict(error,"standing_admission"))&&
+          !(action==="pair_bond"&&commandConflict(error,"funding_expired")))throw error;
+      }
     }
     // memberFor already captured this trade for the worker's coalesced
     // recipient recovery. Its reads/saves never join this financial command.
@@ -1866,7 +1851,7 @@ export function tradeSession(s:Session){
       return await finishTake(attempt,trade,created);
     }catch(error){
       if(error instanceof FundingAdmissionRefused){
-        if(attempt)await retireRefusedTake(attempt.saved,attempt.operation);
+        if(attempt)await retireRefusedTake(attempt.saved);
         if(error.retired&&(error.cause as {code?:string}).code==="take_admission")
           throw new WalletRefusal("The offer couldn’t be accepted. No funds were sent. Try again shortly.");
         throw error;
@@ -2016,7 +2001,7 @@ export function tradeSession(s:Session){
     try{
       return await post(trade,"renew_escrow",{generation:d.generation,dispute:d.dispute?.command.command_id,locks:d.locks,refresh});
     }catch(error){
-      if((error as {code?:string}).code!=="revision_changed")throw error;
+      if(!commandConflict(error,"revision_changed"))throw error;
       const latest=await call<Trade>("trade",{id:trade.id});verifyTerms(latest);
       if(needsEscrowRenewal(latest))throw error;
       return latest;
@@ -2221,14 +2206,16 @@ export function tradeSession(s:Session){
     try{
       return (await sendReceipt(saved)).trade;
     }catch(error){
-      if((error as {code?:string}).code==="revision_changed"){
+      if(commandConflict(error,"revision_changed")){
         // A definitive CAS rejection did not share anything. Keep the rejected
         // command and re-sign only the same ciphertext at the current revision.
         // Lost replies never reach this path and always retry the original bytes.
         const current=await call<Trade>("trade",{id:trade.id});verifyDispute(current);
         const latest=details(current);
         if(current.state==="disputed"&&!latest.ruling&&latest.generation===d.generation&&latest.dispute?.command.command_id===d.dispute!.command.command_id){
-          await writeCommand({...saved,id:`${slot}:${saved.signed.command.command_id}`,status:"rejected"},guard);
+          const rejected=await read<SavedCommand>("commands",slot);guard();
+          if(rejected?.status!=="rejected"||rejected.signed.signature!==saved.signed.signature)throw error;
+          await writeCommand({...rejected,id:`${slot}:${saved.signed.command.command_id}`},guard);
           const command={...saved.signed.command,command_id:crypto.randomUUID(),expected_revision:current.revision};
           await writeCommand({id:slot,signed:{command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)},status:"pending"},guard);
           if(retryRevision)return evidence(current,statement,chatDisclosure,false);
@@ -2280,7 +2267,7 @@ export function tradeSession(s:Session){
     if(closing?.trade!==trade.id)return;
     try{await owner.complete(trade.id,await command(trade,"standing",closing.payload),closing.payload);}
     catch(error){
-      if((error as {code?:string}).code==="standing_changed")await owner.failClosure(trade.id,closing.payload);
+      if(commandConflict(error,"standing_changed"))await owner.failClosure(trade.id,closing.payload);
       throw error;
     }
   }

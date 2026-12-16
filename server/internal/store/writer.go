@@ -19,9 +19,7 @@ func writerReservationScope(c wire.WriterCommand) string {
 	return ""
 }
 
-func savedWriter(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, c wire.WriterCommand) (Result, bool, error) {
+func savedWriter(ctx context.Context, q rowQuerier, c wire.WriterCommand) (Result, bool, error) {
 	var digest string
 	var saved Result
 	var retired bool
@@ -339,11 +337,51 @@ func writer(ctx context.Context, db interface {
 	return out, nil
 }
 
+// TradeDispatch binds the durable recovery to the check of the current payout.
+// CheckTrade only inspects the signed payload and the supplied participant view.
+type TradeDispatch struct {
+	wire.StoredCoordinatorRecovery
+	CheckTrade func(trade wire.Trade, matchedTakeReturn bool) error
+}
+
+// All reads under the writer and input locks use the session that owns them.
+// Requesting a second connection here can exhaust even a multi-connection pool
+// when several independent writers dispatch at once.
+func (d *TradeDispatch) check(ctx context.Context, q rowQuerier, c wire.WriterCommand) error {
+	if c.Scope == nil || d.CheckTrade == nil {
+		return errors.New("missing trade dispatch scope or payout check")
+	}
+	grant, err := takeWriterGrant(ctx, q, c)
+	if err != nil {
+		return err
+	}
+	if grant != nil {
+		if c.OperationId != grant.Return {
+			return nil
+		}
+		var authorized bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200)`,
+			d.Recovery.Authority, "take-return:"+grant.Funding).Scan(&authorized); err != nil {
+			return err
+		}
+		if authorized {
+			return nil
+		}
+		// A winner's cancellation can share the losing return's transaction ID.
+		// Without that return authorization, require the committed cancellation.
+	}
+	trade, err := participantTrade(ctx, q, []string{c.Scope.Actor}, c.Scope.TradeId, false)
+	if err != nil {
+		return err
+	}
+	return d.CheckTrade(trade, grant != nil)
+}
+
 // The session lock covers the current-fence check AND SDK transport, and uses
 // the same key as handover. No SQL transaction spans the external call. A saved
 // preparation/status response cannot provide this exclusion. A crash or lost
 // acknowledgement leaves durable attempted evidence; it never permits resending.
-func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, recovery *wire.StoredCoordinatorRecovery, payload []byte, ready func(context.Context) error, effect func(context.Context) ([]byte, error), inputs ...string) (returned Result, returnedErr error) {
+func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, dispatch *TradeDispatch, payload []byte, ready func(context.Context) error, effect func(context.Context) ([]byte, error), inputs ...string) (returned Result, returnedErr error) {
 	startedAt := time.Now()
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
@@ -374,6 +412,10 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, recover
 		return result(409, *failure), nil
 	}
 	inputGuardTime := time.Since(inputGuardStarted)
+	var recovery *wire.StoredCoordinatorRecovery
+	if dispatch != nil {
+		recovery = &dispatch.StoredCoordinatorRecovery
+	}
 	out, err := writer(ctx, conn, c, recovery, guard.points)
 	defer func() {
 		if returnedErr == nil && returned.Status == 200 {
@@ -444,8 +486,14 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, recover
 		out.Replayed = true
 		return out, nil
 	}
+	if dispatch != nil {
+		err = dispatch.check(ctx, conn, c)
+	}
 	sdkStart := time.Now()
-	if err = ready(ctx); err != nil {
+	if err == nil {
+		err = ready(ctx)
+	}
+	if err != nil {
 		return result(503, wire.Failure{Code: "financial_not_started", Message: "Ark preflight is unavailable. The exact operation remains saved and has not been sent."}), nil
 	}
 	preflightTime := time.Since(sdkStart)

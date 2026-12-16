@@ -75,6 +75,7 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"older recipient remount uses durable admission",summaryReads:1,detailReads:0,workerMessages:0},
    {fixture:"recipient summary cannot hide other pending work",detailReads:1,workerMessages:1},
    {fixture:"missing recipient check remains retryable",summaryReads:2,detailReads:0,errorCleared:true},
+   {fixture:"recipient catches up without another change",summaryReads:2,detailReads:0,checked:["71"]},
    {fixture:"full reply during recipient recovery check",detailReads:0,workerMessages:1},
    {fixture:"public market viewers",removed:100,listingReads:0},
    {fixture:"public market publication",listingReads:0},

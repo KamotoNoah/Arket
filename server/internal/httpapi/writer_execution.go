@@ -3,6 +3,7 @@ package httpapi
 import (
 	"arket/server/internal/ark"
 	"arket/server/internal/market"
+	"arket/server/internal/store"
 	"arket/server/internal/wire"
 	"bytes"
 	"context"
@@ -135,85 +136,15 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	ready := func(ctx context.Context) error {
 		start := time.Now()
 		defer func() { sdkTime += time.Since(start) }()
-		grant, err := a.Store.TakeWriterGrant(ctx, c)
-		if err != nil {
-			return err
-		}
-		matchedTakeReturn := false
-		if grant != nil {
-			if c.OperationId == grant.Return {
-				var authorized bool
-				if err := a.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND status=200)`,
-					a.TradeAuthority.PublicKey, "take-return:"+grant.Funding).Scan(&authorized); err != nil {
-					return err
-				}
-				// The winner's full cancellation return can have the same transaction
-				// ID as its original losing-take return. Only the locked market
-				// early return authorizes that operation after a winning match.
-				matchedTakeReturn = !authorized
-			}
-			if !matchedTakeReturn {
-				return a.Offchain.Ready(ctx)
-			}
-		}
-		if c.Phase == "finalize" || c.Phase == "submit" {
-			trade, err := a.Store.Trade(ctx, []string{c.Scope.Actor}, c.Scope.TradeId, false)
-			if err != nil {
-				return err
-			}
-			d, err := market.ReadDetails(trade)
-			if err != nil || d.Generation != c.Scope.Generation {
-				return errors.New("payout generation changed")
-			}
-			if matchedTakeReturn {
-				if d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
-					trade.Taker == nil || c.Scope.Actor != *trade.Taker {
-					return errors.New("the exact take return has no coordinator authorization")
-				}
-				leg := d.EarlyCancellation.Returns[c.Scope.Actor]
-				tx, err := market.ParsePSBT(leg.Payout.SignedArkTx)
-				if err != nil || tx.UnsignedTx.TxID() != c.OperationId {
-					return errors.New("the exact take return differs from the committed cancellation")
-				}
-				if c.Phase == "submit" {
-					// The returning taker adds their signature after the coordinator commits this leg.
-					signed, err := market.ParsePSBT(submit.SignedArkTx)
-					if err != nil || market.VerifyPreparedTransaction(signed, tx, d.EscrowSigner()) != nil ||
-						!sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs) {
-						return errors.New("the signed take return differs from the committed cancellation")
-					}
-				}
-			}
-
-			if c.Phase == "submit" {
-				// Recheck the latest trade while holding the dispatch locks.
-				if !matchesTradeSpend(trade, d, c, &submit) {
-					return errors.New("the submission differs from the authorized trade transaction")
-				}
-				return a.Offchain.Ready(ctx)
-			}
-			if d.Outcome == "pairing" {
-				if !matchesTradeSpend(trade, d, c, nil) || market.VerifyFinalCheckpoints(final.FinalCheckpointTxs, d.Released.CheckpointTxs) != nil {
-					return errors.New("pairing finalization requires the approved checkpoints")
-				}
-				return a.Offchain.Ready(ctx)
-			}
-			if d.Outcome == "early_refund" {
-				d, err = market.EarlyReturnPlan(trade, d, c.Scope.Actor)
-				if err != nil {
-					return err
-				}
-			}
-			if d.Released != nil && d.Outcome != "withdrawal" {
-				tx, err := market.ParsePSBT(d.Released.SignedArkTx)
-				if err != nil || tx.UnsignedTx.TxHash().String() != c.OperationId || market.Role(trade, c.Scope.Actor) != market.Executor(d) || d.Preparation == nil || !slices.Equal(final.FinalCheckpointTxs, d.Preparation.Checkpoints) {
-					return errors.New("exact payout preparation must be committed before finalization")
-				}
-			}
-		}
 		return a.Offchain.Ready(ctx)
 	}
-	out, err := a.Store.ExecuteWriter(ctx, c, &recovery, []byte(request.Payload), ready, func(admission context.Context) (body []byte, err error) {
+	dispatch := store.TradeDispatch{
+		StoredCoordinatorRecovery: recovery,
+		CheckTrade: func(trade wire.Trade, matchedTakeReturn bool) error {
+			return checkTradePayout(trade, matchedTakeReturn, c, submit, final.FinalCheckpointTxs)
+		},
+	}
+	out, err := a.Store.ExecuteWriter(ctx, c, &dispatch, []byte(request.Payload), ready, func(admission context.Context) (body []byte, err error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(admission), 15*time.Second)
 		defer cancel()
 		start := time.Now()
@@ -278,6 +209,59 @@ func (a *API) executeWriterCall(ctx context.Context, request wire.WriterExecutio
 	}
 	result.Status, result.Body = out.Status, out.Body
 	return
+}
+
+// Recheck the signed phase against the participant view read under the dispatch locks.
+func checkTradePayout(trade wire.Trade, matchedTakeReturn bool, c wire.WriterCommand, submit writerSubmission, finalCheckpoints []string) error {
+	d, err := market.ReadDetails(trade)
+	if err != nil || d.Generation != c.Scope.Generation {
+		return errors.New("payout generation changed")
+	}
+	if matchedTakeReturn {
+		if d.Outcome != "early_refund" || d.EarlyCancellation == nil ||
+			trade.Taker == nil || c.Scope.Actor != *trade.Taker {
+			return errors.New("the exact take return has no coordinator authorization")
+		}
+		leg := d.EarlyCancellation.Returns[c.Scope.Actor]
+		tx, err := market.ParsePSBT(leg.Payout.SignedArkTx)
+		if err != nil || tx.UnsignedTx.TxID() != c.OperationId {
+			return errors.New("the exact take return differs from the committed cancellation")
+		}
+		if c.Phase == "submit" {
+			// The returning taker adds their signature after the coordinator commits this leg.
+			signed, err := market.ParsePSBT(submit.SignedArkTx)
+			if err != nil || market.VerifyPreparedTransaction(signed, tx, d.EscrowSigner()) != nil ||
+				!sameCheckpointTransactions(submit.CheckpointTxs, leg.Payout.CheckpointTxs) {
+				return errors.New("the signed take return differs from the committed cancellation")
+			}
+		}
+	}
+
+	if c.Phase == "submit" {
+		if !matchesTradeSpend(trade, d, c, &submit) {
+			return errors.New("the submission differs from the authorized trade transaction")
+		}
+		return nil
+	}
+	if d.Outcome == "pairing" {
+		if !matchesTradeSpend(trade, d, c, nil) || market.VerifyFinalCheckpoints(finalCheckpoints, d.Released.CheckpointTxs) != nil {
+			return errors.New("pairing finalization requires the approved checkpoints")
+		}
+		return nil
+	}
+	if d.Outcome == "early_refund" {
+		d, err = market.EarlyReturnPlan(trade, d, c.Scope.Actor)
+		if err != nil {
+			return err
+		}
+	}
+	if d.Released != nil && d.Outcome != "withdrawal" {
+		tx, err := market.ParsePSBT(d.Released.SignedArkTx)
+		if err != nil || tx.UnsignedTx.TxHash().String() != c.OperationId || market.Role(trade, c.Scope.Actor) != market.Executor(d) || d.Preparation == nil || !slices.Equal(finalCheckpoints, d.Preparation.Checkpoints) {
+			return errors.New("exact payout preparation must be committed before finalization")
+		}
+	}
+	return nil
 }
 
 func matchesTradeSpend(trade wire.Trade, d market.TradeDetails, c wire.WriterCommand, submit *writerSubmission) bool {

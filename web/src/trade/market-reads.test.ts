@@ -6,6 +6,8 @@ import type {TradeUpdate} from "./update-view";
 import {ownedTrades} from "./owned-trades";
 import {marketReads,privateTradeReads,tradeDetailReads} from "./market-reads";
 
+const unexpectedRecipient=async()=>assert.fail("Unexpected recipient check.");
+
 function hold() {
   let release!: () => void;
   const promise=new Promise<void>(resolve=>{release=resolve;});
@@ -101,7 +103,7 @@ test("a failed detail without automatic retry clears only when its promised revi
   const warnings:string[]=[];
   const pass=marketReads({current:()=>true,failed:()=>({retry:false}),warnings:state=>warnings.push(state.privateError)});
   const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
-  const reads=privateTradeReads({pass,projection,previous:[],load:async()=>{throw Error("Unavailable");}});
+  const reads=privateTradeReads({pass,projection,previous:[],checkRecipient:unexpectedRecipient,load:async()=>{throw Error("Unavailable");}});
   await reads.observe("a",9n);
   reads.publish(row("a","8"));
   await reads.observe("a",8n);
@@ -204,7 +206,7 @@ test("room and notification share reads while checking independent freshness tar
   const pass=marketReads({current:()=>true,failed:error=>{throw error;}});
   const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
   const results:string[]=[];
-  const read=privateTradeReads({pass,projection,previous:[],load:async id=>{
+  const read=privateTradeReads({pass,projection,previous:[],checkRecipient:unexpectedRecipient,load:async id=>{
     const first=++calls===1;
     await held.promise;
     return {id,details:"{}",revision:first?"4":"5",event_seq:first?"12":"15"} as Trade;
@@ -223,7 +225,8 @@ function row(id:string,revision="7",state:Trade["state"]="matched"){
   return {id,revision,state,details:"{}"} as Trade;
 }
 
-function observer(previous:Trade[],load:(id:string)=>Promise<Trade>){
+function observer(previous:Trade[],load:(id:string,kind:"detail"|"summary")=>Promise<Trade>,
+  checkRecipient:(summary:Trade)=>Promise<boolean|undefined>=unexpectedRecipient){
   const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
   projection.apply("active",previous);
   const warnings:string[]=[];
@@ -231,7 +234,7 @@ function observer(previous:Trade[],load:(id:string)=>Promise<Trade>){
     failed:()=>({retry:true}),
     warnings:state=>warnings.push(state.privateError),
   });
-  const reads=privateTradeReads({pass,projection,previous,load});
+  const reads=privateTradeReads({pass,projection,previous,load,checkRecipient});
   return {reads,projection,warnings,pass};
 }
 
@@ -339,9 +342,114 @@ test("a reconnect never joins a held detail read from the preceding pass",async(
   const old=reads.observe("a",8n);
   await setImmediate();pass.close();
   const next=marketReads({current:()=>true,failed:error=>{throw error;}});
-  const fresh=privateTradeReads({pass:next,projection,previous,load:async id=>row(id,"8","completed")});
+  const fresh=privateTradeReads({pass:next,projection,previous,checkRecipient:unexpectedRecipient,load:async id=>row(id,"8","completed")});
   await fresh.reconcile(new Set(["a"]));
   held.release();await old;
   assert.equal(projection.get("a")?.revision,"8");
+  next.close();
+});
+
+function summary(id:string,revision:string){
+  return {...row(id,revision,"completed"),details:undefined};
+}
+
+test("a stale or misdirected summary cannot reach the worker or retire the newest change",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const replies=[summary("a","70"),summary("other","71"),summary("a","72")];
+  const checks:string[]=[];
+  const {pass,projection,reads,warnings}=observer([],async (id,kind)=>{
+    assert.equal(id,"a");
+    assert.equal(kind,"summary");
+    return replies.shift()!;
+  },async trade=>{checks.push(trade.revision);return false;});
+  projection.membership(["a"],[summary("a","69")]);
+  await reads.changed("a",71n);
+  await reads.changed("a",70n);
+  await reads.recipient("a");
+  assert.equal(replies.length,2);
+  assert.equal(projection.hint("a")?.revision,"69");
+  t.mock.timers.tick(500);await setImmediate();
+  assert.equal(projection.hint("other"),undefined);
+  assert.deepEqual(checks,[]);
+  assert.deepEqual(warnings,["Trade update is still loading."]);
+  t.mock.timers.tick(1000);await setImmediate();
+  await reads.changed("a",72n);
+  assert.deepEqual(checks,["72"]);
+  assert.equal(warnings.at(-1),"");
+  assert.equal(projection.hasRevision("recipient","a",72n),true);
+  assert.equal(projection.hasRevision("detail","a"),false);
+  pass.close();
+});
+
+test("new changes supersede a held discovery summary before any worker or detail read",async()=>{
+  const held=hold(),loads:string[]=[],checks:string[]=[];
+  const {pass,projection,reads,warnings}=observer([],async (id,kind)=>{
+    loads.push(kind);
+    if(loads.length===1){await held.promise;return summary(id,"70");}
+    return kind==="summary"?summary(id,"74"):row(id,"74","completed");
+  },async trade=>{checks.push(trade.revision);return true;});
+  projection.membership(["a"],[]);
+  const discovery=reads.recipient("a");
+  await setImmediate();
+  const changes=[71n,73n,72n].map(revision=>reads.changed("a",revision));
+  held.release();await Promise.all([discovery,...changes]);
+  assert.deepEqual(loads,["summary","summary","detail"]);
+  assert.deepEqual(checks,["74"]);
+  assert.deepEqual(warnings,[]);
+  assert.equal(projection.hasRevision("detail","a",74n),true);
+  pass.close();
+});
+
+test("an old worker reply cannot request details after a newer change",async()=>{
+  const held=hold(),loads:string[]=[],checks:string[]=[];
+  const {pass,projection,reads,warnings}=observer([],async (id,kind)=>{
+    loads.push(kind);
+    return summary(id,loads.length===1?"71":"72");
+  },async trade=>{
+    checks.push(trade.revision);
+    if(trade.revision==="71"){await held.promise;return true;}
+    return false;
+  });
+  projection.membership(["a"],[summary("a","70")]);
+  const first=reads.changed("a",71n);
+  await setImmediate();
+  const next=reads.changed("a",72n);
+  held.release();await Promise.all([first,next]);
+  assert.deepEqual(loads,["summary","summary"]);
+  assert.deepEqual(checks,["71","72"]);
+  assert.equal(projection.hasRevision("recipient","a",72n),true);
+  assert.deepEqual(warnings,[]);
+  pass.close();
+});
+
+test("a reconnect retains an unfinished recipient revision and discards the previous worker reply",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const held=hold(),checks:string[]=[];
+  const {pass,projection,reads}=observer([],async id=>summary(id,"71"),async()=>{
+    await held.promise;return false;
+  });
+  projection.membership(["a"],[summary("a","70")]);
+  projection.recipientChecked("a",70n);
+  const old=reads.changed("a",71n);
+  await setImmediate();pass.close();
+  let summaries=0;
+  const warnings:string[]=[];
+  const next=marketReads({current:()=>true,failed:()=>({retry:true}),warnings:state=>warnings.push(state.privateError)});
+  const fresh=privateTradeReads({pass:next,projection,previous:[],
+    load:async id=>summary(id,++summaries===1?"70":"71"),checkRecipient:async trade=>{checks.push(trade.revision);return false;}});
+  const unknown=await fresh.reconcile(new Set());
+  assert.deepEqual(unknown,["a"]);
+  await fresh.recipient(unknown[0]);
+  held.release();await old;
+  assert.deepEqual(checks,[]);
+  assert.equal(projection.hasRevision("recipient","a",71n),false);
+  fresh.publish(row("a","70","completed"));
+  assert.deepEqual(warnings,["Trade update is still loading."]);
+  fresh.page("recent",[row("a","71","completed")]);
+  t.mock.timers.tick(500);await setImmediate();
+  assert.deepEqual(checks,[]);
+  assert.equal(summaries,1);
+  assert.equal(warnings.at(-1),"");
+  assert.deepEqual(await fresh.reconcile(new Set()),[]);
   next.close();
 });

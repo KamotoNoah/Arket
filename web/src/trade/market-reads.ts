@@ -4,6 +4,14 @@ import type {TradeDestination} from "./update-view";
 import {closedTrade} from "./view";
 
 type DetailTarget = {revision: bigint} | {eventSequence: bigint; unchangedState?: string};
+type TradeRead = "detail"|"summary";
+
+function checkedTrade(trade:Trade,id:string,kind:TradeRead){
+  if(trade?.id!==id||!!trade.details!==(kind==="detail")||
+    typeof trade.revision!=="string"||!/^\d+$/.test(trade.revision))
+    throw new Error(kind==="detail"?"Missing trade details.":"Trade update is still loading.");
+  return trade;
+}
 
 // The cursor includes every private change. Only trade_changed advances
 // event_seq on the trade. The other three actions share chat_changed on the wire.
@@ -22,10 +30,7 @@ export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: 
   function read(id: string) {
     const active = pending.get(id);
     if (active) return active;
-    const work = load(id).then(trade=>{
-      if(trade.id!==id||!trade.details)throw new Error("Missing trade details.");
-      return trade;
-    }).finally(() => pending.delete(id));
+    const work = load(id).then(trade=>checkedTrade(trade,id,"detail")).finally(() => pending.delete(id));
     pending.set(id, work);
     return work;
   }
@@ -74,14 +79,16 @@ export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: 
 
 // Coverage lasts for one authenticated pass. The projection survives a
 // reconnect, but neither a prior request nor its cached result verifies a gap.
-export function privateTradeReads({pass,projection,previous,load,accepted}:{
+export function privateTradeReads({pass,projection,previous,load,checkRecipient,discovered,accepted}:{
   pass:ReturnType<typeof marketReads>;
   projection:ReturnType<typeof ownedTrades>;
   previous:readonly Trade[];
-  load:(id:string)=>Promise<Trade>;
+  load:(id:string,kind:TradeRead)=>Promise<Trade>;
+  checkRecipient:(summary:Trade)=>Promise<boolean|undefined>;
+  discovered?:(trade:Trade)=>void;
   accepted?:(trade:Trade)=>void;
 }){
-  const details=tradeDetailReads(load,pass.current);
+  const details=tradeDetailReads(id=>load(id,"detail"),pass.current);
   const active=new Set<string>(),verified=new Set<string>();
   const toVerify=new Set(previous.filter(row=>!closedTrade(row)).map(row=>row.id));
   let known:Record<string,string>|undefined;
@@ -107,6 +114,7 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
       if(source==="active"||source==="more")active.add(row.id);
       else if(row.details&&projection.hasRevision("detail",row.id,BigInt(row.revision)))verified.add(row.id);
       pass.checkCoverage("detail:"+row.id);
+      pass.checkCoverage("recipient:"+row.id);
     }
     // The recent endpoint can omit details explicitly supplied by the active
     // snapshot. Never advertise a display cache or a membership hint.
@@ -121,6 +129,7 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
     if(projection.apply("detail",[trade]))accepted?.(trade);
     if(projection.hasRevision("detail",trade.id,BigInt(trade.revision)))verified.add(trade.id);
     pass.checkCoverage("detail:"+trade.id);
+    pass.checkCoverage("recipient:"+trade.id);
   }
 
   function covered(id:string,revision=0n){
@@ -142,27 +151,76 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
     }});
   }
 
+  function recipientCovered(id:string){
+    return projection.hasRevision("recipient",id)||covered(id,projection.recipientTarget(id));
+  }
+
+  function recipient(id:string,revision=0n){
+    if(!pass.current())return Promise.resolve();
+    projection.expectRecipient(id,revision);
+    const target=()=>projection.recipientTarget(id)??revision;
+    const satisfied=()=>recipientCovered(id);
+    return pass.refresh("recipient:"+id,{revision,satisfied,load:async()=>{
+      try{
+        const requested=target();
+        const summary=checkedTrade(await load(id,"summary"),id,"summary");
+        if(!pass.current())return;
+        const received=BigInt(summary.revision);
+        if(received<requested)throw new Error("Trade update is still loading.");
+        // A newer change queued another read while this one was in flight.
+        if(received<target()||covered(id,received))return;
+        projection.expectRecipient(id,received);
+        projection.recipientHint(summary);
+        if(closedTrade(summary)){
+          const required=await checkRecipient(summary);
+          if(!pass.current()||received<target()||satisfied())return;
+          if(typeof required!=="boolean")throw new Error("Recipient recovery could not be checked. Checking this saved trade again.");
+          if(!required){
+            projection.recipientChecked(id,received);
+            return;
+          }
+        }
+        // Details own their retries and coverage, including any pending
+        // command. A successful summary alone never opens a room.
+        await observe(id,received,trade=>{if(!closedTrade(trade))discovered?.(trade);});
+      }catch(error){
+        if(pass.current()&&!satisfied())throw error;
+      }
+    }});
+  }
+
+  function changed(id:string,revision:bigint){
+    if(!pass.current())return Promise.resolve();
+    const hint=projection.hint(id);
+    const discovering=projection.recipientTarget(id)!==undefined||hint&&closedTrade(hint);
+    if(discovering&&!toVerify.has(id)&&projection.ids.has(id)&&!projection.hasRevision("detail",id))
+      return recipient(id,revision);
+    if(projection.hasRevision("detail",id,revision))projection.retry(id);
+    return observe(id,revision);
+  }
+
   async function reconcile(granted:ReadonlySet<string>){
     // Both row count and byte limits can truncate a page. An omitted trade
     // needs a fresh check, but can legitimately have the same revision.
-    const missing=[...toVerify].filter(id=>granted.has(id)&&!covered(id));
+    const missing=[...toVerify].filter(id=>granted.has(id)&&!covered(id,projection.recipientTarget(id)));
     for(let offset=0;offset<missing.length&&pass.current();offset+=4){
       await Promise.all(missing.slice(offset,offset+4).map(id=>{
-        const prior=projection.hasRevision("detail",id)?projection.get(id):undefined;
-        return observe(id,prior?BigInt(prior.revision):0n);
+        const target=projection.recipientTarget(id)??0n;
+        const prior=projection.hasRevision("detail",id,target)?projection.get(id):undefined;
+        return observe(id,prior?BigInt(prior.revision):target);
       }));
     }
     // Failed detail reads keep their own retries. A recipient check cannot
     // prove a pending command or a previously open room has caught up.
-    return [...projection.ids].filter(id=>!active.has(id)&&!toVerify.has(id)&&
-      !projection.hasRevision("detail",id)&&!projection.hasRevision("recipient",id));
+    return [...projection.ids].filter(id=>!toVerify.has(id)&&!recipientCovered(id)&&
+      (!active.has(id)||projection.recipientTarget(id)!==undefined));
   }
 
   function open(event:TradeDestination){
     const known=!("seq" in event)||projection.hasRevision("detail",event.trade_id)?projection.get(event.trade_id):undefined;
     return details.open(event,known,publish);
   }
-  return {priority,page,known:()=>known,reconcile,observe,open,publish};
+  return {priority,page,known:()=>known,reconcile,recipient,changed,observe,open,publish};
 }
 
 export type MarketReadWarnings = { publicError: string; privateError: string };

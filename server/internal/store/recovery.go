@@ -56,6 +56,10 @@ type TakeWriterGrant struct {
 }
 
 func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*TakeWriterGrant, error) {
+	return takeWriterGrant(ctx, s.Pool, c)
+}
+
+func takeWriterGrant(ctx context.Context, q rowQuerier, c wire.WriterCommand) (*TakeWriterGrant, error) {
 	if c.Scope == nil {
 		return nil, nil
 	}
@@ -64,7 +68,7 @@ func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*Tak
 		id += ":" + c.OperationId
 	}
 	var raw []byte
-	err := s.Pool.QueryRow(ctx, `SELECT result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`,
+	err := q.QueryRow(ctx, `SELECT result FROM arket_v1.commands WHERE actor=$1 AND command_id=$2`,
 		market.WriterKey(c), id).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

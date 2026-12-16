@@ -20,7 +20,7 @@ import type {TradeDestination,TradeUpdate,TradeUpdatePage} from "./update-view";
 
 type Scope="market"|"active"|"history";
 type Page={next?:string;loaded:boolean;loading:boolean;error:string};
-type ReadTarget = {kind:"listing"|"recipient";id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
+type ReadTarget = {kind:"listing";id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
 const initialPages=():Record<Scope,Page>=>({market:{loaded:false,loading:false,error:""},active:{loaded:false,loading:false,error:""},history:{loaded:false,loading:false,error:""}});
 
 export function useMarket(actor?: string, recoveryRevision?: number, chatVisible=false, updatesEnabled=false, transportReady=true) {
@@ -111,21 +111,22 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       },
     });
     const privateReads=privateTradeReads({pass:reads,projection,previous:previousTrades,
-      load:id=>request<Trade>("trade",{id}),accepted:trade=>{
+      load:(id,kind)=>request<Trade>("trade",kind==="summary"?{id,summary:true}:{id}),
+      checkRecipient:async summary=>(await wallet.tradeObserved(summary)).recipientRecoveryRequired,
+      discovered:trade=>setSelected(old=>old??trade),
+      accepted:trade=>{
         book.observe(trade);
         reads.checkCoverage("listing:"+trade.id);
       }});
     privateReader.current=privateReads;
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
-      const satisfied=()=>revision!==undefined&&(target.kind==="listing"?book.hasRevision(target.id,revision):
-        target.kind==="recipient"&&hasRevision("recipient",target.id,revision));
+      const satisfied=()=>revision!==undefined&&target.kind==="listing"&&book.hasRevision(target.id,revision);
       return reads.refresh(key,{revision,satisfied,load:async()=>{
         try{
           const value=await (target.kind==="recent"?request<T>("snapshot",{recent:true,known:privateReads.known()})
             :target.kind==="updateHeads"?request<T>("changes",{heads:target.ids})
-            :target.kind==="listing"?request<T>("listing",{id:target.id})
-            :request<T>("trade",{id:target.id,summary:true}));
+            :request<T>("listing",{id:target.id}));
           if(current())await apply(value);
         }catch(error){
           if(!current()||satisfied())return;
@@ -199,22 +200,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         if(await grants.request([trade.id])&&current())await refreshDetail(trade.id,BigInt(trade.revision));
       }finally{if(current())setOpeningTrade(old=>old===trade.id?undefined:old);}
     };
-    const discoverRecipient=(id:string,revision?:bigint)=>refresh<Trade>({kind:"recipient",id},async summary=>{
-      if(!current())return;projection.recipientHint(summary);
-      let needsRecovery=false;
-      if(closedTrade(summary)){
-        const reply=await wallet.tradeObserved(summary);
-        if(typeof reply.recipientRecoveryRequired!=="boolean")throw new Error("Recipient recovery could not be checked. Checking this saved trade again.");
-        needsRecovery=reply.recipientRecoveryRequired;
-      }
-      if(!current())return;
-      if(!closedTrade(summary)||needsRecovery)await refreshDetail(id,BigInt(summary.revision),full=>{if(!closedTrade(full))setSelected(old=>old??full);});
-      else {
-        // This scope checked canonical local material, rather than treating a
-        // terminal display row as acknowledgement. Fresh sessions check again.
-        projection.recipientChecked(id,BigInt(summary.revision));
-      }
-    },undefined,revision);
     // The device's encrypted display cache renders owned trades, offers and
     // personas before any route is ready. It is display only: grants, snapshot
     // reads and the cursor stream replace it with current coordinator state.
@@ -278,13 +263,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           else if(change.kind==="chat_changed"){
             if((!change.update||tradeUpdateTarget(change.update.action)==="chat")&&change.trade_id===visibleChat())chatHint=change.trade_id;
           }
-          else {
-            if(owned.has(change.trade_id)&&closedTrade(projection.hint(change.trade_id)??{state:"matched"})&&!hasRevision("detail",change.trade_id)){
-              void discoverRecipient(change.trade_id,BigInt(change.revision));return;
-            }
-            if(hasRevision("detail",change.trade_id,BigInt(change.revision)))observeLoaded(change.trade_id);
-            void refreshDetail(change.trade_id,BigInt(change.revision));
-          }
+          else void privateReads.changed(change.trade_id,BigInt(change.revision));
         },error=>{
           if(disposed||accountScope.current!==scope)return;
           if(updateBatch.length){
@@ -335,7 +314,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         // Recipient material is independent of display and outgoing operations.
         // Each authorized summary supplies exact locators for the worker check.
         const unknown=await privateReads.reconcile(grants.granted);
-        await grants.request(unknown,id=>discoverRecipient(id));
+        await grants.request(unknown,privateReads.recipient);
       }catch(error){if(current())setPrivateError(error instanceof Error?error.message:"Could not load saved trades.");}
     }
     void start();
