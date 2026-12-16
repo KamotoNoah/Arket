@@ -83,6 +83,18 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
  }finally{await server.close();}
 });
 
+test("authenticated recent details correct the cached room even at the same revision",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {cachedTradeCorrectionProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return cachedTradeCorrectionProbe();});
+  expect(result).toEqual({before:{room:"funded",confirmed:false},corrected:"completed",room:"completed",details:true,received:true,
+    confirmed:true,history:["completed"],active:0,view:"completed",reads:0,notices:["completed"],saved:["completed"]});
+ }finally{await server.close();}
+});
+
 test("only the visible conversation catches up, including a hint during a held read",async({page})=>{
  const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
  try{

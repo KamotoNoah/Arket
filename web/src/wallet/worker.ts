@@ -70,7 +70,8 @@ import { ExitCollector } from "./exit-collector";
 import type {EscrowBinding} from "./contracts";
 import { OnchainWallet, SingleKey, EsploraProvider, isVtxoExpiringSoon } from "@arkade-os/sdk";
 import {tradeFollowUp,tradeRetention,retainTradeFeedback,retainTradeContext as saveTradeContext} from "./trade-follow-up";
-import {tradeSession,tradeCommands,needsPendingDetail,pendingCommandKind,type SavedCommand} from "./trade-runtime";
+import {tradeSession,tradeCommands,needsPendingDetail,type SavedCommand} from "./trade-runtime";
+import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired} from "./trade";
 import {installTradeMember} from "./trade";
 import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "../trade/lifecycle";
@@ -1143,7 +1144,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     });
     const own=members.filter(m=>m.protocol==="arket.market.v1"&&m.actor===tradeActor(owner!,m.id));
     const pendingAvailability:NonNullable<WalletReply["pendingAvailability"]>=[];
-    const pendingTakes:SavedCommand[]=[];
+    const pendingTakes:string[]=[];
     const ownActors=new Map(own.map(member=>[member.id,member.actor]));
     // Display and discovery share authenticated membership, not a wait for
     // pending commands. An ended session cannot publish either result.
@@ -1155,9 +1156,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       if(keys!==owner)break;
       const command=saved.signed.command,id=command.trade_id;
       if(ownActors.get(id)!==command.actor)continue;
-      const kind=pendingCommandKind(command);
-      if(kind==="take")pendingTakes.push(saved);
-      else if(kind==="review"||!needsPendingDetail(saved))continue;
+      const {takeID,review}=discoverMatch(saved);
+      if(review||!needsPendingDetail(saved))continue;
+      if(takeID)pendingTakes.push(takeID);
       pendingTradeIDs.push(id);
       if(command.action==="chat"&&connection&&financialJournal&&recoveryReaders?.active&&outbox)
         trades().resumeChat(saved);

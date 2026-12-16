@@ -82,6 +82,7 @@ import {FundingAdmissionRefused, type FinancialOperation, type SubmitRecord, typ
 import {queueRecovery,recoveryRecord,saveRecovery,measured,recoveryDigest,localRecovery,sameRecoveryValue} from "./recovery-store";
 import {coordinatorRecovery,findStandingCheckpoint,openCoordinatorRecovery,verifyCoordinatorReceipt,type CoordinatorRecovery,type StoredCoordinatorRecovery} from "./coordinator-recovery";
 import {matchingTakeTerms,retainMatchReceipt,verifyMatchReceipt} from "./match-receipts";
+import {discoverMatch,pendingTakeFor,savedTake,type SavedTake} from "./pending-takes";
 import type {RecoveryOutbox} from "./recovery-outbox";
 import {DEFAULT_OFFER_LIMITS,listingPolicyIssue,validOfferLimits} from "../trade/offer-limits";
 import {walletNetwork,onchainAddress,observeArkFinalization,type connectArk} from "./ark";
@@ -95,21 +96,6 @@ import {retireSale} from "./sale-reserve";
 import {decodeRecovery,recoveryBundle,type RecoveryBundle} from "./recovery";
 
 export type SavedCommand={transport?:SavedServiceAttempt;id:string;signed:SignedTradeCommand;status:"pending"|"done"|"rejected";receipt?:Receipt;inputsRefused?:true;takeRefresh?:DisputeRefresh};
-function savedMatchPayload(command:TradeCommand):{take?:unknown;directFunding?:unknown;operation?:string;payout?:Payout}|undefined{
-  if(command.action!=="match")return undefined;
-  try{
-    const payload=JSON.parse(command.payload);
-    if(payload&&typeof payload==="object"&&!Array.isArray(payload))return payload;
-  }catch{/* Unreadable commands remain indexed as pending. */}
-}
-// Unlock discovery and foreground retries classify the same persisted formats.
-export function pendingCommandKind(command:TradeCommand){
-  if(command.action!=="match")return "trade";
-  const payload=savedMatchPayload(command);
-  if(!payload)return "unreadable";
-  if(payload.take)return "take";
-  return payload.directFunding?"review":"unreadable";
-}
 // A restored reservation or standing claim keeps its exact signed bytes.
 // Without a transport attempt it can wait for the active trade, a recipient
 // summary, or its own retry owner. Local attempts still need full details.
@@ -322,7 +308,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
       return true;
     }
     if(await journal?.reservations?.refuse(saved,error,guard))return true;
-    if(action==="match"&&JSON.parse(saved.signed.command.payload).take)return;
+    if(action==="match"&&savedTake(saved))return;
     if(["funding","match","complete","prepared","standing"].includes(action)&&code==="revision_changed"||action==="standing"&&["standing_issued","standing_changed"].includes(code??"")||action==="chat"&&chatRefused(error)){
       await writeCommand({...saved,status:"rejected"},guard);guard();
       if(action==="chat")throw new SavedChatRefusal(code==="chat_full"
@@ -340,7 +326,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
   }
   async function lookupReceipt(saved:SavedCommand){
     const c=saved.signed.command;
-    if(!saved.transport&&!(c.action==="match"&&JSON.parse(c.payload).take)&&
+    if(!saved.transport&&!savedTake(saved)&&
       !(saved.signed.recovery&&(c.action==="pair_bond"&&JSON.parse(c.payload).securePrincipal||
         c.action==="standing"&&JSON.parse(c.payload).standing?.window||
         (c.action==="withdraw"||c.action==="renew_escrow"||c.action==="cancel_early"||c.action==="return_cancelled")&&JSON.parse(c.payload).refresh)))return undefined;
@@ -371,7 +357,7 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     const response=sent.response,result=JSON.parse(response.payload);
     if(response.status>=400){
       const error=Object.assign(new Error("Financial trade: "+result.message),{code:result.code,status:response.status});
-      if(error.code==="take_unobserved"&&savedMatchPayload(saved.signed.command)?.take||
+      if(error.code==="take_unobserved"&&savedTake(saved)||
         error.code==="pairing_unobserved"&&saved.signed.command.action==="complete"){
         // Authenticated refusal happened before SQL admission; keep the command
         // pending but persist a new transport attempt before the next disclosure.
@@ -1096,7 +1082,7 @@ export function tradeSession(s:Session){
     const tx=financialPSBT(submit.request.signedArkTx);
     return funding.targets.map(t=>({role:t.binding.role,txid:id,vout:t.vout,value:t.value,script:hex(tx.getOutput(t.vout).script!)}));
   }
-  async function fundingReady(id:string,saved:SubmitRecord,fresh?:Trade,onTakeSaved?:(command:SavedCommand,created:boolean)=>void){
+  async function fundingReady(id:string,saved:SubmitRecord,fresh?:Trade,onTakeSaved?:(take:SavedTake,created:boolean)=>void){
     if(!saved.funding?.trade||saved.funding.trade.member.id!==saved.funding.trade.snapshot.id)
       throw new Error("Financial trade funding needs its exact saved request.");
     const locks=contributionLocks(id,saved,saved.funding);
@@ -1106,9 +1092,8 @@ export function tradeSession(s:Session){
       if(!d.taker||!d.directFunding||!d.acceptedRate||!role||!funding.standing)
         throw new Error("Financial direct take is missing its saved review.");
       const [,prepared]=await Promise.all([grant(candidate.id),(async()=>{
-        for await(const item of pendingCommands<SavedCommand>({trade:candidate.id,actor:member.actor,action:"match"})){
-          if(JSON.parse(item.signed.command.payload).operation===id)return {exact:item};
-        }
+        const {take}=await pendingTakeFor(candidate.id,member.actor,{operation:id});
+        if(take)return {exact:take};
         // A new take reaches this saved snapshot only after explicit acceptance in action().
         const payload={person:d.taker,principal:candidate.principal_sats,fiat:candidate.fiat_minor,currency:candidate.fiat_currency,
           paymentMethod:d.paymentMethod,paymentMethods:d.paymentMethods,paymentOptions:d.paymentOptions,latestMatchAt:d.latestMatchAt,swift:d.swift,reserve:d.reserve,publicDuration:d.publicDuration,rate:d.acceptedRate,premiumBps:d.premiumBps??0,
@@ -1124,15 +1109,17 @@ export function tradeSession(s:Session){
       if(!exact){
         const payload=prepared.payload!;
         const packed=JSON.stringify(payload);
-        exact=await saveCommand(candidate,"match",payload,packed,tradeCommandSlot({trade_id:candidate.id,action:"match",expected_revision:candidate.revision,payload:packed}),()=>{created=true;});
+        const command=await saveCommand(candidate,"match",payload,packed,tradeCommandSlot({trade_id:candidate.id,action:"match",expected_revision:candidate.revision,payload:packed}),()=>{created=true;});
+        exact=savedTake(command);
+        if(!exact||exact.operation!==id)throw new Error("Recover the exact take submission before continuing.");
       }
       // The reply to prepare can be lost too. Recovery starts with a status
       // read and still requires the same admission receipt and writer fence.
       guard();onTakeSaved?.(exact,created);
       let receipt:StoredCoordinatorRecovery;
-      try{receipt=await call("take",{phase:"prepare",signed:exact.signed});}
+      try{receipt=await call("take",{phase:"prepare",signed:exact.saved.signed});}
       catch(error){throw fundingRefusal(error,"take_admission");}
-      verifyCoordinatorReceipt(exact.signed.recovery!,receipt.signature);
+      verifyCoordinatorReceipt(exact.saved.signed.recovery!,receipt.signature);
       if(!await authority(candidate,id,created))throw new Error("Continue the exact take on its active device.");
       guard();return candidate;
     }
@@ -1188,26 +1175,6 @@ export function tradeSession(s:Session){
     }
     return trade;
   }
-  // Sync reconciles the first Take before membership checks. Keep only the IDs
-  // of other commands so a later receipt lookup sees their current saved state.
-  async function resumePendingTake(trade:Trade,actor:string,remaining?:string[]){
-    const scope=remaining?{trade:trade.id,actor}:{trade:trade.id,actor,action:"match"};
-    let accepted:Trade|undefined;
-    for await(const saved of pendingCommands<SavedCommand>(scope)){
-      if(!accepted&&saved.signed.command.action==="match"){
-        const kind=pendingCommandKind(saved.signed.command);
-        if(kind==="unreadable"&&remaining)throw new Error("Recover the exact take submission before continuing.");
-        if(kind==="take"){
-          accepted=await finishTake(saved,trade);
-          if(!remaining)return accepted;
-          continue;
-        }
-      }
-      remaining?.push(saved.id);
-    }
-    return accepted;
-  }
-
   async function* stillPending(ids:string[]){
     for(const id of ids){
       const saved=await read<SavedCommand>("commands",id);
@@ -1251,12 +1218,8 @@ export function tradeSession(s:Session){
       if(matchWaiters.get(id)===waiter)matchWaiters.delete(id);
     }
   }
-  async function finishTake(saved:SavedCommand,observedTrade?:Trade,createdHere=false):Promise<Trade>{
+  async function finishTake({saved,operation,payout}:SavedTake,observedTrade?:Trade,createdHere=false):Promise<Trade>{
     const command=saved.signed.command;
-    const payload=savedMatchPayload(command);
-    if(!payload?.take||typeof payload.operation!=="string")
-      throw new Error("Recover the exact take submission before continuing.");
-    const {operation,payout}=payload;
     return exclusive(`arket.take:${keys.accountID}:${operation}`,async()=>{
       guard();
       const fresh=createdHere&&journal.operations.get(operation)?.status==="observed"&&!saved.transport&&!saved.signed.take_observation;
@@ -1465,22 +1428,17 @@ export function tradeSession(s:Session){
   let takeRecoveryPass:Promise<void>|undefined;
   let takeRecoveryWake=false;
   const delayedTakes=new Map<string,ReturnType<typeof setTimeout>>();
-  function queueSavedTake(saved:SavedCommand){
-    const command=saved.signed.command;
-    if(pendingCommandKind(command)!=="take")return;
-    try{
-      if(!delayedTakes.has(saved.id)&&!pendingTakeRecovery.has(saved.id)&&command.actor===tradeActor(keys,command.trade_id))
-        pendingTakeRecovery.set(saved.id,2_000);
-    }catch{/* An unreadable identity cannot admit a take. */}
+  function queueSavedTake(id:string){
+    if(!delayedTakes.has(id)&&!pendingTakeRecovery.has(id))pendingTakeRecovery.set(id,2_000);
   }
   function checkingTake(saved:SavedCommand){
     const id=saved.signed.command.trade_id;
     const refund=saved.takeRefresh||s.currentProgress?.(id)?.takeRecovery==="returning";
     emitProgress(id,refund?"Checking your refund…":"Checking your saved contribution…",true,true,undefined,refund?"returning":"checking");
   }
-  function recoverTakes(local?:SavedCommand[]){
+  function recoverTakes(local?:string[]){
     if(closed)return;
-    if(local)for(const saved of local)queueSavedTake(saved);
+    if(local)for(const id of local)queueSavedTake(id);
     else scanTakeRecovery=true;
     wakeTakeRecovery();
   }
@@ -1493,7 +1451,10 @@ export function tradeSession(s:Session){
           scanTakeRecovery=false;
           for await(const saved of pendingCommands<SavedCommand>({action:"match"})){
             guard();
-            queueSavedTake(saved);
+            const {takeID}=discoverMatch(saved),command=saved.signed.command;
+            try{
+              if(takeID&&command.actor===tradeActor(keys,command.trade_id))queueSavedTake(takeID);
+            }catch{/* An unreadable identity cannot admit a take. */}
           }
         }
         for(const [id,delay] of pendingTakeRecovery){
@@ -1506,7 +1467,8 @@ export function tradeSession(s:Session){
               if(saved?.status!=="pending")return;
               const command=saved.signed.command;
               if(accepting.has(command.trade_id)||command.actor!==tradeActor(keys,command.trade_id))return;
-              await finishTake(saved);
+              const take=savedTake(saved);
+              if(take)await finishTake(take);
             }catch(error){
               if(!closed&&saved)checkingTake(saved);
               // A transient failure during restore should not add a minute
@@ -1658,10 +1620,9 @@ export function tradeSession(s:Session){
       const action=saved.signed.command.action;
       if(action==="funding"&&await retireRefusedFunding(saved))continue;
       if(action==="match"){
-        const kind=pendingCommandKind(saved.signed.command);
-        if(kind==="unreadable")throw new Error("Recover the exact take submission before continuing.");
-        if(kind==="take"){
-          const result=await finishTake(saved,trade);
+        const take=savedTake(saved);
+        if(take){
+          const result=await finishTake(take,trade);
           if(BigInt(result.revision)>BigInt(trade.revision))trade=result;
         }
         continue;
@@ -1888,27 +1849,24 @@ export function tradeSession(s:Session){
     const standing=await admitStanding(trade.id);
     const targets=fundingTargets(prospect,member.actor);
     emitProgress(trade.id,"Locking your funds…",true,true,trade);
-    let savedTake:{command:SavedCommand;created:boolean}|undefined;
+    let attempt:SavedTake|undefined,created=false;
     try{
       const id=await connection.fundTrade(member,prospect,targets.map((target,vout)=>({...target,vout})),"take",standing,{
-        funding:(id,record)=>fundingReady(id,record,undefined,(command,created)=>{savedTake={command,created};}),
+        funding:(id,record)=>fundingReady(id,record,undefined,(take,fresh)=>{attempt=take;created=fresh;}),
       });
-      if(!savedTake||savedMatchPayload(savedTake.command.signed.command)?.operation!==id)
+      if(!attempt||attempt.operation!==id)
         throw new Error("The exact take is saved. Continue it to verify the winning match.");
-      return await finishTake(savedTake.command,trade,savedTake.created);
+      return await finishTake(attempt,trade,created);
     }catch(error){
       if(error instanceof FundingAdmissionRefused){
-        for await(const saved of pendingCommands<SavedCommand>({trade:member.id,actor:member.actor,action:"match"})){
-          const operation=savedMatchPayload(saved.signed.command)?.operation;
-          if(operation&&await retireRefusedTake(saved,operation))break;
-        }
+        if(attempt)await retireRefusedTake(attempt.saved,attempt.operation);
         if(error.retired&&(error.cause as {code?:string}).code==="take_admission")
           throw new WalletRefusal("The offer couldn’t be accepted. No funds were sent. Try again shortly.");
         throw error;
       }
-      if(!savedTake)throw error;
-      queueSavedTake(savedTake.command);
-      checkingTake(savedTake.command);
+      if(!attempt)throw error;
+      queueSavedTake(attempt.saved.id);
+      checkingTake(attempt.saved);
       throw new FinancialPending("Checking your saved contribution in the background.",{cause:error});
     }
   }
@@ -1917,8 +1875,8 @@ export function tradeSession(s:Session){
     const d=details(trade);
     if(!d.directFunding)throw new FinancialPending("This offer lacks signed funding terms. Its original records are retained.");
     const actor=tradeActor(keys,trade.id);
-    const resumed=await resumePendingTake(trade,actor);
-    if(resumed)return resumed;
+    const {take}=await pendingTakeFor(trade.id,actor,"match");
+    if(take)return finishTake(take,trade);
     if(d.operator!==walletNetwork.signer.slice(2))throw new Error("Ark changed its signing key. Choose a new offer.");
     if(!appearance||!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
     if(!rate)throw new Error("Review the current exchange rate before accepting.");
@@ -2066,9 +2024,10 @@ export function tradeSession(s:Session){
     let remaining:string[]|undefined;
     if(action==="sync"){
       const actor=tradeActor(keys,trade.id);
-      remaining=[];
-      const accepted=await resumePendingTake(trade,actor,remaining);
-      if(accepted){
+      const pending=await pendingTakeFor(trade.id,actor,"sync");
+      remaining=pending.remaining;
+      if(pending.take){
+        const accepted=await finishTake(pending.take,trade);
         if(accepted.taker!==actor)return accepted;
         if(BigInt(accepted.revision)>BigInt(trade.revision))trade=accepted;
       }

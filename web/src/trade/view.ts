@@ -68,18 +68,6 @@ export function tradePeople(trade:Pick<Trade,"details">,actor?:string,parsed?:Pi
   return {own,peer:own?.actor===maker.actor?taker:maker,maker};
  }catch{return {};}
 }
-export function mergeTrades(current:Trade[],incoming:Trade[],fresh=false){
- const values=new Map(current.map(trade=>[trade.id,trade]));
- for(const trade of incoming){
-  const previous=values.get(trade.id);
-  // A late page is a display snapshot, never permission to roll back an event
-  // or replace already fetched details with a same-revision history summary.
-  // A fresh active snapshot after audit/reconnect may correct conflicting
-  // same-revision display state. It grants no financial authority.
-  if(!previous||BigInt(trade.revision)>BigInt(previous.revision)||trade.revision===previous.revision&&(fresh&&trade.state!==previous.state||trade.state===previous.state&&(!previous.details||trade.details)))values.set(trade.id,trade);
- }
- return [...values.values()].sort((a,b)=>a.id.localeCompare(b.id));
-}
 export function activityAction(trade:Trade,actor?:string){
  const role=participantRole(trade,actor);
  return role==="buyer"?"Buy Bitcoin":role==="seller"?"Sell Bitcoin":"Bitcoin trade";

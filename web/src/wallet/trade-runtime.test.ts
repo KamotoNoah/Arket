@@ -7,6 +7,7 @@ const access=async()=>fixtureChannel;
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import {tradeCommands,tradeSession,type SavedCommand} from "./trade-runtime";
+import {pendingTakeFor} from "./pending-takes";
 import {PairingObservationPending} from "./types";
 import {deriveKeys,newPhrase,tradeIdentity} from "./keys";
 import {pendingCommands,all,writeCommand,writeMember} from "../trade/storage";
@@ -109,6 +110,60 @@ test("foreground retry with the exact signed take rejects an invalid receipt and
   assert.equal(await status(),"pending");
   assert.deepEqual(calls,["take","take","take"]);
  }finally{session.close();}
+});
+
+for(const payload of ["{","{}",...[{take:{}},{operation:"01".repeat(32)},{payout:{}},{locks:[]}]
+ .map(fields=>JSON.stringify({directFunding:{fundingWindow:3600},...fields}))])
+test(`an unreadable pending Match blocks both acceptance and sync for its own offer and actor: ${payload}`,async t=>{
+ const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),{actor}=tradeIdentity(keys,id);
+ const directFunding={fundingWindow:3600};
+ const trade={id,revision:"2",state:"listed",details:JSON.stringify({directFunding,operator:walletNetwork.signer.slice(2)})} as Trade;
+ const command:TradeCommand={trade_id:id,actor,action:"match",expected_revision:"1",command_id:crypto.randomUUID(),network:NETWORK,coordinator:COORDINATOR,payload};
+ const pending:SavedCommand={id:tradeCommandSlot(command),signed:{command,signature:"original"},status:"pending"};
+ await writeCommand(pending,()=>{});
+ const operations=new Map(),calls:string[]=[];
+ const session=tradeSession({keys,standing:{},progress(){},journal:{operations},
+  connection:{wallet:{},fundTrade(){calls.push("fund");}},access:async()=>{calls.push("access");return fixtureChannel;},
+ } as unknown as Parameters<typeof tradeSession>[0]);
+ t.after(()=>{session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);});
+ for(const action of ["match","sync"] as const)
+  await assert.rejects(session.action({trade,action}),/Recover the exact take submission/);
+ await assert.rejects(pendingTakeFor(id,actor,{operation:"01".repeat(32)}),/Recover the exact take submission/);
+ assert.deepEqual(calls,[]);
+ assert.equal(operations.size,0);
+ assert.deepEqual((await all<SavedCommand>("commands")).filter(row=>row.signed.command.trade_id===id),[pending]);
+});
+
+test("funding rechecks pending Matches and only reuses its original operation",async()=>{
+ const trade=crypto.randomUUID(),actor="11".repeat(32),operation="12".repeat(32);
+ async function save(payload:string,revision:string){
+  const command:TradeCommand={trade_id:trade,actor,action:"match",expected_revision:revision,command_id:crypto.randomUUID(),
+   network:NETWORK,coordinator:COORDINATOR,payload};
+  const row:SavedCommand={id:tradeCommandSlot(command),signed:{command,signature:"retained"},status:"pending"};
+  await writeCommand(row,()=>{});
+  return row;
+ }
+ await save(JSON.stringify({directFunding:{fundingWindow:3600}}),"1");
+ assert.equal((await pendingTakeFor(trade,actor,"match")).take,undefined);
+ const other=await save(JSON.stringify({take:{},operation:"13".repeat(32)}),"2");
+ await assert.rejects(pendingTakeFor(trade,actor,{operation}),/Recover the exact take submission/);
+ await save("{","3");
+ const exact=await save(JSON.stringify({take:{},operation}),"4");
+ assert.deepEqual((await pendingTakeFor(trade,actor,{operation})).take?.saved,exact);
+ assert.deepEqual((await pendingTakeFor(trade,actor,"match")).take?.saved,other);
+});
+
+test("a saved review and unreadable Matches for other actors or offers leave a fresh review available",async t=>{
+ const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),{actor}=tradeIdentity(keys,id);
+ const directFunding={fundingWindow:3600};
+ const trade={id,revision:"1",state:"listed",details:JSON.stringify({directFunding,operator:walletNetwork.signer.slice(2)})} as Trade;
+ const command:TradeCommand={trade_id:id,actor,action:"match",expected_revision:"1",command_id:crypto.randomUUID(),
+  network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({directFunding})};
+ for(const row of [command,{...command,actor:"00".repeat(32),payload:"{"},{...command,trade_id:crypto.randomUUID(),payload:"{}"}])
+  await writeCommand({id:tradeCommandSlot(row),signed:{command:row,signature:"original"},status:"pending"},()=>{});
+ const session=tradeSession({keys,connection:{wallet:{}},journal:{operations:new Map()},standing:{},progress(){}} as unknown as Parameters<typeof tradeSession>[0]);
+ t.after(()=>{session.close();keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);});
+ await assert.rejects(session.action({trade,action:"match"}),/Choose a valid fresh trade persona/);
 });
 
 test("background and foreground resume the original Take through financial admission",async(t)=>{

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {activityAction,closedTrade,mergeTrades,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,contributionProgress} from "./view";
+import {activityAction,closedTrade,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,contributionProgress} from "./view";
 import {POLICY,type Trade} from "../protocol";
 
 const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:string):Trade=>({
@@ -18,20 +18,6 @@ test("the agreed time passing is an elapsed-time projection, not an execution ga
  for(const deadline of [undefined,null,0,-1,"1000",1000.5])
   assert.equal(agreedTimePassed({details:JSON.stringify({deadline})},999_999),false);
  assert.equal(agreedTimePassed({}),false);
-});
-test("late history pages cannot roll back a trade or erase exact loaded details",()=>{
- const current=trade("a","9007199254740993","completed","saved signed detail");
- const merged=mergeTrades([current],[trade("a","9007199254740992","funded"),trade("b","1","refunded")]);
- assert.equal(merged[0],current);assert.equal(merged.length,2);
- assert.equal(mergeTrades(merged,[trade("a",current.revision,"completed")])[0],current);
- assert.equal(mergeTrades(merged,[trade("a",current.revision,"funded","inconsistent snapshot")])[0],current);
- const corrected=trade("a",current.revision,"payment_sent","fresh coordinator display");
- assert.equal(mergeTrades(merged,[corrected],true)[0],corrected);
- assert.equal(mergeTrades([current],[trade("a","1","funded")],true)[0],current);
- assert.equal(mergeTrades([current],[trade("a",current.revision,"completed")],true)[0],current);
- const newer=trade("a","9007199254740994","completed","new exact detail");
- assert.equal(mergeTrades(merged,[newer])[0],newer);
- assert.equal(mergeTrades([trade("b","1","refunded")],[trade("b","1","refunded"),current]).length,2);
 });
 test("history classification and participant-facing actions preserve both maker roles",()=>{
  for(const maker of ["buyer","seller"] as const){

@@ -3,7 +3,8 @@ import {setImmediate} from "node:timers/promises";
 import {test} from "node:test";
 import type {Trade} from "../protocol";
 import type {TradeUpdate} from "./update-view";
-import {marketCompleteness,marketReads,tradeDetailReads} from "./market-reads";
+import {ownedTrades} from "./owned-trades";
+import {marketReads,tradeDetailReads} from "./market-reads";
 
 function hold() {
   let release!: () => void;
@@ -43,44 +44,45 @@ test("a late failure cannot retry or update a replaced observer",async()=>{
   reads.close();
 });
 
-test("completeness distinguishes summaries from full details and reopens rejected worker notifications",async()=>{
+test("recipient checks cannot cover details and only rejected worker notifications reopen",async()=>{
   const notified:string[]=[],opened:string[]=[];
   let failNext=true;
-  const completeness=marketCompleteness({
+  const projection=ownedTrades({
+    publish:()=>{},
     notifyWorker:async trade=>{
       notified.push(trade.id+":"+trade.revision);
       if(failNext){failNext=false;throw new Error("rejected");}
     },
     opened:id=>opened.push(id),
   });
-  completeness.rememberRecipientSummary("trade-1",5n);
-  assert.equal(completeness.hasRevision("recipient","trade-1",5n),true);
-  assert.equal(completeness.hasRevision("detail","trade-1",5n),false);
+  projection.recipientChecked("trade-1",5n);
+  assert.equal(projection.hasRevision("recipient","trade-1",5n),true);
+  assert.equal(projection.hasRevision("detail","trade-1",5n),false);
 
   const detail={id:"trade-1",revision:"5",state:"completed",details:"{}"} as Trade;
-  completeness.rememberDetails(detail);
-  assert.equal(completeness.hasRevision("detail","trade-1",5n),true);
+  projection.apply("detail",[detail]);
+  assert.equal(projection.hasRevision("detail","trade-1",5n),true);
   assert.deepEqual(opened,["trade-1"]);
   await setImmediate();
   // Rejection reopens notification for the same revision without another read.
-  completeness.rememberDetails(detail);
+  projection.retry("trade-1");
   await setImmediate();
-  completeness.rememberDetails(detail);
+  projection.retry("trade-1");
   await setImmediate();
   assert.deepEqual(notified,["trade-1:5","trade-1:5"]);
 });
 
 test("restoring a funded trade schedules the worker once per revision and stops it when renewal becomes ineligible",()=>{
   const notifications:string[]=[];
-  const completeness=marketCompleteness({notifyWorker:async t=>{notifications.push(t.revision);}});
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async t=>{notifications.push(t.revision);}});
   const current={id:"trade",state:"funded",revision:"4",details:JSON.stringify({
     locks:[{},{}],paymentReadyAt:1,readinessRenewal:{},escrowExpiresAt:1000,
   })} as Trade;
-  completeness.rememberDetails(current);
-  completeness.rememberDetails(current);
-  completeness.rememberDetails({...current,revision:"5",state:"payment_sent"});
-  completeness.rememberDetails({...current,revision:"6",state:"disputed",details:'{"executor":"seller"}'});
-  completeness.rememberDetails({...current,revision:"7",state:"disputed",details:'{"executor":"seller"}'});
+  projection.apply("active",[current]);
+  projection.apply("active",[current]);
+  projection.apply("detail",[{...current,revision:"5",state:"payment_sent"}]);
+  projection.apply("detail",[{...current,revision:"6",state:"disputed",details:'{"executor":"seller"}'}]);
+  projection.apply("detail",[{...current,revision:"7",state:"disputed",details:'{"executor":"seller"}'}]);
   assert.deepEqual(notifications,["4","5","6"]);
 });
 
@@ -137,7 +139,7 @@ test("room and notification share reads while checking independent freshness tar
     return {revision:first?"4":"5",event_seq:first?"12":"15"} as Trade;
   },()=>true);
   const pass=marketReads({current:()=>true,failed:(_,e)=>{throw e;},recovered:()=>{}});
-  const complete=marketCompleteness({notifyWorker:async()=>{}});
+  const complete=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
   const results:string[]=[];
   const room=read.observe(pass,complete,()=>true,"a",4n,t=>results.push(t.revision));
   await Promise.resolve();

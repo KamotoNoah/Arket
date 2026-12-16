@@ -268,11 +268,11 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				}
 			}
 			if len(release) > 0 && release[0] != nil && c.Action == "bitcoin" {
-				d, err := market.ReadDetails(next)
+				reserved, err := reserveBitcoin(ctx, tx, c.TradeId, next)
 				if err != nil {
 					return Result{}, err
 				}
-				if err := reserveBitcoin(ctx, tx, c.TradeId, d); err != nil {
+				if !reserved {
 					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "Bitcoin inputs overlap retained work. Keep the original recovery records; unrelated funds remain available."}), nil
 				}
 			}
@@ -298,28 +298,17 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					}
 				}
 			}
-			// An accepted seller pairing can be completed by recovery while the
-			// seller is offline. Reserve its wallet inputs before releasing the
-			// co-signature. No second wallet or batch may reuse them.
 			if c.Action == "pair_bond" && current.MakerRole == "seller" {
-				d, err := market.ReadDetails(next)
-				if err != nil || d.Released == nil {
-					return Result{}, errors.New("missing seller pairing")
-				}
-				points := make([]string, 0, len(d.Released.CheckpointTxs))
-				for _, encoded := range d.Released.CheckpointTxs {
-					cp, err := market.ParsePSBT(encoded)
-					if err != nil || len(cp.Inputs) != 1 {
-						return Result{}, errors.New("invalid seller input")
-					}
-					points = append(points, cp.UnsignedTx.TxIn[0].PreviousOutPoint.String())
-				}
-				op, err := market.ParsePSBT(d.Released.SignedArkTx)
+				reserved, err := reserveSellerPairing(ctx, tx, current.Id, next)
 				if err != nil {
 					return Result{}, err
 				}
-				if err = reserveTradeInputs(ctx, tx, current.Id, d.Generation, op.UnsignedTx.TxID(), "", points); err != nil {
-					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "A selected input is already reserved. Check your wallet and retry."}), nil
+				if !reserved {
+					// The seller can release its local reservation on a definitive
+					// refusal. Save it under the command and input locks, without
+					// publishing the signed pairing or advancing the trade.
+					refusal := result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "A selected input is already reserved. Check your wallet and retry."})
+					return commitTradeResult(ctx, tx, c, refusal)
 				}
 			}
 			if chat != nil {
@@ -376,8 +365,12 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 	if c.Action == "open_bitcoin" && out.Status != 200 {
 		return out, nil
 	}
-	if _, e = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body); e != nil {
-		return Result{}, e
+	return commitTradeResult(ctx, tx, c, out)
+}
+
+func commitTradeResult(ctx context.Context, tx pgx.Tx, c wire.TradeCommand, out Result) (Result, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,$4,$5)`, c.Actor, c.CommandId, market.TradeDigest(c), out.Status, out.Body); err != nil {
+		return Result{}, err
 	}
 	return out, tx.Commit(ctx)
 }
@@ -605,49 +598,6 @@ func retireSellerPairing(ctx context.Context, tx pgx.Tx, t wire.Trade, before, a
 		return false, errors.New("seller pairing reservations differ")
 	}
 	return true, nil
-}
-
-func reserveBitcoin(ctx context.Context, tx pgx.Tx, trade string, d market.TradeDetails) error {
-	if d.Bitcoin == nil {
-		return errors.New("missing Bitcoin authorization")
-	}
-	parent, err := market.ParsePSBT(d.Bitcoin.Parent)
-	if err != nil {
-		return err
-	}
-	child, err := market.BitcoinTransaction(d.Bitcoin.Child)
-	if err != nil {
-		return err
-	}
-	points := make([]string, 0, len(parent.UnsignedTx.TxIn)+len(child.TxIn)-1)
-	for _, input := range parent.UnsignedTx.TxIn {
-		points = append(points, input.PreviousOutPoint.Hash.String()+":"+strconv.FormatUint(uint64(input.PreviousOutPoint.Index), 10))
-	}
-	for _, input := range child.TxIn[1:] {
-		points = append(points, input.PreviousOutPoint.Hash.String()+":"+strconv.FormatUint(uint64(input.PreviousOutPoint.Index), 10))
-	}
-	return reserveTradeInputs(ctx, tx, trade, d.Generation, d.Bitcoin.Operation, d.Bitcoin.Wallet, points)
-}
-
-func reserveTradeInputs(ctx context.Context, tx pgx.Tx, trade, generation, operation, account string, points []string) error {
-	slices.Sort(points)
-	points = slices.Compact(points)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(point,2)) FROM unnest($1::text[]) point ORDER BY point`, points); err != nil {
-		return err
-	}
-	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE NOT completed AND
-  (input_points && $1::text[] OR $2<>'' AND (account_key=$2 OR key=$2) AND dispatched AND cardinality(input_points)=0))
-  OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($1::text[]))
-  OR EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$3 AND command_id IN
-    (SELECT 'renewal-sponsor-input:'||point FROM unnest($1::text[]) point))`, points, account, escrowReservationOwner).Scan(&blocked); err != nil {
-		return err
-	}
-	if blocked {
-		return errors.New("unresolved input authority")
-	}
-	_, err := tx.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id) SELECT point,$2,$3,$4 FROM unnest($1::text[]) point`, points, trade, generation, operation)
-	return err
 }
 
 func (s *Store) DisputeStatus(ctx context.Context, id, arbiter string) (string, map[string]string, error) {

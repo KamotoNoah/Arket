@@ -388,6 +388,55 @@ export async function marketReadProbe(){
  finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}
 }
 
+// A closed trade can disappear from the active snapshot before a cached
+// room has been corrected by the bounded, authenticated recent snapshot.
+export async function cachedTradeCorrectionProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+ const {trade,actor}=labFixture({scene:"funded",maker:"buyer",viewer:"buyer"});
+ const cached:Trade={...trade,id:crypto.randomUUID(),revision:"5"};
+ const completed:Trade={...cached,state:"completed",details:JSON.stringify({...details(cached),completed:true})};
+ const recent=deferred(),notices:string[]=[],saved:string[]=[];
+ let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void,reads=0;
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,tradeObserved:wallet.tradeObserved,cacheTrades:wallet.cacheTrades,authorizeTrade:wallet.authorizeTrade};
+ wallet.tradeIDs=async display=>{
+   display?.({cachedTrades:[cached],cachedActors:{[cached.id]:actor}});
+   return {tradeIDs:[cached.id]};
+ };
+ wallet.authorizeTrade=async()=>actor;
+ wallet.tradeObserved=async row=>{notices.push(row.state);return {};};
+ wallet.cacheTrades=async rows=>{saved.push(...rows.map(row=>row.state));};
+ wallet.watchMarket=(_after,change,status)=>{hint=change;status();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+   let result:unknown;
+   if(operation==="authenticate")result={actor};
+   else if(operation==="snapshot"){
+     const request=payload as {recent?:boolean;history?:boolean};
+     const stale={...cached,details:undefined};
+     result={trades:request.recent?[await recent.promise]:request.history?[stale]:[],cursor:"0"};
+   }else if(operation==="trade"){reads++;result=completed;}
+   else throw Error("Unexpected private projection operation "+operation);
+   return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status:200,payload:JSON.stringify(result)};
+ };
+ function Screen(){market=useMarket(actor);return null;}
+ try{
+   wallet.lock();await all("views");
+   await act(async()=>root.render(<Screen/>));
+   await until(()=>market.ownReady&&!!market.selected);
+   const before={room:market.selected?.state,confirmed:market.selectedConfirmed};
+   recent.resolve(completed);
+   await until(()=>!market.checking);
+   const corrected=market.selected?.state;
+   await act(async()=>hint({kind:"trade_changed",trade_id:cached.id,revision:cached.revision}));
+   await act(async()=>market.more("history"));
+   await act(async()=>market.select(cached));
+   const view=(await all<Trade>("views")).find(row=>row.id===cached.id);
+   return {before,corrected,room:market.selected?.state,details:market.selected?.details===completed.details,received:market.selectedReceivedAt>0,
+     confirmed:market.selectedConfirmed,history:market.history.map(row=>row.state),active:market.trades.length,
+     view:view?.state,reads,notices,saved};
+ }finally{recent.resolve(completed);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
+}
+
 // Cursor callbacks arrive separately from worker transcript replies. Render
 // the actual room and retain its component when hiding it, as the app does.
 export async function chatReadProbe(){

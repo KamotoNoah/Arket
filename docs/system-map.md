@@ -213,8 +213,9 @@ Browser source files in the table are under `web/src`.
 | --- | --- |
 | How does the UI reach the worker? | [wallet/client.ts](../web/src/wallet/client.ts), [wallet/worker.ts](../web/src/wallet/worker.ts) |
 | Where do explicit wallet commands run? | [Worker command admission](../web/src/wallet/command-admission.ts), [SDK connection](../web/src/wallet/ark.ts), [conversion and renewal](../web/src/wallet/sdk-maintenance.ts), [withdrawal](../web/src/wallet/withdrawal.ts) |
-| What happens after a trade hint or observation? | [Marketplace reads](../web/src/trade/market-reads.ts) coalesce reads and track revision completeness; [trade follow-up and retention](../web/src/wallet/trade-follow-up.ts) owns unfinished recovery/standing work, deferred sync, and matched-trade follow-up on the financial queue. |
-| How are conflicting inputs excluded? | [wallet/input-exclusions.ts](../web/src/wallet/input-exclusions.ts) |
+| What happens after a trade hint or observation? | [Marketplace reads](../web/src/trade/market-reads.ts) coalesce reads. The [private trade projection](../web/src/trade/owned-trades.ts) tracks detail coverage and notifies the worker. [Trade follow-up and retention](../web/src/wallet/trade-follow-up.ts) handles unfinished recovery and standing work, deferred sync, and matched-trade follow-up on the financial queue. |
+| How are conflicting inputs excluded? | [Wallet input exclusions](../web/src/wallet/input-exclusions.ts), [wallet escrow reservations](../web/src/wallet/escrow-reservations.ts), [coordinator reservations for seller pairing and Bitcoin disputes](../server/internal/store/trade_inputs.go) |
+| When can the wallet start a new take? | The [pending take module](../web/src/wallet/pending-takes.ts) checks saved Matches for the same offer and actor before review and funding. |
 | Who proposes and advances a trade? | [Wallet trade runtime](../web/src/wallet/trade-runtime.ts), [Go command orchestration](../server/internal/httpapi/trade.go), [market transitions](../server/internal/market/transition.go) |
 | Who constructs and verifies payouts? | [wallet/trade.ts](../web/src/wallet/trade.ts), [Go funded policy](../server/internal/market/funded.go) |
 | Where are exact financial phases saved? | [wallet/financial.ts](../web/src/wallet/financial.ts), [wallet/recovery-store.ts](../web/src/wallet/recovery-store.ts) |

@@ -1,3 +1,4 @@
+import {ownedTrades} from "./owned-trades";
 import {marketListings} from "./listings";
 import {inactiveDraft} from "./catalog";
 import {prioritizeTrades} from "./attention";
@@ -11,8 +12,8 @@ import { all, rememberTrades, type TradeView } from "./storage";
 import type {Session,Snapshot,Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
-import {closedTrade,mergeTrades} from "./view";
-import {marketCompleteness,marketReads,tradeDetailReads,tradeUpdateTarget} from "./market-reads";
+import {closedTrade} from "./view";
+import {marketReads,tradeDetailReads,tradeUpdateTarget} from "./market-reads";
 import {useTradeUpdates} from "./useTradeUpdates";
 import type {TradeDestination,TradeUpdate,TradeUpdatePage} from "./update-view";
 
@@ -27,11 +28,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const [trades, setTrades] = useState<Trade[]>([]);
   const [selection, setSelected] = useState<Trade>();
   const book=useMemo(()=>marketListings({storage:()=>localStorage,publish:setListings,select:setSelected}),[actor]);
-  const selected=useMemo(()=>{
-    if(!selection)return undefined;
-    const owned=trades.find(row=>row.id===selection.id);
-    return owned?mergeTrades([selection],[owned])[0]:selection;
-  },[selection,trades]);
   const [error, setError] = useState("");
   const [authenticationError,setAuthenticationError]=useState("");
   const [publicError,setPublicError]=useState(""),[privateError,setPrivateError]=useState("");
@@ -57,48 +53,23 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const previousActor=useRef<string|undefined>(undefined);
   const pageReader=useRef<((scope:Scope,reset?:boolean)=>Promise<void>)|undefined>(undefined);
   const detailReader=useRef<((trade:Trade)=>Promise<void>)|undefined>(undefined);
-  // Completeness metadata belongs to this account's existing display projection;
-  // summaries never satisfy a full read, and only one revision per ID is retained.
-  const completenessRef=useRef<ReturnType<typeof marketCompleteness>>(undefined);
-  const completeness=completenessRef.current??=marketCompleteness({
+  const projection=useMemo(()=>ownedTrades({
+    publish:setTrades,
+    saveViews:rememberTrades,
     notifyWorker:trade=>wallet.tradeObserved(trade),
-    cacheWorker:trades=>wallet.cacheTrades(trades),
+    cacheWorker:trades=>accountScope.current.actor===actor?wallet.cacheTrades(trades):Promise.resolve(),
     opened:id=>setOpeningTrade(old=>old===id?undefined:old),
-  });
-  const {hasRevision,rememberDetails,rememberRecipientSummary}=completeness;
+  }),[actor]);
+  const {hasRevision}=projection;
+  const selected=selection&&projection.choose(selection);
   const visibleChat=useEffectEvent(()=>chatVisible&&session?.actor===actor?selected?.id:undefined);
   const refreshChat=(id:string)=>setChatUpdate(old=>({id,revision:(old?.revision??0)+1}));
-  const views=useRef(new Map<string,TradeView>());
-  const ownedIDs=useRef(new Set<string>());
-  const receivedAt=useRef(new WeakMap<Trade,number>());
-  const remember=(incoming:TradeView[])=>{
-    const changed=incoming.filter(trade=>{
-      const previous=views.current.get(trade.id);
-      if(previous&&(BigInt(previous.revision)>BigInt(trade.revision)||previous.revision===trade.revision&&previous.state===trade.state))return false;
-      views.current.set(trade.id,{id:trade.id,revision:trade.revision,state:trade.state});return true;
-    });
-    // Cache failure costs discovery work next time, never financial recovery.
-    void rememberTrades(changed).catch(()=>{});
-  };
-  // Retry rejected notifications from the current projection without a read.
   const observeLoaded=useEffectEvent((id?:string)=>{
-    if(!actor||session?.actor!==actor)return;
-    for(const trade of trades)if((!id||trade.id===id)&&hasRevision("detail",trade.id,BigInt(trade.revision)))rememberDetails(trade);
+    if(actor&&session?.actor===actor)projection.retry(id);
   });
-  const admitTradeRead=(trade:Trade)=>{
-    const alreadyLoaded=hasRevision("detail",trade.id,BigInt(trade.revision));
-    rememberDetails(trade);
-    if(alreadyLoaded)return false;
-    receivedAt.current.set(trade,performance.now());
-    ownedIDs.current.add(trade.id);
-    return true;
-  };
   const upsert = (trade: Trade) => {
-    if (!alive.current || accountScope.current!==scope || !admitTradeRead(trade)) return;
-    remember([trade]);
-    setTrades(old=>mergeTrades(old,[trade]));
+    if (!alive.current || accountScope.current!==scope || !projection.apply("detail",[trade])) return;
     book.observe(trade);
-    if(trade.state!=="listed")setSelected(old=>old?.id===trade.id?mergeTrades([old],[trade])[0]:old);
   };
   useEffect(() => {
     pageReader.current=undefined;detailReader.current=undefined;setOwnReady(false);setChecking(!!actor);
@@ -109,7 +80,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     setPages({...pageState});
     const previousTrades=continuing?trades:[],previousSelected=continuing?selected:undefined;
     if(previousActor.current!==actor){
-      previousActor.current=actor;actors.current.clear();completeness.clear();views.current.clear();ownedIDs.current.clear();
+      previousActor.current=actor;actors.current.clear();
       if(actor)book.restore();
       setTrades([]);setSelected(undefined);setChatUpdate(undefined);setReady(false);setOpeningTrade(undefined);setPendingAvailability([]);
     }
@@ -127,7 +98,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     alive.current = true;
     let disposed = false;
     let stopStream:(()=>void)|undefined;
-    const owned=ownedIDs.current;
+    const owned=projection.ids;
     let priority=new Set<string>();
     let activeGrants=Promise.resolve(),grantTail=Promise.resolve();
     // One bounded grant path for foreground discovery and lazy history. Failures
@@ -230,17 +201,14 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           if(snapshot.next&&(!snapshot.trades.length||snapshot.next!==snapshot.trades.at(-1)!.id||after&&snapshot.next<=after))throw new Error("The platform returned an invalid page boundary.");
           if(scope==="market")book.page(snapshot.trades);
           else {
-            for(const trade of snapshot.trades)owned.add(trade.id);
-            remember(snapshot.trades);
-            const fresh=scope==="active"&&reset;
-            for(const trade of snapshot.trades)rememberDetails(trade);
-            setTrades(old=>mergeTrades(old,snapshot.trades,fresh));
+            projection.apply(scope==="active"&&reset?"active":"page",snapshot.trades);
             if(scope==="active"){
               if(reset){
                 currentActiveIDs=new Set(snapshot.trades.map(value=>value.id));
-                activeDetails=new Map(snapshot.trades.filter(t=>t.details).slice(0,50).map(t=>[t.id,t.revision]));
+                activeDetails=new Map(snapshot.trades.filter(t=>t.details&&hasRevision("detail",t.id,BigInt(t.revision)))
+                  .slice(0,50).map(t=>[t.id,t.revision]));
               }
-              setSelected(old=>old?mergeTrades([old],snapshot.trades.filter(value=>value.id===old.id),fresh)[0]:snapshot.trades.find(value=>!["draft","listed","paused"].includes(value.state))??snapshot.trades[0]);
+              setSelected(old=>old??snapshot.trades.find(value=>!["draft","listed","paused"].includes(value.state))??snapshot.trades[0]);
             }
           }
           if(failed)throw new Error("Some history identities could not be authorized. Retry history; your active trades remain available.");
@@ -255,7 +223,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     };
     pageReader.current=loadPage;
     const refreshDetail=(id:string,revision?:bigint,apply=upsert)=>
-      readDetail.observe(reads,completeness,current,id,revision,apply);
+      readDetail.observe(reads,projection,current,id,revision,apply);
     detailReader.current=async trade=>{
       if(hasRevision("detail",trade.id,BigInt(trade.revision)))return;
       setOpeningTrade(trade.id);
@@ -267,19 +235,19 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       finally{if(!disposed)setOpeningTrade(old=>old===trade.id?undefined:old);}
     };
     const discoverRecipient=(id:string,revision?:bigint)=>refresh<Trade>({kind:"recipient",id},async summary=>{
-      if(disposed)return;remember([summary]);
+      if(!current())return;projection.recipientHint(summary);
       let needsRecovery=false;
       if(closedTrade(summary)){
         const reply=await wallet.tradeObserved(summary);
         if(typeof reply.recipientRecoveryRequired!=="boolean")throw new Error("Recipient recovery could not be checked. Checking this saved trade again.");
         needsRecovery=reply.recipientRecoveryRequired;
       }
-      if(disposed)return;
+      if(!current())return;
       if(!closedTrade(summary)||needsRecovery)await refreshDetail(id,BigInt(summary.revision),full=>{upsert(full);if(!closedTrade(full))setSelected(old=>old??full);});
       else {
         // This scope checked canonical local material, rather than treating a
         // terminal display row as acknowledgement. Fresh sessions check again.
-        rememberRecipientSummary(id,BigInt(summary.revision));
+        projection.recipientChecked(id,BigInt(summary.revision));
       }
     },undefined,revision);
     // The device's encrypted display cache renders owned trades, offers and
@@ -294,7 +262,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       }
       // Never record authenticated detail completeness or listing revisions
       // from saved display rows, even for an exact revision match.
-      setTrades(old=>mergeTrades(old,cached));
+      projection.apply("cache",cached);
       setSelected(old=>old??cached.find(trade=>!["draft","listed","paused"].includes(trade.state))??cached[0]);
     };
     // Local reads do not wait for the route; the authenticated pass follows.
@@ -342,7 +310,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
             if((!change.update||tradeUpdateTarget(change.update.action)==="chat")&&change.trade_id===visibleChat())chatHint=change.trade_id;
           }
           else {
-            if(owned.has(change.trade_id)&&closedTrade(views.current.get(change.trade_id)??{state:"matched"})&&!hasRevision("detail",change.trade_id)){
+            if(owned.has(change.trade_id)&&closedTrade(projection.hint(change.trade_id)??{state:"matched"})&&!hasRevision("detail",change.trade_id)){
               void discoverRecipient(change.trade_id,BigInt(change.revision));return;
             }
             if(hasRevision("detail",change.trade_id,BigInt(change.revision)))observeLoaded(change.trade_id);
@@ -379,12 +347,11 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         const [cached,membership]=await Promise.all([all<TradeView>("views").catch(()=>[]),initialMembership.catch(()=>wallet.tradeIDs(displaySaved))]);
         if(!current())return;
         setPendingAvailability(membership.pendingAvailability??[]);
-        for(const view of cached){const previous=views.current.get(view.id);if(!previous||BigInt(view.revision)>BigInt(previous.revision))views.current.set(view.id,view);}
-        for(const id of membership.tradeIDs??[])owned.add(id);
+        projection.membership(membership.tradeIDs??[],cached);
         // Display hints cannot hide a pending command or financial operation.
         priority=new Set([...membership.pendingTradeIDs??[],
           ...(previousSelected&&!closedTrade(previousSelected)&&owned.has(previousSelected.id)?[previousSelected.id]:[]),
-          ...[...owned].filter(id=>{const view=views.current.get(id);return view&&!closedTrade(view);})]);
+          ...[...owned].filter(id=>{const view=projection.hint(id);return view&&!closedTrade(view);})]);
         setReady(true);
         const failed=new Set<string>(),granted=new Set<string>(),ids=[...priority];
         const grantOwned=async(batch:string[])=>{
@@ -413,15 +380,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         // Grant only these ten personas; Home never enumerates history pages.
         await refresh<Snapshot>({kind:"recent"},async recent=>{
           const failed=await grantHistory(recent.trades.map(trade=>trade.id).filter(id=>!granted.has(id)));if(disposed)return;
-          const fresh=recent.trades.filter(trade=>{
-            if(trade.details)return admitTradeRead(trade);
-            if(!hasRevision("detail",trade.id,BigInt(trade.revision)))throw new Error("Missing recent trade details.");
-            return false;
-          });
-          if(fresh.length){
-            remember(fresh);
-            setTrades(old=>mergeTrades(old,fresh));
-          }
+          projection.apply("recent",recent.trades);
           if(failed)throw new Error("Some recent trades could not be opened. Checking their saved identities again.");
         });
 
@@ -509,19 +468,16 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     return ()=>{clearTimeout(timer);document.removeEventListener("visibilitychange",resume);};
   },[queue.next,clock]);
   const canAlert=currentSession&&connected&&ownReady&&!checking;
-  const eligible=(item:{trade_id:string;state:Trade["state"]})=>{
-    const row=views.current.get(item.trade_id);
-    return row?.state===item.state&&hasRevision("detail",row.id,BigInt(row.revision));
-  };
-  const reminders=useMemo(()=>canAlert?queue.reminders.filter(eligible):[],[queue,canAlert,hasRevision]);
-  const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,hasRevision]);
+  const eligible=(item:{trade_id:string;state:Trade["state"]})=>projection.confirmed(item.trade_id,item.state);
+  const reminders=useMemo(()=>canAlert?queue.reminders.filter(eligible):[],[queue,canAlert,projection]);
+  const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,projection]);
   const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
     currentSession?trades:[],canAlert,reminders,deadlines);
   return {
     updates,
     caseReply:updates.recent.find(row=>row.trade_id===selected?.id&&tradeUpdateTarget(row.action)==="case")?.seq,
     readSavedTrade:(event:TradeDestination)=>{
-      const known=trades.find(trade=>trade.id===event.trade_id);
+      const known=!("seq" in event)||hasRevision("detail",event.trade_id)?projection.get(event.trade_id):undefined;
       return readDetail.open(event,known,upsert);
     },
     session,
@@ -539,12 +495,11 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     rememberActor:(id:string,persona:string)=>{if(alive.current&&accountScope.current===scope&&actors.current.get(id)!==persona){actors.current.set(id,persona);showActors(n=>n+1);observeLoaded(id);}},
     more:(scope:Scope)=>pageReader.current?.(scope),
     selected:scoped?selected:undefined,
-    selectedReceivedAt:selected?receivedAt.current.get(selected)??0:0,
-    selectedConfirmed:!!selected&&canAlert&&views.current.get(selected.id)?.revision===selected.revision&&
-      eligible({trade_id:selected.id,state:selected.state}),
+    selectedReceivedAt:selected?projection.receivedAt(selected):0,
+    selectedConfirmed:!!selected&&canAlert&&projection.confirmed(selected.id,selected.state,selected.revision),
     select:(trade:Trade)=>{
       if(!alive.current||accountScope.current!==scope)return;
-      const known=trades.find(value=>value.id===trade.id),chosen=mergeTrades([trade],known?[known]:[])[0];
+      const chosen=projection.choose(trade);
       setSelected(chosen);
       if(closedTrade(chosen)&&!chosen.details)void detailReader.current?.(chosen);
     },

@@ -176,9 +176,12 @@ reservations.
 | SDK batch durability, renewal and boarding | `web/src/wallet/sdk-maintenance.ts` |
 | Exact cooperative Bitcoin withdrawal review/receipt | `web/src/wallet/withdrawal.ts` |
 | Marketplace consent and execution | `web/src/wallet/trade-runtime.ts`, `web/src/wallet/trade.ts`, `web/src/wallet/financial.ts`, `web/src/wallet/writer.ts` |
+| Pending take discovery and selection | `web/src/wallet/pending-takes.ts` |
 | Match receipt verification and durable command state | `web/src/wallet/match-receipts.ts`, `web/src/trade/storage.ts` |
-| Seller funding and paid escrow renewal reservations | `web/src/wallet/escrow-reservations.ts` |
+| Wallet reservations for seller funding and paid escrow renewal | `web/src/wallet/escrow-reservations.ts` |
+| Coordinator input reservations for seller pairing and Bitcoin disputes | `server/internal/store/trade_inputs.go` |
 | Live listings and the public offline cache | `web/src/trade/listings.ts` |
+| Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
 | Observer read coalescing, matched follow-up and post-observation retention | `web/src/trade/market-reads.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
@@ -197,8 +200,10 @@ route around that lane. Its handover classification is shared by the client (pos
 and the worker (admitted work); neither check substitutes for the other. Owned trade
 projections share the worker's membership read with pending-command discovery but can
 render before that scan returns. Take discovery runs outside the lane. Each saved take
-rechecks its current pending command inside admission, with unreadable records retained
-independently of the rest of the batch.
+rechecks its current pending command inside admission. Acceptance and sync look for
+the same offer and actor before reviewing a new take. An unreadable Match blocks
+fresh funding for that pair. Other saved takes can still recover independently.
+Funding retries reuse only the signed Match for the exact funding operation.
 
 The same admission module tracks one active Bitcoin exit across dispute work and
 wallet recovery. It claims ownership before asynchronous setup and keeps it until
@@ -211,6 +216,11 @@ Recovery review and fee quotes check for an active exit without claiming one.
 and retry within one observer pass. `web/src/wallet/trade-follow-up.ts` owns unfinished
 post-observation retention (`trade-context`, recipient payout preparation and standing
 claims) alongside matched-trade follow-up and deferred sync.
+
+The private trade projection chooses one row per trade for the room, active list
+and history. Authenticated details replace a cached row even at the same revision.
+Only accepted details satisfy a detail read and drive worker notifications.
+A recipient check covers only recipient recovery. It cannot satisfy a room read.
 
 The listing projection compares revisions from snapshots, pages, live changes and
 local commands. A removal wins a tie. Only accepted public summaries can enter
@@ -341,6 +351,10 @@ Seller funding and paid escrow renewal each reserve inputs under the original
 signed command. The wallet reconstructs a missing command slot from the encrypted
 record. A definitive refusal must be durable before the wallet releases that
 command's reservation. An input stays excluded while any other reservation needs it.
+The coordinator checks for overlap after locking the inputs in order. A confirmed
+seller pairing conflict commits a refusal under the same locks. A Bitcoin dispute
+can retry after an overlap clears. A database failure returns a retryable error
+and leaves the wallet's inputs reserved for the original command.
 
 Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
 ordinary receive contract with Arkade Money's 30-minute renewal window and 1,000-sat
@@ -1126,8 +1140,10 @@ from spendable funds. The local selection expires on a revision change, leaving
 the trade or locking. No reservation hides the listing. Funding still requires
 an explicit review and independent wallet verification.
 
-`web/src/trade/market-reads.ts` coalesces in-flight reads, checks room revisions and notification event sequences independently, and merges complete
-authenticated action replies directly into the projection; `web/src/wallet/trade-follow-up.ts`
+`web/src/trade/market-reads.ts` coalesces in-flight reads and checks room revisions
+and notification event sequences independently. `web/src/trade/owned-trades.ts`
+accepts complete authenticated action replies directly into the projection.
+`web/src/wallet/trade-follow-up.ts`
 tracks recovery-context and standing completion separately in a 256-trade finished
 progress ring (never evicting unfinished work) and reuses the outbox retry timer so busy
 publication drains cannot restart failed preparation before its backoff expires. Pure

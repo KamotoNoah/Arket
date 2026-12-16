@@ -1,7 +1,6 @@
 import {APP_STORAGE} from "../deployment";
 import {POLICY,type Change,type Trade} from "../protocol";
 import {validEconomics} from "./terms";
-import {mergeTrades} from "./view";
 
 const cacheKey=`${APP_STORAGE}.public-listings`;
 const cacheSize=50;
@@ -32,6 +31,18 @@ function publicSummary(row:Trade){
     key==="fixture"&&typeof value==="boolean"||publicStrings.has(key)&&typeof value==="string");
 }
 
+// Keep the signed terms of an open offer when a public summary catches up.
+function mergeListings(current:Trade[],incoming:Trade[]){
+  const values=new Map(current.map(trade=>[trade.id,trade]));
+  for(const trade of incoming){
+    const previous=values.get(trade.id);
+    if(!previous||BigInt(trade.revision)>BigInt(previous.revision)||
+      trade.revision===previous.revision&&trade.state===previous.state&&(!previous.details||trade.details))
+      values.set(trade.id,trade);
+  }
+  return [...values.values()].sort((a,b)=>a.id.localeCompare(b.id));
+}
+
 // One projection per unlocked account. The public cache can paint the book
 // while connecting, but never establishes a live revision or availability.
 export function marketListings(options:{
@@ -44,7 +55,7 @@ export function marketListings(options:{
   let pass=0,ready=false;
 
   function publish(){
-    options.publish(ready?rows:mergeTrades(cached,rows));
+    options.publish(ready?rows:mergeListings(cached,rows));
   }
 
   function restore(){
@@ -94,7 +105,7 @@ export function marketListings(options:{
       ready=true;
     }else if(!accepted.size)return;
 
-    rows=mergeTrades(rows,[...accepted.values()]);
+    rows=mergeListings(rows,[...accepted.values()]);
     // Only the public first page and live summaries feed the offline book.
     // A private reply can invalidate a summary, never supply one.
     const summaries=new Map<string,Trade>();
@@ -111,7 +122,7 @@ export function marketListings(options:{
     options.select(old=>{
       const update=old&&accepted.get(old.id);
       if(!old||!update||old.revision===update.revision&&(old.details||!update.details))return old;
-      return mergeTrades([old],[update])[0];
+      return mergeListings([old],[update])[0];
     });
   }
 

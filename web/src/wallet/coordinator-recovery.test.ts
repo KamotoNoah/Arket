@@ -438,6 +438,41 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
   }
 });
 
+test("a seller retries the same pairing after an unavailable reservation and releases inputs only on conflict",async t=>{
+  const f=await sellerPairingFixture(),secret=schnorr.utils.randomSecretKey();
+  t.after(()=>{f.close();secret.fill(0);});
+  const keys=f.seller,authority=hex(schnorr.getPublicKey(secret));
+  const {record,command}=archivedReservation(keys,secret,"pair_bond",{
+    locks:f.plan.locks,securePrincipal:f.trade.principal_sats,payout:f.payout,pairingConsent:f.pairingConsent});
+  const points=f.coins.map(({txid,vout})=>({txid,vout}));
+  const journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
+  await restoreCoordinatorHistory(keys,authority,async after=>historyPage([record],after),()=>{},async()=>{},
+    async()=>assert.fail("unexpected financial dispatch"),journal.reservations);
+  const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
+  assert.ok(saved);
+  const calls:string[]=[];
+  let unavailable=true;
+  const channel=serviceUnit(async(operation,{body})=>{
+    calls.push(operation);
+    assert.deepEqual(JSON.parse(String(body)),saved.signed);
+    if(operation==="receipt")return Response.json({code:"receipt_pending"},{status:404});
+    assert.equal(operation,"command");
+    return unavailable?Response.json({code:"unavailable"},{status:503}):Response.json({code:"financial_inputs_reserved"},{status:409});
+  });
+  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
+  await assert.rejects(owner.sendReceipt(saved),{status:503,code:"unavailable"});
+  const retry=await read<SavedCommand>("commands",saved.id);
+  assert.ok(retry?.status==="pending"&&retry.transport&&!retry.inputsRefused);
+  assert.deepEqual(journal.reservations.inputs,points);
+  assert.deepEqual((await EscrowReservations.open(keys.accountID,keys.recovery)).inputs,points);
+  unavailable=false;
+  await assert.rejects(owner.sendReceipt(retry),{status:409,code:"financial_inputs_reserved"});
+  assert.deepEqual(calls,["receipt","command","receipt","command"]);
+  assert.ok((await read<SavedCommand>("commands",saved.id))?.inputsRefused);
+  assert.deepEqual(journal.reservations.inputs,[]);
+  assert.deepEqual((await EscrowReservations.open(keys.accountID,keys.recovery)).inputs,[]);
+});
+
 test("a refused pairing frees only its exclusive input across restart, exit checks and archive replay",async t=>{
   const f=await sellerPairingFixture();
   t.after(()=>f.close());

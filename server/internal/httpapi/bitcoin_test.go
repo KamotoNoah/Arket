@@ -149,6 +149,24 @@ func TestBitcoinDisputeExactAuthorityReceiptAndIndependentCompletion(t *testing.
 		t.Fatal("Bitcoin activation was permitted without the isolated capability")
 	}
 	api.BitcoinDisputesAcceptance = true
+	// An overlapping Bitcoin authorization can be retried once the competing
+	// reservation clears. A storage fault must stay distinguishable from it.
+	release := holdTradeInput(t, db, f.Trade.Id, parent.TxIn[0].PreviousOutPoint.String())
+	blocked, failure := api.applyTradeCall(t.Context(), session, f.Signed)
+	release()
+	var reason wire.Failure
+	if failure != nil || blocked.Status != 409 || json.Unmarshal(blocked.Body, &reason) != nil || reason.Code != "financial_inputs_reserved" {
+		t.Fatalf("Bitcoin input conflict: status=%d code=%s failure=%v", blocked.Status, reason.Code, failure)
+	}
+	restore := failTradeInputWrites(t, db)
+	_, failure = api.applyTradeCall(t.Context(), session, f.Signed)
+	restore()
+	if failure == nil || failure.Status != 503 || failure.Code != "unavailable" {
+		t.Fatalf("expected retryable Bitcoin reservation failure, got %v", failure)
+	}
+	if _, failure := api.commandReceiptCall(t.Context(), session, f.Signed); failure == nil || failure.Code != "receipt_pending" {
+		t.Fatal("failed Bitcoin reservation recorded a command result", failure)
+	}
 	result, failure := api.applyTradeCall(context.Background(), session, f.Signed)
 	if failure != nil || result.Status != 200 {
 		t.Fatalf("Bitcoin command failed: status=%d failure=%v", result.Status, failure)

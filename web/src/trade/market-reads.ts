@@ -1,87 +1,6 @@
 import type {Trade} from "../protocol";
-import type {TradeDetails} from "./model";
+import type {ownedTrades} from "./owned-trades";
 import type {TradeDestination} from "./update-view";
-import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "./lifecycle";
-import {closedTrade} from "./view";
-
-type TradeRead = "detail" | "recipient";
-
-// Account-scoped private trade completeness and coalesced
-// worker observation notifications. Summaries never satisfy detail reads.
-export function marketCompleteness(options:{
-  notifyWorker:(trade:Trade)=>Promise<unknown>;
-  opened?:(id:string)=>void;
-  cacheWorker?:(trades:Trade[])=>Promise<unknown>;
-}){
-  const loadedDetails=new Map<string,{
-    revision:bigint;
-    recipientRevision?:bigint;
-    recoverable?:boolean;
-    notification?:{revision:bigint};
-    matched?:boolean;
-    renewal?:boolean;
-  }>();
-  // Full details join the device's encrypted display cache in one batch per
-  // change; a failed cache write costs discovery work next time, nothing else.
-  const pendingCache=new Map<string,Trade>();
-  let cacheQueued=false;
-  function cacheDetails(trade:Trade){
-    if(!options.cacheWorker)return;
-    pendingCache.set(trade.id,trade);
-    if(cacheQueued)return;
-    cacheQueued=true;
-    queueMicrotask(()=>{
-      cacheQueued=false;
-      const batch=[...pendingCache.values()];pendingCache.clear();
-      void options.cacheWorker!(batch).catch(()=>{});
-    });
-  }
-
-  function hasRevision(kind:TradeRead,id:string,minimum=0n){
-    const loaded=loadedDetails.get(id);
-    return ((kind==="detail"?loaded?.revision:loaded?.recipientRevision)??-1n)>=minimum;
-  }
-
-  function rememberDetails(trade:Trade){
-    const revision=BigInt(trade.revision),previous=loadedDetails.get(trade.id);
-    if(!trade.details||revision<(previous?.revision??-1n))return;
-    const progress=previous??{revision};
-    if(!previous||revision>previous.revision){
-      const d=JSON.parse(trade.details) as TradeDetails;
-      cacheDetails(trade);
-      const wasMatched=progress.matched,wasRenewing=progress.renewal;
-      progress.revision=revision;
-      progress.matched=trade.state==="matched";
-      progress.renewal=escrowRenewalAt(trade,d)!==undefined;
-      progress.recoverable=trade.state==="releasing"||progress.matched||wasMatched||progress.renewal||wasRenewing||needsEscrowRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
-      loadedDetails.set(trade.id,progress);
-      options.opened?.(trade.id);
-    }
-    if(progress.recoverable&&(progress.notification?.revision??-1n)<revision){
-      // This records in-flight/accepted delivery to this worker, never a
-      // durable commit. Rejection reopens notification; the worker owns retries.
-      const notification={revision};progress.notification=notification;
-      void options.notifyWorker(trade).catch(()=>{
-        if(loadedDetails.get(trade.id)===progress&&progress.notification===notification)progress.notification=undefined;
-      });
-    }
-  }
-
-  function rememberRecipientSummary(id:string,revision:bigint){
-    const progress=loadedDetails.get(id)??{revision:-1n};
-    progress.recipientRevision=revision;
-    loadedDetails.set(id,progress);
-  }
-
-  return {
-    hasRevision,
-    rememberDetails,
-    rememberRecipientSummary,
-    clear(){
-      loadedDetails.clear();
-    },
-  };
-}
 
 type DetailTarget = {revision: bigint} | {eventSequence: bigint; unchangedState?: string};
 
@@ -146,7 +65,7 @@ export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: 
     return trade;
   }
 
-  function observe(pass:ReturnType<typeof marketReads>,complete:ReturnType<typeof marketCompleteness>,
+  function observe(pass:ReturnType<typeof marketReads>,complete:ReturnType<typeof ownedTrades>,
     active:()=>boolean,id:string,revision:bigint|undefined,apply:(trade:Trade)=>void){
     const satisfied=()=>revision!==undefined&&complete.hasRevision("detail",id,revision);
     return pass.refresh("detail:"+id,{revision,satisfied,load:async()=>{

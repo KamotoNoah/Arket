@@ -1100,12 +1100,6 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		failure = internalError(e)
 		return
 	}
-	if c.Action == "pair_bond" && out.Status == 409 {
-		var refusal wire.Failure
-		if json.Unmarshal(out.Body, &refusal) == nil && refusal.Code == "financial_inputs_reserved" {
-			return refuseInputs(refusal.Code, refusal.Message)
-		}
-	}
 	if out.Status == 200 && c.Action == "draft" && d.Rollover != nil {
 		advance, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_ = a.advanceMakerPenalty(advance, t.Id)

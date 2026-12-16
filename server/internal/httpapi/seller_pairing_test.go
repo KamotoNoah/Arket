@@ -100,8 +100,38 @@ func testSellerPairing(t *testing.T, conflict bool) {
 	}
 	reader.coins = append(reader.coins, missing)
 	maker.call(t, "command", refused, 409, nil)
+	if !conflict {
+		checkpoint, err := market.ParsePSBT(f.Payout.CheckpointTxs[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := holdTradeInput(t, db, f.Trade.Id, checkpoint.UnsignedTx.TxIn[0].PreviousOutPoint.String())
+		blocked := tradeSigned(maker, f.Trade, "pair_bond", p)
+		first := maker.call(t, "command", blocked, 409, &reason)
+		release()
+		if reason.Code != "financial_inputs_reserved" {
+			t.Fatal("expected a definitive input conflict", reason.Code)
+		}
+		for _, route := range []string{"receipt", "command"} {
+			if replay := maker.call(t, route, blocked, 409, nil); string(replay) != string(first) {
+				t.Fatal("clearing the conflict changed the pairing refusal", route)
+			}
+		}
+	}
 	var accepted wire.Receipt
 	command := tradeSigned(maker, f.Trade, "pair_bond", p)
+	if !conflict {
+		restore := failTradeInputWrites(t, db)
+		maker.call(t, "command", command, 503, &reason)
+		restore()
+		if reason.Code != "unavailable" {
+			t.Fatal("reservation storage failure was misclassified", reason.Code)
+		}
+		maker.call(t, "receipt", command, 404, &reason)
+		if reason.Code != "receipt_pending" {
+			t.Fatal("failed reservation recorded a command result", reason.Code)
+		}
+	}
 	maker.call(t, "command", command, 200, &accepted)
 	maker.call(t, "command", command, 200, &accepted)
 	signed, err := market.ReadDetails(accepted.Trade)
