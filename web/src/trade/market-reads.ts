@@ -1,5 +1,6 @@
 import type {Trade} from "../protocol";
 import type {TradeDetails} from "./model";
+import type {TradeDestination} from "./update-view";
 import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "./lifecycle";
 import {closedTrade} from "./view";
 
@@ -82,7 +83,18 @@ export function marketCompleteness(options:{
   };
 }
 
-type DetailTarget = {revision: bigint} | {eventSequence: bigint};
+type DetailTarget = {revision: bigint} | {eventSequence: bigint; unchangedState?: string};
+
+// The cursor includes every private change. Only trade_changed advances
+// event_seq on the trade. The other three actions share chat_changed on the wire.
+export function tradeUpdateTarget(action:string){
+  switch(action){
+    case "chat":return "chat";
+    case "case_reply":return "case";
+    case "escrow_follow_up":return "reminder";
+    default:return "details";
+  }
+}
 
 export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: () => boolean) {
   const pending = new Map<string, Promise<Trade>>();
@@ -103,7 +115,8 @@ export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: 
     if (!target) return true;
     return "revision" in target
       ? BigInt(trade.revision) >= target.revision
-      : BigInt(trade.event_seq ?? 0) >= target.eventSequence;
+      : BigInt(trade.event_seq ?? 0) >= target.eventSequence ||
+        (target.unchangedState !== undefined && trade.state === target.unchangedState);
   }
 
   async function fresh(id: string, target?: DetailTarget) {
@@ -118,11 +131,16 @@ export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: 
     return trade;
   }
 
-  async function open(id:string, known:Trade|undefined, through:string|undefined, apply:(trade:Trade)=>void){
+  async function open(event:TradeDestination, known:Trade|undefined, apply:(trade:Trade)=>void){
     checkScope();
-    const target=through===undefined?undefined:{eventSequence:BigInt(through)};
+    // A reply may join a read started before the dispute. Accept the state
+    // it refers to or a later trade change, even for a shared read.
+    const target="seq" in event?{
+      eventSequence:BigInt(event.seq),
+      unchangedState:tradeUpdateTarget(event.action)==="details"?undefined:event.state,
+    }:undefined;
     if(known&&(!target||known.details&&reached(known,target)))return known;
-    const trade=await fresh(id,target);
+    const trade=await fresh(event.trade_id,target);
     checkScope();
     apply(trade);
     return trade;

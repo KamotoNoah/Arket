@@ -12,9 +12,9 @@ import type {Session,Snapshot,Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade,mergeTrades} from "./view";
-import {marketCompleteness,marketReads,tradeDetailReads} from "./market-reads";
+import {marketCompleteness,marketReads,tradeDetailReads,tradeUpdateTarget} from "./market-reads";
 import {useTradeUpdates} from "./useTradeUpdates";
-import type {TradeUpdate,TradeUpdatePage} from "./update-view";
+import type {TradeDestination,TradeUpdate,TradeUpdatePage} from "./update-view";
 
 type Scope="market"|"active"|"history";
 type Page={next?:string;loaded:boolean;loading:boolean;error:string};
@@ -339,7 +339,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
               ()=>book.remove(change.trade_id,change.revision),BigInt(change.revision));
           }
           else if(change.kind==="chat_changed"){
-            if(change.update?.action!=="case_reply"&&change.trade_id===visibleChat())chatHint=change.trade_id;
+            if((!change.update||tradeUpdateTarget(change.update.action)==="chat")&&change.trade_id===visibleChat())chatHint=change.trade_id;
           }
           else {
             if(owned.has(change.trade_id)&&closedTrade(views.current.get(change.trade_id)??{state:"matched"})&&!hasRevision("detail",change.trade_id)){
@@ -519,9 +519,10 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     currentSession?trades:[],canAlert,reminders,deadlines);
   return {
     updates,
-    readSavedTrade:async(id:string,through?:string)=>{
-      const known=trades.find(trade=>trade.id===id);
-      return readDetail.open(id,known,through,upsert);
+    caseReply:updates.recent.find(row=>row.trade_id===selected?.id&&tradeUpdateTarget(row.action)==="case")?.seq,
+    readSavedTrade:(event:TradeDestination)=>{
+      const known=trades.find(trade=>trade.id===event.trade_id);
+      return readDetail.open(event,known,upsert);
     },
     session,
     activityTrades,

@@ -302,6 +302,9 @@ The device's saved read position among committed changes, used to catch up after
 **Change**:
 One committed event, shown only to the audience it was recorded for.
 
+**Trade update**:
+A trader’s view of a private change. A chat message, an arbitrator’s reply or an escrow follow-up advances the cursor without changing the trade’s revision.
+
 **Listing**:
 The public set of listed offers. Paused and draft offers never appear in it.
 

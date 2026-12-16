@@ -39,7 +39,7 @@ test("the admission gate defers exact sync and rechecks SDK contention after a w
   let finish!:()=>void;
   let active:Promise<void>|undefined=new Promise<void>(resolve=>{finish=resolve;});
   let sdkBusy=false;
-  const admission=commandAdmission({withdrawal:()=>active,bitcoinBusy:()=>false,sdkBusy:()=>sdkBusy,deferTrade:()=>{throw new Error("deferred");}});
+  const admission=commandAdmission({withdrawal:()=>active,sdkBusy:()=>sdkBusy,deferTrade:()=>{throw new Error("deferred");}});
   assert.throws(()=>admission.admit({method:"tradeAction",action:"sync",trade}),/deferred/);
   assert.equal(admission.admit({method:"tradeAction",action:"pause",trade}),undefined);
   const waiting=admission.admit({method:"discover"});
@@ -48,8 +48,51 @@ test("the admission gate defers exact sync and rechecks SDK contention after a w
   await assert.rejects(waiting,/No new payment has started/);
 });
 
+test("recovery reads leave the exit available and disputes allow ordinary wallet work",async()=>{
+  const admission=commandAdmission({withdrawal:()=>undefined,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
+  for(const action of ["review","quote"] as const){
+    const read={method:"bitcoinRecovery" as const,action,relays:[]};
+    await admission.runBitcoinExit(read,async()=>{
+      assert.equal(admission.ordinaryBitcoinBusy(),false);
+      await admission.runBitcoinExit({method:"bitcoinDispute",action:"review",trade},async()=>{
+        assert.equal(admission.busy(),false);
+        assert.equal(admission.handoverBusy(),true);
+        admission.requireFunding();
+        await assert.rejects(admission.runBitcoinExit(read,async()=>({})),FinancialBusy);
+        return {};
+      });
+      return {};
+    });
+    assert.equal(admission.handoverBusy(),false);
+  }
+});
+
+test("paused execution and sponsorship keep ownership until detached work settles",async()=>{
+  const finished:string[]=[];
+  const admission=commandAdmission({withdrawal:()=>undefined,sdkBusy:()=>false,
+    deferTrade:()=>{throw new Error("deferred");},exitFinished:method=>finished.push(method)});
+  for(const action of ["execute","sponsor"] as const){
+    let signal!:AbortSignal,settle!:()=>void;
+    const execution=new Promise<void>(resolve=>{settle=resolve;});
+    await admission.runBitcoinExit({method:"bitcoinRecovery",action,relays:[]},async(abort,detach)=>{
+      signal=abort.signal;
+      detach(execution);
+      return {};
+    });
+    admission.stopBitcoinExit();
+    assert.equal(signal.aborted,true);
+    assert.throws(admission.requireFunding,/Bitcoin recovery is active/);
+    await assert.rejects(admission.runBitcoinExit({method:"bitcoinDispute",action:"export",trade},async()=>({})),FinancialBusy);
+    assert.deepEqual(finished,[]);
+    settle();
+    await execution;
+    assert.equal(admission.busy(),false);
+    assert.deepEqual(finished.splice(0),["bitcoinRecovery"]);
+  }
+});
+
 test("foreground and matched follow-up keep one ordered lane after a failed command",async()=>{
-  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
+  const admission=commandAdmission({withdrawal:()=>undefined,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
   const stages:string[]=[];
   const first=admission.enqueue(async()=>{stages.push("command");throw new Error("failed");},()=>{
     assert.equal(admission.foreground,0);
@@ -63,7 +106,7 @@ test("foreground and matched follow-up keep one ordered lane after a failed comm
 });
 
 test("session-guarded concurrent reads reject stale sessions before publishing and classify command errors",async()=>{
-  const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
+  const admission=commandAdmission({withdrawal:()=>undefined,sdkBusy:()=>false,deferTrade:()=>{throw new Error("deferred");}});
   const replies:unknown[]=[];
   let current=true;
   admission.runSessionGuard("req-1",msg=>replies.push(msg),()=>current?()=>{if(!current)throw new Error("Wallet session changed.");}:undefined,

@@ -114,7 +114,7 @@ test("foreground retry with the exact signed take rejects an invalid receipt and
 test("background and foreground resume the original Take through financial admission",async(t)=>{
  t.mock.timers.enable({apis:["setTimeout"]});
  const keys=deriveKeys(newPhrase());
- const admission=commandAdmission({withdrawal:()=>undefined,bitcoinBusy:()=>false,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});
+ const admission=commandAdmission({withdrawal:()=>undefined,sdkBusy:()=>false,deferTrade:()=>{throw new Error("Unexpected sync.");}});
  let release!:()=>void,admitted!:()=>void,finished!:()=>void;
  let retried!:()=>void;const retry=new Promise<void>(resolve=>{retried=resolve;});
  const foreground=new Promise<void>(resolve=>{release=resolve;});

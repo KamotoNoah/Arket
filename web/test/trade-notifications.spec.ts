@@ -141,6 +141,23 @@ for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts re
   expect(await alerts()).toEqual(["message","reported"]);
 });
 
+test("escrow follow-ups and private replies open from Updates without a newer trade event",async({page})=>{
+  const probe=await mount(page,{browser:"unsupported"});
+  const id=await probe.evaluate(p=>p.tradeID);
+  await probe.evaluate(p=>p.emit(11,"escrow_follow_up","platform"));
+  await page.getByRole("button",{name:"Open trade",exact:true}).click();
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([id]);
+  expect(await probe.evaluate(p=>p.caseReply())).toBeUndefined();
+
+  await probe.evaluate(p=>{p.emit(12,"dispute");p.emit(13,"case_reply","platform");});
+  await expect.poll(()=>probe.evaluate(p=>p.caseReply())).toBe("13");
+  await page.getByRole("button",{name:/^Trade updates/}).click();
+  const inbox=page.getByRole("dialog",{name:"Trade updates"});
+  await inbox.getByRole("button",{name:/The arbiter replied to you/}).click();
+  await expect.poll(()=>probe.evaluate(p=>p.opened)).toEqual([id,id]);
+  await expect(inbox).toBeHidden();
+});
+
 test("a hidden offer acceptance alerts Android before the new peer is available",async({page})=>{
   const probe=await mount(page,"android",true);
   await probe.evaluate(p=>{p.view("hidden");p.emit(11,"match");});

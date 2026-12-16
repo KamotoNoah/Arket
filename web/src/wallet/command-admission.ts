@@ -83,28 +83,75 @@ export function classifyCommandError(id:string,error:unknown,state:WalletState){
   };
 }
 
+type BitcoinExitCommand=Extract<WalletCommand,{method:"bitcoinRecovery"|"bitcoinDispute"}>;
+function recoveryRead(command:BitcoinExitCommand){
+  return command.method==="bitcoinRecovery"&&(command.action==="review"||command.action==="quote");
+}
+
 export function commandAdmission(options:{
   withdrawal:()=>Promise<unknown>|undefined;
-  bitcoinBusy:()=>boolean;
+  exitFinished?:(method:BitcoinExitCommand["method"])=>void;
   sdkBusy:()=>boolean;
   deferTrade:(trade:Trade)=>never;
 }){
+  // Disputes share the exit slot but still need ordinary SDK work such as
+  // escrow exit collection. Only Bitcoin recovery blocks that work.
+  let activeExit:{method:BitcoinExitCommand["method"];controller:AbortController}|undefined;
+  const ordinaryBitcoinBusy=()=>activeExit?.method==="bitcoinRecovery";
+  // A pause bypasses the financial queue. It also cancels any earlier
+  // recovery command that is still waiting for its turn in that queue.
+  let exitGeneration=0;
+  function guardQueuedExit(command:WalletCommand){
+    if(command.method!=="bitcoinRecovery"||recoveryRead(command))return;
+    const generation=exitGeneration;
+    return ()=>{
+      if(generation!==exitGeneration)throw new Error("Bitcoin recovery was paused before it started.");
+    };
+  }
+  async function runBitcoinExit(command:BitcoinExitCommand,
+    work:(abort:AbortController,detach:(execution:Promise<void>)=>void)=>Promise<WalletReply>){
+    if(activeExit)throw new FinancialBusy("Bitcoin exit is already running. Pause it before starting another.");
+    const exit={method:command.method,controller:new AbortController()};
+    // Claim before opening the SDK or reading pending inputs. A recovery
+    // review or fee quote checks for contention without claiming the slot.
+    if(!recoveryRead(command))activeExit=exit;
+    const finish=()=>{
+      if(activeExit!==exit)return;
+      activeExit=undefined;
+      options.exitFinished?.(exit.method);
+    };
+    let detached=false;
+    try{
+      return await work(exit.controller,execution=>{
+        detached=true;
+        void execution.then(finish,finish);
+      });
+    }finally{if(!detached)finish();}
+  }
+  // Pause keeps ownership until work settles. Lock ends the session at
+  // once, so its late cleanup must never release the next wallet's exit.
+  function cancelBitcoinExit(reason:"pause"|"lock"){
+    exitGeneration++;
+    const current=activeExit;
+    if(reason==="lock")activeExit=undefined;
+    current?.controller.abort();
+  }
   const withdrawalError=()=>new Error("Financial withdrawal is running. Continue its exact saved operation before another effect.");
   const bitcoinError=()=>new Error("Bitcoin recovery is active. Pause it before another wallet effect or handover.");
   const sdkError=()=>new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
-  const busy=()=>options.bitcoinBusy()||!!options.withdrawal()||options.sdkBusy();
+  const busy=()=>ordinaryBitcoinBusy()||!!options.withdrawal()||options.sdkBusy();
   function requireFunding(){
     if(options.withdrawal())throw withdrawalError();
-    if(options.bitcoinBusy())throw bitcoinError();
+    if(ordinaryBitcoinBusy())throw bitcoinError();
     if(options.sdkBusy())throw sdkError();
   }
   function admit(command:WalletCommand):void|Promise<void>{
     const contention=commandContention(command);
     const sync=contention.deferTradeSync&&command.method==="tradeAction"?command.trade:undefined;
-    if(sync&&(options.bitcoinBusy()||options.withdrawal()))options.deferTrade(sync);
+    if(sync&&(ordinaryBitcoinBusy()||options.withdrawal()))options.deferTrade(sync);
     const withdrawal=options.withdrawal();
     const check=()=>{
-      if(options.bitcoinBusy()&&contention.bitcoinExit==="refuse")throw bitcoinError();
+      if(ordinaryBitcoinBusy()&&contention.bitcoinExit==="refuse")throw bitcoinError();
       if(options.sdkBusy()){
         if(sync)options.deferTrade(sync);
         if(contention.sdk==="tradeFunding")requireFunding();
@@ -156,8 +203,13 @@ export function commandAdmission(options:{
     requireFunding,
     enqueue,
     runSessionGuard,
+    runBitcoinExit,
+    guardQueuedExit,
+    stopBitcoinExit:()=>cancelBitcoinExit("pause"),
+    discardBitcoinExit:()=>cancelBitcoinExit("lock"),
+    ordinaryBitcoinBusy,
     busy,
-    handoverBusy:()=>handoverBlocks>0,
+    handoverBusy:()=>handoverBlocks>0||!!activeExit,
     foregroundBusy:()=>foreground>0||!!options.withdrawal(),
     get foreground(){return foreground;},
   };

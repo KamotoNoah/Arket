@@ -1,5 +1,5 @@
 import {createRoot} from "react-dom/client";
-import {labFixture} from "../src/dev/trade-scenes";
+import {labFixture,type SceneID} from "../src/dev/trade-scenes";
 import {NETWORK,type Change} from "../src/protocol";
 import {TradeUpdates} from "../src/trade/TradeUpdates";
 import type {TradeUpdate} from "../src/trade/update-view";
@@ -11,19 +11,24 @@ import {nativeTor,wallet} from "../src/wallet/client";
 // Isolated browser page. Drive the real market observer and inbox through the
 // wallet boundary, without a signer, provider, or network session.
 export function mountNotifications(offer:boolean){
-  const fixture=(scene:"listed"|"matched"|"funded"|"payment_sent"|"completed")=>labFixture({scene,maker:"seller",viewer:"seller"});
+  const fixture=(scene:SceneID)=>labFixture({scene,maker:"seller",viewer:"seller"});
   const {actor,trade:initial}=fixture(offer?"listed":"funded");
-  let trade={...initial,id:crypto.randomUUID()};
+  let trade={...initial,id:crypto.randomUUID(),event_seq:"9"};
   const opened:string[]=[];
   const event=(seq:number,action:string,source:TradeUpdate["source"]="peer"):TradeUpdate=>({
     seq:String(seq),action,source,trade_id:trade.id,viewer_role:"seller",
     state:trade.state,occurred_at:new Date().toISOString(),
   });
-  function advance(action:string){
-    if(action==="match"||action==="paid"||action==="complete"){
-      const next=fixture(action==="complete"?"completed":action==="paid"?"payment_sent":"matched").trade;
-      if(next.state!==trade.state)trade={...next,id:trade.id,revision:String(Number(trade.revision)+1)};
+  const scenes:Partial<Record<string,SceneID>>={match:"matched",paid:"payment_sent",dispute:"disputed",complete:"completed"};
+  function advance(action:string,seq:number){
+    if(["chat","case_reply","escrow_follow_up"].includes(action))return "chat_changed";
+    trade={...trade,event_seq:String(seq)};
+    const scene=scenes[action];
+    if(scene){
+      const next=fixture(scene).trade;
+      if(next.state!==trade.state)trade={...next,id:trade.id,revision:String(Number(trade.revision)+1),event_seq:trade.event_seq};
     }
+    return "trade_changed";
   }
   let head=event(9,offer?"publish":"chat",offer?"you":"peer"),market!:ReturnType<typeof useMarket>;
   let change!:(value:Change)=>void,flush!:()=>void;
@@ -48,14 +53,15 @@ export function mountNotifications(offer:boolean){
   function Screen({unlocked}:{unlocked:boolean}){
     market=useMarket(unlocked?actor:undefined,0,false,true);
     return unlocked?<TradeUpdates {...market.updates} onOpen={async(row,current)=>{
-      if(!current()||row.trade_id!==trade.id)throw Error("Cannot open this update.");
-      opened.push(row.trade_id);
+      const saved=await market.readSavedTrade(row);
+      if(!current()||saved.id!==trade.id)throw Error("Cannot open this update.");
+      opened.push(saved.id);
     }}/>:null;
   }
   const root=createRoot(document.body.appendChild(document.createElement("div")));
   root.render(<Screen unlocked/>);
   return {
-    network:NETWORK,nativeTor,opened,tradeID:trade.id,
+    network:NETWORK,nativeTor,opened,tradeID:trade.id,caseReply:()=>market.caseReply,
     ready:()=>market?.connected&&market.ownReady&&!market.checking&&market.updates.recent.length>0,
     history:()=>market.updates.history(),
     async loadPortrait(){
@@ -64,7 +70,7 @@ export function mountNotifications(offer:boolean){
       await personaIcon(peer.appearance??peer.actor);
     },
     fundingClock(seq:number,remaining:number){
-      advance("match");
+      advance("match",seq);
       const d=JSON.parse(trade.details!),deadline=Math.floor(Date.now()/1000)+remaining;
       d.matchedAt=deadline-600;
       d.matchProof={matchedAt:d.matchedAt};
@@ -80,12 +86,11 @@ export function mountNotifications(offer:boolean){
       flush();
     },
     emit(seq:number,action:string,source?:TradeUpdate["source"]){
-      advance(action);
-      const update=event(seq,action,source);
-      change({kind:action==="chat"?"chat_changed":"trade_changed",trade_id:trade.id,revision:trade.revision,update});
+      const kind=advance(action,seq);
+      change({kind,trade_id:trade.id,revision:trade.revision,update:event(seq,action,source)});
       flush();
     },
-    reconnect(seq:number){advance("paid");head=event(seq,"paid");market.reconnect();},
+    reconnect(seq:number){advance("paid",seq);head=event(seq,"paid");market.reconnect();},
     lock:()=>root.render(<Screen unlocked={false}/>),
     unlock:()=>root.render(<Screen unlocked/>),
   };

@@ -424,12 +424,20 @@ export async function chatReadProbe(){
  }
  const screen=(visible:boolean)=>act(async()=>root.render(<Screen visible={visible}/>));
  const flush=async()=>{for(let i=0;i<6;i++)await act(wait);};
- const event=async(id:string)=>{await act(async()=>hint({kind:"chat_changed",trade_id:id,revision:trade.revision}));await act(async()=>status());await flush();};
+ const event=async(id:string,action?:string)=>{
+  await act(async()=>hint({kind:"chat_changed",trade_id:id,revision:trade.revision,
+   update:action?{action,trade_id:id,seq:"15",source:"platform",viewer_role:"seller",state:trade.state,occurred_at:new Date().toISOString()}:undefined}));
+  await act(async()=>status());await flush();
+ };
  try{
   wallet.lock();await all("views");await screen(true);await until(()=>market.ownReady&&host.textContent!.includes("First message"));await flush();
   let before=reads;
   for(let i=0;i<4;i++){await event("other-trade");await act(async()=>status());await flush();}
   const unrelated=reads-before;
+  before=reads;
+  await event(trade.id,"case_reply");
+  await event(trade.id,"escrow_follow_up");
+  const otherThreads=reads-before;
   await screen(false);await flush();before=reads;
   messages.push({id:"second",actor:trade.maker,text:"Arrived while hidden",pending:false});
   await event(trade.id);
@@ -452,7 +460,7 @@ export async function chatReadProbe(){
   renewed=true;await screen(true);await flush();
   const keptHistory=host.textContent!.includes("First message")&&host.textContent!.includes("Arrived during the held read");
   hold=undefined;resume();await flush();
-  return {unrelated,hidden,reopened,gap,whileHeld,afterHeld,keptHistory};
+  return {unrelated,otherThreads,hidden,reopened,gap,whileHeld,afterHeld,keptHistory};
  }finally{resume();await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
 }
 
@@ -489,7 +497,8 @@ export async function staleMakerProbe(){
   await until(()=>market.privateError==="Busy").catch(()=>{throw Error("Throttle: "+market.error+" reads="+reads);});
   for(let i=0;i<100&&reads<2;i++)await act(()=>new Promise<void>(done=>setTimeout(done,20)));
   if(reads!==2)throw Error("Detail refresh did not retry");
-  const open=market.readSavedTrade(base.id,"15");
+  const open=market.readSavedTrade({trade_id:base.id,seq:"15",action:"match",state:"matched",
+   source:"peer",viewer_role:"buyer",occurred_at:new Date().toISOString()});
   await act(async()=>recent.resolve(matched));
   await until(()=>host.textContent==="matched").catch(()=>{throw Error("Room: "+host.textContent+" list="+market.activityTrades[0]?.state+" error="+market.error);});
   await act(async()=>detail.resolve(matched));

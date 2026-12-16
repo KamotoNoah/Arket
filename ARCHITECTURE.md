@@ -198,7 +198,16 @@ and the worker (admitted work); neither check substitutes for the other. Owned t
 projections share the worker's membership read with pending-command discovery but can
 render before that scan returns. Take discovery runs outside the lane. Each saved take
 rechecks its current pending command inside admission, with unreadable records retained
-independently of the rest of the batch. `web/src/trade/market-reads.ts` owns in-flight read coalescing
+independently of the rest of the batch.
+
+The same admission module tracks one active Bitcoin exit across dispute work and
+wallet recovery. It claims ownership before asynchronous setup and keeps it until
+cleanup finishes. Pause cancels queued recovery work and signals the active exit
+to stop. Locking the wallet ends that ownership.
+Dispute work runs outside the financial queue and permits ordinary wallet work.
+Recovery review and fee quotes check for an active exit without claiming one.
+
+`web/src/trade/market-reads.ts` owns in-flight read coalescing
 and retry within one observer pass. `web/src/wallet/trade-follow-up.ts` owns unfinished
 post-observation retention (`trade-context`, recipient payout preparation and standing
 claims) alongside matched-trade follow-up and deferred sync.
@@ -471,6 +480,12 @@ The store locks affected trades before ordering events in the same transaction.
 The private event supplies the sequence and time on the receipt. A public listing
 change also wakes the market. Otherwise the notification goes only to the private
 event's audience, including when a renewed offer remains paused.
+
+The client uses `web/src/trade/market-reads.ts` to decide which updates require
+newer trade details. Only a trade change advances the sequence on those details.
+Chat messages, private arbitrator replies and escrow follow-ups advance the
+cursor and read positions independently. Only a trader chat message wakes the
+trader conversation. An arbitrator reply wakes the addressed trader's private thread.
 
 Installed apps and supported browsers show live alerts while the unlocked wallet
 is out of focus and connected. The existing authenticated observer works over
@@ -876,7 +891,11 @@ contribution and commits one winner under the offer lock (`arket.take-observatio
 while losing takes recover their full contribution independently (`takeReturnTemplate`).
 The losing taker's signed return always spends that taker's single output, even
 after the winner has funded the trade. A restored wallet checks the original
-funding before requesting a return. Transient failures retry after two seconds
+funding before requesting a return. The wallet uses the latest decision for the
+saved take, including a return authorized during funding reconciliation. It keeps
+the take pending until it observes the exact Ark payout or verifies both the
+original inputs and the returned output against the same batch commitment.
+Transient failures retry after two seconds
 with increasing delays up to one minute per saved request.
 The same lock permits the signed return when the exact observed contribution can
 still be returned but its lifetime can no longer cover a match. Offers without signed

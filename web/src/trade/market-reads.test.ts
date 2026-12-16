@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {setImmediate} from "node:timers/promises";
 import {test} from "node:test";
 import type {Trade} from "../protocol";
+import type {TradeUpdate} from "./update-view";
 import {marketCompleteness,marketReads,tradeDetailReads} from "./market-reads";
 
 function hold() {
@@ -83,6 +84,50 @@ test("restoring a funded trade schedules the worker once per revision and stops 
   assert.deepEqual(notifications,["4","5","6"]);
 });
 
+function update(action:string,state:string):TradeUpdate{
+  return {trade_id:"a",action,state,seq:"15",source:action==="chat"?"peer":"platform",viewer_role:"seller",occurred_at:"2026-01-01T00:00:00Z"};
+}
+
+test("chat, arbitrator replies and escrow follow-ups open without advancing the trade sequence",async()=>{
+  for(const action of ["chat","case_reply","escrow_follow_up"]){
+    const trade={id:"a",revision:"4",state:action==="case_reply"?"disputed":"funded",details:"{}",event_seq:"12"} as Trade;
+    const row=update(action,trade.state);
+    const applied:Trade[]=[];
+    let reads=0;
+    const reader=tradeDetailReads(async id=>{assert.equal(id,trade.id);reads++;return trade;},()=>true);
+    assert.equal(await reader.open(row,trade,()=>assert.fail("already loaded")),trade);
+    assert.equal(reads,0);
+    for(const known of [undefined,{...trade,details:undefined},{...trade,state:"matched" as const}]){
+      assert.equal(await reader.open(row,known,t=>applied.push(t)),trade);
+    }
+    assert.equal(reads,3);
+    assert.deepEqual(applied,[trade,trade,trade]);
+  }
+});
+
+test("a payment report cannot open stale details even after retry",async()=>{
+  const known={id:"a",revision:"4",event_seq:"12",state:"funded",details:"{}"} as Trade;
+  let reads=0;
+  const reader=tradeDetailReads(async()=>{reads++;return known;},()=>true);
+  await assert.rejects(reader.open(update("paid","payment_sent"),known,()=>assert.fail("stale update applied")),/still loading/);
+  assert.equal(reads,2);
+});
+
+test("a case reply joins an older read but opens the dispute or a later trade state",async()=>{
+  const before={id:"a",revision:"4",event_seq:"12",state:"funded",details:"{}"} as Trade;
+  const disputed={...before,revision:"5",state:"disputed" as const,event_seq:"14"};
+  const resolved={...disputed,revision:"6",state:"resolved" as const,event_seq:"16"};
+  const reply=update("case_reply","disputed");
+  let reads=0;
+  const reader=tradeDetailReads(async()=>++reads===1?before:disputed,()=>true);
+  const previous=reader.open({trade_id:"a"},undefined,()=>{});
+  const opening=reader.open(reply,undefined,trade=>assert.equal(trade,disputed));
+  assert.equal(await previous,before);
+  assert.equal(await opening,disputed);
+  assert.equal(await reader.open(reply,resolved,()=>assert.fail("already loaded")),resolved);
+  assert.equal(reads,2);
+});
+
 test("room and notification share reads while checking independent freshness targets",async()=>{
   const held=hold();
   let calls=0;
@@ -96,7 +141,7 @@ test("room and notification share reads while checking independent freshness tar
   const results:string[]=[];
   const room=read.observe(pass,complete,()=>true,"a",4n,t=>results.push(t.revision));
   await Promise.resolve();
-  const notification=read.open("a",undefined,"15",t=>results.push(t.revision));
+  const notification=read.open(update("match","matched"),undefined,t=>results.push(t.revision));
   held.release();
   await Promise.all([room,notification]);
   assert.deepEqual(results,["4","5"]);

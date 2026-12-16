@@ -2,7 +2,7 @@ import {useEffect,useEffectEvent,useId,useLayoutEffect,useRef,useState} from "re
 import {androidShell} from "../installed";
 import {Bell, X} from "lucide-react";
 import {Button,positionPopover} from "../ui/controls";
-import {newerSequence,presentTradeUpdate,type TradeCue,type TradeUpdate,type TradeUpdatePage} from "./update-view";
+import {newerSequence,presentTradeUpdate,type TradeCue,type TradeDestination,type TradeUpdate,type TradeUpdatePage} from "./update-view";
 
 type MobileAlerts=NonNullable<typeof import("./useTradeNotifications").mobileAlerts>;
 
@@ -14,7 +14,7 @@ type Props = {
   history:(before?:string)=>Promise<TradeUpdatePage>;
   historyVersion?:number;
   requestNotifications?:()=>Promise<NotificationPermission>;
-  onOpen:(event:TradeUpdate|{trade_id:string},current:()=>boolean)=>Promise<void>;
+  onOpen:(event:TradeDestination,current:()=>boolean)=>Promise<void>;
   activation?:{consume:()=>void;trade_id?:string};
   mobileAlerts?:MobileAlerts;
   dismiss:()=>void;
@@ -160,7 +160,7 @@ export function TradeUpdates({recent,cues,hasUnread,unread,history,historyVersio
     const timer=setTimeout(refresh,150);
     return ()=>clearTimeout(timer);
   },[open,before,loading,historyVersion]);
-  async function show(row:TradeUpdate|{trade_id:string}){
+  async function show(row:TradeDestination){
     if(opening)return;
     const generation=++lifetime.current;
     const current=()=>generation===lifetime.current&&(!open||!!panel.current?.matches(":popover-open"));

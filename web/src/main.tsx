@@ -257,9 +257,9 @@ function App() {
     setCloseReview(undefined);
     focusTrade();
   }
-  async function openTradeUpdate(event:import("./trade/update-view").TradeUpdate|{trade_id:string},current:()=>boolean){
+  async function openTradeUpdate(event:import("./trade/update-view").TradeDestination,current:()=>boolean){
     const navigation=navigationVersion.current,session=identity.sessionActor;
-    const trade=await market.readSavedTrade(event.trade_id,"seq" in event&&event.action!=="chat"?event.seq:undefined);
+    const trade=await market.readSavedTrade(event);
     if(current()&&sessionRef.current===session&&navigationVersion.current===navigation&&!document.querySelector("dialog[open]")){
       openTrade(trade);
       if("seq" in event)market.updates.mark(event);
@@ -294,7 +294,7 @@ function App() {
     if(!market.ready)return;
     restoredSession.current=session;
     const navigation=navigationVersion.current;
-    void market.readSavedTrade(destination.trade).then(trade=>{
+    void market.readSavedTrade({trade_id:destination.trade}).then(trade=>{
       if(sessionRef.current===session&&navigationVersion.current===navigation)openTrade(trade);
     }).catch(()=>{
       if(sessionRef.current===session&&navigationVersion.current===navigation)setPage("Trades",null);
@@ -599,7 +599,7 @@ function App() {
                   visible={showTrade}
                   connectionProblem={marketProblem}
                   chatRevision={market.chatRevision}
-                  caseReply={market.updates.recent.find(row=>row.trade_id===trade.id&&row.action==="case_reply")?.seq}
+                  caseReply={market.caseReply}
                   chatHistory={chatHistory}
                   chatDraft={chatDrafts[trade.id]??{text:""}}
                   updateChatDraft={update=>setChatDrafts(old=>{

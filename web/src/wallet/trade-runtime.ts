@@ -1,4 +1,5 @@
 import type {TradeActionRequest} from "./types";
+import type {components} from "../api.gen";
 import {ownedContractHandler} from "./owned-contract";
 import {coordinator,type ServiceOperation,type SavedServiceAttempt,type ServiceAccess} from "../service";
 import {inactiveDraft,satsForFiat,validContractDescription,type OfferTerms} from "../trade/catalog";
@@ -1215,11 +1216,40 @@ export function tradeSession(s:Session){
     }
   }
 
+  type TakeStatus=components["schemas"]["TakeStatus"];
   class AwaitingCoordinatorMatch extends FinancialPending {}
   const matchWaiters=new Map<string,{command:SavedCommand;wake:()=>void}>();
   function observeMatch(trade:Trade){
     const waiter=matchWaiters.get(trade.id);
     if(waiter&&matchingTakeTerms(trade,waiter.command))waiter.wake();
+  }
+  // Only the first foreground probes share the short wait. Every status
+  // read uses the same saved command and recognizes the same decisions.
+  async function takeStatus(saved:SavedCommand,fresh=false){
+    const foreground=fresh?AbortSignal.timeout(5_000):undefined;
+    const readStatus=async()=>{
+      const status=await call<TakeStatus>("take",{phase:"status",signed:saved.signed},undefined,foreground);
+      if(!status||!["matched","unknown","refused","prepared","return_authorized"].includes(status.state))
+        throw new Error("Unrecognized Take decision.");
+      return status;
+    };
+    if(!fresh)return readStatus();
+    const id=saved.signed.command.trade_id;
+    let wake!:()=>void;
+    const update=new Promise<void>(resolve=>{wake=resolve;});
+    const waiter={command:saved,wake};
+    matchWaiters.set(id,waiter);
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try{
+      const first=await readStatus();
+      if(!first.awaitingMatch||first.otherWinner)return first;
+      timer=setTimeout(wake,750);
+      await update;guard();
+      return await readStatus();
+    }finally{
+      clearTimeout(timer);
+      if(matchWaiters.get(id)===waiter)matchWaiters.delete(id);
+    }
   }
   async function finishTake(saved:SavedCommand,observedTrade?:Trade,createdHere=false):Promise<Trade>{
     const command=saved.signed.command;
@@ -1231,7 +1261,7 @@ export function tradeSession(s:Session){
       guard();
       const fresh=createdHere&&journal.operations.get(operation)?.status==="observed"&&!saved.transport&&!saved.signed.take_observation;
       const confirmed=observedTrade&&matchingTakeTerms(observedTrade,saved);
-      let decision:import("../api.gen").components["schemas"]["TakeStatus"]|undefined;
+      let decision:TakeStatus|undefined;
       if(!fresh){
         const latest=await read<SavedCommand>("commands",saved.id);guard();
         if(!latest||latest.signed.signature!==saved.signed.signature||!sameSignedFields(latest.signed.command,command))
@@ -1243,9 +1273,9 @@ export function tradeSession(s:Session){
         if(latest.status!=="pending")throw new FinancialPending("This Take has already finished.");
         saved=latest;
         await grant(command.trade_id);
-        decision=await call("take",{phase:"status",signed:saved.signed});
+        decision=await takeStatus(saved);
         guard();
-        if(decision?.state==="matched"){
+        if(decision.state==="matched"){
           if(!decision.receipt)throw new Error("Missing exact Match receipt.");
           await retainMatchReceipt(saved,decision.receipt,guard);
           if(!confirmed){
@@ -1254,8 +1284,6 @@ export function tradeSession(s:Session){
           }
           return confirmed&&BigInt(observedTrade.revision)>=BigInt(decision.receipt.trade.revision)?observedTrade:decision.receipt.trade;
         }
-        if(!decision||!["unknown","refused","prepared","return_authorized"].includes(decision.state))
-          throw new Error("Unrecognized Take decision.");
         if(confirmed)return observedTrade;
       }
       if(observedTrade&&await retireRefusedTake(saved,operation))return observedTrade;
@@ -1327,38 +1355,15 @@ export function tradeSession(s:Session){
         };
         if(!returning){
           if(!await reconcileFunding())return trade;
-          // Admission already gave the coordinator the exact Match consent.
-          // Read its decision while the coordinator independently observes Ark.
-          // Only the initial read-only match probes share this short wait.
-          // The saved contribution continues in the background with the
-          // full service deadline, including on slower relay connections.
-          const foreground=fresh?AbortSignal.timeout(5_000):undefined;
-          const readStatus=()=>call<import("../api.gen").components["schemas"]["TakeStatus"]>("take",
-            {phase:"status",signed:saved.signed},undefined,foreground);
-          const result=await (async()=>{
-            if(!fresh)return readStatus();
-            let wake!:()=>void;
-            const update=new Promise<void>(resolve=>{wake=resolve;});
-            const waiter={command:saved,wake};
-            matchWaiters.set(trade.id,waiter);
-            let timer:ReturnType<typeof setTimeout>|undefined;
-            try{
-              const first=await readStatus();
-              if(!first.awaitingMatch||first.otherWinner)return first;
-              timer=setTimeout(wake,750);
-              await update;guard();
-              return await readStatus();
-            }finally{
-              clearTimeout(timer);
-              if(matchWaiters.get(trade.id)===waiter)matchWaiters.delete(trade.id);
-            }
-          })();
-          if(result.state==="matched"){
-            if(!result.receipt)throw new Error("Missing exact Match receipt.");
-            receipt=await retainMatchReceipt(saved,result.receipt,guard);
-          }else if(result.state==="unknown"||result.state==="refused"){
+          // A return can be authorized while we reconcile funding. Use
+          // this latest decision for both a win and a losing take.
+          decision=await takeStatus(saved,fresh);
+          if(decision.state==="matched"){
+            if(!decision.receipt)throw new Error("Missing exact Match receipt.");
+            receipt=await retainMatchReceipt(saved,decision.receipt,guard);
+          }else if(decision.state==="unknown"||decision.state==="refused"){
             throw new FinancialPending("Checking the original Take admission.");
-          }else if(result.state==="prepared"&&!result.otherWinner&&result.awaitingMatch){
+          }else if(decision.state==="prepared"&&!decision.otherWinner&&decision.awaitingMatch){
             void releaseIdleWriter?.().catch(()=>{});
             throw new AwaitingCoordinatorMatch("Waiting for the coordinator to observe the funded Take.");
           }
@@ -1376,76 +1381,76 @@ export function tradeSession(s:Session){
         void releaseIdleWriter?.().catch(()=>{});
         return receipt.trade;
       }
-      if(!payout)throw new Error("Recover the exact take return before continuing.");
-      const refund=financialPSBT(payout.signedArkTx),returnID=refund.id;
-      const amount=sats(String(refund.getOutput(0).amount));
-      if(!await journal.observe(returnID,observeArkFinalization,undefined,guard)){
-        emitProgress(trade.id,`Returning your ${amount} sats…`,true,true,undefined,"returning");
-        async function ordinaryReturn(approval?:Payout){
-          // A restored writer can still be fenced to the original funding.
-          // Join its exact observation before asking for the refund fence.
-          if(journal.operations.get(operation)?.status==="uncertain")
-            await journal.observe(operation,observeArkFinalization,undefined,guard);
-          if(!await authority(snapshot,returnID))throw new Error("Continue the saved return on its active device.");
-          if(approval)await connection.tradePayout(member,snapshot,approval,operation);
-          else await connection.resume(returnID);
-          if(!await journal.observe(returnID,observeArkFinalization,undefined,guard))throw new Error("Waiting for the exact Ark return.");
-        }
-        const retained=await journal.saved(returnID,"submit");guard();
-        let needApproval=!retained||!!saved.takeRefresh||!!decision?.refresh||!!decision?.batch;
-        if(!needApproval){
-          try{await ordinaryReturn();}
-          catch(error){
-            const coins=await observedLocks(settlementPlan(snapshot,{locks:contributionLocks(operation,submit,submit.funding!),outcome:"early_refund",executor:roleOf(snapshot,member.actor)}),true);
-            if(!coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()})))throw error;
-            needApproval=true;
-          }
-        }
-        if(needApproval){
-          type ReturnReply=Payout|{returned:string;commitment:string};
-          const requestReturn=()=>call<ReturnReply>("take",{phase:"return",signed:saved.signed,...(saved.takeRefresh?{refresh:saved.takeRefresh}:{})});
-          let approval:ReturnReply;
-          try{
-            if(decision?.batch)approval=decision.batch;
-            else if(decision?.payout&&!saved.takeRefresh&&!retained){
-              const locks=contributionLocks(operation,submit,submit.funding!);
-              const coins=await observedLocks(settlementPlan(snapshot,{locks,outcome:"early_refund",executor:roleOf(snapshot,member.actor)}),true);
-              approval=coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()}))?await requestReturn():decision.payout;
-            }else approval=await requestReturn();
-          }
-          catch(error){
-            if((error as {code?:string}).code!=="take_batch_required"||saved.takeRefresh)throw error;
-            const locks=contributionLocks(operation,submit,submit.funding!);
-            const plan=settlementPlan(snapshot,{locks,outcome:"early_refund",executor:roleOf(snapshot,member.actor)});
-            const coins=await observedLocks(plan,true);
-            if(!coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()})))throw error;
-            const refresh=await signBatch(member,plan);
-            saved={...saved,takeRefresh:refresh};
-            await writeCommand(saved,guard);
-            approval=await requestReturn();
-          }
-          if("returned" in approval){
-            const locks=contributionLocks(operation,submit,submit.funding!);
-            const {returned,commitment}=approval;
-            if(!/^[0-9a-f]{64}$/.test(returned)||!/^[0-9a-f]{64}$/.test(commitment))throw new Error("Invalid batch return receipt.");
-            const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints:[...locks.map(({txid,vout})=>({txid,vout})),{txid:returned,vout:0}]});
-            const expected=financialPSBT(payout.signedArkTx).getOutput(0);
-            if(page&&page.current<page.total||vtxos.length!==locks.length+1||
-              !locks.every(l=>vtxos.some(v=>v.txid===l.txid&&v.vout===l.vout&&v.script===l.script&&v.value===l.value&&v.settledBy===commitment))||
-              !vtxos.some(v=>v.txid===returned&&v.vout===0&&v.script===hex(expected.script!)&&BigInt(v.value)===expected.amount&&!v.assets?.length&&v.commitmentTxIds?.includes(commitment)))
-              throw new Error("Waiting for the original batch return.");
-          }else{
-            if(financialPSBT(approval.signedArkTx).id!==returnID)throw new Error("The platform returned a different take payout.");
-            // Keep the prospective trade private to the payer's journal.
-            await ordinaryReturn(approval);
-          }
-        }
-      }
-      await writeCommand({...saved,status:"rejected"},guard);
-      emitProgress(trade.id,`This offer was unavailable. Your ${amount} sats have been returned.`,false,false,undefined,"returned");
-      void s.refresh().catch(()=>{});
+      await recoverTakeReturn(saved,operation,submit,payout,decision);
       return trade;
     });
+  }
+
+  // Both return routes spend only this take's original contribution. A
+  // coordinator authorization alone never retires the pending command.
+  async function recoverTakeReturn(saved:SavedCommand,operation:string,submit:SubmitRecord,payout:Payout|undefined,decision?:TakeStatus){
+    if(!payout||!submit.funding?.trade)throw new Error("Recover the exact take return before continuing.");
+    const {member,snapshot}=submit.funding.trade;
+    const refund=financialPSBT(payout.signedArkTx),returnID=refund.id,expected=refund.getOutput(0);
+    const amount=sats(String(expected.amount));
+    const locks=contributionLocks(operation,submit,submit.funding);
+    const plan=settlementPlan(snapshot,{locks,outcome:"early_refund",executor:roleOf(snapshot,member.actor)});
+    const approval=decision?.state==="return_authorized"?decision:undefined;
+    const observed=()=>journal.observe(returnID,observeArkFinalization,undefined,guard);
+
+    async function requiresBatch(){
+      const coins=await observedLocks(plan,true);guard();
+      return coins.some(coin=>canRecoverOnchain(coin,{timestamp:new Date()}));
+    }
+    async function ordinaryReturn(approved?:Payout){
+      if(approved&&financialPSBT(approved.signedArkTx).id!==returnID)throw new Error("The platform returned a different take payout.");
+      // A restored writer can still be fenced to the original funding.
+      // Join its exact observation before asking for the refund fence.
+      if(journal.operations.get(operation)?.status==="uncertain")
+        await journal.observe(operation,observeArkFinalization,undefined,guard);
+      if(!await authority(snapshot,returnID))throw new Error("Continue the saved return on its active device.");
+      if(approved)await connection.tradePayout(member,snapshot,approved,operation);
+      else await connection.resume(returnID);
+      if(!await observed())throw new Error("Waiting for the exact Ark return.");
+    }
+    async function observeBatch({returned,commitment}:components["schemas"]["TakeBatchReceipt"]){
+      if(!/^[0-9a-f]{64}$/.test(returned)||!/^[0-9a-f]{64}$/.test(commitment))throw new Error("Invalid batch return receipt.");
+      const {vtxos,page}=await wallet.indexerProvider.getVtxos({outpoints:[...locks.map(({txid,vout})=>({txid,vout})),{txid:returned,vout:0}]});
+      guard();
+      if(page&&page.current<page.total||vtxos.length!==locks.length+1||
+        !locks.every(l=>vtxos.some(v=>v.txid===l.txid&&v.vout===l.vout&&v.script===l.script&&v.value===l.value&&v.settledBy===commitment))||
+        !vtxos.some(v=>v.txid===returned&&v.vout===0&&v.script===hex(expected.script!)&&BigInt(v.value)===expected.amount&&!v.assets?.length&&v.commitmentTxIds?.includes(commitment)))
+        throw new Error("Waiting for the original batch return.");
+    }
+    async function requestReturn(){
+      const request=()=>call<Payout|components["schemas"]["TakeBatchReceipt"]>("take",{
+        phase:"return",signed:saved.signed,...(saved.takeRefresh?{refresh:saved.takeRefresh}:{})});
+      try{return await request();}
+      catch(error){
+        if((error as {code?:string}).code!=="take_batch_required"||saved.takeRefresh||!await requiresBatch())throw error;
+        saved={...saved,takeRefresh:await signBatch(member,plan)};
+        await writeCommand(saved,guard);guard();
+        return request();
+      }
+    }
+    async function settle(){
+      if(await observed())return;
+      emitProgress(snapshot.id,`Returning your ${amount} sats…`,true,true,undefined,"returning");
+      if(approval?.batch)return observeBatch(approval.batch);
+      if(!saved.takeRefresh&&!approval?.refresh){
+        const retained=await journal.saved(returnID,"submit");guard();
+        if(retained){
+          try{return await ordinaryReturn();}
+          catch(error){if(!await requiresBatch())throw error;}
+        }else if(approval?.payout&&!await requiresBatch())return ordinaryReturn(approval.payout);
+      }
+      const result=await requestReturn();
+      return "returned" in result?observeBatch(result):ordinaryReturn(result);
+    }
+    await settle();
+    await writeCommand({...saved,status:"rejected"},guard);guard();
+    emitProgress(snapshot.id,`This offer was unavailable. Your ${amount} sats have been returned.`,false,false,undefined,"returned");
+    void s.refresh().catch(()=>{});
   }
   async function retireRefusedTake(saved:SavedCommand,operation:string){
     if(journal.operations.get(operation)?.status!=="refused")return false;
