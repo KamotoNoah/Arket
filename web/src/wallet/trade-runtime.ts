@@ -57,6 +57,7 @@ import {
   disputeWindowOpen,
 } from "../trade/model";
 import {ESCROW_RENEWAL_WINDOW_MS,escrowSigner as escrowOperator,rotationTarget,currentEscrowRenewal,needsEscrowRenewal,needsFreshApproval,needsRenewedPayout,sameEscrowLocks,sameSignedFields} from "../trade/lifecycle";
+import {followUpFor} from "../trade/follow-up";
 import {psbtString, financialPSBT, selectedInputs} from "./psbt";
 import {read,writeCommand,writeMember,pendingCommands,commandReceipts,exclusive} from "../trade/storage";
 import {signTrade,tradeActor,tradeChatPublicKey,type WalletKeys} from "./keys";
@@ -1583,9 +1584,10 @@ export function tradeSession(s:Session){
     return trade;
   }
   async function followTrade(trade:Trade){
-    if(trade.state==="matched"||trade.state==="releasing"&&roleOf(trade,tradeActor(keys,trade.id))==="seller")return action({trade,action:"sync"});
-    if(needsEscrowRenewal(trade)||needsRenewedPayout(trade)&&roleOf(trade,tradeActor(keys,trade.id))==="buyer")
-      return action({trade,action:"renew_escrow"});
+    const role=roleOf(trade,tradeActor(keys,trade.id));
+    if(!role)throw new Error(tradeMembershipRequired);
+    const follow=followUpFor(trade,role);
+    if(follow.action)return action({trade,action:follow.action});
     // A verified update can reach the worker before an in-flight command's
     // reply. Recover receipts after the trade advances without sending a
     // matched-state command against a later state.
@@ -2170,7 +2172,7 @@ export function tradeSession(s:Session){
         }else delivery.timer=setTimeout(()=>void run(),Math.min(500*2**delivery.attempt++,5000));
       }
     };
-    // Let the save response reach the composer before any outcome event.
+    // Deliver outside the save request. The composer handles either reply order.
     delivery.timer=setTimeout(()=>void run(),0);
   }
   async function sendChat(trade:Trade,text:string){

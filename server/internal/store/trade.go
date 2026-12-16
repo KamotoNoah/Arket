@@ -9,7 +9,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"strconv"
 	"time"
 
 	"arket/server/internal/market"
@@ -509,97 +508,6 @@ func (s *Store) FinishTakeBatch(ctx context.Context, t wire.Trade, d market.Trad
 	return approved.Receipt, nil
 }
 
-// Dispatch holds these same input locks from admission through transport.
-func retireUndispatchedRuling(ctx context.Context, tx pgx.Tx, trade wire.Trade, d market.TradeDetails, c wire.TradeCommand) (bool, error) {
-	if !market.AcceptedRulingRenewal(trade, d, c.Actor) {
-		return false, nil
-	}
-	payout, err := market.ParsePSBT(d.Released.SignedArkTx)
-	if err != nil {
-		return false, err
-	}
-	operation := payout.UnsignedTx.TxID()
-	var acquired bool
-	if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,4))`, operation).Scan(&acquired); err != nil || !acquired {
-		return false, err
-	}
-	// The Ark transaction spends its checkpoint outputs. The writer locks the
-	// escrow outpoints spent by those checkpoints.
-	points := make([]string, 0, len(d.Locks))
-	for _, lock := range d.Locks {
-		points = append(points, lock.Txid+":"+strconv.FormatUint(uint64(lock.Vout), 10))
-	}
-	slices.Sort(points)
-	for _, point := range slices.Compact(points) {
-		if err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,2))`, point).Scan(&acquired); err != nil || !acquired {
-			return false, err
-		}
-	}
-	var unavailable bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations
-		WHERE operation_id=$1 OR NOT completed AND input_points && $2::text[])
-		OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($2::text[]))`, operation, points).Scan(&unavailable); err != nil || unavailable {
-		return false, err
-	}
-	if d.Renewal != nil && d.Renewal.Command.Actor == c.Actor {
-		tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands SET digest=$1
-			WHERE actor=$2 AND command_id=$3 AND digest=$4 AND status=200
-			AND NOT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$5 AND command_id=$6 AND status=202)`,
-			market.TradeDigest(c), escrowReservationOwner, retiredOperation(operation), market.TradeDigest(d.Renewal.Command),
-			d.Arbiter, escrowRenewalID(trade, d))
-		if err != nil || tag.RowsAffected() == 1 {
-			return err == nil, err
-		}
-	}
-	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
-		SELECT $1,entry,$3,200,$4 FROM unnest($2::text[]) entry
-		ON CONFLICT DO NOTHING`, escrowReservationOwner, rulingRetirementReceipts(operation, points), market.TradeDigest(c), []byte(`{}`))
-	return err == nil && tag.RowsAffected() == int64(1+len(points)), err
-}
-
-const escrowReservationOwner = "escrow-reservation"
-
-func rulingRetirementReceipts(operation string, points []string) []string {
-	receipts := []string{retiredOperation(operation)}
-	for _, point := range points {
-		receipts = append(receipts, "retired-ruling-input:"+point)
-	}
-	return receipts
-}
-
-func retiredOperation(operation string) string { return "retired-operation:" + operation }
-
-// The failed operation was signed and has an existing maker receipt. Retire
-// just that receipt and its own reservations in the same trade revision.
-func retireSellerPairing(ctx context.Context, tx pgx.Tx, t wire.Trade, before, after market.TradeDetails, c wire.TradeCommand, now int64) (bool, error) {
-	if before.PairingConsent == nil || before.Released == nil || after.PairingConsent != nil ||
-		!slices.Equal(before.Locks, after.Locks) || !market.CanCloseMakerTimeout(t, after, c.Actor, now) {
-		return false, errors.New("invalid failed seller pairing")
-	}
-	pair, err := market.ParsePSBT(before.Released.SignedArkTx)
-	if err != nil {
-		return false, err
-	}
-	refusal := result(409, wire.Failure{Code: "pairing_inputs", Message: "A sale input was spent elsewhere. The original deposit remains unpaired."})
-	ok, err := retirePairingWriter(ctx, tx, t.Id, before.Generation, pair.UnsignedTx.TxID(), refusal, market.TradeDigest(c))
-	if err != nil || !ok {
-		return false, err
-	}
-	tag, err := tx.Exec(ctx, `UPDATE arket_v1.commands AS c SET status=409, result=$4
-		FROM arket_v1.events AS e WHERE e.trade_id=$1 AND e.actor=$2 AND e.action='pair_bond'
-		AND e.kind='trade_changed' AND e.revision=$3::text::bigint+1
-		AND c.actor=e.actor AND c.command_id=e.command_id AND c.status=200`,
-		t.Id, t.Maker, before.PairingConsent.Command.ExpectedRevision, refusal.Body)
-	if err != nil || tag.RowsAffected() != 1 {
-		return false, errors.New("seller pairing receipt unavailable")
-	}
-	tag, err = tx.Exec(ctx, `DELETE FROM arket_v1.trade_bitcoin_inputs WHERE trade_id=$1 AND generation=$2 AND operation_id=$3`, t.Id, before.Generation, pair.UnsignedTx.TxID())
-	if err != nil || tag.RowsAffected() != int64(len(pair.Inputs)) {
-		return false, errors.New("seller pairing reservations differ")
-	}
-	return true, nil
-}
-
 func (s *Store) DisputeStatus(ctx context.Context, id, arbiter string) (string, map[string]string, error) {
 	var revision, dispute string
 	err := s.Pool.QueryRow(ctx, `SELECT revision::text,details::jsonb->'dispute'->'command'->>'command_id' FROM arket_v1.trades WHERE id=$1 AND details::jsonb->>'arbiter'=$2 AND details::jsonb->'dispute' IS NOT NULL`, id, arbiter).Scan(&revision, &dispute)
@@ -912,17 +820,8 @@ func (s *Store) stopRefresh(ctx context.Context, t wire.Trade, d market.TradeDet
 		// A pre-registration refusal owns no wallet input. A recovered
 		// registration does. Release only its own reservation, atomically
 		// with retirement of the fenced approval and its command receipt.
-		point, err := renewalSponsorPoint(signed)
-		if err != nil {
+		if err := releaseRenewalSponsor(ctx, tx, signed, digest); err != nil {
 			return false, err
-		}
-		tag, err = tx.Exec(ctx, `DELETE FROM arket_v1.commands WHERE actor=$1 AND command_id=$2 AND digest=$3 AND status=202`,
-			escrowReservationOwner, "renewal-sponsor-input:"+point, digest)
-		if err != nil {
-			return false, err
-		}
-		if tag.RowsAffected() != 1 {
-			return false, errors.New("renewal sponsor reservation changed")
 		}
 	}
 	command := d.Renewal.Command
@@ -953,6 +852,11 @@ func (a RefreshAttempt) CanFence(now int64) bool {
 		a.Signed.Queue != nil
 }
 
+// A known registration can be rejoined only before the first nonce checkpoint.
+func (a RefreshAttempt) CanResume() bool {
+	return !a.Stopped && !a.SignaturesReleased && a.IntentID != "" && a.Commitment == "" && a.Leaf == ""
+}
+
 func (a RefreshAttempt) CanRecover(now int64) bool {
 	return a.CanFence(now) && a.Signed.Queue.ExpiresAt > now
 }
@@ -965,12 +869,12 @@ func (s *Store) RestartDisputeRefresh(ctx context.Context, t wire.Trade, d marke
 		return RefreshAttempt{}, errors.New("escrow batch is not safe to restart")
 	}
 	next := newRefreshAttempt(prior.Signed)
-	return next, s.saveRefreshCheckpoint(ctx, t, d, &prior, next)
+	return s.saveRefreshCheckpoint(ctx, t, d, &prior, next)
 }
 
 func (s *Store) StartDisputeRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh) (RefreshAttempt, error) {
 	started := newRefreshAttempt(signed)
-	return started, s.saveRefreshCheckpoint(ctx, t, d, nil, started)
+	return s.saveRefreshCheckpoint(ctx, t, d, nil, started)
 }
 
 func (s *Store) insertDisputeRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, raw []byte) error {
@@ -1007,67 +911,33 @@ func (s *Store) insertDisputeRefresh(ctx context.Context, t wire.Trade, d market
 	return err
 }
 
-var ErrRenewalSponsorUnavailable = errors.New("renewal sponsor is unavailable")
-
-func renewalSponsorPoint(signed market.DisputeRefresh) (string, error) {
-	proof, err := market.ParsePSBT(signed.Proof)
-	const sponsorInput = market.EscrowLockCount + 1 // Registration proof precedes the escrow inputs.
-	if err != nil || len(proof.Inputs) != sponsorInput+1 {
-		return "", errors.New("missing exact sponsor input")
-	}
-	return proof.UnsignedTx.TxIn[sponsorInput].PreviousOutPoint.String(), nil
-}
-
 func (s *Store) startSponsoredRefresh(ctx context.Context, t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, raw []byte) error {
-	point, err := renewalSponsorPoint(signed)
-	if err != nil {
-		return err
-	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	digest := market.RulingDigest(*d.EscrowBatchConsent())
 	tag, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
 		SELECT $1,$2,$3,202,$4 FROM arket_v1.trades WHERE id=$5 AND revision=$6 AND state=$7 FOR UPDATE
-		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), market.RulingDigest(*d.EscrowBatchConsent()), raw, t.Id, t.Revision, t.State)
+		ON CONFLICT DO NOTHING`, d.Arbiter, escrowRenewalID(t, d), digest, raw, t.Id, t.Revision, t.State)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return errors.New("escrow changed or batch already started")
 	}
-	var acquired, reserved bool
-	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,2))`, point).Scan(&acquired); err != nil {
+	if err := reserveRenewalSponsor(ctx, tx, signed, digest); err != nil {
 		return err
-	}
-	if !acquired {
-		return errors.New("renewal sponsor is in use")
-	}
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE NOT completed AND input_points && ARRAY[$1]::text[])
-		OR EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=$1)
-		OR EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$2 AND command_id=$3)`, point, escrowReservationOwner, "retired-ruling-input:"+point).Scan(&reserved); err != nil {
-		return err
-	}
-	if reserved {
-		return ErrRenewalSponsorUnavailable
-	}
-	tag, err = tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor, command_id, digest, status, result)
-		VALUES($1,$2,$3,202,$4) ON CONFLICT DO NOTHING`, escrowReservationOwner, "renewal-sponsor-input:"+point, market.RulingDigest(*d.EscrowBatchConsent()), []byte(`{}`))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return ErrRenewalSponsorUnavailable
 	}
 	return tx.Commit(ctx)
 }
 
 // SaveDisputeRefreshRegistration holds the returned ID until SQL records it or
 // its save deadline expires. An unsuccessful write may have committed.
-func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade, d market.TradeDetails, started RefreshAttempt, intentID string) error {
-	if started.Owner == "" || started.IntentID != "" || intentID == "" {
-		return errors.New("missing escrow registration attempt or receipt")
+func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade, d market.TradeDetails, started RefreshAttempt, intentID string) (RefreshAttempt, error) {
+	if started.Owner == "" || started.IntentID != "" || started.Stopped || started.SignaturesReleased || started.Commitment != "" || started.Leaf != "" || intentID == "" {
+		return RefreshAttempt{}, errors.New("missing escrow registration attempt or receipt")
 	}
 	// A late Ark reply still needs time to reach SQL. Preserve a longer batch
 	// budget and give persistence its own deadline without extending signing.
@@ -1084,7 +954,7 @@ func (s *Store) SaveDisputeRefreshRegistration(ctx context.Context, t wire.Trade
 }
 
 func (s *Store) BindDisputeRefreshBatch(ctx context.Context, t wire.Trade, d market.TradeDetails, registered RefreshAttempt, commitment, leaf string) (RefreshAttempt, error) {
-	if registered.Owner == "" || registered.IntentID == "" || registered.Commitment != "" || registered.Leaf != "" || registered.SignaturesReleased || commitment == "" || leaf == "" {
+	if registered.Owner == "" || !registered.CanResume() || commitment == "" || leaf == "" {
 		return RefreshAttempt{}, errors.New("missing escrow registration receipt or batch")
 	}
 	batch := registered
@@ -1092,7 +962,7 @@ func (s *Store) BindDisputeRefreshBatch(ctx context.Context, t wire.Trade, d mar
 	if batch.RecoverAt != 0 {
 		batch.RecoverAt = time.Now().Add(RefreshTimeout).Unix()
 	}
-	return batch, s.saveRefreshCheckpoint(ctx, t, d, &registered, batch)
+	return s.saveRefreshCheckpoint(ctx, t, d, &registered, batch)
 }
 
 // Mark the candidate irreversible before releasing any private signature
@@ -1103,21 +973,22 @@ func (s *Store) ReleaseRefreshSignatures(ctx context.Context, t wire.Trade, d ma
 	}
 	sent := batch
 	sent.SignaturesReleased, sent.Owner = true, rand.Text()
-	return s.saveRefreshCheckpoint(ctx, t, d, &batch, sent)
+	_, err := s.saveRefreshCheckpoint(ctx, t, d, &batch, sent)
+	return err
 }
 
 // Reconcile an uncertain write before allowing any Ark effect. Only this
 // worker's exact checkpoint permits it to register or release signing nonces.
 // Repeated persistence of the same received intent ID is harmless.
-func (s *Store) saveRefreshCheckpoint(ctx context.Context, t wire.Trade, d market.TradeDetails, previous *RefreshAttempt, next RefreshAttempt) error {
+func (s *Store) saveRefreshCheckpoint(ctx context.Context, t wire.Trade, d market.TradeDetails, previous *RefreshAttempt, next RefreshAttempt) (RefreshAttempt, error) {
 	after, err := json.Marshal(next)
 	if err != nil {
-		return err
+		return RefreshAttempt{}, err
 	}
 	var before []byte
 	if previous != nil {
 		if before, err = json.Marshal(previous); err != nil {
-			return err
+			return RefreshAttempt{}, err
 		}
 	}
 	id, digest := escrowRenewalID(t, d), market.RulingDigest(*d.EscrowBatchConsent())
@@ -1138,7 +1009,7 @@ func (s *Store) saveRefreshCheckpoint(ctx context.Context, t wire.Trade, d marke
 			failed = write(attempt)
 			cancel()
 			if failed == nil {
-				return nil
+				return next, nil
 			}
 		}
 
@@ -1149,23 +1020,23 @@ func (s *Store) saveRefreshCheckpoint(ctx context.Context, t wire.Trade, d marke
 		cancel()
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return failed
+			return RefreshAttempt{}, failed
 		case err != nil:
 			// Wait for a definitive read before trying another write.
 		case bytes.Equal(raw, after):
-			return nil
+			return next, nil
 		case previous != nil && bytes.Equal(raw, before):
 			failed = nil
 		default:
-			return errors.New("escrow renewal checkpoint changed")
+			return RefreshAttempt{}, errors.New("escrow renewal checkpoint changed")
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return RefreshAttempt{}, ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return ctx.Err()
+	return RefreshAttempt{}, ctx.Err()
 }
 
 func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source market.TradeDetails, commitment, leaf string, locks []market.Lock, proof *market.DisputeRefreshProof, expiry int64) (wire.Trade, error) {

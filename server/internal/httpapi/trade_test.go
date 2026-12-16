@@ -1793,6 +1793,28 @@ func testSponsoredRenewal(t *testing.T, f cancellationFixture, trade wire.Trade,
 		batch.info.Fees.IntentFees.IntentOffchainInputProgram = "1.0"
 	}
 	signed, body := approve()
+	if !lost {
+		// A session lock alone is transient. Registration can retry the exact
+		// approval after the competing writer releases the input.
+		held, err := f.db.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Rollback(t.Context())
+		if _, err = held.Exec(t.Context(), `SELECT pg_advisory_xact_lock(hashtextextended($1,2))`, point.String()); err != nil {
+			t.Fatal(err)
+		}
+		if _, status := review(); status == sponsoredRenewalStopped || batch.calls != 0 {
+			t.Fatalf("lock contention retired or registered the approval: %q", status)
+		}
+		checkReserved(false)
+		if pending, err := f.db.DisputeRefreshAttempt(t.Context(), trade, d); err != nil || pending != nil {
+			t.Fatalf("contention left a checkpoint: %v %v", pending, err)
+		}
+		if err := held.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for range 2 {
 		updated, status := review()
 		if status == "" || updated.Revision != trade.Revision || batch.calls != 1 {
@@ -2221,7 +2243,7 @@ try {
 						if err := f.db.ReleaseRefreshSignatures(t.Context(), later, old, saved); err == nil {
 							t.Fatal("a retired nonce session sent signatures")
 						}
-					} else if err := f.db.SaveDisputeRefreshRegistration(t.Context(), later, old, saved, "late"); err == nil {
+					} else if _, err := f.db.SaveDisputeRefreshRegistration(t.Context(), later, old, saved, "late"); err == nil {
 						t.Fatal("a stale receipt overwrote the recovery session")
 					}
 					later, err = f.db.PublicTrade(t.Context(), current.Id)
@@ -2669,7 +2691,7 @@ func TestSweptMakerBondReturnsOnlyToOriginalWallet(t *testing.T) {
 		t.Fatalf("uncertain withdrawal was not retained, registrations %d, resumes %d, error %v", refresher.calls, refresher.resumes, err)
 	}
 	// Only the original late receipt lets the monitor proceed.
-	if err := db.SaveDisputeRefreshRegistration(ctx, receipt.Trade, approved, *attempt, "opaque-provider-id"); err != nil {
+	if _, err := db.SaveDisputeRefreshRegistration(ctx, receipt.Trade, approved, *attempt, "opaque-provider-id"); err != nil {
 		t.Fatal(err)
 	}
 	api.advanceDueEscrows(ctx, after)

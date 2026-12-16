@@ -61,13 +61,10 @@ func (a *API) checkSponsoredRenewal(ctx context.Context, refresh market.DisputeR
 }
 
 func (a *API) observeRenewalSponsor(ctx context.Context, refresh market.DisputeRefresh) (types.Vtxo, error) {
-	proof, err := market.ParsePSBT(refresh.Proof)
-	const sponsorInput = market.EscrowLockCount + 1 // Registration proof precedes the escrow inputs.
-	if err != nil || len(proof.Inputs) != sponsorInput+1 || proof.Inputs[sponsorInput].WitnessUtxo == nil {
-		return types.Vtxo{}, errors.New("missing exact renewal sponsor")
+	point, input, err := refresh.SponsorInput()
+	if err != nil {
+		return types.Vtxo{}, err
 	}
-	point := proof.UnsignedTx.TxIn[sponsorInput].PreviousOutPoint
-	input := proof.Inputs[sponsorInput].WitnessUtxo
 	outputs := []ark.FundingOutput{{
 		Outpoint: types.Outpoint{Txid: point.Hash.String(), VOut: point.Index},
 		Amount:   uint64(input.Value), Script: hex.EncodeToString(input.PkScript),
@@ -248,7 +245,7 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		attempt = nil
 	}
 	recoverable := !returnBatch && attempt != nil && attempt.CanRecover(time.Now().Unix())
-	resumable := attempt != nil && attempt.IntentID != "" && attempt.Commitment == "" && attempt.Leaf == ""
+	resumable := attempt != nil && attempt.CanResume()
 	if attempt == nil || resumable || recoverable {
 		var coins []types.Vtxo
 		var authorization market.TradePayload
@@ -310,11 +307,10 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		}
 		var signed market.DisputeRefresh
 		var key *btcec.PrivateKey
-		var savedIntentID string
 		if attempt == nil {
 			signed, key, err = a.TradeAuthority.SignDisputeRefresh(ctx, t, d, d.Locks, actor, *authorization.Refresh)
 		} else {
-			signed, savedIntentID = attempt.Signed, attempt.IntentID
+			signed = attempt.Signed
 			key, err = a.TradeAuthority.DisputeBatchSigner(ctx, t, d, d.Locks, actor, signed)
 		}
 		if err != nil {
@@ -351,11 +347,9 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 				key.Zero()
 				return t, "The original Ark renewal is reserved while its queue entry is verified.", nil
 			}
-			if recovery != nil {
-				savedIntentID = ""
-			}
 		}
-		if !returnBatch && savedIntentID == "" && signed.Queue.Expiring(time.Now().Unix()) {
+		checkpoints, claimed := a.refreshCheckpoints(t, d, signed, rotation, attempt, recovery)
+		if !returnBatch && checkpoints.IntentID == "" && signed.Queue.Expiring(time.Now().Unix()) {
 			key.Zero()
 			return t, "Open a participant wallet to renew the escrow approval.", nil
 		}
@@ -369,75 +363,15 @@ func (a *API) reviewEscrowBatch(ctx context.Context, t wire.Trade, d market.Trad
 		}
 		// A public batch can outlast a review request. The command row owns
 		// the attempt while subsequent reviews continue to serve the evidence.
-		claimed := make(chan struct{})
 		done := make(chan error, 1)
-		go func(t wire.Trade, d market.TradeDetails) {
+		go func() {
 			defer a.endDisputeRenewal(flight)
 			defer key.Zero()
 			batch, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.RefreshTimeout)
 			defer cancel()
-			var registration store.RefreshAttempt
-			if savedIntentID != "" {
-				registration = *attempt
-				close(claimed)
-			}
-			_, _, err := refresher.RefreshDispute(batch, key, signed.Proof, signed.Message, signed.Forfeits, coins, ark.RefreshCheckpoints{
-				IntentID: savedIntentID, Rotation: rotation,
-				FeeSats: signed.FeeSats,
-				BeforeRegistration: func(ctx context.Context) error {
-					if signed.FeeSats > 0 {
-						if _, err := a.observeRenewalSponsor(ctx, signed); err != nil {
-							return err
-						}
-					}
-					if recovery != nil {
-						started, err := a.Store.RestartDisputeRefresh(ctx, t, d, recovery.prior)
-						if err != nil {
-							return err
-						}
-						registration = started
-						close(claimed)
-						if err := recovery.clear(ctx); err != nil {
-							return err
-						}
-						// The lookup and cancellation may have taken several
-						// seconds. Recheck both inputs and any fee coin.
-						if _, _, err := a.checkDisputeLocks(ctx, t, d); err != nil {
-							return err
-						}
-						if signed.FeeSats > 0 {
-							_, err = a.observeRenewalSponsor(ctx, signed)
-						}
-						return err
-					}
-					started, err := a.Store.StartDisputeRefresh(ctx, t, d, signed)
-					if err != nil {
-						return err
-					}
-					registration = started
-					close(claimed)
-					return nil
-				},
-				Registered: func(ctx context.Context, id string) error {
-					if err := a.Store.SaveDisputeRefreshRegistration(ctx, t, d, registration, id); err != nil {
-						return err
-					}
-					registration.IntentID = id
-					return nil
-				},
-				BeforeSigning: func(ctx context.Context, commitment, leaf string) error {
-					bound, err := a.Store.BindDisputeRefreshBatch(ctx, t, d, registration, commitment, leaf)
-					if err == nil {
-						registration = bound
-					}
-					return err
-				},
-				BeforeSignatures: func(ctx context.Context) error {
-					return a.Store.ReleaseRefreshSignatures(ctx, t, d, registration)
-				},
-			})
+			_, _, err := refresher.RefreshDispute(batch, key, signed.Proof, signed.Message, signed.Forfeits, coins, checkpoints)
 			done <- err
-		}(t, d)
+		}()
 		select {
 		case err = <-done:
 		case <-claimed:

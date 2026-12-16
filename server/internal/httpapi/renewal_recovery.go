@@ -62,6 +62,91 @@ func (a *API) planRenewalRecovery(ctx context.Context, t wire.Trade, d market.Tr
 	return r, nil
 }
 
+// Both restart and retirement must win the exact prior SQL receipt before
+// touching the queue. A slow cancellation can outlive the review request, so
+// wake the reviewer as soon as the claim is durable. A failed recheck leaves
+// the new owner and all input reservations in place for the next recovery.
+func (a *API) reclaimRenewal(ctx context.Context, t wire.Trade, d market.TradeDetails, recovery *renewalRecovery, claimed chan<- struct{}) (store.RefreshAttempt, error) {
+	claim, err := a.Store.RestartDisputeRefresh(ctx, t, d, recovery.prior)
+	if err != nil {
+		return store.RefreshAttempt{}, err
+	}
+	if claimed != nil {
+		close(claimed)
+	}
+	if err := recovery.clear(ctx); err != nil {
+		return store.RefreshAttempt{}, err
+	}
+	if _, _, err := a.checkDisputeLocks(ctx, t, d); err != nil {
+		return store.RefreshAttempt{}, err
+	}
+	return claim, nil
+}
+
+// Ark calls these checkpoints in order for one batch. Only a receipt returned
+// by the store can authorize the next step. A known registration rejoins at
+// signing without submitting another intent or claiming the inputs again.
+func (a *API) refreshCheckpoints(t wire.Trade, d market.TradeDetails, signed market.DisputeRefresh, rotation *ark.SignerRotation, prior *store.RefreshAttempt, recovery *renewalRecovery) (ark.RefreshCheckpoints, <-chan struct{}) {
+	claimed := make(chan struct{})
+	var current store.RefreshAttempt
+	register := prior == nil || recovery != nil
+	if !register {
+		current = *prior
+		close(claimed)
+	}
+	verifySponsor := func(ctx context.Context) error {
+		if signed.FeeSats == 0 {
+			return nil
+		}
+		_, err := a.observeRenewalSponsor(ctx, signed)
+		return err
+	}
+	checkpoints := ark.RefreshCheckpoints{
+		IntentID: current.IntentID, Rotation: rotation, FeeSats: signed.FeeSats,
+		BeforeRegistration: func(ctx context.Context) error {
+			if !register {
+				return errors.New("escrow registration already claimed")
+			}
+			register = false
+			if err := verifySponsor(ctx); err != nil {
+				return err
+			}
+			if recovery != nil {
+				claim, err := a.reclaimRenewal(ctx, t, d, recovery, claimed)
+				if err != nil {
+					return err
+				}
+				// The fee coin may also have changed during cancellation.
+				if err := verifySponsor(ctx); err != nil {
+					return err
+				}
+				current = claim
+				return nil
+			}
+			var err error
+			current, err = a.Store.StartDisputeRefresh(ctx, t, d, signed)
+			if err == nil {
+				close(claimed)
+			}
+			return err
+		},
+		Registered: func(ctx context.Context, id string) error {
+			var err error
+			current, err = a.Store.SaveDisputeRefreshRegistration(ctx, t, d, current, id)
+			return err
+		},
+		BeforeSigning: func(ctx context.Context, commitment, leaf string) error {
+			var err error
+			current, err = a.Store.BindDisputeRefreshBatch(ctx, t, d, current, commitment, leaf)
+			return err
+		},
+		BeforeSignatures: func(ctx context.Context) error {
+			return a.Store.ReleaseRefreshSignatures(ctx, t, d, current)
+		},
+	}
+	return checkpoints, claimed
+}
+
 // Registration prices and provider keys can change while a lost reply is
 // being reconciled. Never reuse the earlier authorization for different terms.
 func (a *API) retireInterruptedRenewal(ctx context.Context, t wire.Trade, d market.TradeDetails, prior store.RefreshAttempt, reason string, replacement *market.EscrowRenewal) (bool, error) {
@@ -72,14 +157,8 @@ func (a *API) retireInterruptedRenewal(ctx context.Context, t wire.Trade, d mark
 	if err != nil {
 		return false, err
 	}
-	claim, err := a.Store.RestartDisputeRefresh(ctx, t, d, prior)
+	claim, err := a.reclaimRenewal(ctx, t, d, recovery, nil)
 	if err != nil {
-		return false, err
-	}
-	if err = recovery.clear(ctx); err != nil {
-		return false, err
-	}
-	if _, _, err = a.checkDisputeLocks(ctx, t, d); err != nil {
 		return false, err
 	}
 	return a.Store.StopRecoveredRefresh(ctx, t, d, claim, reason)

@@ -305,6 +305,10 @@ One committed event, shown only to the audience it was recorded for.
 **Trade update**:
 A trader’s view of a private change. A chat message, an arbitrator’s reply or an escrow follow-up advances the cursor without changing the trade’s revision.
 
+**Trade follow-up**
+
+An unlocked wallet checks receipts, continues a match or release, or renews escrow as a trade progresses. The trader’s role and the current trade details determine which checks apply. Each action still requires the original authority or a fresh approval.
+
 **Listing**:
 The public set of listed offers. Paused and draft offers never appear in it.
 

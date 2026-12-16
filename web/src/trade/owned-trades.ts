@@ -1,16 +1,13 @@
 import type {Trade} from "../protocol";
-import type {TradeDetails} from "./model";
 import type {TradeView} from "./storage";
-import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "./lifecycle";
-import {closedTrade} from "./view";
+import {followUpFor} from "./follow-up";
 
 type Source = "cache" | "active" | "page" | "recent" | "detail";
 type Entry = {
   trade:Trade;
   confirmed:boolean;
   receivedAt?:number;
-  matched?:boolean;
-  renewal?:boolean;
+  tracking?:boolean;
   recoverable?:boolean;
   notified?:boolean;
 };
@@ -98,14 +95,12 @@ export function ownedTrades(options:{
         if(prior.confirmed&&(source!=="active"||prior.trade.state===trade.state))return;
       }
     }
-    const entry:Entry={trade,confirmed,matched:prior?.matched,renewal:prior?.renewal};
+    const entry:Entry={trade,confirmed,tracking:prior?.tracking};
     if(confirmed){
-      const d=JSON.parse(trade.details!) as TradeDetails;
+      const follow=followUpFor(trade);
       if(source==="recent"||source==="detail")entry.receivedAt=performance.now();
-      entry.matched=trade.state==="matched";
-      entry.renewal=escrowRenewalAt(trade,d)!==undefined;
-      entry.recoverable=trade.state==="releasing"||entry.matched||prior?.matched||entry.renewal||prior?.renewal||
-        needsEscrowRenewal(trade,d)||closedTrade(trade,undefined,d)||trade.state==="adjudicating"||hasPayoutPreparation(d);
+      entry.tracking=follow.track;
+      entry.recoverable=follow.notify||prior?.tracking;
     }
     return entry;
   }

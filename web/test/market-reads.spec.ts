@@ -117,3 +117,14 @@ test("maker room catches up during a throttled read and notification navigation 
   expect(result).toEqual({opened:"4",reads:2,room:"matched"});
  }finally{await server.close();}
 });
+
+test("room sync distinguishes deferred wallet wakes from covered coordinator revisions",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  const result=await page.evaluate(async()=>{const {roomSyncProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return roomSyncProbe();});
+  expect(result).toEqual({held:1,repeated:2,unrelated:2,coalesced:3,recovered:5,applied:5});
+ }finally{await server.close();}
+});

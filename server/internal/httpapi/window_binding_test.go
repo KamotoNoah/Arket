@@ -509,7 +509,7 @@ func TestQuietRenewalMissingReceiptFencesReleaseAcrossRestart(t *testing.T) {
 	if err != nil || updated.Revision == sent.Trade.Revision || batch.calls != 2 || batch.queueCancels != 1 {
 		t.Fatalf("failed to resume when free again: %v calls=%d deletes=%d", err, batch.calls, batch.queueCancels)
 	}
-	if err := f.db.SaveDisputeRefreshRegistration(t.Context(), sent.Trade, d, saved, "late-fee-reply"); err == nil {
+	if _, err := f.db.SaveDisputeRefreshRegistration(t.Context(), sent.Trade, d, saved, "late-fee-reply"); err == nil {
 		t.Fatal("late registration replaced the new receipt")
 	}
 }
@@ -576,7 +576,7 @@ func TestQuietRenewalInterruptedBySignerChange(t *testing.T) {
 	if _, status, err := api.reviewEscrowFunding(ctx, f.trade, d); err != nil || status != signerRenewalNeeded || batch.queueCancels != 1 || batch.calls != 0 {
 		t.Fatalf("retiring old registration: %q %v cancellations=%d", status, err, batch.queueCancels)
 	}
-	if err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late-registration"); err == nil {
+	if _, err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late-registration"); err == nil {
 		t.Fatal("retired registration resumed")
 	}
 	var next wire.Receipt
@@ -640,11 +640,11 @@ func TestQuietRenewalExpiredQueue(t *testing.T) {
 			}
 			f.seller.call(t, "command", grant(), 409, nil)
 			if shares {
-				if err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "prior"); err != nil {
+				registered, err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "prior")
+				if err != nil {
 					t.Fatal(err)
 				}
-				claimed.IntentID = "prior"
-				bound, err := f.db.BindDisputeRefreshBatch(ctx, f.trade, d, claimed, batch.commitmentTxid, batch.leafTxid)
+				bound, err := f.db.BindDisputeRefreshBatch(ctx, f.trade, d, registered, batch.commitmentTxid, batch.leafTxid)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -677,7 +677,7 @@ func TestQuietRenewalExpiredQueue(t *testing.T) {
 			if batch.queueCancels != 1 || batch.queuedProof != "" {
 				t.Fatal("matching stale registration was not cleared")
 			}
-			if f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late") == nil {
+			if _, err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, claimed, "late"); err == nil {
 				t.Fatal("old worker resumed")
 			}
 			step, err := market.ReadDetails(accepted.Trade)

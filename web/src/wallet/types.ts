@@ -151,7 +151,7 @@ export type WalletState = {
   tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;
     takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read"};
   tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">>;
-  tradeSync?:{id:string;revision:number};
+  tradeSync?:{id:string;wake:number};
   timings?:typeof import("./timings").timings;
   payment?: { id:string;address:string;amount:string;observed:boolean;backupPending:boolean };
   financialRecovery?: { unresolved: number; exitTargets: number; backupPending: number; observed: number;

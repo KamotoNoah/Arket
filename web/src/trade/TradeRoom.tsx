@@ -7,9 +7,9 @@ import {formatWindow,timeLeft} from "../ui/time";
 import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
-import {useEffect, useLayoutEffect, useMemo, useRef, useState,type ComponentProps,type ReactNode} from "react";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
 import type { WalletState } from "../wallet/types";
-import { FinancialBusy, FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
+import { FinancialPending, PublishRefusal, WalletPaymentPending } from "../wallet/types";
 import {
   details,escrowRenewalPolicy,tradeMembershipRequired,
   contributionTotal,
@@ -38,6 +38,8 @@ import {appVisible,mobileShell} from "../installed";
 import {TradeExchange} from "./TradeExchange";
 import {ArbiterChat} from "./CaseChat";
 import {StatementDeadline} from "./StatementDeadline";
+import {chatScope,tradeChats,type ChatWallet} from "./trade-chat";
+import {useTradeSync} from "./useTradeSync";
 import {useBankingReturn} from "./useBankingReturn";
 import { feedbackCue, feedbackHaptic } from "../ui/feedback";
 import {DisputePayouts} from "./DisputeAllocation";
@@ -46,13 +48,8 @@ import {OfferAvailabilityControls,type OfferAvailability} from "./TradeLists";
 import {TradeSigningReview} from "./SigningReview";
 import {PaymentTerms,MethodChoices} from "./PaymentMethod";
 
-export type TradeRoomActions = Pick<typeof import("../wallet/client").wallet,
-  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "tradeChat" | "sendTradeChat" | "caseChat" | "tradeEvidence" | "bitcoinDisputeDelivery" | "bitcoinDisputeState" | "bitcoinDispute">;
-
-type ChatMessage=NonNullable<import("../wallet/types").WalletReply["messages"]>[number];
-export type ChatHistoryCache=Map<string,{rows:ChatMessage[];cursor:string;scope:string}>;
-export type ChatDraft={text:string;saving?:boolean;pending?:ChatMessage[];refused?:ChatMessage[];error?:string};
-const emptyChatDraft:ChatDraft={text:""};
+export type TradeRoomActions = ChatWallet & Pick<typeof import("../wallet/client").wallet,
+  "tradeIdentity" | "prepareTrade" | "prepareMarketplace" | "tradeAction" | "escrowRenewal" | "caseChat" | "tradeEvidence" | "bitcoinDisputeDelivery" | "bitcoinDisputeState" | "bitcoinDispute">;
 
 function offerDuration(seconds:number,adjective=false){
   const [value,unit]=seconds%86400===0?[seconds/86400,"day"]:seconds%3600===0?[seconds/3600,"hour"]:[seconds/60,"minute"];
@@ -112,9 +109,7 @@ function ReadyTradeRoom({
   onEditOfferTiming,
   chatRevision,
   caseReply,
-  chatDraft,
-  chatHistory,
-  updateChatDraft,
+  chats,
   visible=true,
   connectionProblem=false,
   receivedAt,
@@ -141,9 +136,7 @@ function ReadyTradeRoom({
   onEditOfferTiming?:(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>)=>void;
   chatRevision: number;
   caseReply?:string;
-  chatDraft?:ChatDraft;
-  chatHistory?:ChatHistoryCache;
-  updateChatDraft?:(update:(old:ChatDraft)=>ChatDraft)=>void;
+  chats?:ReturnType<typeof tradeChats>;
   visible?:boolean;
   connectionProblem?:boolean;
   receivedAt: number;
@@ -163,8 +156,6 @@ function ReadyTradeRoom({
   const now=at??clock;
   const chatReadOnly = !!chatClosesAt && now>=chatClosesAt*1000;
   const agreedTimeElapsed=["funded","payment_sent"].includes(trade.state)&&agreedTimePassed(trade,now,d);
-  const conversationScope=JSON.stringify([state.sessionActor,ownActor,trade.id,d.generation,trade.maker,trade.taker]);
-  const chatScope = `${conversationScope}:${trade.state}:${d.locks.map(l=>`${l.txid}:${l.vout}`).join(",")}`;
   const actor = ownActor ?? "";
   const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
   const evidenceSubmitted = !!d.evidence?.[actor];
@@ -176,10 +167,7 @@ function ReadyTradeRoom({
   const [openedBitcoin,setOpenedBitcoin]=useState<string>();
   const [showRenewalReview,setShowRenewalReview]=useState(false);
   const [renewalFeedback,setRenewalFeedback]=useState<{scope:string;message:string;requested:boolean;approval:boolean}>();
-  const [working, setWorking] = useState(""),
-    [checkError, setCheckError] = useState<{id:string;revision:string;error:Error}>(),
-    [tick, setTick] = useState(0);
-  const error=checkError?.id===trade.id&&checkError.revision===trade.revision?checkError.error:undefined;
+  const [working, setWorking] = useState("");
   const progress=state.tradeFeedback?.[trade.id]??(state.tradeProgress?.id===trade.id?state.tradeProgress:undefined);
   const busy=!!working||!!progress?.pending;
   const [actionError, setActionError] = useState<{
@@ -190,19 +178,6 @@ function ReadyTradeRoom({
     cancellationRevision?: string;
     publication?:{revision:string;generation:string};
   }>();
-  const [localDraft,setLocalDraft]=useState(emptyChatDraft);
-  const draft=chatDraft??localDraft,updateDraft=updateChatDraft??setLocalDraft;
-  // Only restore a previously verified live view on remount. A changed
-  // participant, generation, state or lock set must pass admission again.
-  const [restored]=useState(()=>{
-    if(!state.sessionActor||!isParticipant||d.dispute||!state.connected)return;
-    const entry=chatHistory?.get(trade.id);
-    return entry?.scope===chatScope?entry:undefined;
-  });
-  const [transcript,setTranscript]=useState<ChatMessage[]>(restored?.rows??[]);
-  const messages=useMemo(()=>draft.pending?.length
-    ? [...transcript,...draft.pending.filter(message=>!transcript.some(row=>row.id===message.id))]
-    : transcript,[transcript,draft.pending]);
   const [selectedMethod,setSelectedMethod]=useState(d.taker || d.paymentMethods.length===1 ? d.paymentMethod : preferredMethod && d.paymentMethods.includes(preferredMethod)?preferredMethod:"");
   const retiredOffer=!!activeSignerAfter(d.operator);
   const fundingTermsAvailable=!retiredOffer&&trade.policy_id===POLICY&&!!d.directFunding&&validFundingWindow(d.directFunding.fundingWindow);
@@ -271,29 +246,13 @@ function ReadyTradeRoom({
   const [statement, setStatement] = useState(""),
     [chatDisclosure, setChatDisclosure] = useState<"all" | "none">("all"),
     [candidateAppearance, setCandidateAppearance] = useState(freshPersonaAppearance);
-  const [chatEpoch, setChatEpoch] = useState<string|undefined>(restored?.scope);
-  const history=useMemo(()=>{
-    const saved=restored?.scope===chatScope?restored:undefined;
-    return {cursor:saved?.cursor,loaded:!!saved,revision:-1,tick:-1,connected:false};
-  },[conversationScope]);
-  const chatReady = chatEpoch === chatScope;
   const recovery = useRef(state);
   recovery.current = state;
-  const [chatError, setChatError] = useState(""),
-    [chatTick, setChatTick] = useState(0);
-  const chatWork=useMemo(()=>({
-    closed:false,running:false,again:false,attempt:0,
-    opening:undefined as {view:string;revision:number;tick:number}|undefined,
-    timer:undefined as ReturnType<typeof setTimeout>|undefined,
-  }),[chatScope]);
-  const currentChat=useRef(chatWork);currentChat.current=chatWork;
-  function retryChat() {
-    clearTimeout(chatWork.timer);
-    chatWork.timer=setTimeout(()=>{
-      chatWork.timer=undefined;
-      if(!chatWork.closed)setChatTick(n=>n+1);
-    },Math.min(500*2**chatWork.attempt++,5000));
-  }
+  const chatSession=useMemo(()=>chats??tradeChats(),[chats,state.sessionActor,state.accountID]);
+  const scope=chatScope(trade,d,actor,state.sessionActor);
+  const thread=useMemo(()=>chatSession.open(scope,state.connected),[chatSession,scope.identity]);
+  const {draft,messages,loaded,admission,error:chatError}=useSyncExternalStore(thread.subscribe,thread.snapshot);
+  const chatReady=admission===scope.admission;
   const clickStart = useRef(0),
     [feedbackMs, setFeedbackMs] = useState(0);
   const journey=useRef<{id:string;take?:number;matched?:number;release?:number}>({id:trade.id});
@@ -339,13 +298,7 @@ function ReadyTradeRoom({
     if (clickStart.current && messages.at(-1)?.pending)
       setFeedbackMs(performance.now() - clickStart.current);
   }, [messages]);
-  const syncing = useRef(false),
-    requested = useRef(false),
-    requestedRevision = useRef(-1n),
-    attempt = useRef(0),
-    retry = useRef<ReturnType<typeof setTimeout>>(undefined);
   const {role,closed,sellerSecured,active,canChat,chatView,stage,securing}=tradeRoomStatus(trade,d,actor,visible,chatReady,evidenceSubmitted);
-  const currentChatView=useRef(chatView);currentChatView.current=chatView;
   const current = useRef(trade);
   current.current = trade;
   const previouslyClosed = useRef(closed);
@@ -375,146 +328,26 @@ function ReadyTradeRoom({
     )
       setActionError(undefined);
   }, [trade.revision, actor, actionError]);
-  const syncScope = useRef({ id: trade.id, session: state.sessionActor, mounted: true });
+  const {error,setCheckError}=useTradeSync({wallet,trade,actor,state,working:!!working,pending:!!progress?.pending,onTrade});
   useEffect(() => {
-    syncScope.current = { id: trade.id, session: state.sessionActor, mounted: true };
+    if (ownActor) return;
     let alive = true;
-    if (!ownActor) void wallet.tradeIdentity(trade.id).then((person) => {
-      if (alive) onActor(person.actor);
-    });
-    return () => {
-      alive = false;
-      syncScope.current.mounted = false;
-      syncing.current = false;
-      requested.current = false;
-      requestedRevision.current = -1n;
-      clearTimeout(retry.current);
-    };
-  }, [trade.id,state.sessionActor]);
-  // Progress emitted by this check is display feedback. Its own busy/idle
-  // transition cannot invalidate the reply or bypass a failed check's backoff.
-  const foregroundAction=!!working||!!progress?.pending&&!syncing.current;
-  useEffect(() => {
-    if (!actor || !role || foregroundAction || closed || trade.state === "matched" || trade.state==="releasing"&&role==="seller") return;
-    const syncRev = state.tradeSync?.id === trade.id ? BigInt(state.tradeSync.revision) : -1n;
-    const currentRev = BigInt(trade.revision) > syncRev ? BigInt(trade.revision) : syncRev;
-    if (syncing.current) {
-      requested.current = true;
-      if (currentRev > requestedRevision.current) requestedRevision.current = currentRev;
-      return;
-    }
-    clearTimeout(retry.current); // A fresh hint supersedes the old retry timer.
-    syncing.current = true;
-    requested.current = false;
-    requestedRevision.current = currentRev;
-    const scope = syncScope.current;
-    const isAlive = () => scope.mounted && syncScope.current === scope && current.current.id === scope.id && recovery.current.sessionActor === scope.session;
-    void wallet
-      .tradeAction({trade, action:"sync"})
-      .then((reply) => {
-        if(!isAlive())return;
-        attempt.current = 0;
-        if (reply.trade) {
-          if (BigInt(reply.trade.revision) >= requestedRevision.current || closedTrade(reply.trade, actor)) requested.current = false;
-          onTrade(reply.trade);
-        }
-        setCheckError(undefined);
-      })
-      .catch((e) => {
-        if(!isAlive())return;
-        if(e instanceof FinancialBusy){attempt.current=0;setCheckError(undefined);return;}
-        const failure =
-          e instanceof Error
-            ? e
-            : new Error("This trade is saved. Try loading it again.");
-        setCheckError({id:trade.id,revision:trade.revision,error:failure});
-        clearTimeout(retry.current);
-        if (!/invalid: event too large|banned:/.test(failure.message))
-          retry.current = setTimeout(
-            () => setTick((n) => n + 1),
-            Math.min(500 * 2 ** attempt.current++, 60000),
-          );
-      })
-      .finally(() => {
-        if (syncScope.current === scope) syncing.current = false;
-        if (isAlive() && requested.current) setTick((n) => n + 1);
-      });
-  }, [trade.id, trade.revision, trade.state, actor, foregroundAction, tick,state.sessionActor,state.recoveryRevision,state.tradeSync?.id===trade.id?state.tradeSync.revision:undefined]);
-  useEffect(() => {
-    chatWork.closed=false;
-    return ()=>{chatWork.closed=true;clearTimeout(chatWork.timer);};
-  },[chatWork]);
-  useEffect(() => {
-    if(!chatView){
-      history.revision=-1;
-      chatWork.again=false;
-      clearTimeout(chatWork.timer);chatWork.timer=undefined;
-      return;
-    }
-    if(chatWork.running){
-      // handleTradeCommand always connects before reading chat. The initial
-      // connection alone cannot invalidate that read. Keep hints and retries.
-      const initial=chatWork.opening;
-      if(initial&&state.connected&&initial.view===chatView&&initial.revision===chatRevision&&initial.tick===chatTick){
-        chatWork.opening=undefined;
-        return;
-      }
-      chatWork.again=true;
-      return;
-    }
-    const working=()=>!chatWork.closed&&currentChat.current===chatWork;
-    const showing=()=>working()&&chatView!==undefined&&currentChatView.current===chatView;
-    clearTimeout(chatWork.timer);chatWork.timer=undefined;
-    chatWork.running=true;chatWork.again=false;
-    chatWork.opening=!history.loaded&&!state.connected&&state.preparation?.phase==="connecting"
-      ? {view:chatView,revision:chatRevision,tick:chatTick}:undefined;
-    const admissionOnly=history.loaded&&!d.dispute&&history.revision===chatRevision&&history.tick===chatTick&&history.connected===state.connected;
-    void wallet
-      .tradeChat(trade,d.dispute?undefined:history.cursor,admissionOnly)
-      .then((reply) => {
-        if(!working())return;
-        chatWork.attempt=0;
-        if(!showing())return;
-        if(admissionOnly){setChatEpoch(chatScope);setChatError("");return;}
-        const liveRefresh=history.revision>=0&&chatView==="live";
-        history.revision=chatRevision;history.tick=chatTick;history.connected=state.connected;
-        const rows=reply.messages??[],confirmed=new Set(rows.map(row=>row.id));
-        const append=history.loaded&&!d.dispute;
-        history.loaded=true;
-        if(rows.length)history.cursor=rows[rows.length-1].id;
-        const seen=new Set(transcript.map(row=>row.id));
-        const next=!append?rows:rows.length?[...transcript,...rows.filter(row=>!seen.has(row.id))]:transcript;
-        if(liveRefresh && rows.some(row=>row.actor!==actor && !row.pending && !seen.has(row.id))
-          && appVisible() && !matchMedia("(prefers-reduced-motion: reduce)").matches){
+    void wallet.tradeIdentity(trade.id).then(person=>{if(alive)onActor(person.actor);});
+    return ()=>{alive=false;};
+  }, [trade.id,state.sessionActor,ownActor]);
+  useLayoutEffect(()=>{
+    thread.observe(chatView?{
+      wallet,trade,admission:scope.admission,revision:chatRevision,
+      connected:state.connected,connecting:state.preparation?.phase==="connecting",
+      onMessage(){
+        if(appVisible()&&!matchMedia("(prefers-reduced-motion: reduce)").matches)
           peerPortrait.current?.querySelector(".identity-portrait")?.animate([
             {outline:"2px solid var(--accent)",outlineOffset:"0"},
             {outline:"1px solid transparent",outlineOffset:"6px"},
           ],{duration:380,easing:"ease-out"});
-        }
-        setTranscript(next);
-        if(chatHistory){
-          chatHistory.delete(trade.id);
-          if(chatView==="live"&&!d.dispute&&history.cursor&&state.sessionActor){
-            chatHistory.set(trade.id,{scope:chatScope,cursor:history.cursor,rows:next.slice(-100)});
-            if(chatHistory.size>2)chatHistory.delete(chatHistory.keys().next().value!);
-          }
-        }
-        updateDraft(old=>old.pending?.some(message=>confirmed.has(message.id))
-          ? {...old,pending:old.pending.filter(message=>!confirmed.has(message.id))}
-          : old);
-        setChatEpoch(chatScope);
-        setChatError("");
-      })
-      .catch(() => {
-        if(!working())return;
-        if(showing())setChatError("Could not refresh the conversation. Retrying automatically.");
-        if(currentChatView.current)retryChat();
-      })
-      .finally(() => {
-        chatWork.running=false;
-        if(working()&&chatWork.again&&chatWork.timer===undefined)setChatTick(n=>n+1);
-      });
-  },[chatView,chatRevision,chatTick,chatWork,state.connected]);
+      },
+    }:undefined);
+  },[thread,scope.admission,chatView,chatRevision,state.connected,trade,wallet]);
   async function run(
     action:
       | "publish"
@@ -652,34 +485,15 @@ function ReadyTradeRoom({
         setRenewalFeeReview(undefined);
         // A refused fee can advance the trade revision while the same escrow still needs approval.
         if(review)feedbackCue("reject");
-        setRenewalFeedback({scope:review?chatScope:renewalScope,approval:!!review,requested,message:error instanceof Error?error.message:"Could not check escrow renewal."});
+        setRenewalFeedback({scope:review?approvalScope:renewalScope,approval:!!review,requested,message:error instanceof Error?error.message:"Could not check escrow renewal."});
       }
     }finally{if(requested)setWorking("");}
   }
   async function send() {
-    const value=draft.text;
-    if(!value.trim()||draft.saving)return;
+    if(!draft.text.trim()||draft.saving)return;
     feedbackCue("send");
     clickStart.current=performance.now();observedAfterClick.current={};
-    updateDraft(old=>({...old,saving:true,error:undefined}));
-    try{
-      const {id}=await wallet.sendTradeChat(trade,value,result=>{
-        updateDraft(old=>{
-          const pending=old.pending??[],message=pending.find(row=>row.id===result.id);
-          if(!message)return old;
-          if(result.status==="delivered")
-            return {...old,pending:pending.map(row=>row.id===result.id?{...row,pending:false}:row)};
-          return {...old,pending:pending.filter(row=>row.id!==result.id),error:result.message,
-            ...(old.text?{refused:[...(old.refused??[]),message]}:{text:value})};
-        });
-        if(result.status==="delivered"&&!chatWork.closed&&currentChat.current===chatWork&&currentChatView.current)setChatTick(n=>n+1);
-      });
-      updateDraft(old=>({...old,saving:false,text:old.text===value?"":old.text,
-        pending:[...(old.pending??[]),{id,actor,text:value.trim(),pending:true}]}));
-    }catch{
-      if(!chatWork.closed&&currentChat.current===chatWork)feedbackCue("reject");
-      updateDraft(old=>({...old,saving:false,error:"Message couldn't be saved. Edit it or try sending again."}));
-    }
+    if(await thread.send()==="failed")feedbackCue("reject");
   }
   const pendingFunding = Object.keys(d.funding ?? {}).length > 0;
   const fundingWindowClosed=trade.state==="matched"&&!!d.fundingDeadline&&now>=d.fundingDeadline*1000;
@@ -975,8 +789,9 @@ function ReadyTradeRoom({
   const renewalPolicy=escrowRenewalPolicy(trade,d,actor);
   const quietRenewalDue=renewalPolicy.quiet&&escrowExpiresSoon;
   const renewalScope=JSON.stringify([state.sessionActor,trade.id,trade.revision,state.recoveryRevision,escrowExpiresSoon]);
+  const approvalScope=JSON.stringify([state.sessionActor,actor,trade.id,d.generation,trade.maker,trade.taker,trade.state,d.locks]);
   const checkedRenewal=useRef("");
-  const renewalIssue=renewalFeedback?.scope===(renewalFeedback?.approval?chatScope:renewalScope)?renewalFeedback:undefined;
+  const renewalIssue=renewalFeedback?.scope===(renewalFeedback?.approval?approvalScope:renewalScope)?renewalFeedback:undefined;
   useEffect(()=>{
     if(visible===false||!state.connected){checkedRenewal.current="";return;}
     if(at!==undefined||busy||!role||!quietRenewalDue&&!renewalPolicy.prompt)return;
@@ -1174,9 +989,9 @@ function ReadyTradeRoom({
             }}
           >
             {awaitingPrincipal && role==="buyer" && <p role="status">The seller still has to fund the escrow. Do not send any payment yet. You can write in chat in the meantime.</p>}
-            {!chatReady&&!history.loaded&&!chatError&&<p className="caption" role="status">Loading conversation…</p>}
+            {!chatReady&&!loaded&&!chatError&&<p className="caption" role="status">Loading conversation…</p>}
             {!messages.length && chatReady && role && trade.state!=="matched" && <p className="caption">{emptyTradeChat(trade.state,role,canChat&&!chatReadOnly)}</p>}
-            {(chatReady||history.loaded) && messages.map((message) => (
+            {(chatReady||loaded) && messages.map((message) => (
               <div
                 className={`chat-message ${message.actor === actor ? "is-own" : ""}`}
                 key={message.id}
@@ -1220,15 +1035,15 @@ function ReadyTradeRoom({
               {draft.error&&<Notice tone="danger">{draft.error}</Notice>}
               {draft.refused?.map(message=><div key={message.id} className="chat-message is-own">
                 <p>{message.text}</p>
-                <Button variant="quiet" disabled={!!draft.text} onClick={()=>updateDraft(old=>({...old,text:message.text,refused:old.refused?.filter(row=>row.id!==message.id)}))}>Edit unsent message</Button>
+                <Button variant="quiet" disabled={!!draft.text} onClick={()=>thread.restore(message.id)}>Edit unsent message</Button>
               </div>)}
               <Field label="Message">
                 <textarea
                   rows={2}
-                  disabled={!chatReady&&!history.loaded}
+                  disabled={!chatReady&&!loaded}
                   value={draft.text}
                   maxLength={2000}
-                  onChange={event=>{const text=event.target.value;updateDraft(old=>({...old,text}));}}
+                  onChange={event=>thread.edit(event.target.value)}
                 />
               </Field>
               <Button

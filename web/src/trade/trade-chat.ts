@@ -1,0 +1,235 @@
+import type {Trade} from "../protocol";
+import type {ChatResult,WalletReply} from "../wallet/types";
+import type {TradeDetails} from "./model";
+
+type Message=NonNullable<WalletReply["messages"]>[number];
+type Draft={text:string;saving?:boolean;pending?:Message[];refused?:Message[];error?:string};
+type History={admission:string;rows:Message[];cursor:string};
+export type ChatWallet=Pick<typeof import("../wallet/client").wallet,"tradeChat"|"watchTradeChat"|"sendTradeChat">;
+type ChatRead={
+  wallet:ChatWallet;
+  trade:Trade;
+  admission:string;
+  revision:number;
+  connected:boolean;
+  connecting:boolean;
+  onMessage:()=>void;
+};
+const empty:Draft={text:""};
+
+// A new set of locks needs fresh admission, but the same two personas keep
+// their draft and cursor. Frozen chat always starts from the complete history.
+export function chatScope(trade:Trade,d:Pick<TradeDetails,"generation"|"locks"|"dispute"|"disputeTranscriptDigest">,
+  actor:string,session?:string){
+  const frozen=d.disputeTranscriptDigest??d.dispute?.command.command_id;
+  const identity=JSON.stringify([session,trade.id,d.generation,actor,trade.maker,trade.taker,frozen]);
+  const admission=JSON.stringify([identity,trade.state,d.locks.map(({txid,vout})=>[txid,vout])]);
+  return {identity,admission,actor,frozen:!!d.dispute||!!frozen,
+    cacheable:!!session && !!actor && (trade.maker===actor||trade.taker===actor)};
+}
+
+// One collection per wallet session. A delivery belongs to its original
+// draft even after that room unmounts. The worker owns the signed command.
+export function tradeChats(){
+  const drafts=new Map<string,Draft>();
+  const history=new Map<string,History>();
+  const viewers=new Map<string,(delivered?:boolean)=>void>();
+  const stopDelivery=new WeakMap<Message,()=>void>();
+
+  function update(key:string,change:(draft:Draft)=>Draft,delivered=false){
+    const old=drafts.get(key)??empty;
+    const next=change(old);
+    if(next===old)return;
+    if(next.text||next.saving||next.error||next.pending?.length||next.refused?.length)drafts.set(key,next);
+    else drafts.delete(key);
+    viewers.get(key)?.(delivered);
+  }
+
+  function outcome(key:string,result:ChatResult){
+    update(key,old=>{
+      const pending=old.pending??[];
+      const message=pending.find(row=>row.id===result.id);
+      if(!message)return old;
+      if(result.status==="delivered")
+        return {...old,pending:pending.map(row=>row===message?{...row,pending:false}:row)};
+      return {...old,pending:pending.filter(row=>row!==message),error:result.message,
+        ...(old.text?{refused:[...(old.refused??[]),message]}:{text:message.text})};
+    },result.status==="delivered");
+  }
+
+  // Subscribe before saving. An outcome can beat the save reply, and more
+  // than one message for this trade can be outstanding. Keep the subscription
+  // with the pending message so closing the view can release its transcript.
+  function watchDelivery(key:string,tradeID:string,wallet:ChatWallet){
+    const early=new Map<string,ChatResult>();
+    let savedID:string|undefined;
+    const receive=(result:ChatResult)=>{
+      if(result.trade!==tradeID)return;
+      if(!savedID)early.set(result.id,result);
+      else if(result.id===savedID){
+        stop();
+        outcome(key,result);
+      }
+    };
+    const stop=wallet.watchTradeChat(receive);
+    return {stop,bind(message:Message){
+      savedID=message.id;
+      const result=early.get(message.id);
+      early.clear();
+      if(result)receive(result);
+      else stopDelivery.set(message,stop);
+    }};
+  }
+
+  function open(scope:ReturnType<typeof chatScope>,connected:boolean){
+    const {identity:key,actor,frozen,cacheable}=scope;
+    const cached=connected&&cacheable&&!frozen?history.get(key):undefined;
+    const restored=cached?.admission===scope.admission?cached:undefined;
+    let rows=restored?.rows??[],cursor=restored?.cursor,loaded=!!restored;
+    let admission=restored?.admission,error="";
+    let current:ChatRead|undefined,last:ChatRead|undefined;
+    let running:{admissionOnly:boolean}|undefined;
+    let again=false,attempt=0,timer:ReturnType<typeof setTimeout>|undefined;
+    let listener:(()=>void)|undefined;
+
+    function view(){
+      const draft=drafts.get(key)??empty;
+      const messages=draft.pending?.length
+        ? [...rows,...draft.pending.filter(message=>!rows.some(row=>row.id===message.id))]
+        : rows;
+      return {draft,messages,loaded,admission,error};
+    }
+    let snapshot=view();
+    function publish(delivered=false){
+      snapshot=view();
+      listener?.();
+      if(delivered)void refresh();
+    }
+    function hide(){
+      clearTimeout(timer);
+      current=last=undefined;
+      running=undefined;
+      again=false;
+      attempt=0;
+    }
+    function subscribe(notify:()=>void){
+      listener=notify;
+      viewers.set(key,publish);
+      if(snapshot.draft!==(drafts.get(key)??empty))publish();
+      return ()=>{
+        if(viewers.get(key)===publish)viewers.delete(key);
+        listener=undefined;
+        hide();
+      };
+    }
+
+    function accept(read:ChatRead,received:Message[]){
+      const live=!frozen && !!last;
+      const seen=new Set(rows.map(row=>row.id));
+      if(frozen||!loaded)rows=received;
+      else if(received.length)rows=[...rows,...received.filter(row=>!seen.has(row.id))];
+      loaded=true;
+      cursor=rows.at(-1)?.id;
+      last=read;
+      // A transcript may arrive before the delivery callback.
+      const confirmed=new Set(received.map(row=>row.id));
+      const pending=drafts.get(key)?.pending;
+      if(pending?.some(message=>confirmed.has(message.id))){
+        for(const message of pending)if(confirmed.has(message.id))stopDelivery.get(message)?.();
+        update(key,old=>({...old,pending:pending.filter(message=>!confirmed.has(message.id))}));
+      }
+      if(live && received.some(row=>row.actor!==actor&&!row.pending&&!seen.has(row.id)))read.onMessage();
+    }
+
+    async function refresh(admissionOnly=false){
+      const read=current;
+      if(!read)return;
+      if(running){again=true;return;}
+      clearTimeout(timer);
+      // The same view can reopen with identical inputs while an earlier
+      // read is still outstanding. Each request must own its own reply.
+      const request={admissionOnly};
+      running=request;
+      again=false;
+      try{
+        const reply=await read.wallet.tradeChat(read.trade,frozen?undefined:cursor,admissionOnly);
+        if(running!==request)return;
+        attempt=0;
+        admission=read.admission;
+        error="";
+        if(!admissionOnly)accept(read,reply.messages??[]);
+        if(!frozen && cacheable && cursor){
+          history.delete(key);
+          history.set(key,{admission,cursor,rows:rows.slice(-100)});
+          if(history.size>2)history.delete(history.keys().next().value!);
+        }
+        publish();
+      }catch{
+        if(running!==request)return;
+        error="Could not refresh the conversation. Retrying automatically.";
+        publish();
+        again=false;
+        timer=setTimeout(()=>void refresh(),Math.min(500*2**attempt++,5000));
+      }finally{
+        if(running===request){
+          running=undefined;
+          if(again)void refresh();
+        }
+      }
+    }
+
+    function observe(read?:ChatRead){
+      if(!read){hide();return;}
+      const before=current;
+      current=read;
+      // Keep the latest trade for signing even when its new revision
+      // changes neither chat admission nor the transcript.
+      if(before?.admission===read.admission && before.revision===read.revision && before.connected===read.connected)return;
+      // The initial worker read already waits for connection. A real hint
+      // during that wait still needs a second incremental read.
+      if(running && !loaded && before?.connecting && !before.connected && read.connected &&
+        before.admission===read.admission && before.revision===read.revision)return;
+      // Do not turn an interrupted transcript read into an admission-only
+      // check when the escrow changes before the message hint is covered.
+      const needsHistory=!!error || again || running?.admissionOnly===false;
+      if(before?.admission!==read.admission){
+        running=undefined;
+        attempt=0;
+      }
+      const admissionOnly=!needsHistory && !frozen && loaded && last?.revision===read.revision && last.connected===read.connected;
+      void refresh(admissionOnly);
+    }
+
+    async function send(){
+      const read=current;
+      const draft=drafts.get(key);
+      if(!read||frozen||admission!==read.admission||!draft?.text.trim()||draft.saving)return;
+      const value=draft.text;
+      update(key,old=>({...old,saving:true,error:undefined}));
+      const delivery=watchDelivery(key,read.trade.id,read.wallet);
+      try{
+        const {id}=await read.wallet.sendTradeChat(read.trade,value);
+        const confirmed=rows.some(row=>row.id===id)||history.get(key)?.rows.some(row=>row.id===id);
+        const message={id,actor,text:value.trim(),pending:true};
+        update(key,old=>({...old,saving:false,text:old.text===value?"":old.text,
+          pending:confirmed?old.pending:[...(old.pending??[]),message]}));
+        if(confirmed)delivery.stop();
+        else delivery.bind(message);
+      }catch{
+        delivery.stop();
+        update(key,old=>({...old,saving:false,error:"Message couldn't be saved. Edit it or try sending again."}));
+        return current?.admission===read.admission?"failed":undefined;
+      }
+    }
+
+    return {
+      subscribe,snapshot:()=>snapshot,observe,send,
+      edit:(text:string)=>update(key,old=>({...old,text})),
+      restore:(id:string)=>update(key,old=>{
+        const message=old.refused?.find(row=>row.id===id);
+        return old.text||!message?old:{...old,text:message.text,refused:old.refused?.filter(row=>row!==message)};
+      }),
+    };
+  }
+  return {open};
+}

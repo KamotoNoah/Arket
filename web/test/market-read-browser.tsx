@@ -554,3 +554,52 @@ export async function staleMakerProbe(){
   return {opened:(await open).revision,reads,room:host.textContent};
  }finally{await act(async()=>root.unmount());host.remove();}
 }
+
+// A deferred wallet check is independent of the coordinator's trade revision.
+export async function roomSyncProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+ const {trade:fixture,state,actor}=labFixture({scene:"funded",maker:"buyer",viewer:"seller"});
+ const trade={...fixture,revision:"9007199254740993"};
+ const reads:string[]=[],applied:string[]=[];
+ let gate:ReturnType<typeof deferred>|undefined=deferred();
+ const actions:TradeRoomActions={...wallet,
+  tradeChat:async()=>({messages:[]}),
+  tradeAction:async({trade,action})=>{
+   if(action!=="sync")throw new Error("Unexpected trade action.");
+   reads.push(trade.revision);
+   return {trade:await (gate?.promise??trade)};
+  }};
+ const render=(current:Trade,wake:number,id=current.id,recoveryRevision=0)=>act(async()=>root.render(
+  <TradeRoom trade={current} ownActor={actor} state={{...state,tradeSync:{id,wake},recoveryRevision}} wallet={actions}
+   readRate={async()=>labRate()} onTrade={reply=>applied.push(reply.revision)} onActor={()=>{}} onWallet={()=>{}}
+   onRecovery={()=>{}} chatRevision={0} receivedAt={0} at={LAB_TIME} availability={{state:()=>undefined,change:async()=>{}}}/>));
+ const finish=async(value:Trade)=>act(async()=>{gate!.resolve(value);gate=undefined;});
+ try{
+  await render(trade,1);
+  await render(trade,2);
+  await render(trade,3);
+  const held=reads.length;
+  await finish(trade);
+  const repeated=reads.length;
+  await render(trade,4,"another-trade");
+  const unrelated=reads.length;
+  const newer={...trade,revision:"9007199254740994"};
+  gate=deferred();
+  await render(newer,4,"another-trade");
+  const covered={...newer,revision:"9007199254740995"};
+  await render(covered,4,"another-trade");
+  await finish(covered);
+  const coalesced=reads.length;
+  gate=deferred();
+  await render(covered,5);
+  await render(covered,5,trade.id,1);
+  await finish(covered);
+  const recovered=reads.length;
+  gate=deferred();
+  await render(covered,6);
+  await act(async()=>root.render(null));
+  await finish(covered);
+  return {held,repeated,unrelated,coalesced,recovered,applied:applied.length};
+ }finally{gate?.resolve(trade);await act(async()=>root.unmount());host.remove();}
+}

@@ -3,10 +3,77 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {escrowRenewalPolicy,type TradeDetails} from "../trade/model";
 import type {Trade} from "../protocol";
+import {ownedTrades} from "../trade/owned-trades";
+import {participantRole} from "../trade/lifecycle";
 import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable} from "./types";
 import {retainTradeFeedback,tradeFollowUp,tradeRetention} from "./trade-follow-up";
 
 const trade=(id:string,revision:string)=>({id,revision,state:"matched"} as Trade);
+
+test("only authenticated details wake the buyer for an uncovered payout without a renewal deadline",async()=>{
+  const locks=[0,1].map(vout=>({txid:"renewed",vout,role:vout?"taker_bond":"maker_bond",value:5000,script:"ab"}));
+  const d={locks,paymentReadyAt:1,readinessRenewal:{},readinessProof:{},renewal:{command:{payload:JSON.stringify({locks})}}};
+  for(const maker_role of ["buyer","seller"] as const)for(const actor of ["alice","bob","unrelated"]){
+    const current:Trade={...trade("sale","7"),state:"funded",maker_role,maker:"alice",taker:"bob",details:JSON.stringify(d)};
+    const queue:(()=>Promise<void>)[]=[],calls:Trade[]=[];
+    const worker=tradeFollowUp({busy:()=>false,role:t=>participantRole(t,actor),enqueue:work=>queue.push(work),
+      failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value);return value;}});
+    const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>worker.observe(value)});
+    try{
+      projection.apply("cache",[current]);
+      projection.apply("page",[{...current,details:undefined}]);
+      assert.equal(queue.length,0);
+      projection.apply("active",[current]);
+      projection.apply("detail",[current]);
+      while(queue.length)await queue.shift()!();
+      assert.deepEqual(calls,participantRole(current,actor)==="buyer"?[current]:[]);
+    }finally{worker.close();}
+  }
+});
+
+test("a summary between details preserves the worker's last outstanding receipt check",async()=>{
+  const queue:(()=>Promise<void>)[]=[],calls:string[]=[],notices:string[]=[];
+  const worker=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+    failed:(_,error)=>{throw error;},sync:async value=>{calls.push(value.revision);return value;}});
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>{notices.push(value.revision);worker.observe(value);}});
+  try{
+    projection.apply("detail",[{...trade("sale","1"),details:"{}"}]);
+    projection.apply("page",[{...trade("sale","2"),state:"funded"}]);
+    projection.apply("detail",[{...trade("sale","2"),state:"funded",details:"{}"}]);
+    projection.apply("detail",[{...trade("sale","3"),state:"payment_sent",details:"{}"}]);
+    while(queue.length)await queue.shift()!();
+    assert.deepEqual(notices,["1","2"]);
+    assert.deepEqual(calls,["2"]);
+  }finally{worker.close();}
+});
+
+test("a confirmed early return wakes both projections but only its owner claims standing",async()=>{
+  for(const actor of ["alice","bob"]){
+    const notices:string[]=[],claims:string[]=[];
+    const owner=tradeRetention({capture:()=>()=>true,actor:()=>actor,
+      retainContext:async()=>{},recover:async()=>{throw Error("No preparation to recover");},
+      claim:async value=>{claims.push(value.revision);}});
+    const projection=ownedTrades({publish:()=>{},notifyWorker:async value=>{
+      notices.push(value.revision);owner.observe(value);
+    }});
+    const returned=(revision:string,returns:Record<string,{observed:string}>):Trade=>({
+      ...trade("sale",revision),maker:"alice",taker:"bob",state:"refunding",
+      details:JSON.stringify({generation:"one",outcome:"early_refund",earlyCancellation:{returns}}),
+    });
+    try{
+      projection.apply("detail",[returned("1",{})]);
+      projection.apply("detail",[returned("2",{alice:{observed:"first"}})]);
+      await owner.retain("sale");
+      assert.deepEqual(notices,["2"]);
+      assert.deepEqual(claims,actor==="alice"?["2"]:[]);
+      projection.apply("detail",[returned("3",{alice:{observed:"first"},bob:{observed:"second"}})]);
+      await owner.retain("sale");
+      assert.deepEqual(notices,["2","3"]);
+      assert.deepEqual(claims,actor==="alice"?["2"]:["3"]);
+      assert.equal(owner.flush(false),true);
+    }finally{owner.close();}
+  }
+});
 
 test("other trades cannot replace a pending trade's feedback or retain its signed trade payload",()=>{
   let feedback=retainTradeFeedback(undefined,{id:"first",stage:"Securing your contribution",pending:true,trade:trade("first","1")});
@@ -24,7 +91,7 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
   let finish!:(result:Trade)=>void;
   const held=new Promise<Trade>(resolve=>{finish=resolve;});
   const first=trade("first","1"),second=trade("second","4"),newer=trade("first","2");
-  const session=tradeFollowUp({busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
     sync:async value=>{calls.push(value.id+":"+value.revision);return value===first?held:value;}});
   try{
     session.observe(first);session.observe(second);session.observe(first);
@@ -42,10 +109,10 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
 test("release receipt starts wallet follow-up without a mounted trade room",async()=>{
   const queue:(()=>Promise<void>)[]=[], calls:string[]=[];
   const approved:Trade={...trade("sale","4"),state:"releasing"};
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
     sync:async value=>{calls.push(value.id);return {...value,revision:"5",state:"completed"};}});
   try{
-    session.observe(approved);session.observe(approved);
+    session.update(approved,"release");session.observe(approved);
     await queue.shift()!();
     assert.deepEqual(calls,["sale"]);
     assert.equal(queue.length,0);
@@ -57,7 +124,7 @@ test("an unlocked wallet follows refreshed disputes once per uncovered set of lo
   const locks=[{txid:"a",vout:0,role:"maker_bond",value:10,script:"ab"}];
   const d={dispute:{},locks};
   const make=(revision:string,data:unknown):Trade=>({...trade("case",revision),state:"disputed",details:JSON.stringify(data)});
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
     sync:async value=>{revisions.push(value.revision);return value;}});
   try{
     session.observe(make("1",d));
@@ -107,7 +174,7 @@ test("two missed renewal events rearm both locks without visiting the trade, the
     })};
   };
   let cycle=0;
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,e)=>{throw e;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,e)=>{throw e;},
     checkRenewal:async(id,generation)=>{
       reads.push(id+":"+generation);
       return position(++cycle*2,cycle,false);
@@ -146,7 +213,7 @@ test("a late deadline read cannot reopen a selected payout or cross a session lo
     const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
     const d={generation:"case",dispute:{},escrowExpiresAt:1,locks:[{},{}]};
     const initial:Trade={...trade("case","3"),state:"disputed",details:JSON.stringify(d)};
-    const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+    const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
       sync:async value=>{calls.push(value.id);return value;},
       checkRenewal:async()=>{
         if(locked)session.close();
@@ -165,7 +232,7 @@ test("a late deadline read cannot reopen a selected payout or cross a session lo
 test("an advanced matched receipt continues once without another market hint",async()=>{
   const queue:(()=>Promise<void>)[]=[],revisions:string[]=[];
   const paired=trade("first","2");
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
     sync:async value=>{revisions.push(value.revision);return paired;}});
   try{
     session.observe(trade("first","1"));
@@ -179,7 +246,7 @@ test("an advanced matched receipt continues once without another market hint",as
 test("a failed trade keeps its backoff while a healthy trade progresses and close cancels retries",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
   const queue:(()=>Promise<void>)[]=[],calls:string[]=[],failed:string[]=[];
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>{queue.push(work);},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>{queue.push(work);},
     failed:trade=>{failed.push(trade.id);},
     sync:async value=>{calls.push(value.id);if(value.id==="first")throw Error("Lost reply");return value;}});
   try{
@@ -222,7 +289,7 @@ test("a pending pairing wakes at the funding deadline once, then backs off again
   t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
   const queue:(()=>Promise<void>)[]=[],checks:number[]=[];
   const pairing={...trade("pair","5"),details:JSON.stringify({outcome:"pairing",fundingDeadline:35})};
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:()=>{},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:()=>{},
     sync:async value=>{checks.push(Date.now());throw new PairingObservationPending(value);}});
   try{
     session.observe(pairing);
@@ -242,7 +309,7 @@ test("a newer trade can progress immediately after a stale check fails",async()=
   const matched=trade("first","1"),funded={...matched,state:"funded" as const,revision:"2"};
   let reject!:(error:Error)=>void;
   const held=new Promise<Trade>((_,fail)=>{reject=fail;});
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
     sync:async value=>{checked.push(value);return value===matched?held:value;}});
   try{
     session.observe(matched);
@@ -258,7 +325,7 @@ test("a newer trade can progress immediately after a stale check fails",async()=
 test("a busy outcome retains the current trade until the wallet wakes it",async()=>{
   let busy=false,attempts=0;
   const queue:(()=>Promise<void>)[]=[],completed:string[]=[];
-  const session=tradeFollowUp({busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
     sync:async value=>{
       if(attempts++===0){busy=true;throw new FinancialBusy("Wallet became busy");}
       completed.push(value.id);return value;
@@ -276,7 +343,7 @@ test("a busy outcome retains the current trade until the wallet wakes it",async(
 test("an ineligible funding balance waits for a changed trade instead of retrying on a timer",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
   const queue:(()=>Promise<void>)[]=[],attempts:string[]=[],errors:unknown[]=[];
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>{queue.push(work);},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>{queue.push(work);},
     failed:(_trade,error)=>errors.push(error),
     sync:async value=>{
       attempts.push(value.revision);
@@ -294,18 +361,27 @@ test("an ineligible funding balance waits for a changed trade instead of retryin
   }finally{session.close();}
 });
 
-test("deferred non-matched sync wakes once background operations finish",()=>{
-  let busy=true;
-  const ready:string[]=[];
-  const session=tradeFollowUp({busy:()=>busy,enqueue:()=>{},failed:()=>{},sync:async value=>value,syncReady:id=>ready.push(id)});
-  try{
-    assert.throws(()=>session.defer({id:"releasing-1",revision:"3",state:"releasing"} as Trade),FinancialBusy);
-    session.wake();
-    assert.deepEqual(ready,[]);
-    busy=false;
-    session.wake();
-    assert.deepEqual(ready,["releasing-1"]);
-  }finally{session.close();}
+test("a deferred match or seller release stays with the worker and other sync wakes the room once",async()=>{
+  for(const [state,role,owner] of [
+    ["matched","seller","worker"],["matched","buyer","worker"],
+    ["releasing","seller","worker"],["releasing","buyer","room"],
+    ["payment_sent","seller","room"],
+  ] as const){
+    let busy=true;
+    const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+    const session=tradeFollowUp({role:()=>role,busy:()=>busy,enqueue:work=>queue.push(work),failed:(_,err)=>{throw err;},
+      sync:async value=>{calls.push("worker:"+value.id);return value;},syncReady:id=>calls.push("room:"+id)});
+    try{
+      const current={...trade("sale","3"),state};
+      assert.throws(()=>session.defer(current),FinancialBusy);
+      session.wake();
+      assert.equal(queue.length,0);assert.deepEqual(calls,[]);
+      busy=false;
+      session.wake();session.wake();
+      while(queue.length)await queue.shift()!();
+      assert.deepEqual(calls,[owner+":sale"],state+" "+role);
+    }finally{session.close();}
+  }
 });
 
 test("failed claims retain exact work while unrelated recovery publishes",async()=>{
@@ -350,7 +426,7 @@ test("a quiet escrow can outlive its queue permission without changing revision"
     details:JSON.stringify({generation:"current",paymentReadyAt:1,escrowExpiresAt:1,locks,
       readinessRenewal:{command:{payload:JSON.stringify({locks,refresh:{queue:{expiresAt}}})}}})});
   const initial=position("1",650);
-  const session=tradeFollowUp({busy:()=>false,enqueue:work=>queue.push(work),failed:(_,err)=>{throw err;},
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_,err)=>{throw err;},
     checkRenewal:async()=>initial,
     sync:async value=>{approved.push(value.revision);return position("2",60*86400);}});
   try{

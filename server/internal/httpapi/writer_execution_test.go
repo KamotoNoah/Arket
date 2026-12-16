@@ -251,6 +251,127 @@ func TestInputGuardReadsTheCommitAfterItsWaitAndDoesNotArmBlockedWork(t *testing
 	executeCall(t, s, request, 400)
 }
 
+func TestWriterInputOwnershipAndLockLifetime(t *testing.T) {
+	ctx := t.Context()
+	db, _ := setup(t)
+	// Keep a different session for probing the writer's locks. PostgreSQL
+	// lets the owning session acquire its own advisory lock again.
+	probe, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Release()
+	var trade string
+	if err = probe.QueryRow(ctx, `SELECT id FROM arket_v1.trades LIMIT 1`).Scan(&trade); err != nil {
+		t.Fatal(err)
+	}
+	device := newWriter(t, nil)
+	cmd := scopedCommand(device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command, trade)
+	claim := scopedCommand(device.sign("claim", "0", "", "", "").Command, trade)
+	if out, err := db.Writer(ctx, claim); err != nil || out.Status != 200 {
+		t.Fatal("claim", out.Status, err)
+	}
+	point := strings.Repeat("ac", 32) + ":1"
+	if _, err := probe.Exec(ctx, `INSERT INTO arket_v1.trade_bitcoin_inputs(point,trade_id,generation,operation_id)
+        VALUES($1,$2,$3,$4)`, point, trade, cmd.Scope.Generation, cmd.OperationId); err != nil {
+		t.Fatal(err)
+	}
+	checkLock := func(free bool) {
+		t.Helper()
+		var acquired bool
+		if err := probe.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,2))`, point).Scan(&acquired); err != nil || acquired != free {
+			t.Fatalf("input free = %v, want %v: %v", acquired, free, err)
+		}
+	}
+	effects := 0
+	execute := func(c wire.WriterCommand, want string, points ...string) {
+		t.Helper()
+		out, err := db.ExecuteWriter(ctx, c, nil, nil, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
+			checkLock(false)
+			effects++
+			return []byte(`{}`), nil
+		}, points...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var failure wire.Failure
+		if want == "" && out.Status != 200 || want != "" && (out.Status != 409 || json.Unmarshal(out.Body, &failure) != nil || failure.Code != want) {
+			t.Fatalf("expected %q, got %d %s", want, out.Status, out.Body)
+		}
+		checkLock(true)
+	}
+	wrong := cmd
+	wrong.OperationId = randomToken()
+	execute(wrong, "bitcoin_authorized", point)
+	wrong = scopedCommand(cmd, trade)
+	wrong.Scope.Generation = randomToken()
+	execute(wrong, "bitcoin_authorized", point)
+	execute(scopedCommand(cmd, "other"), "bitcoin_authorized", point)
+	for _, marker := range []string{"renewal-sponsor-input:", "retired-ruling-input:"} {
+		if _, err := probe.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result)
+            VALUES('escrow-reservation',$1,'other',202,$2)`, marker+point, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		execute(cmd, "ruling_renewed", point)
+		if _, err := probe.Exec(ctx, `DELETE FROM arket_v1.commands WHERE command_id=$1`, marker+point); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := strings.Repeat("21", 32) + ":2"
+	points := []string{point, other, point}
+	execute(cmd, "", points...)
+	var saved []string
+	if err := probe.QueryRow(ctx, `SELECT input_points FROM arket_v1.writer_operations
+		WHERE key=$1 AND operation_id=$2 AND phase='submit'`, market.WriterKey(cmd), cmd.OperationId).Scan(&saved); err != nil ||
+		!slices.Equal(saved, []string{other, point}) || !slices.Equal(points, []string{point, other, point}) {
+		t.Fatalf("expected distinct ordered reservations without changing the request: %v %v %v", saved, points, err)
+	}
+	// Finalization inherits the same outpoint, even without explicit inputs.
+	finalize := scopedCommand(device.sign("dispatch", "1", cmd.OperationId, "finalize", randomToken()).Command, trade)
+	execute(finalize, "")
+	if effects != 2 {
+		t.Fatalf("dispatched %d effects", effects)
+	}
+}
+
+func TestUnknownWriterInputsBlockOnlyTheirAccount(t *testing.T) {
+	ctx := t.Context()
+	db, _ := setup(t)
+	owner := newWriter(t, nil)
+	// An older maintenance dispatch has an account key but no input list.
+	for _, signed := range []wire.SignedWriterCommand{
+		owner.sign("claim", "0", "", "", ""),
+		owner.sign("dispatch", "1", randomToken(), "submit", randomToken()),
+	} {
+		if out, err := db.Writer(ctx, signed.Command); err != nil || out.Status != 200 {
+			t.Fatal("maintenance", out.Status, err)
+		}
+	}
+	point := strings.Repeat("77", 32) + ":0"
+	for _, device := range []writerDevice{owner, newWriter(t, nil)} {
+		claim := scopedCommand(device.sign("claim", "0", "", "", "").Command, "trade")
+		if out, err := db.Writer(ctx, claim); err != nil || out.Status != 200 {
+			t.Fatal("claim", out.Status, err)
+		}
+		cmd := scopedCommand(device.sign("dispatch", "1", randomToken(), "submit", randomToken()).Command, "trade")
+		started := false
+		out, err := db.ExecuteWriter(ctx, cmd, nil, nil, func(context.Context) error { return nil }, func(context.Context) ([]byte, error) {
+			started = true
+			return []byte(`{}`), nil
+		}, point)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if device.key == owner.key {
+			if started || out.Status != 409 || !bytes.Contains(out.Body, []byte(`"financial_inputs_reserved"`)) {
+				t.Fatalf("unresolved inputs lost their exclusion: %d %s", out.Status, out.Body)
+			}
+		} else if !started || out.Status != 200 {
+			t.Fatalf("unrelated account was blocked: %d %s", out.Status, out.Body)
+		}
+	}
+}
+
 func TestOrdinaryWriterInputLockCostFixture(t *testing.T) {
 	db, _ := setup(t)
 	ctx := context.Background()

@@ -1,5 +1,5 @@
 import {CHAIN,DEPLOYMENT,knownSigner} from "../deployment";
-import {rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeMember} from "../trade/model";
+import {rulingUsesBitcoin, sameSignedRuling, details, binding, roleOf, type TradeDetails, type TradeMember} from "../trade/model";
 import {ServiceError,coordinator as rawCoordinator,coordinatorPool,wakeCoordinator,closeCoordinator,channelSessionBytes} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 /// <reference lib="webworker" />
@@ -74,7 +74,7 @@ import {tradeSession,tradeCommands,needsPendingDetail,type SavedCommand} from ".
 import {discoverMatch} from "./pending-takes";
 import {recipientRecoveryRequired} from "./trade";
 import {installTradeMember} from "./trade";
-import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "../trade/lifecycle";
+import {closedTrade} from "../trade/view";
 import {timings} from "./timings";
 import {diagnosticStage} from "../diagnostics/tap";
 import {activityPage,observeWallet,walletActivity,type ActivityRequest} from "./activity";
@@ -122,8 +122,8 @@ function retentionFor(owner:WalletKeys){
     retry:()=>outbox?.retry(),
   });
 }
-function observeTrade(trade:Trade){
-  if(keys&&financialJournal)return retentionFor(keys).observe(trade);
+function observeTrade(trade:Trade,parsed?:TradeDetails){
+  if(keys&&financialJournal)return retentionFor(keys).observe(trade,parsed);
 }
 function createOutbox(owner:WalletKeys,journal:FinancialJournal,backups:RecoveryReplicas){
   const receiver=receiving;
@@ -205,7 +205,7 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     failed:publish,
     syncReady:id=>{
       if(!current())return;
-      state={...state,tradeSync:{id,revision:(state.tradeSync?.revision??0)+1}};self.postMessage({state});
+      state={...state,tradeSync:{id,wake:(state.tradeSync?.wake??0)+1}};self.postMessage({state});
     },
   });
   return tradeQueue;
@@ -381,14 +381,13 @@ function trades(){
     capture:(trade,member)=>{
       if(!current())return;
       collectExits();
-      const closed=["completed","withdrawn","refunded","resolved"].includes(trade.state);
       // Outcome accounting for every terminal trade, coalesced through this
       // session's own in-flight map. Its result updates the self-view and
       // the local pass record; it can never change a financial effect.
       const d=details(trade);
-      if(closed||hasPayoutPreparation(d))observeTrade(trade);
+      observeTrade(trade,d);
       const ownReturn=d.earlyCancellation?.returns[member.actor]?.observed;
-      const targets=closed||ownReturn?[]:d.locks.filter(lock=>binding(trade,lock.role,d).owner===roleOf(trade,member.actor))
+      const targets=closedTrade(trade,undefined,d)||ownReturn?[]:d.locks.filter(lock=>binding(trade,lock.role,d).owner===roleOf(trade,member.actor))
         .map(lock=>{
           return {binding:binding(trade,lock.role),txid:lock.txid,vout:lock.vout,value:lock.value};
         });
@@ -599,7 +598,7 @@ function refreshDeliveries() {
 async function retainTradeContext(trade: Trade, owner: WalletKeys, guard: () => void) {
   // The coordinator can restore a ruled trade before this device has imported
   // its backup chain. Extend the archived head instead of creating a second root.
-  const row=typeof trade.details==="string"?details(trade):trade.details as unknown as import("../trade/model").TradeDetails;
+  const row=typeof trade.details==="string"?details(trade):trade.details as unknown as TradeDetails;
   if(!row?.ruling)return;
   const entity=`trade-context:${trade.id}`;
   if(!state.recoveryVerified && !await recoveryRecord(owner.accountID,entity)){
@@ -957,8 +956,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
     if(offerAvailability(command.action))throw new Error("Use the offer availability command owner.");
     const trade=await trades().action(command);
     if(keys===owner){
-      if(owner&&command.action==="release"&&trade.state==="releasing")tradeFollowUpFor(owner,state.sessionActor).observe(trade);
-      else tradeQueue?.update(trade);
+      tradeFollowUpFor(owner,state.sessionActor).update(trade,command.action);
       if(state.tradeFeedback?.[trade.id]?.error)
         recordTradeProgress({id:trade.id,stage:"Checked your trade",pending:false,trade});
     }
@@ -2086,12 +2084,7 @@ self.onmessage = (
       const trade=command.trade;
       if(trade.state==="matched")trading?.observeMatch(trade);
       observeTrade(trade);
-      if(trade.state==="matched"||trade.state==="disputed"||trade.state==="releasing"||tradeQueue||needsEscrowRenewal(trade)||escrowRenewalAt(trade)!==undefined){
-        const persona=tradeActor(owner,trade.id);
-        if(persona===trade.maker||persona===trade.taker){
-          tradeFollowUpFor(owner,session).observe(trade);
-        }
-      }
+      tradeFollowUpFor(owner,session).observe(trade);
       if (["disputed","adjudicating","resolved"].includes(trade.state)) {
         const d=details(trade);
         if ((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade,d)) {

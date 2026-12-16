@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"arket/server/internal/market"
@@ -83,7 +81,7 @@ func writer(ctx context.Context, db interface {
 		return Result{}, e
 	} else if found {
 		if saved.Status == 200 && c.Action == "dispatch" && inputs != nil {
-			if _, err = tx.Exec(ctx, `UPDATE arket_v1.writer_operations SET input_points=$4,account_key=$5 WHERE key=$1 AND operation_id=$2 AND phase=$3`, market.WriterKey(c), c.OperationId, c.Phase, inputs, c.Key); err != nil {
+			if err = recordWriterInputs(ctx, tx, c, inputs); err != nil {
 				return Result{}, err
 			}
 		}
@@ -323,7 +321,7 @@ func writer(ctx context.Context, db interface {
 		out.RecoverySignature = stored.Signature
 	}
 	if out.Status == 200 && c.Action == "dispatch" && inputs != nil {
-		if _, err = tx.Exec(ctx, `UPDATE arket_v1.writer_operations SET input_points=$4,account_key=$5 WHERE key=$1 AND operation_id=$2 AND phase=$3`, market.WriterKey(c), c.OperationId, c.Phase, inputs, c.Key); err != nil {
+		if err = recordWriterInputs(ctx, tx, c, inputs); err != nil {
 			return Result{}, err
 		}
 	}
@@ -368,75 +366,15 @@ func (s *Store) ExecuteWriter(ctx context.Context, c wire.WriterCommand, recover
 		}
 	}()
 	inputGuardStarted := time.Now()
-	if c.Action != "receipt" {
-		// Intermediate batch phases inherit the exact original intent's inputs.
-		if len(inputs) == 0 && c.Phase != "submit" {
-			err = conn.QueryRow(ctx, `SELECT input_points FROM arket_v1.writer_operations WHERE key=$1 AND operation_id=$2 AND phase='submit'`, market.WriterKey(c), c.OperationId).Scan(&inputs)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return Result{}, err
-			}
-		}
-		inputs = append([]string(nil), inputs...)
-		slices.Sort(inputs)
-		inputs = slices.Compact(inputs)
-		if len(inputs) > 100 {
-			return Result{}, errors.New("financial input set exceeds its bound")
-		}
-		for _, point := range inputs {
-			pos := strings.IndexByte(point, ':')
-			if pos != 64 || !market.ValidKey(point[:pos]) {
-				return Result{}, errors.New("invalid financial input")
-			}
-			index, e := strconv.ParseUint(point[pos+1:], 10, 32)
-			if e != nil || strconv.FormatUint(index, 10) != point[pos+1:] {
-				return Result{}, errors.New("invalid financial input index")
-			}
-		}
-		if len(inputs) > 0 {
-			if _, err = conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended(point,2)) FROM unnest($1::text[]) point ORDER BY point`, inputs); err != nil {
-				_ = conn.Conn().Close(context.Background())
-				return Result{}, err
-			}
-			defer func() {
-				cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				if _, e := conn.Exec(cleanup, `SELECT pg_advisory_unlock(hashtextextended(point,2)) FROM unnest($1::text[]) point`, inputs); e != nil {
-					_ = conn.Conn().Close(cleanup)
-				}
-			}()
-			// A NEW statement/snapshot after waiting for the lock is essential:
-			// the competing authorization may have committed while we waited.
-			var trade, generation string
-			if c.Scope != nil {
-				trade, generation = c.Scope.TradeId, c.Scope.Generation
-			}
-			var frozen, renewing bool
-			if err = conn.QueryRow(ctx, `SELECT
-				EXISTS(SELECT 1 FROM arket_v1.trade_bitcoin_inputs WHERE point=ANY($1::text[]) AND (operation_id<>$3 OR trade_id<>$4 OR generation<>$5)),
-				EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$2 AND command_id IN
-					(SELECT 'retired-ruling-input:'||point FROM unnest($1::text[]) point
-					 UNION ALL SELECT 'renewal-sponsor-input:'||point FROM unnest($1::text[]) point))`,
-				inputs, escrowReservationOwner, c.OperationId, trade, generation).Scan(&frozen, &renewing); err != nil {
-				return Result{}, err
-			}
-			if frozen {
-				return result(409, wire.Failure{Code: "bitcoin_authorized", Message: "Another trade already reserved these inputs. Resume its saved transaction."}), nil
-			}
-			if renewing {
-				return result(409, wire.Failure{Code: "ruling_renewed", Message: "The original escrow is reserved for renewal."}), nil
-			}
-			{
-				if err = conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.writer_operations WHERE (account_key=$1 OR key=$1) AND NOT completed AND (input_points && $2::text[] OR dispatched AND cardinality(input_points)=0) AND NOT(key=$3 AND operation_id=$4))`, c.Key, inputs, market.WriterKey(c), c.OperationId).Scan(&frozen); err != nil {
-					return Result{}, err
-				}
-				if frozen {
-					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "These inputs belong to another unresolved operation. Unrelated funds remain available."}), nil
-				}
-			}
-		}
+	guard := writerInputGuard{conn: conn}
+	defer guard.release()
+	if failure, err := guard.admit(ctx, c, inputs); err != nil {
+		return Result{}, err
+	} else if failure != nil {
+		return result(409, *failure), nil
 	}
 	inputGuardTime := time.Since(inputGuardStarted)
-	out, err := writer(ctx, conn, c, recovery, inputs)
+	out, err := writer(ctx, conn, c, recovery, guard.points)
 	defer func() {
 		if returnedErr == nil && returned.Status == 200 {
 			returned.RecoverySignature = out.RecoverySignature

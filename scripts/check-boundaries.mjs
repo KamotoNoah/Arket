@@ -138,6 +138,8 @@ export function checkBoundaries(sources, options = compilerOptions) {
     "web/src/trade/lifecycle.ts",
     "web/src/trade/market-reads.ts",
     "web/src/trade/owned-trades.ts",
+    "web/src/trade/follow-up.ts",
+    "web/src/trade/trade-chat.ts",
     "web/src/trade/attention.ts",
     "web/src/trade/funding-request.ts",
     "web/src/trade/update-view.ts",

@@ -1,5 +1,7 @@
 import {test,after} from "node:test";
 import assert from "node:assert/strict";
+import type {Trade} from "../protocol";
+import {chatScope,tradeChats} from "../trade/trade-chat";
 import {RecoveryFailure,type WalletCommand,type WalletReply,type WalletState} from "./types";
 
 // Exercise the actual client RPC path; no second client or test-only runtime API.
@@ -215,6 +217,35 @@ test("saved trade display can arrive before pending commands; lock discards late
     assert.deepEqual(seen,[display]);
   }finally{lockWallet();}
 });
+test("trade chat receives an early worker refusal and ignores delivery after locking",async()=>{
+  const trade={id:"one",maker:"alice",taker:"bob",state:"funded"} as Trade;
+  const scope=chatScope(trade,{generation:"first",locks:[]},"alice","chat");
+  const room=tradeChats().open(scope,true);
+  const close=room.subscribe(()=>{});
+  try{
+    const opening=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!;
+    worker.reply({state:{status:"unlocked",connected:true,sessionActor:"chat"}});await opening;
+    room.observe({wallet,trade,admission:scope.admission,revision:0,connected:true,connecting:false,onMessage:()=>{}});
+    worker.reply({messages:[]});await tick();
+    room.edit("Keep me");
+    const first=room.send();
+    assert.equal(worker.messages.at(-1)!.command.method,"tradeChat");
+    const refuse=(id:string,trade="one")=>worker.onmessage?.({data:{chat:{id,trade,status:"refused",message:"Chat closed"}}});
+    refuse("first");refuse("another");
+    worker.reply({chatSaved:{id:"first"}});await first;
+    assert.equal(room.snapshot().draft.error,"Chat closed");
+    assert.equal(room.snapshot().draft.text,"Keep me");
+    const retry=room.send();
+    worker.reply({chatSaved:{id:"retry"}});await retry;
+    refuse("retry","another room");
+    assert.equal(room.snapshot().messages[0].pending,true);
+    wallet.lock();
+    refuse("retry");
+    assert.equal(room.snapshot().draft.error,undefined);
+    assert.equal(room.snapshot().messages[0].pending,true);
+  }finally{close();lockWallet();}
+});
+
 test("a failed worker is terminated and its late errors cannot touch the replacement",async()=>{
   try{
     const old=wallet.inspect(),worker=WorkerFixture.instances.at(-1)!,rejected=assert.rejects(old,/wallet worker stopped/);

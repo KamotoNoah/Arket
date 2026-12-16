@@ -1,0 +1,50 @@
+import type {Trade} from "../protocol";
+import {escrowRenewalAt,hasPayoutPreparation,needsEscrowRenewal,needsRenewedPayout,readTradeDetails} from "./lifecycle";
+import type {TradeDetails} from "./model";
+import {closedTrade} from "./view";
+
+type Role = Trade["maker_role"];
+
+// Match and seller release must progress without an open room. Renewal
+// has its own authorization checks, independent of who runs ordinary sync.
+export function syncOwner(trade:Trade,role:Role){
+  return trade.state==="matched" || trade.state==="releasing" && role==="seller" ? "worker" : "room";
+}
+
+// An early return can finish one participant's trade while the other waits.
+// The projection reports either return. Only the worker knows whose standing
+// to update, and only a partial return needs a persona lookup.
+export function retentionFor(trade:Trade,d:TradeDetails,actor?:(trade:Trade)=>string){
+  const ended=trade.state!=="refunding" ? closedTrade(trade,undefined,d) :
+    actor ? closedTrade(trade,actor(trade),d) :
+    closedTrade(trade,trade.maker,d) || closedTrade(trade,trade.taker,d);
+  const payout=hasPayoutPreparation(d);
+  if(ended || payout || d.ruling)return {ended,payout,generation:d.generation};
+}
+
+// The projection can receive details before it knows the persona. Notify
+// for either role, then select work with the worker's own keys. Scheduling
+// never substitutes for fresh verification of membership, consent or locks.
+export function followUpFor(trade:Trade,role?:Role){
+  const d=trade.details?readTradeDetails(trade):undefined;
+  const at=escrowRenewalAt(trade,d);
+  const watch=at!==undefined && d ? {at,generation:d.generation} : undefined;
+  const renew=needsEscrowRenewal(trade,d);
+  const replace=needsRenewedPayout(trade,d);
+  const releasing=trade.state==="releasing";
+  let action:"sync"|"renew_escrow"|undefined;
+  if(role && syncOwner(trade,role)==="worker")action="sync";
+  else if(role && (renew || replace && role==="buyer"))action="renew_escrow";
+
+  // Give the maker a chance to complete pairing before the taker tries.
+  // A newer state or the funding cutoff always wins the race.
+  const retryAt=trade.state==="matched" && role && role!==trade.maker_role &&
+    d?.outcome==="pairing" && d.pairingConsent && d.fundingDeadline
+    ? Math.min(Date.now()+2000,d.fundingDeadline*1000) : 0;
+
+  // Keep one transition past active work to reconcile its last receipt
+  // and remove obsolete timers. A buyer checks receipts during release.
+  const track=trade.state==="matched" || releasing || !!watch || renew || replace;
+  const notify=track || trade.state==="adjudicating" || !!d && !!retentionFor(trade,d);
+  return {action,watch,retryAt,track,notify,start:!!action || releasing};
+}

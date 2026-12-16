@@ -30,7 +30,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { Button, Tabs, Empty, Notice } from "./ui/controls";
 import {feedbackCue} from "./ui/feedback";
-import type { ChatDraft, ChatHistoryCache } from "./trade/TradeRoom";
+import {tradeChats} from "./trade/trade-chat";
 import {type OfferTerms} from "./trade/catalog";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
 const Arbiter = lazy(() =>
@@ -91,8 +91,7 @@ function App() {
   type Destination=Route&{account:string};
   const [destination,setDestination]=useState<Route>({page:"Home"});
   const {page}=destination;
-  const [chatDrafts,setChatDrafts]=useState<Record<string,ChatDraft>>({});
-  const chatHistory=useMemo<ChatHistoryCache>(()=>new Map(),[unlocked,identity.sessionActor,identity.accountID]);
+  const chats=useMemo(tradeChats,[unlocked,identity.sessionActor,identity.accountID]);
   const readMarketRate=useMemo(()=>marketRates(),[unlocked,identity.sessionActor]);
   const tradeVisible=unlocked&&page==="Trades"&&!!destination.trade;
   // The shell opens after Tor bootstrap. Market reads wait for relay readiness.
@@ -197,7 +196,6 @@ function App() {
       setOfferDialog(false);
       setOfferOpened(false);
       setOfferRevision(undefined);
-      setChatDrafts({});
     }
   }, [unlocked,identity.loggingOut,identity.status]);
   const [creating, setCreating] = useState(false),
@@ -600,13 +598,7 @@ function App() {
                   connectionProblem={marketProblem}
                   chatRevision={market.chatRevision}
                   caseReply={market.caseReply}
-                  chatHistory={chatHistory}
-                  chatDraft={chatDrafts[trade.id]??{text:""}}
-                  updateChatDraft={update=>setChatDrafts(old=>{
-                    if(sessionRef.current!==identity.sessionActor)return old;
-                    const previous=old[trade.id],next=update(previous??{text:""});
-                    return previous===next?old:{...old,[trade.id]:next};
-                  })}
+                  chats={chats}
                   onTrade={market.upsert}
                   onEditOfferTiming={reviseOffer}
                   onActor={(actor) => market.rememberActor(trade.id, actor)}

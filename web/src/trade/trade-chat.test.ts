@@ -1,0 +1,292 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {setImmediate} from "node:timers/promises";
+import type {Trade} from "../protocol";
+import type {ChatResult,WalletReply} from "../wallet/types";
+import type {TradeDetails} from "./model";
+import {chatScope,tradeChats,type ChatWallet} from "./trade-chat";
+
+const trade={id:"one",state:"funded",maker:"alice",taker:"bob"} as Trade;
+const details={generation:"original",locks:[{txid:"funding",vout:0}]} as TradeDetails;
+const row=(id:string,actor="alice")=>({id,actor,text:id,pending:false});
+const quiet:ChatWallet={watchTradeChat:()=>()=>{},tradeChat:async()=>({messages:[]}),sendTradeChat:async()=>({id:"sent"})};
+
+function deferred<T>(){
+  let resolve!:(value:T)=>void;
+  const promise=new Promise<T>(done=>{resolve=done;});
+  return {promise,resolve};
+}
+
+function open(chats=tradeChats(),wallet=quiet,value=trade,terms=details,connected=true,actor="alice",session="wallet"){
+  const scope=chatScope(value,terms,actor,session);
+  const room=chats.open(scope,connected);
+  const close=room.subscribe(()=>{});
+  let received=0;
+  const read={wallet,trade:value,admission:scope.admission,revision:0,connected,connecting:!connected,onMessage:()=>received++};
+  return {...room,close,read,get received(){return received;}};
+}
+
+test("a refusal follows the signed message across rooms without overwriting a new draft",async()=>{
+  const chats=tradeChats();
+  const save=deferred<{id:string}>();
+  let notify!:(result:ChatResult)=>void,sends=0;
+  const wallet:ChatWallet={...quiet,watchTradeChat:listener=>{notify=listener;return ()=>{};},
+    sendTradeChat:async()=>{sends++;return save.promise;}};
+  const first=open(chats,wallet);
+  first.observe(first.read);await setImmediate();
+  first.edit("First");
+  const sending=first.send();
+  first.edit("Second");
+  await first.send();
+  assert.equal(sends,1);
+  save.resolve({id:"a"});await sending;
+  assert.equal(first.snapshot().draft.text,"Second");
+  assert.equal(first.snapshot().messages[0].pending,true);
+  first.close();
+  const other=open(chats,wallet,{...trade,id:"two"});
+  other.edit("Other room");
+  notify({id:"a",trade:"two",status:"refused",message:"wrong trade"});
+  notify({id:"wrong",trade:"one",status:"refused",message:"wrong id"});
+  notify({id:"a",trade:"one",status:"refused",message:"Too long"});
+  assert.deepEqual(other.snapshot().draft,{text:"Other room"});
+  other.close();
+  const back=open(chats,wallet);
+  assert.equal(back.snapshot().draft.text,"Second");
+  assert.equal(back.snapshot().draft.error,"Too long");
+  assert.deepEqual(back.snapshot().messages,[]);
+  back.restore("a");assert.equal(back.snapshot().draft.text,"Second");
+  back.edit("");back.restore("a");
+  assert.equal(back.snapshot().draft.text,"First");
+  assert.deepEqual(back.snapshot().draft.refused,[]);
+  back.close();
+});
+
+test("an early delivery and later transcript render a signed message exactly once",async()=>{
+  const saved=deferred<{id:string}>();
+  let reads=0,notify!:(result:ChatResult)=>void,stopped=0;
+  const room=open(tradeChats(),{
+    tradeChat:async()=>({messages:++reads===1?[]:[row("sent")]}),
+    watchTradeChat:listener=>{notify=listener;return ()=>{stopped++;};},
+    sendTradeChat:async()=>{
+      notify({id:"sent",trade:"one",status:"delivered"});
+      notify({id:"other",trade:"one",status:"refused",message:"unrelated"});
+      return saved.promise;
+    },
+  });
+  room.observe(room.read);await setImmediate();
+  room.edit("sent");const send=room.send();
+  saved.resolve({id:"sent"});await send;await setImmediate();
+  assert.equal(reads,2);
+  assert.equal(stopped,1);
+  assert.deepEqual(room.snapshot().messages,[row("sent")]);
+  assert.equal(room.snapshot().draft.text,"");
+  room.close();
+});
+
+test("a verified transcript settles just its own pending send after a room reopens",async()=>{
+  const chats=tradeChats(),listeners=new Set<(result:ChatResult)=>void>();
+  const messages:ReturnType<typeof row>[]=[];
+  const wallet:ChatWallet={
+    tradeChat:async()=>({messages:[...messages]}),
+    watchTradeChat:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
+    sendTradeChat:async(_,text)=>({id:text}),
+  };
+  const room=open(chats,wallet);
+  room.observe(room.read);await setImmediate();
+  room.edit("first");await room.send();
+  room.edit("second");await room.send();
+  room.edit("draft");room.close();
+  assert.equal(listeners.size,2);
+  messages.push(row("first"));
+  const reopened=open(chats,wallet);
+  reopened.observe(reopened.read);await setImmediate();
+  assert.equal(listeners.size,1);
+  assert.deepEqual(reopened.snapshot().messages,[row("first"),{...row("second"),pending:true}]);
+  for(const listener of listeners)listener({trade:trade.id,id:"second",status:"refused",message:"Closed"});
+  assert.equal(listeners.size,0);
+  assert.deepEqual(reopened.snapshot().messages,[row("first")]);
+  assert.equal(reopened.snapshot().draft.text,"draft");
+  assert.equal(reopened.snapshot().draft.refused?.[0].text,"second");
+  reopened.close();
+});
+
+test("a failed save retains the text and a retry only clears the original draft",async()=>{
+  let failed=true;
+  const room=open(tradeChats(),{...quiet,sendTradeChat:async()=>{
+    if(failed)throw Error("Storage unavailable");
+    return {id:"ok"};
+  }});
+  room.observe(room.read);await setImmediate();
+  room.edit("Keep me");
+  assert.equal(await room.send(),"failed");
+  assert.equal(room.snapshot().draft.text,"Keep me");
+  assert.equal(room.snapshot().draft.saving,false);
+  failed=false;
+  const sent=room.send();room.edit("New text");await sent;
+  assert.equal(room.snapshot().draft.text,"New text");
+  assert.equal(room.snapshot().draft.error,undefined);
+  room.close();
+});
+
+test("only two recently read rooms can reopen a verified live cursor, with at most 100 rows",async()=>{
+  const chats=tradeChats();
+  const wallet:ChatWallet={...quiet,tradeChat:async()=>({messages:Array.from({length:105},(_,i)=>row(String(i)))})};
+  for(const id of ["old","two","one"]){
+    const room=open(chats,wallet,{...trade,id});
+    room.observe(room.read);await setImmediate();
+    room.edit("private");
+    room.close();
+  }
+  const restored=open(chats,wallet);
+  assert.equal(restored.snapshot().messages.length,100);
+  assert.equal(restored.snapshot().messages[0].id,"5");
+  assert.equal(restored.snapshot().draft.text,"private");
+  restored.close();
+  const old=open(chats,wallet,{...trade,id:"old"});
+  assert.equal(old.snapshot().loaded,false);
+  assert.equal(old.snapshot().draft.text,"private");
+  old.close();
+  const offline=open(chats,wallet,trade,details,false);
+  assert.equal(offline.snapshot().loaded,false);
+  offline.close();
+  for(const separate of [
+    open(chats,wallet,trade,{...details,generation:"next"}),
+    open(chats,wallet,trade,details,true,"bob"),
+    open(chats,wallet,trade,details,true,"alice","another"),
+    open(tradeChats(),wallet),
+  ]){
+    assert.equal(separate.snapshot().draft.text,"");
+    assert.equal(separate.snapshot().loaded,false);
+    separate.close();
+  }
+});
+
+test("only current admission advances the cursor, and frozen chat reads the complete transcript",async()=>{
+  const chats=tradeChats();
+  const reads:[string|undefined,boolean|undefined][]=[];
+  const stale=deferred<WalletReply>();
+  const wallet:ChatWallet={...quiet,tradeChat:async(_,after,admissionOnly)=>{
+    reads.push([after,admissionOnly]);
+    if(reads.length===2)return stale.promise;
+    return {messages:[row(reads.length===1?"start":"current","bob")]};
+  }};
+  const room=open(chats,wallet);
+  room.observe(room.read);await setImmediate();
+  room.edit("draft");
+  const changed={...room.read,admission:"renewed"};
+  room.observe(changed);
+  room.observe({...changed,revision:1,admission:"newer"});
+  await setImmediate();
+  stale.resolve({messages:[row("stale","bob")]});await setImmediate();
+  assert.deepEqual(room.snapshot().messages,[row("start","bob"),row("current","bob")]);
+  assert.equal(room.snapshot().admission,"newer");
+  assert.equal(room.received,1);
+  await room.send();
+  assert.equal(room.snapshot().messages.at(-1)?.pending,true);
+  room.close();
+  const frozen=open(chats,wallet,{...trade,state:"disputed"},{...details,disputeTranscriptDigest:"frozen"});
+  assert.deepEqual(frozen.snapshot().messages,[]);
+  frozen.observe(frozen.read);await setImmediate();
+  assert.deepEqual(frozen.snapshot().messages,[row("current","bob")]);
+  assert.deepEqual(reads,[[undefined,false],["start",true],["start",false],[undefined,false]]);
+  frozen.close();
+});
+
+test("connection during the first read is covered, real hints coalesce, and hiding cancels retry",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const first=deferred<WalletReply>();
+  let reads=0;
+  const room=open(tradeChats(),{...quiet,tradeChat:async()=>{
+    if(++reads===1)return first.promise;
+    if(reads<=3)throw Error("connection lost");
+    return {messages:[row("later","bob")]};
+  }},trade,details,false);
+  room.observe(room.read);
+  const connected={...room.read,connecting:false,connected:true};
+  room.observe(connected);
+  first.resolve({messages:[row("first")]});await setImmediate();
+  assert.equal(reads,1);
+  room.observe({...connected,revision:1});await setImmediate();
+  assert.ok(room.snapshot().error);
+  t.mock.timers.tick(499);assert.equal(reads,2);
+  t.mock.timers.tick(1);await setImmediate();assert.equal(reads,3);
+  room.observe();
+  t.mock.timers.tick(10000);await setImmediate();assert.equal(reads,3);
+  room.observe(connected);await setImmediate();
+  assert.equal(reads,4);
+  assert.equal(room.snapshot().error,"");
+  assert.equal(room.received,0);
+  room.close();
+});
+
+test("a late read after closing a room cannot replace the re-opened transcript",async()=>{
+  const chats=tradeChats();
+  const held=deferred<WalletReply>();
+  const first=open(chats,{...quiet,tradeChat:()=>held.promise});
+  first.observe(first.read);first.close();
+  const second=open(chats,{...quiet,tradeChat:async()=>({messages:[row("current")]})});
+  second.observe(second.read);await setImmediate();second.close();
+  held.resolve({messages:[row("old")]});await setImmediate();
+  const third=open(chats);
+  assert.deepEqual(third.snapshot().messages,[row("current")]);
+  third.close();
+});
+
+test("a hidden read cannot settle a later request with identical view inputs",async()=>{
+  const stale=deferred<WalletReply>(),fresh=deferred<WalletReply>();
+  let reads=0;
+  const room=open(tradeChats(),{...quiet,tradeChat:()=>++reads===1?stale.promise:fresh.promise});
+  room.observe(room.read);
+  room.observe();
+  room.observe(room.read);
+  stale.resolve({messages:[row("stale")]});await setImmediate();
+  assert.equal(room.snapshot().loaded,false);
+  fresh.resolve({messages:[row("fresh")]});await setImmediate();
+  assert.deepEqual(room.snapshot().messages,[row("fresh")]);
+  room.close();
+});
+
+test("a new trade revision updates the next send without a redundant chat read",async()=>{
+  let reads=0,sent:Trade|undefined;
+  const room=open(tradeChats(),{
+    ...quiet,
+    tradeChat:async()=>{reads++;return {messages:[row("first")]};},
+    sendTradeChat:async current=>{sent=current;return {id:"second"};},
+  });
+  room.observe(room.read);await setImmediate();
+  const newer={...trade,revision:"9007199254740994"};
+  room.observe({...room.read,trade:newer});
+  room.edit("second");await room.send();
+  assert.equal(reads,1);
+  assert.equal(sent,newer);
+  room.close();
+});
+
+test("new locks preserve a forced transcript refresh even without a revision hint",async()=>{
+  const chats=tradeChats(),held=deferred<WalletReply>();
+  const reads:[string|undefined,boolean|undefined][]=[];
+  let delivered!:(result:ChatResult)=>void;
+  const wallet:ChatWallet={
+    tradeChat:async(_,cursor,admissionOnly)=>{
+      reads.push([cursor,admissionOnly]);
+      if(reads.length===2)return held.promise;
+      return {messages:[row(reads.length===1?"first":"outgoing")]};
+    },
+    watchTradeChat:listener=>{delivered=listener;return ()=>{};},
+    sendTradeChat:async()=>({id:"outgoing"}),
+  };
+  const room=open(chats,wallet);
+  room.observe(room.read);await setImmediate();
+  room.edit("outgoing");await room.send();
+  delivered({trade:trade.id,id:"outgoing",status:"delivered"});
+  const changed={...details,locks:details.locks.map(lock=>({...lock,txid:"renewed"}))};
+  const scope=chatScope(trade,changed,"alice","wallet");
+  room.observe({...room.read,admission:scope.admission});await setImmediate();
+  held.resolve({messages:[row("stale")]});await setImmediate();
+  assert.deepEqual(reads,[[undefined,false],["first",false],["first",false]]);
+  assert.deepEqual(room.snapshot().messages,[row("first"),row("outgoing")]);
+  room.close();
+  const reopened=open(chats,wallet,trade,changed);
+  assert.deepEqual(reopened.snapshot().messages,[row("first"),row("outgoing")]);
+  reopened.close();
+});

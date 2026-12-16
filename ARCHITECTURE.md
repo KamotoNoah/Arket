@@ -179,10 +179,13 @@ reservations.
 | Pending take discovery and selection | `web/src/wallet/pending-takes.ts` |
 | Match receipt verification and durable command state | `web/src/wallet/match-receipts.ts`, `web/src/trade/storage.ts` |
 | Wallet reservations for seller funding and paid escrow renewal | `web/src/wallet/escrow-reservations.ts` |
-| Coordinator input reservations for seller pairing and Bitcoin disputes | `server/internal/store/trade_inputs.go` |
+| Coordinator input reservations for writer dispatch, seller pairing, Bitcoin disputes, ruling retirement and renewal sponsors | `server/internal/store/trade_inputs.go` |
+| Interrupted escrow renewal and registration checkpoints | `server/internal/httpapi/renewal_recovery.go`, `server/internal/store/trade.go` |
 | Live listings and the public offline cache | `web/src/trade/listings.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
-| Observer read coalescing, matched follow-up and post-observation retention | `web/src/trade/market-reads.ts`, `web/src/wallet/trade-follow-up.ts` |
+| Observer read coalescing | `web/src/trade/market-reads.ts` |
+| Trade follow-up rules, room sync and wallet scheduling | `web/src/trade/follow-up.ts`, `web/src/trade/useTradeSync.ts`, `web/src/wallet/trade-follow-up.ts` |
+| Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
 | Current-policy Bitcoin dispute verification and delivery | `web/src/wallet/bitcoin-dispute.ts`, `web/src/wallet/operator-delivery.ts`, `web/src/wallet/dispute-deliveries.ts`; operator authorization is per ruling |
@@ -212,10 +215,19 @@ to stop. Locking the wallet ends that ownership.
 Dispute work runs outside the financial queue and permits ordinary wallet work.
 Recovery review and fee quotes check for an active exit without claiming one.
 
-`web/src/trade/market-reads.ts` owns in-flight read coalescing
-and retry within one observer pass. `web/src/wallet/trade-follow-up.ts` owns unfinished
-post-observation retention (`trade-context`, recipient payout preparation and standing
-claims) alongside matched-trade follow-up and deferred sync.
+`web/src/trade/market-reads.ts` owns in-flight read coalescing and retry within
+one observer pass. The projection, worker and room use the same
+[trade follow-up rules](web/src/trade/follow-up.ts). The worker continues a
+match or seller release even with the room closed. Either trader can renew
+escrow. Only the buyer can replace a missing payout before reporting payment.
+The worker checks membership and the current authority before acting.
+It also retains unfinished trade context, recipient payout preparation and
+standing claims. When one early return is confirmed, both projections report
+the change. Only the participant who received the return can claim standing.
+
+The room compares coordinator revisions only with other coordinator revisions.
+A wallet wake or completed recovery during an in-flight check requests one more
+pass, even when the reply covers the latest revision.
 
 The private trade projection chooses one row per trade for the room, active list
 and history. Authenticated details replace a cached row even at the same revision.
@@ -351,10 +363,13 @@ Seller funding and paid escrow renewal each reserve inputs under the original
 signed command. The wallet reconstructs a missing command slot from the encrypted
 record. A definitive refusal must be durable before the wallet releases that
 command's reservation. An input stays excluded while any other reservation needs it.
-The coordinator checks for overlap after locking the inputs in order. A confirmed
-seller pairing conflict commits a refusal under the same locks. A Bitcoin dispute
-can retry after an overlap clears. A database failure returns a retryable error
-and leaves the wallet's inputs reserved for the original command.
+The [coordinator](server/internal/store/trade_inputs.go) locks distinct outpoints
+in order and reads reservations in a new SQL statement after the wait. Writer
+session locks span transport. Dispatch may reuse a trade reservation only for
+the same trade, generation and operation. A confirmed seller pairing conflict
+commits a refusal under the transaction locks. A Bitcoin dispute can retry after
+an overlap clears. A busy renewal sponsor can be retried without retiring the
+approval. A database failure leaves the wallet's inputs reserved for the original command.
 
 Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
 ordinary receive contract with Arkade Money's 30-minute renewal window and 1,000-sat
@@ -500,6 +515,16 @@ newer trade details. Only a trade change advances the sequence on those details.
 Chat messages, private arbitrator replies and escrow follow-ups advance the
 cursor and read positions independently. Only a trader chat message wakes the
 trader conversation. An arbitrator reply wakes the addressed trader's private thread.
+
+One [chat session](web/src/trade/trade-chat.ts) keeps drafts by trade, offer
+generation and participants until the wallet locks or the account changes.
+The session listens for delivery before saving a message. It matches outcomes
+by trade and signed message ID, even if the outcome arrives first. A verified
+transcript can also confirm a pending message. A reconnect checks the live
+cursor. A change of state or escrow outpoints requires fresh
+chat admission. At most two live rooms retain their last 100 messages for
+reopening. Frozen chat reads the complete transcript separately. The wallet
+worker owns persistence and retries of signed commands.
 
 Installed apps and supported browsers show live alerts while the unlocked wallet
 is out of focus and connected. The existing authenticated observer works over
@@ -704,7 +729,8 @@ throughout. A registration attempt gets a fresh owner token. The worker
 has three minutes to finish. A missing registration receipt gets another
 30 seconds for a late reply. Binding a commitment before nonce exchange
 starts a new three-minute signing deadline. A lost database reply allows
-continuation only after the worker reads back its own checkpoint.
+continuation only after the worker reads back its own checkpoint. Each callback
+passes the receipt returned by the store to the next step.
 
 | Last durable step | How the coordinator recovers |
 |---|---|
@@ -713,7 +739,8 @@ continuation only after the worker reads back its own checkpoint.
 | Commitment and leaf saved before nonces | After the session, a conditional SQL update can fence the previous worker if it never released signing shares. |
 | Signing shares may have left | Observe only that commitment and leaf. Require the original inputs to be retired and the exact replacement outputs to be observed. |
 
-Before retrying, the new owner checks the queue again. Only an exact match
+Restart and retirement both claim the exact prior receipt, reconcile the queue
+and verify both escrow outputs. Only an exact queue match
 permits deletion. Ark matches overlapping inputs at deletion time. Its
 [API](https://github.com/arkade-os/arkd/blob/v0.9.28/internal/core/application/service.go#L3198)
 cannot atomically compare and delete an exact registration. Arket keeps the

@@ -32,6 +32,17 @@ type DisputeRefresh struct {
 	FeeSats    int64         `json:"feeSats,omitempty"`
 }
 
+// SponsorInput identifies the same fee coin for Ark observation and SQL
+// reservation. The registration proof precedes the two escrow contributions.
+func (r DisputeRefresh) SponsorInput() (btcwire.OutPoint, *btcwire.TxOut, error) {
+	const sponsor = 1 + EscrowLockCount
+	proof, err := ParsePSBT(r.Proof)
+	if err != nil || r.FeeSats <= 0 || len(proof.Inputs) != sponsor+1 || proof.Inputs[sponsor].WitnessUtxo == nil {
+		return btcwire.OutPoint{}, nil, errors.New("missing exact renewal sponsor")
+	}
+	return proof.UnsignedTx.TxIn[sponsor].PreviousOutPoint, proof.Inputs[sponsor].WitnessUtxo, nil
+}
+
 type EscrowRenewalRecord struct {
 	Consent wire.SignedTradeCommand `json:"consent"`
 	Proof   DisputeRefreshProof     `json:"proof"`

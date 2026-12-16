@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/rand"
 	"os"
+	"reflect"
 	"testing"
 
 	"arket/server/internal/market"
@@ -65,24 +66,25 @@ func TestEscrowRefreshCheckpointOwnership(t *testing.T) {
 		t.Fatal("missing original registration owner")
 	}
 	// Re-enter the write with the original attempt as if its response was lost.
-	if err := db.saveRefreshCheckpoint(ctx, trade, d, nil, started); err != nil {
+	if _, err := db.saveRefreshCheckpoint(ctx, trade, d, nil, started); err != nil {
 		t.Fatal(err)
 	}
 	foreign := started
 	foreign.Owner = rand.Text()
-	if err := db.SaveDisputeRefreshRegistration(ctx, trade, d, foreign, "other"); err == nil {
+	if receipt, err := db.SaveDisputeRefreshRegistration(ctx, trade, d, foreign, "other"); err == nil || receipt.Owner != "" {
 		t.Fatal("another worker attached its own receipt")
 	}
 	for range 2 {
-		if err := db.SaveDisputeRefreshRegistration(ctx, trade, d, started, "received"); err != nil {
-			t.Fatal(err)
+		receipt, err := db.SaveDisputeRefreshRegistration(ctx, trade, d, started, "received")
+		if err != nil || !reflect.DeepEqual(receipt, read()) {
+			t.Fatalf("returned registration differs from its durable receipt: %v", err)
 		}
 	}
 	registered := read()
 	if registered.Owner != started.Owner || registered.IntentID != "received" {
 		t.Fatal("exact registration not saved for restart")
 	}
-	if err := db.SaveDisputeRefreshRegistration(ctx, trade, d, started, "different"); err == nil {
+	if _, err := db.SaveDisputeRefreshRegistration(ctx, trade, d, started, "different"); err == nil {
 		t.Fatal("overwrote the original registration")
 	}
 	race(func() error {
@@ -93,7 +95,7 @@ func TestEscrowRefreshCheckpointOwnership(t *testing.T) {
 	if bound.Owner == "" || bound.Owner == started.Owner || bound.Commitment != "commitment" || bound.Leaf != "leaf" {
 		t.Fatal("missing the signing worker's exact checkpoint")
 	}
-	if err := db.saveRefreshCheckpoint(ctx, trade, d, &registered, bound); err != nil {
+	if _, err := db.saveRefreshCheckpoint(ctx, trade, d, &registered, bound); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.BindDisputeRefreshBatch(ctx, trade, d, registered, "commitment", "leaf"); err == nil {

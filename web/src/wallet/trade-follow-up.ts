@@ -1,12 +1,11 @@
 import type {Trade} from "../protocol";
 import {checkpointTrade,details,type TradeDetails} from "../trade/model";
-import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal,needsRenewedPayout} from "../trade/lifecycle";
-import {closedTrade} from "../trade/view";
+import {followUpFor,retentionFor,syncOwner} from "../trade/follow-up";
 import type {BackupStatus} from "./backup-status";
 import {RecoveryOutbox} from "./recovery-outbox";
 import type {RecoveryReplicas} from "./recovery";
 import {queueRecovery,type SavedRecord} from "./recovery-store";
-import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable,WalletPaymentPending,type WalletState} from "./types";
+import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable,WalletPaymentPending,type TradeActionRequest,type WalletState} from "./types";
 
 export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progress:NonNullable<WalletState["tradeProgress"]>):NonNullable<WalletState["tradeFeedback"]>{
   const {trade:_,...feedback}=progress;
@@ -22,7 +21,7 @@ export function tradeFollowUp(options:{
   syncBusy?:()=>boolean;
   enqueue:(work:()=>Promise<void>)=>void;
   sync:(trade:Trade)=>Promise<Trade>;
-  role?:(trade:Trade)=>Trade["maker_role"]|undefined;
+  role:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
   failed:(trade:Trade,error:unknown,failures:number)=>void;
   syncReady?:(id:string)=>void;
@@ -32,21 +31,13 @@ export function tradeFollowUp(options:{
   // deadline and identity for the case where a batch completes without a hint.
   // Authenticated active snapshots rebuild this list on unlock and reconnect.
   const watches=new Map<string,{generation:string;revision:bigint;at:number;delay:number}>();
-  function trackRenewal(trade:Trade){
-    if(!trade.details||!["disputed","funded","payment_sent","cancelling"].includes(trade.state)){
-      watches.delete(trade.id);
-      return false;
-    }
-    const d=details(trade);
-    const follow=needsEscrowRenewal(trade,d)||needsRenewedPayout(trade,d)&&options.role?.(trade)==="buyer";
-    if(!options.checkRenewal)return follow;
+  function trackRenewal(trade:Trade,watch:ReturnType<typeof followUpFor>["watch"]){
+    if(!options.checkRenewal)return;
     const prior=watches.get(trade.id),revision=BigInt(trade.revision);
-    if(prior&&prior.revision>=revision)return prior.revision===revision&&follow;
-    const at=escrowRenewalAt(trade,d);
-    if(at===undefined){watches.delete(trade.id);return follow;}
+    if(prior&&prior.revision>=revision)return;
+    if(!watch){watches.delete(trade.id);return;}
     // Leave the coordinator's once-a-minute monitor time to finish its batch.
-    watches.set(trade.id,{generation:d.generation,revision,at:Math.max(at,Date.now())+120000,delay:120000});
-    return follow;
+    watches.set(trade.id,{generation:watch.generation,revision,at:Math.max(watch.at,Date.now())+120000,delay:120000});
   }
   async function checkDue(){
     if(!options.checkRenewal)return;
@@ -60,7 +51,7 @@ export function tradeFollowUp(options:{
       if(!latest||closed||watches.get(id)!==watch||latest.id!==id||BigInt(latest.revision)<watch.revision)return;
       // A long outage can consume the queue authorization without any
       // change to the trade revision. Recheck on this existing timer.
-      if(BigInt(latest.revision)===watch.revision&&!needsEscrowRenewal(latest))return;
+      if(BigInt(latest.revision)===watch.revision&&followUpFor(latest,options.role(latest)).action!=="renew_escrow")return;
       observe(latest);
       return;
     }
@@ -68,18 +59,6 @@ export function tradeFollowUp(options:{
   let deferred:string|undefined;
   let queued=false,closed=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
-
-  // The maker submits completion as soon as the provider confirms pairing.
-  // Give that event a chance to arrive before the taker sends a competing
-  // completion. A newer state or the funding cutoff always wins the race.
-  function pairingFallback(trade:Trade){
-    if(trade.state!=="matched"||!trade.details)return 0;
-    const role=options.role?.(trade);
-    if(!role||role===trade.maker_role)return 0;
-    const d=details(trade);
-    if(d.outcome!=="pairing"||!d.pairingConsent||!d.fundingDeadline)return 0;
-    return Math.min(Date.now()+2000,d.fundingDeadline*1000);
-  }
 
   function wake(){
     if(closed)return;
@@ -110,10 +89,11 @@ export function tradeFollowUp(options:{
           const result=await options.sync(trade);
           if(closed)return;
           if(item.trade!==trade&&BigInt(item.trade.revision)>BigInt(result.revision))return;
-          const renew=trackRenewal(result);
-          if((result.state==="matched"||renew)&&BigInt(result.revision)>BigInt(trade.revision)){
+          const follow=followUpFor(result,options.role(result));
+          trackRenewal(result,follow.watch);
+          if(follow.action&&BigInt(result.revision)>BigInt(trade.revision)){
             item.trade=result;
-            item.retryAt=pairingFallback(result);
+            item.retryAt=follow.retryAt;
             item.failures=0;
           }else{
             pending.delete(trade.id);
@@ -143,32 +123,38 @@ export function tradeFollowUp(options:{
     const old=pending.get(trade.id),watch=watches.get(trade.id);
     // An earlier match reply can outlive the work queue and reach a renewed escrow.
     if(old&&BigInt(trade.revision)<=BigInt(old.trade.revision)||watch&&BigInt(trade.revision)<watch.revision)return;
-    const renew=trackRenewal(trade);
+    const role=options.role(trade);
+    if(!role)return;
+    const follow=followUpFor(trade,role);
+    trackRenewal(trade,follow.watch);
     if(old){
       if(!old.failures||old.retryAt===Infinity||old.trade.state!==trade.state){
-        old.retryAt=pairingFallback(trade);
+        old.retryAt=follow.retryAt;
         old.failures=0;
       }
       old.trade=trade;
     }else{
-      if(existingOnly||trade.state!=="matched"&&trade.state!=="releasing"&&!renew){
+      if(existingOnly||!follow.start){
         if(options.checkRenewal)wake();
         return;
       }
-      pending.set(trade.id,{trade,failures:0,retryAt:pairingFallback(trade)});
+      pending.set(trade.id,{trade,failures:0,retryAt:follow.retryAt});
     }
     wake();
   }
 
   function defer(trade:Trade):never{
-    if(trade.state==="matched")observe(trade);
+    const role=options.role(trade);
+    if(role&&syncOwner(trade,role)==="worker")observe(trade);
     else if(!closed)deferred=trade.id;
     throw new FinancialBusy("Waiting for the current wallet operation before verifying this trade. Saved work is unchanged.");
   }
 
   return {
     observe,
-    update:(trade:Trade)=>observe(trade,true),
+    // Release starts immediately on its own receipt, without waiting for
+    // the room or the projection. Other commands can advance existing work.
+    update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"),
     defer,
     wake,
     close(){closed=true;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();},
@@ -215,6 +201,7 @@ export function tradeRetention(options:{
   const observedTrades=new Map<string,{
     revision:bigint;
     trade?:Trade;
+    plan:NonNullable<ReturnType<typeof retentionFor>>;
     context?:bigint;
     contextFailed?:bigint;
     claimedGeneration?:string;
@@ -225,15 +212,15 @@ export function tradeRetention(options:{
   }>();
   const completedObservationLimit=256;
 
-  function observe(trade:Trade){
+  function observe(trade:Trade,parsed?:TradeDetails){
     if(closed)return;
     const revision=BigInt(trade.revision),previous=observedTrades.get(trade.id);
     if(previous&&previous.revision>=revision)return;
     if(!trade.details)return;
-    const d=readDetails(trade);
-    if(!(closedTrade(trade,undefined,d)||d.ruling||hasPayoutPreparation(d)||trade.state==="refunding"&&closedTrade(trade,options.actor(trade),d)))return;
-    if(!previous)observedTrades.set(trade.id,{trade,revision});
-    else{previous.trade=trade;previous.revision=revision;}
+    const plan=retentionFor(trade,parsed??readDetails(trade),options.actor);
+    if(!plan)return;
+    if(!previous)observedTrades.set(trade.id,{trade,revision,plan});
+    else{previous.trade=trade;previous.revision=revision;previous.plan=plan;}
     // Start local retention/outcome accounting immediately, even while the
     // outbox is publishing unrelated backups. Its existing backoff owns retry.
     void retain(trade.id).catch(()=>{});
@@ -250,8 +237,7 @@ export function tradeRetention(options:{
     entry.work=Promise.resolve().then(async()=>{
       do{
         guard();const trade=entry.trade!;
-        const d=readDetails(trade);
-        const revision=BigInt(trade.revision),ended=closedTrade(trade,undefined,d)||trade.state==="refunding"&&closedTrade(trade,options.actor(trade),d);
+        const {revision,plan:{ended,payout,generation}}=entry;
         const results=await Promise.allSettled([
           (async()=>{
             if(entry.context===revision||entry.contextFailed===revision&&retryPending)return;
@@ -262,16 +248,16 @@ export function tradeRetention(options:{
           (async()=>{
             // Relisting reuses the trade ID. Finish an older claim before
             // accounting for the next generation, even if both are withdrawn.
-            if(entry.claim?retryPending:!ended||entry.claimedGeneration===d.generation)return;
+            if(entry.claim?retryPending:!ended||entry.claimedGeneration===generation)return;
             const claim=entry.claim??=trade;
             await options.claim(claim);guard();
-            entry.claimedGeneration=claim===trade?d.generation:readDetails(claim).generation;
+            entry.claimedGeneration=claim===trade?generation:readDetails(claim).generation;
             entry.claim=undefined;
           })(),
           (async()=>{
             if(entry.recovery===revision||entry.recoveryFailed===revision&&retryPending)return;
             try{
-              if(hasPayoutPreparation(d))await options.recover(trade);
+              if(payout)await options.recover(trade);
               guard();entry.recovery=revision;entry.recoveryFailed=undefined;
             }catch(error){entry.recoveryFailed=revision;throw error;}
           })(),
@@ -281,7 +267,7 @@ export function tradeRetention(options:{
         if(entry.trade===trade){
           // A backoff-skipped part is still unfinished, never an acknowledgement.
           if(entry.context!==revision||entry.recovery!==revision||entry.claim)return;
-          if(ended&&entry.claimedGeneration!==d.generation)continue;
+          if(ended&&entry.claimedGeneration!==generation)continue;
           entry.trade=undefined;
           // Evict finished metadata only. Accepted unfinished work is never lost.
           const completed=[...observedTrades].filter(([,value])=>!value.trade);

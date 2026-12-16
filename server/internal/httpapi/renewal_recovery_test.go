@@ -62,3 +62,74 @@ func TestRenewalQueueRechecksEachDeletion(t *testing.T) {
 		})
 	}
 }
+
+// Simulate one escrow output disappearing between Ark's queue deletion and
+// the next coordinator observation. The initial preflight still sees both.
+type changingRenewalQueue struct {
+	*mockDisputeRefresher
+	afterCancel func()
+}
+
+func (q *changingRenewalQueue) CancelQueuedRenewal(ctx context.Context, proof, message string) error {
+	if err := q.mockDisputeRefresher.CancelQueuedRenewal(ctx, proof, message); err != nil {
+		return err
+	}
+	q.afterCancel()
+	return nil
+}
+
+func TestRenewalRechecksBothLocksAfterClaimAndQueueCancellation(t *testing.T) {
+	f := fundedCancellation(t, "buyer", "payment_sent")
+	ctx := t.Context()
+	d, err := market.ReadDetails(f.trade)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range f.reader.coins {
+		f.reader.coins[i].ExpiresAt = time.Now().Add(time.Hour)
+	}
+	api := f.buyer.api
+	batch := &mockDisputeRefresher{reader: f.reader, locks: d.Locks, registrationLost: true}
+	queue := &changingRenewalQueue{mockDisputeRefresher: batch}
+	api.Offchain = queue
+	if _, _, err := api.reviewEscrowFunding(ctx, f.trade, d); err != nil {
+		t.Fatal(err)
+	}
+	api.WaitDisputeRenewals()
+	if batch.calls != 1 || batch.queuedProof == "" {
+		t.Fatal("expected one interrupted registration")
+	}
+	for i, action := range []string{"restart", "retire after a fee change"} {
+		prior := expireRenewalSession(t, f.db, f.trade, d, batch)
+		batch.queuedProof = prior.Signed.Proof
+		if i == 1 {
+			batch.minimumFee = 7
+		}
+		var ownerAtDeletion string
+		queue.afterCancel = func() {
+			saved, err := f.db.DisputeRefreshAttempt(ctx, f.trade, d)
+			if err == nil && saved != nil {
+				ownerAtDeletion = saved.Owner
+			}
+			f.reader.mu.Lock()
+			f.reader.coins[i].Spent = true
+			f.reader.mu.Unlock()
+		}
+		// The restart returns observation status, while retirement surfaces
+		// the failed lock check. Neither may release or reuse the inputs.
+		_, status, err := api.reviewEscrowFunding(ctx, f.trade, d)
+		api.WaitDisputeRenewals()
+		if i == 0 && (err != nil || status == "") || i == 1 && err == nil {
+			t.Fatalf("%s: unexpected review outcome %q %v", action, status, err)
+		}
+		saved, err := f.db.DisputeRefreshAttempt(ctx, f.trade, d)
+		if err != nil || saved == nil || saved.Stopped || saved.Owner == prior.Owner || saved.Owner != ownerAtDeletion ||
+			saved.IntentID != "" || batch.calls != 1 || batch.queueCancels != i+1 {
+			t.Fatalf("%s: did not retain the exact claim after losing escrow output %d: %v", action, i, err)
+		}
+		if _, err := f.db.SaveDisputeRefreshRegistration(ctx, f.trade, d, prior, "late"); err == nil {
+			t.Fatalf("%s: the previous owner attached a late receipt", action)
+		}
+		f.reader.coins[i].Spent = false
+	}
+}

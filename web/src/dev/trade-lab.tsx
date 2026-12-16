@@ -5,7 +5,7 @@ import {Button,Field} from "../ui/controls";
 import {TradeRoom,type TradeRoomActions} from "../trade/TradeRoom";
 import {TradeNavigation} from "../trade/TradeNavigation";
 import {details, selectTradeAmount, type RulingApprovers} from "../trade/model";
-import {FinancialPending,type CaseChatEntry,type WalletReply} from "../wallet/types";
+import {FinancialPending,type CaseChatEntry,type ChatResult,type WalletReply} from "../wallet/types";
 import {LAB_SCENES,VIEWPORTS,LAB_SURFACES,LAB_SCENARIOS,LAB_TIME,labFixture,labRate,labCommand,labMessages,readSelection,normalizeSelection,selectionQuery,sceneInfo,type LabSelection,type SceneID,type TraderRole,type Viewport} from "./trade-scenes";
 import type {Trade} from "../protocol";
 import {MarketOffers,OwnedOffers,TradeList,ownOffer,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "../trade/TradeLists";
@@ -70,6 +70,7 @@ function TradePreview() {
   const [marketFilter,setMarketFilter]=useState<MarketFilter>(defaultMarketFilter);
   const actorFor=(current:Trade)=>actors[current.id]??fixture.actor;
   const messages=useMemo(()=>new Map<string,NonNullable<WalletReply["messages"]>>(),[]);
+  const chatResults=useMemo(()=>new Set<(result:ChatResult)=>void>(),[]);
   const caseMessages=useMemo(()=>new Map<string,CaseChatEntry[]>(),[]);
   const onTrade=(current:Trade)=>{
     setTrades(old=>old.some(value=>value.id===current.id)?old.map(value=>value.id===current.id?current:value):[...old,current]);
@@ -88,11 +89,15 @@ function TradePreview() {
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
       return {messages:after?rows.slice(rows.findIndex(row=>row.id===after)+1):[...rows]};
     },
-    sendTradeChat:async(current,text,notify)=>{
+    watchTradeChat:notify=>{
+      chatResults.add(notify);
+      return ()=>{chatResults.delete(notify);};
+    },
+    sendTradeChat:async(current,text)=>{
       const rows=messages.get(current.id)??(initial.scenario==="empty"?[]:labMessages(current));
       const id=`lab-message-${rows.length}`;
       messages.set(current.id,[...rows,{id,actor:actorFor(current),text,pending:false}]);
-      setTimeout(()=>notify({id,trade:current.id,status:"delivered"}),0);
+      for(const notify of chatResults)notify({id,trade:current.id,status:"delivered"});
       return {id};
     },
     caseChat:async(current,after,message)=>{

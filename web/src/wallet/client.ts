@@ -77,7 +77,7 @@ globalThis.addEventListener?.("pageshow",event=>{if((event as PageTransitionEven
 let state: WalletState = { status: "loading", connected: false, ...(nativeTor?{torRoute}:{}) };
 const listeners = new Set<() => void>();
 const marketSubscribers=new Map<string,{change:(change:import("../protocol").Change)=>void;state:(error?:Error)=>void}>();
-const chatResults=new Map<string,(result:import("./types").ChatResult)=>void>();
+const chatResults=new Set<(result:import("./types").ChatResult)=>void>();
 const calls = new Map<
   string,
   { resolve: (reply: WalletReply) => void; reject: (error: Error) => void; display?: (reply: WalletReply) => void; resumeTicket?:string }
@@ -294,8 +294,8 @@ function start(): Worker {
     }
     if(event.data.state&&(state.status==="unlocked"||event.data.state.status!=="unlocked"))update(event.data.state);
     if(event.data.chat){
-      const chat=event.data.chat as import("./types").ChatResult,notify=chatResults.get(chat.id);
-      chatResults.delete(chat.id);notify?.(chat);return;
+      for(const notify of chatResults)notify(event.data.chat);
+      return;
     }
     if(event.data.serviceEvent){const update=event.data.serviceEvent,subscriber=marketSubscribers.get(update.observer);if(subscriber){if(update.change)subscriber.change(update.change);else subscriber.state(update.error?Object.assign(new Error(update.error),{code:update.code}):undefined);}return;}
     const call = calls.get(event.data.id);
@@ -513,10 +513,13 @@ export const wallet = {
   caseChat:async(trade:import("../protocol").Trade,after?:string,message?:{id:string;text:string})=>
     (await rpc({method:"caseChat",trade,after,message})).caseChat!,
   tradeChat:(trade:import("../protocol").Trade,after?:string,admissionOnly?:boolean)=>rpc({method:"tradeChat",trade,after,admissionOnly}),
-  async sendTradeChat(trade:import("../protocol").Trade,text:string,notify:(result:import("./types").ChatResult)=>void){
+  watchTradeChat(notify:(result:import("./types").ChatResult)=>void){
+    chatResults.add(notify);
+    return ()=>{chatResults.delete(notify);};
+  },
+  async sendTradeChat(trade:import("../protocol").Trade,text:string){
     const {chatSaved}=await rpc({method:"tradeChat",trade,text});
     if(!chatSaved)throw new Error("The message could not be saved.");
-    chatResults.set(chatSaved.id,notify);
     return chatSaved;
   },
   tradeObserved:(trade:import("../protocol").Trade)=>send({method:"tradeObserved",trade}),
