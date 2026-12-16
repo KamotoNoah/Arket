@@ -10,7 +10,7 @@ import {installOwnedContract} from "./trade";
 import {SingleKey,verifyTapscriptSignatures,Transaction} from "@arkade-os/sdk";
 import {schnorr,secp256k1} from "@noble/curves/secp256k1.js";
 import {hex} from "../protocol";
-import {sharedIntentRepository} from "./input-exclusions";
+import {InputExclusions} from "./input-exclusions";
 import type {FinancialOperation} from "./financial";
 
 test("SDK escrow and wallet identities sign messages without crypto.subtle",async t=>{
@@ -48,7 +48,7 @@ for(const delegated of [false,true])for(const interrupted of ["submit","finalize
     override async *getSubscription(){}
   }("https://fixture.invalid");
   const excluded:FinancialOperation[]=[];
-  let storage={walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:sharedIntentRepository(new InMemoryIntentRepository(),()=>excluded)};
+  let storage={walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InputExclusions(()=>({operations:excluded,reservations:{inputs:[]}})).share(new InMemoryIntentRepository())};
   const open=(identity:typeof keys.bitcoin,stores=storage)=>Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity,walletMode:"hd",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,onchainProvider:{...arkOnly,getCoins:async()=>[]},storage:stores});
   let wallet=await open(keys.bitcoin);t.after(async()=>{await wallet.dispose();});
   const handler=delegated?DelegateContractHandler:DefaultContractHandler;
@@ -77,7 +77,7 @@ for(const delegated of [false,true])for(const interrupted of ["submit","finalize
   }
   // Public API gap: a phrase with EMPTY SDK storage has no pending flag. Even
   // supplying exact public VTXOs does not ask the operator about pending work.
-  await wallet.dispose();storage=undefined!;wallet=await open(deriveKeys(phrase).bitcoin,{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InMemoryIntentRepository()});
+  await wallet.dispose();storage=undefined!;wallet=await open(deriveKeys(phrase).bitcoin,{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InputExclusions(()=>undefined).share(new InMemoryIntentRepository())});
   // The retained marketplace adapter uses these public locators, rather than
   // an old signer instance or a second wallet, for exact checkpoint recovery.
   const address=sdk.script.address(wallet.network.hrp,sdk.operatorKey).encode();

@@ -5,7 +5,6 @@ import {arkFixtureInfo,emptyArkBalance} from "../../test/ark-fixture";
 import { arkOnlyHistory, arkSnapshot, localArkSnapshot, PinnedArkProvider, walletNetwork, arkOnly, configureWalletNetwork } from "./ark";
 import {ArkAddress,CachingArkProvider,InMemoryContractRepository,InMemoryWalletRepository,RestIndexerProvider,SingleKey,Wallet,type ArkProvider} from "@arkade-os/sdk";
 import type {FinancialJournal,FinancialRecord,FinancialOperation} from "./financial";
-import {sharedIntentRepository} from "./input-exclusions";
 import {InMemoryIntentRepository} from "@arkade-os/sdk";
 import type {WriterClient} from "./writer";
 import {offchainFixture,takeStanding} from "../../test/offchain-fixture";
@@ -78,7 +77,7 @@ for(const kind of ["claim","fund","refund"] as const)test(`retired Lightning ${k
   const operations=new Map([[id,operation]]),bytes=JSON.stringify(saved);
   let transport=0,writes=0;
   t.mock.method(globalThis,"fetch",async()=>{transport++;throw new Error("Retired execution must not contact a provider.");});
-  const journal={operations,saved:async()=>saved,prepare:async()=>{writes++;throw new Error("Do not change signed records.");}} as unknown as FinancialJournal;
+  const journal={operations,reservations:{inputs:[]},saved:async()=>saved,prepare:async()=>{writes++;throw new Error("Do not change signed records.");}} as unknown as FinancialJournal;
   const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture");
   provider.wallet={} as Wallet;
   await assert.rejects(provider.resume(id),/payment contains unsupported instructions/);
@@ -86,7 +85,7 @@ for(const kind of ["claim","fund","refund"] as const)test(`retired Lightning ${k
   assert.equal(writes,0);
   assert.equal(JSON.stringify(saved),bytes);
   assert.equal(operations.get(id),operation);
-  const repository=sharedIntentRepository(new InMemoryIntentRepository(),()=>operations.values());
+  const repository=provider.exclusions.share(new InMemoryIntentRepository());
   assert.deepEqual(await repository.getLockedVtxoOutpoints(),[{txid:sdk.root.id,vout:0}]);
 });
 
@@ -341,9 +340,9 @@ test("session replacement during the SDK pending read starts no payment",async()
 
 test("unknown retained inputs stop ordinary signing before SDK state or selection",async()=>{
   const operations=new Map([["unknown",{id:"unknown",status:"uncertain",stages:new Map()}]]);
-  const provider=new PinnedArkProvider(walletNetwork.url,()=>({operations} as unknown as FinancialJournal),"fixture");
+  const provider=new PinnedArkProvider(walletNetwork.url,()=>({operations,reservations:{inputs:[]}} as unknown as FinancialJournal),"fixture");
   let reads=0;
-  provider.wallet={walletRepository:{getWalletState:async()=>{reads++;return null;}},
+  provider.wallet={intentRepository:provider.exclusions.share(new InMemoryIntentRepository()),walletRepository:{getWalletState:async()=>{reads++;return null;}},
     getSpendableVtxos:async()=>{reads++;return [];},send:async()=>{reads++;return "";}} as unknown as Wallet;
   await assert.rejects(provider.send("not reached","1000"),/saved operation inputs cannot be established/);
   assert.equal(reads,0);
@@ -436,21 +435,56 @@ test("swap recovery can read its own exact pending response", async t => {
   assert.deepEqual(await provider.getPendingTxs({message:{type:"get-pending-tx",expire_at:0},proof:"fixture"}), [response]);
 });
 
-test("retained SDK inputs are checked again at first dispatch", async t => {
+test("a reservation arriving during the pending write stops ordinary dispatch and unrestricted recovery",async t=>{
+  const sdk=await offchainFixture(),point={txid:sdk.root.id,vout:0};
+  const inputs:typeof point[]=[],journal={operations:new Map(),reservations:{inputs}} as unknown as FinancialJournal;
+  const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture");
+  const transport=t.mock.method((await import("@arkade-os/sdk")).RestArkProvider.prototype,"submitTx",async()=>assert.fail("unexpected submission"));
+  provider.wallet={
+    intentRepository:provider.exclusions.share(new InMemoryIntentRepository()),
+    isTransactionBusy:()=>false,
+    getContractManager:async()=>({
+      getContractsWithVtxos:async()=>[{vtxos:[point]}],
+      annotateVtxos:async()=>assert.fail("no ordinary input is eligible"),
+    }),
+    finalizePendingTxs:async()=>assert.fail("an empty list would start unfiltered recovery"),
+  } as unknown as Wallet;
+  await assert.rejects(provider.submitWithRecovery(sdk.request.signedArkTx,sdk.request.checkpointTxs,async owner=>{
+    assert.equal(owner,"wallet");
+    inputs.push(point);
+  }),/another saved operation/);
+  assert.equal(transport.mock.callCount(),0);
+  assert.deepEqual(await provider.recoverOrdinary(),{pending:[],finalized:[]});
+  assert.equal(provider.preparing,false);
+});
+
+test("only the exact swap can reuse its attempt, and an overlapping escrow claim still blocks it", async t => {
   const {InMemoryAssetSwapRepository} = await import("@arkade-os/swap");
   const sdk = await offchainFixture();
-  let transmissions = 0;
-  t.mock.method(globalThis, "fetch", async () => {transmissions++;throw new Error("unexpected transport");});
+  const response=await sdk.transport.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
+  const transport=t.mock.method((await import("@arkade-os/sdk")).RestArkProvider.prototype,"submitTx",async()=>response);
   const swaps=new InMemoryAssetSwapRepository();
+  const point={txid:sdk.root.id,vout:0},inputs:typeof point[]=[];
+  const journal={operations:new Map(),reservations:{inputs}} as unknown as FinancialJournal;
+  const provider=new PinnedArkProvider(walletNetwork.url,()=>journal,"fixture",undefined,swaps);
+  const repo=provider.exclusions.share(new InMemoryIntentRepository());
+  provider.wallet={intentRepository:repo} as unknown as Wallet;
+  assert.deepEqual(await repo.getLockedVtxoOutpoints(),[]);
   const {fixtureSwap}=await import("../../test/swap-record");
   await swaps.saveSwapRecord(fixtureSwap("lightning_receive","reserved","pending",{attempts:[{
-    kind:"claim",binding:"binding",inputs:[{txid:sdk.root.id,vout:0,value:1000,recoverable:false}],checkpointTapscript:"script",
-    transaction:{id:"cd".repeat(32),phase:"submit_attempted",signedArkTx:"retained",checkpointTxs:[]},
+    kind:"claim",binding:"binding",inputs:[{...point,value:1000,recoverable:false}],checkpointTapscript:"script",
+    transaction:{id:sdk.built.arkTx.id,phase:"submit_attempted",...sdk.request},
   }]}));
-  const provider = new PinnedArkProvider(walletNetwork.url, () => undefined, "fixture", undefined, swaps);
-  provider.wallet = {} as Wallet;
   let markers=0;
   await assert.rejects(provider.submitWithRecovery(sdk.request.signedArkTx,sdk.request.checkpointTxs,async()=>{markers++;}),/saved Lightning attempt/);
   assert.equal(markers,0,"a local exclusion must not create an ordinary payment marker");
-  assert.equal(transmissions, 0);
+  assert.deepEqual(await provider.exclusions.ordinaryPending([response],repo),[]);
+  inputs.push(point);
+  const attempt=()=>provider.submitTx(sdk.request.signedArkTx,sdk.request.checkpointTxs);
+  await assert.rejects(attempt(),/another saved operation/);
+  assert.equal(transport.mock.callCount(),0);
+  inputs.pop();
+  assert.equal(await attempt(),response);
+  assert.equal(transport.mock.callCount(),1);
+  assert.deepEqual(await repo.getLockedVtxoOutpoints(),[point]);
 });

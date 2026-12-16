@@ -128,7 +128,7 @@ A taker's signed attempt to accept an offer by contributing Ark funds. The offer
 The taker's pre-signed return of their full contribution if their funded take loses or can no longer match. A missed pairing after a match needs a separate signed claim.
 
 **Match**:
-The coordinator's atomic commitment of one take, which fixes the accepted terms. It does not start the payment window.
+The coordinator's atomic commitment of one take, which fixes the accepted terms. The time of the final eligibility check starts the funding window. Payment readiness starts the payment window.
 
 **Pairing**:
 The maker's transfer of the full publication bond into trade escrow after a match. A seller-maker adds the principal in the same transaction. A seller-taker already supplied it when taking the offer.
@@ -140,7 +140,7 @@ Sats held in the seller’s own wallet when **Fund sales automatically** is on f
 The maker-chosen time, counted from matching, within which funding should be complete.
 
 **Funding closure**:
-The taker's signed claim to return their contribution and apply the agreed penalty if the maker misses the pairing deadline. A pending pairing must first be reconciled.
+The taker's signed claim to recover their full contribution if the maker misses the pairing deadline. The agreed penalty on the maker's deposit settles separately. A pending pairing must first be reconciled.
 
 **Maker deposit timeout**:
 The [absolute time lock](ARCHITECTURE.md#funding-deadline-and-returns) on the unpaired maker bond. After the last possible match time plus the funding window, the arbitrator and provider can spend that bond together. This can be later than the matched trade's funding deadline.

@@ -421,7 +421,7 @@ func checkLocalTakeReturns(t *testing.T, ctx context.Context, authority *market.
 			t.Fatal("incorrect return terms", role, err)
 		}
 		coins := check(terms.Locks)
-		refund, err := authority.SignLosingTakeReturn(ctx, lost.Offer, lost.Signed, coins[0].ExpiresAt, time.Now())
+		refund, err := authority.SignLosingTakeReturn(ctx, lost.Offer, lost.Signed, terms.Operator, coins[0].ExpiresAt, time.Now())
 		if err != nil {
 			t.Fatal("return authorization", role, err)
 		}

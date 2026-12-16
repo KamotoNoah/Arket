@@ -41,6 +41,10 @@ func (a *Authority) SignRate(ctx context.Context, q RateQuote) (RateQuote, error
 	return q, err
 }
 func VerifyRate(q RateQuote, key string, fresh bool) error {
+	return verifyRateAt(q, key, fresh, time.Now())
+}
+
+func verifyRateAt(q RateQuote, key string, fresh bool, at time.Time) error {
 	public, err := Key(key)
 	if err != nil {
 		return err
@@ -55,7 +59,7 @@ func VerifyRate(q RateQuote, key string, fresh bool) error {
 	}
 	digest := sha256.Sum256(RateBytes(q))
 	asOf, err := time.Parse(time.RFC3339Nano, q.AsOf)
-	if err != nil || !signature.Verify(digest[:], public) || (q.Source != MarketRateSource && q.Source != "Yadio") || !decimalRate.MatchString(q.Rate) || fresh && (asOf.After(time.Now().Add(2*time.Minute)) || time.Since(asOf) > RateQuoteLifetime) {
+	if err != nil || !signature.Verify(digest[:], public) || (q.Source != MarketRateSource && q.Source != "Yadio") || !decimalRate.MatchString(q.Rate) || fresh && (asOf.After(at.Add(2*time.Minute)) || at.Sub(asOf) > RateQuoteLifetime) {
 		return errors.New("invalid or stale exchange rate")
 	}
 	_, err = SatsForFiat("1", q, 0)

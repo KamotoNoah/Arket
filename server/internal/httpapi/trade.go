@@ -264,6 +264,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 	}
 	var sdkTime time.Duration
 	var commit func(*market.TradeDetails) error
+	var fundedTake market.FundedTake
 	var requiredUntil, observedExpiry time.Time
 	observe := func(locks []market.Lock) bool {
 		begin := time.Now()
@@ -362,27 +363,30 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		}
 		t.State = next
 	case "match":
-		if d.Operator != operator {
-			failure = &applicationError{409, "take_expired", "This offer needs a new Ark signer. Check the saved return."}
-			return
-		}
 		candidate, terms, take, err := a.TradeAuthority.ValidateTakeReturn(t, signed)
 		if err != nil {
 			reject("the direct take differs from its exact contribution or return authorization.")
 			return
 		}
-		if _, err := market.SettlementAmounts(candidate); err != nil {
+		review := market.TakeReview{Candidate: candidate, Terms: terms, ActiveSigner: operator}
+		switch review.Eligibility(t, d, c.ExpectedRevision, time.Now()) {
+		case market.TakeEligible:
+		case market.TakeRetiredSigner:
+			failure = &applicationError{409, "take_expired", "This offer needs a new Ark signer. Check the saved return."}
+			return
+		case market.TakeDust:
 			failure = &applicationError{409, "take_expired", "The current rate leaves a settlement output below 330 sats. Check the saved return."}
 			return
-		}
-		if t.State != "listed" || market.OfferExpired(d, time.Now().Unix()) ||
-			market.VerifyRate(*take.Rate, d.Arbiter, true) != nil {
+		case market.TakeExpired:
 			failure = &applicationError{409, "take_expired", "This take can no longer match. Check the saved return."}
 			return
+		default:
+			reject("the original offer terms could not be verified.")
+			return
 		}
-		takeObservedAt := a.now()
+		takeObservedAt := time.Now()
 		var takeObservedUntil time.Time
-		requiredUntil = time.Unix(takeObservedAt+d.DirectFunding.FundingWindow+terms.CoverageWindow(terms.PaymentMethod)+terms.ReserveSeconds(), 0)
+		requiredUntil = time.Unix(terms.TakeCoverageUntil(takeObservedAt.Unix()), 0)
 		maker, err := fundingOutputs(t, d, d.Locks)
 		if err != nil {
 			reject("exact maker bond differs.")
@@ -424,41 +428,15 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 			reject("exact maker bond is not currently available.")
 			return
 		}
-		observedExpiry, err = fundingExpiry(makerCoins, requiredUntil, false)
+		makerExpiry, err := fundingExpiry(makerCoins, requiredUntil, false)
 		if err != nil {
 			reject(err.Error())
 			return
 		}
-		if takeObservedUntil.Before(observedExpiry) {
-			observedExpiry = takeObservedUntil
-		}
-		terms.Locks = append(slices.Clone(d.Locks), take.Locks...)
-		t, d = candidate, terms
-		if d.Window < market.MinWindow || t.TradeWindow == nil || int64(*t.TradeWindow) != d.Window {
-			reject("this saved offer lacks its signed settlement window; the maker must publish a new offer.")
-			return
-		}
-		d.TakerConsent = &signed
-		// Matching fixes the amount and the agreed duration but does not start
-		// the payment clock: the trade has no readiness timestamp or deadline
-		// until the verified payout transition secures it.
-		t.State = "matched"
-		commit = func(next *market.TradeDetails) error {
-			next.MatchedAt = a.now()
-			next.FundingDeadline = next.MatchedAt + next.DirectFunding.FundingWindow
-			if next.MatchedAt > next.LatestMatchAt || takeObservedAt > next.MatchedAt || !market.TakeCoversMatch(*next, observedExpiry.Unix(), next.MatchedAt) {
-				return errors.New("the direct take no longer covers both funding and payment windows")
-			}
-			observation, err := a.TradeAuthority.SignTakeObservation(ctx, c, takeObservedAt, takeObservedUntil.Unix())
-			if err != nil {
-				return err
-			}
-			consent := *next.TakerConsent
-			consent.TakeObservation = &observation
-			next.TakerConsent = &consent
-			proof, err := a.TradeAuthority.SignMatch(ctx, c.TradeId, *next)
-			next.MatchProof = &proof
-			return err
+		fundedTake = market.FundedTake{
+			Review: review, Consent: signed, Authority: a.TradeAuthority,
+			ObservedAt: takeObservedAt, MakerExpiry: makerExpiry, TakerExpiry: takeObservedUntil,
+			FixtureOnlyClockOffset: a.FixtureOnlyClockOffset,
 		}
 	case "pair_bond":
 		if c.ExpectedRevision != t.Revision {
@@ -1083,7 +1061,7 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		reject("unknown command.")
 		return
 	}
-	if c.Action != "pause" && c.Action != "resume" {
+	if c.Action != "pause" && c.Action != "resume" && c.Action != "match" {
 		market.PutDetails(&t, d)
 	}
 	var chat *wire.SignedTradeCommand
@@ -1091,9 +1069,12 @@ func (a *API) applyAuthenticatedTrade(ctx context.Context, signed wire.SignedTra
 		chat = &signed
 	}
 	var out store.Result
-	if c.Action == "ruling" {
+	switch c.Action {
+	case "ruling":
 		out, e = a.Store.ApplyReviewedRuling(ctx, c, t, observedExpiry, reviewed)
-	} else {
+	case "match":
+		out, e = a.Store.ApplyFundedTake(ctx, fundedTake, window)
+	default:
 		out, e = a.Store.ApplyTrade(ctx, c, t, chat, observedExpiry, window, commit)
 	}
 	if e != nil {

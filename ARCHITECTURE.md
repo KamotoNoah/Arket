@@ -183,7 +183,7 @@ reservations.
 | Interrupted escrow renewal and registration checkpoints | `server/internal/httpapi/renewal_recovery.go`, `server/internal/store/trade.go` |
 | Live listings and the public offline cache | `web/src/trade/listings.ts` |
 | Private trade projection and worker notifications | `web/src/trade/owned-trades.ts` |
-| Observer read coalescing | `web/src/trade/market-reads.ts` |
+| Observer read coalescing, retries and warnings | `web/src/trade/market-reads.ts` |
 | Trade follow-up rules, room sync and wallet scheduling | `web/src/trade/follow-up.ts`, `web/src/trade/useTradeSync.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Trader chat drafts, message delivery feedback and history | `web/src/trade/trade-chat.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
@@ -220,8 +220,14 @@ one observer pass. Active trades go first. Recent trades, history, room reads
 and recipient checks share the result for each trade. A successful retry clears
 only that trade’s warning. The channel handles challenges and token replacement.
 
-`web/src/trade/market-reads.ts` owns page coverage, in-flight reads and retries
-within one observer pass. The active snapshot can stop at 50 trades or 4 MiB.
+`web/src/trade/market-reads.ts` tracks each read's coverage, retries and warning
+within one observer pass. Market shows listing failures. Trades and Activity
+show private read failures. A successful read or a complete reply that covers
+the requested revision clears only that read's warning. Opening a public offer
+also requires its signed details, so an opening error follows the selection.
+Replacing the observer drops the old warnings and cancels its retries.
+
+The active snapshot can stop at 50 trades or 4 MiB.
 After all grants arrive, the replacement page supersedes the provisional page.
 The client checks previously active or pending trades still missing from the
 authenticated reads. The same revision can satisfy that check. A live change
@@ -366,12 +372,14 @@ admission, report that no trade records need backing up yet. Backup verification
 certify marketplace admission, and a pending admission retry stays with the admission
 owner rather than repeating a completed archive audit.
 
-Shared exclusions (`web/src/wallet/input-exclusions.ts`) merge marketplace reservations,
-native SDK intents, unresolved swap attempts and known retained inputs, rechecked at
-dispatch in both trade and maintenance directions. Unknown bindings conservatively fence
-effects; known bindings reserve only those exact inputs. Trade funding saves its exact
-inputs in the market journal before disclosure; resuming a trade never sets or clears an
-ordinary-payment marker.
+Shared exclusions (`web/src/wallet/input-exclusions.ts`) combine the current
+financial journal, escrow reservations, native SDK intents and unresolved swap
+attempts. Each exception applies to its own source. Seller pairing can use its
+publication's sale reserve only while no other claim covers that outpoint.
+Registration checks all other claims before and after saving the attempted SDK
+intent. Unknown bindings pause spending. Known bindings reserve only their
+exact inputs. Trade funding saves its inputs in the market journal before
+disclosure. Resuming a trade never sets or clears an ordinary-payment marker.
 
 Seller funding and paid escrow renewal each reserve inputs under the original
 signed command. The wallet reconstructs a missing command slot from the encrypted
@@ -771,6 +779,16 @@ An unresolved signed batch stays reserved and may require provider reconciliatio
 [coordinator](server/internal/deployment/signers.go) pin one active signer and
 an ordered list of retired keys per network. New deposits and matches require
 the active key. An unmatched maker can request the deposit back and relist.
+Preparation, match and take return share the
+[funded take eligibility rules](server/internal/market/take.go). A retired
+signer rules out a match even with a fresh rate. The coordinator observes both
+outputs before locking the trade. After acquiring the trade, operation and
+standing locks, it samples one decision time. The market checks the listing,
+signed rate, latest match time and both output lifetimes at that instant.
+The same instant sets the signed match time and starts the funding window.
+The take observation keeps its original time and the taker's output expiry.
+The winner, trade and command receipt commit together. A winning take or
+uncertain funding cannot receive a return authorization.
 Saved operations keep their original terms for reconciliation.
 A funded escrow can move forward to the active key before its usual renewal window
 when Ark still advertises the old key and permits migration. One participant
@@ -988,6 +1006,14 @@ timeout at `latestMatchAt + fundingWindow`, fixed before the maker funds.
 Once that time lock matures, the arbitrator and Ark provider can jointly spend
 the unpaired deposit without another maker signature. The coordinator checks
 the signed terms to distinguish an unmatched return from a timeout penalty.
+
+The [trade review](web/src/trade/signing.ts) captures the taker's choice
+and amounts together. When funding closure becomes available, a voluntary
+cancellation review expires even at the same trade revision. The room checks
+at confirmation and after wallet preparation. The wallet checks again before
+signing a new command. The taker reviews the full return and the separate
+share of the maker's deposit before confirming. Retries of a signed command
+keep its exact bytes.
 
 The taker's signed claim races pairing under the trade lock. A successful claim
 reserves the original publication outpoint and commits the penalty transaction

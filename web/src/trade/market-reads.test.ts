@@ -15,7 +15,7 @@ function hold() {
 test("equal hints join a held detail read; only the newest uncovered revision follows",async()=>{
   const held=hold(),loads:bigint[]=[];
   let loaded=0n;
-  const reads=marketReads({current:()=>true,failed:(_key,error)=>{throw error;},recovered:()=>{}});
+  const reads=marketReads({current:()=>true,failed:error=>{throw error;}});
   const request=(revision:bigint)=>reads.refresh("detail:a",{revision,satisfied:()=>loaded>=revision,load:async()=>{
     loads.push(revision);
     if(revision===1n)await held.promise;
@@ -35,13 +35,81 @@ test("equal hints join a held detail read; only the newest uncovered revision fo
 test("a late failure cannot retry or update a replaced observer",async()=>{
   const held=hold();
   let current=true,failures=0;
-  const reads=marketReads({current:()=>current,failed:()=>{failures++;return true;},recovered:()=>{}});
+  const reads=marketReads({current:()=>current,failed:()=>{failures++;return {retry:true};}});
   const read=reads.refresh("detail:a",{satisfied:()=>false,load:async()=>{await held.promise;throw new Error("offline");}});
   await Promise.resolve();
   current=false;
   held.release();await read;
   assert.equal(failures,0);
   reads.close();
+});
+
+test("warnings stay with their own read even when several read failures have the same message",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const warnings:{publicError:string;privateError:string}[]=[];
+  const grantRetry=new Error("Grant retry");
+  const reads=marketReads({
+    current:()=>true,
+    failed:error=>({retry:error===grantRetry,silent:error===grantRetry}),
+    warnings:state=>warnings.push(state),
+  });
+  let calls=0;
+  const fail=(key:string,error=new Error("Access denied"))=>reads.refresh(key,{
+    satisfied:()=>false,load:async()=>{calls++;throw error;},
+  });
+  const succeed=(key:string)=>reads.refresh(key,{satisfied:()=>false,load:async()=>{}});
+  await fail("listing:a");
+  await fail("detail:a");
+  await fail("recipient:b");
+  t.mock.timers.tick(5_000);await setImmediate();
+  assert.equal(calls,3);
+  assert.deepEqual(warnings.at(-1),{publicError:"Access denied",privateError:"Access denied"});
+  await succeed("detail:a");
+  await succeed("listing:a");
+  await fail("updates:a",new Error("Unavailable updates"));
+  await fail("recent",grantRetry);
+  await succeed("recent");
+  assert.deepEqual(warnings.at(-1),{publicError:"",privateError:"Access denied"});
+  await succeed("recipient:b");
+  assert.deepEqual(warnings.at(-1),{publicError:"",privateError:""});
+  reads.close();
+});
+
+test("recovering a saved trade leaves the listing warning throughout its next retry",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const warnings:{publicError:string;privateError:string}[]=[];
+  const pass=marketReads({current:()=>true,failed:()=>({retry:true}),warnings:state=>warnings.push(state)});
+  const held=hold();
+  let listings=0,details=0;
+  await pass.refresh("listing:a",{satisfied:()=>false,load:async()=>{
+    if(++listings===1)throw Error("Offer unavailable");
+    await held.promise;
+  }});
+  await pass.refresh("detail:b",{satisfied:()=>false,load:async()=>{
+    if(++details===1)throw Error("Trade unavailable");
+  }});
+  t.mock.timers.tick(500);await setImmediate();
+  assert.equal(details,2);
+  assert.equal(listings,2);
+  assert.deepEqual(warnings.at(-1),{publicError:"Offer unavailable",privateError:""});
+  held.release();await setImmediate();
+  assert.deepEqual(warnings.at(-1),{publicError:"",privateError:""});
+  pass.close();
+});
+
+test("a failed detail without automatic retry clears only when its promised revision is covered",async()=>{
+  const warnings:string[]=[];
+  const pass=marketReads({current:()=>true,failed:()=>({retry:false}),warnings:state=>warnings.push(state.privateError)});
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
+  const reads=privateTradeReads({pass,projection,previous:[],load:async()=>{throw Error("Unavailable");}});
+  await reads.observe("a",9n);
+  reads.publish(row("a","8"));
+  await reads.observe("a",8n);
+  reads.page("history",[{...row("a","9"),details:undefined}]);
+  assert.deepEqual(warnings,["Unavailable"]);
+  reads.page("recent",[row("a","9")]);
+  assert.deepEqual(warnings,["Unavailable",""]);
+  pass.close();
 });
 
 test("recipient checks cannot cover details and only rejected worker notifications reopen",async()=>{
@@ -133,7 +201,7 @@ test("a case reply joins an older read but opens the dispute or a later trade st
 test("room and notification share reads while checking independent freshness targets",async()=>{
   const held=hold();
   let calls=0;
-  const pass=marketReads({current:()=>true,failed:(_,e)=>{throw e;},recovered:()=>{}});
+  const pass=marketReads({current:()=>true,failed:error=>{throw error;}});
   const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
   const results:string[]=[];
   const read=privateTradeReads({pass,projection,previous:[],load:async id=>{
@@ -158,20 +226,20 @@ function row(id:string,revision="7",state:Trade["state"]="matched"){
 function observer(previous:Trade[],load:(id:string)=>Promise<Trade>){
   const projection=ownedTrades({publish:()=>{},notifyWorker:async()=>{}});
   projection.apply("active",previous);
-  const failures:string[]=[],recoveries:string[]=[];
+  const warnings:string[]=[];
   const pass=marketReads({current:()=>true,
-    failed:(_,error)=>{failures.push((error as Error).message);return true;},
-    recovered:key=>{recoveries.push(key);},
+    failed:()=>({retry:true}),
+    warnings:state=>warnings.push(state.privateError),
   });
   const reads=privateTradeReads({pass,projection,previous,load});
-  return {reads,projection,failures,recoveries,pass};
+  return {reads,projection,warnings,pass};
 }
 
 test("a partial page verifies only supplied rows and omitted details can stay unchanged",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   const previous=["first","next","recent","unchanged","finished","denied"].map(id=>row(id));
   const calls:string[]=[];
-  const {reads,projection,failures,pass}=observer(previous,async id=>{
+  const {reads,projection,warnings,pass}=observer(previous,async id=>{
     calls.push(id);return id==="finished"?row(id,"8","completed"):row(id);
   });
   const grants=reads.priority([]);
@@ -183,7 +251,7 @@ test("a partial page verifies only supplied rows and omitted details can stay un
   assert.deepEqual(await reads.reconcile(grants),[]);
   t.mock.timers.tick(10_000);await setImmediate();
   assert.deepEqual(calls,["unchanged","finished"]);
-  assert.deepEqual(failures,[]);
+  assert.deepEqual(warnings,[]);
   assert.equal(projection.get("unchanged")?.revision,"7");
   assert.equal(projection.get("finished")?.state,"completed");
   pass.close();
@@ -192,7 +260,7 @@ test("a partial page verifies only supplied rows and omitted details can stay un
 test("cached hints and recipient checks never prove pending details, and a failed check retries",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   const calls:string[]=[];
-  const {reads,projection,failures,recoveries,pass}=observer([],async id=>{
+  const {reads,projection,warnings,pass}=observer([],async id=>{
     calls.push(id);
     if(calls.length===1)throw Error("busy");
     return row(id,"7","completed");
@@ -204,11 +272,11 @@ test("cached hints and recipient checks never prove pending details, and a faile
   reads.page("active",[]);
   assert.equal(reads.known(),undefined);
   assert.deepEqual(await reads.reconcile(grants),["other"]);
-  assert.deepEqual(failures,["busy"]);
+  assert.deepEqual(warnings,["busy"]);
   assert.equal(projection.hasRevision("detail","pending"),false);
   t.mock.timers.tick(500);await setImmediate();
   assert.deepEqual(calls,["pending","pending"]);
-  assert.deepEqual(recoveries,["detail:pending"]);
+  assert.equal(warnings.at(-1),"");
   assert.equal(projection.get("pending")?.state,"completed");
   pass.close();
 });
@@ -216,15 +284,15 @@ test("cached hints and recipient checks never prove pending details, and a faile
 test("an omitted row's check and older duplicate hints cannot erase a real revision retry",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   let calls=0;
-  const {reads,projection,failures,recoveries,pass}=observer([row("a")],async id=>row(id,++calls<=2?"7":"8"));
+  const {reads,projection,warnings,pass}=observer([row("a")],async id=>row(id,++calls<=2?"7":"8"));
   await reads.observe("a",8n);
-  assert.deepEqual(failures,["Trade update is still loading."]);
+  assert.deepEqual(warnings,["Trade update is still loading."]);
   await reads.reconcile(new Set(["a"]));
   await reads.observe("a",7n);
   assert.equal(calls,2);
   t.mock.timers.tick(500);await setImmediate();
   assert.equal(calls,3);
-  assert.deepEqual(recoveries,["detail:a"]);
+  assert.equal(warnings.at(-1),"");
   assert.equal(projection.get("a")?.revision,"8");
   pass.close();
 });
@@ -232,7 +300,7 @@ test("an omitted row's check and older duplicate hints cannot erase a real revis
 test("live changes during a reconnect check still require the promised revision",async()=>{
   const held=hold();
   let calls=0;
-  const {reads,projection,failures,pass}=observer([row("a")],async id=>{
+  const {reads,projection,warnings,pass}=observer([row("a")],async id=>{
     if(++calls===1){await held.promise;return row(id);}
     return row(id,"9","completed");
   });
@@ -242,7 +310,7 @@ test("live changes during a reconnect check still require the promised revision"
   held.release();
   await Promise.all([reconnect,next,latest]);
   assert.equal(calls,2);
-  assert.deepEqual(failures,[]);
+  assert.deepEqual(warnings,[]);
   assert.equal(projection.get("a")?.revision,"9");
   pass.close();
 });
@@ -250,18 +318,18 @@ test("live changes during a reconnect check still require the promised revision"
 test("a summary cannot settle an omitted detail check, but a complete action reply can",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   let calls=0;
-  const {reads,projection,failures,recoveries,pass}=observer([row("a")],async id=>{
+  const {reads,projection,warnings,pass}=observer([row("a")],async id=>{
     calls++;
     return {...row(id),details:undefined};
   });
   reads.page("history",[{...row("a"),details:undefined}]);
   await reads.reconcile(new Set(["a"]));
-  assert.deepEqual(failures,["Missing trade details."]);
+  assert.deepEqual(warnings,["Missing trade details."]);
   reads.publish(row("a","8","completed"));
   t.mock.timers.tick(500);await setImmediate();
   assert.equal(calls,1);
   assert.equal(projection.get("a")?.revision,"8");
-  assert.deepEqual(recoveries,["detail:a"]);
+  assert.equal(warnings.at(-1),"");
   pass.close();
 });
 
@@ -270,7 +338,7 @@ test("a reconnect never joins a held detail read from the preceding pass",async(
   const {reads,projection,pass}=observer(previous,async id=>{await held.promise;return row(id,"99");});
   const old=reads.observe("a",8n);
   await setImmediate();pass.close();
-  const next=marketReads({current:()=>true,failed:(_,error)=>{throw error;},recovered:()=>{}});
+  const next=marketReads({current:()=>true,failed:error=>{throw error;}});
   const fresh=privateTradeReads({pass:next,projection,previous,load:async id=>row(id,"8","completed")});
   await fresh.reconcile(new Set(["a"]));
   held.release();await old;

@@ -332,7 +332,8 @@ function App() {
   const tradeView = tradesRoute ? "active" : "history";
   const marketRoute=route==="Market"||tradesRoute||route==="Activity"&&!walletView;
   const marketProblem=marketRoute&&(!online||!!market.connectionError);
-  const marketReadError=online&&marketRoute&&!marketProblem?(route==="Market"?market.publicError:market.privateError):"";
+  const viewingOffers=route==="Market"||marketReview;
+  const marketReadError=online&&marketRoute&&!marketProblem?(viewingOffers?market.publicError:market.privateError):"";
   const activityPage = market.pages[tradeView];
   useEffect(() => {
     if (
@@ -477,7 +478,7 @@ function App() {
         {unlocked && marketReadError && (
           <div className="wallet-security-line" role="status">
             <span>{marketReadError}</span>
-            <Button variant="quiet" disabled={market.checking} onClick={market.reconnect}>{route==="Market"?"Retry offers":"Retry saved trades"}</Button>
+            <Button variant="quiet" disabled={market.checking} onClick={market.reconnect}>{viewingOffers?"Retry offers":"Retry saved trades"}</Button>
           </div>
         )}
         <div hidden={route !== "Home" && route !== "Settings"&&!receivingForTrade}>

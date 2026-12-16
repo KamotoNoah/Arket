@@ -283,7 +283,7 @@ func CheckLockedTrade(current, next wire.Trade, currentDetails TradeDetails, c w
 		return wire.Failure{Code: "draft_expired", Message: "This unfunded draft expired. Create a new offer."}
 	} else if c.Action == "discard" && !CanDiscardDraft(current, currentDetails, c, commandGeneration(c)) {
 		return wire.Failure{Code: "trade_state", Message: "Funding is reserved. Keep this draft and resume its exact operation."}
-	} else if (c.Action == "match" || c.Action == "resume") && OfferExpired(currentDetails, lockedAt) {
+	} else if c.Action == "resume" && OfferExpired(currentDetails, lockedAt) {
 		return wire.Failure{Code: "offer_expired", Message: "The public timer ended. This offer can no longer be accepted or resumed."}
 	} else if (c.Action == "funding" || c.Action == "publish") && current.State != "draft" {
 		return wire.Failure{Code: "trade_state", Message: "Only a draft offer can reserve its publication deposit."}
@@ -322,22 +322,9 @@ func CanCommitFundingClosure(current wire.Trade, d TradeDetails, actor string, p
 	return !p.MakerTimeout || CanCloseMakerTimeout(current, d, actor, at)
 }
 
-// CanCommitDirectTake rechecks the direct-take terms and observed output
-// expiry at the locked commit clock after the SQL winner/return fence.
-func CanCommitDirectTake(currentDetails, nextDetails TradeDetails, observedExpiry time.Time, returning bool, now int64) bool {
-	return !returning && nextDetails.DirectFunding != nil && currentDetails.DirectFunding != nil &&
-		*nextDetails.DirectFunding == *currentDetails.DirectFunding &&
-		nextDetails.TakerConsent != nil && nextDetails.AcceptedRate != nil &&
-		TakeCoversMatch(nextDetails, observedExpiry.Unix(), now) &&
-		VerifyRate(*nextDetails.AcceptedRate, currentDetails.Arbiter, true) == nil
-}
-
-func TakeCoversMatch(d TradeDetails, expiry, at int64) bool {
-	return d.DirectFunding != nil && expiry >= at+d.DirectFunding.FundingWindow+d.CoverageWindow(d.PaymentMethod)+d.ReserveSeconds()
-}
-
 // CommitLockedTrade applies the locked-row state and details mutations after
-// revision, receipt, standing and take/bitcoin SQL locks are established.
+// revision, receipt, standing and Bitcoin SQL locks are established. Matches
+// require the separate FundedTake decision, never a generic payout signer.
 func CommitLockedTrade(
 	current wire.Trade,
 	currentDetails TradeDetails,
@@ -405,21 +392,16 @@ func CommitLockedTrade(
 			return wire.Failure{Code: "revision_changed", Message: "Trade changed. Refresh before continuing the saved financial operation."}, nil
 		}
 	}
-	hasSigner := len(sign) > 0 && sign[0] != nil
-	if c.Action == "match" && !hasSigner {
+	if c.Action == "match" {
 		return wire.Failure{Code: "trade_state", Message: "The match is missing its signed funding proof."}, nil
 	}
-	if hasSigner {
+	if len(sign) > 0 && sign[0] != nil {
 		d, err := ReadDetails(*next)
 		if err != nil {
 			return wire.Failure{}, err
 		}
 		if err := sign[0](&d); err != nil {
 			return wire.Failure{Code: "trade_state", Message: "The exact payout authorization could not be signed. Its saved consent is retained."}, nil
-		}
-		if c.Action == "match" && (VerifyMatch(current.Id, d, currentDetails.Arbiter) != nil ||
-			d.TakerConsent == nil || d.TakerConsent.TakeObservation == nil) {
-			return wire.Failure{Code: "trade_state", Message: "The match is missing its signed funding proof."}, nil
 		}
 		PutDetails(next, d)
 	}

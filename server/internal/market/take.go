@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"arket/server/internal/deployment"
 	"arket/server/internal/wire"
 	btcwire "github.com/btcsuite/btcd/wire"
 )
@@ -102,7 +103,7 @@ func takeObservationDigest(c wire.TradeCommand, proof wire.TakeObservation) [32]
 	return sha256.Sum256(body)
 }
 
-func (a *Authority) SignTakeObservation(ctx context.Context, c wire.TradeCommand, observedAt, usableUntil int64) (wire.TakeObservation, error) {
+func (a *Authority) signTakeObservation(ctx context.Context, c wire.TradeCommand, observedAt, usableUntil int64) (wire.TakeObservation, error) {
 	proof := wire.TakeObservation{ObservedAt: observedAt, UsableUntil: usableUntil}
 	digest := takeObservationDigest(c, proof)
 	var err error
@@ -144,20 +145,159 @@ func takeReturnOutputs(t wire.Trade, d TradeDetails) ([]*btcwire.TxOut, error) {
 	return []*btcwire.TxOut{btcwire.NewTxOut(d.Locks[0].Value, pk)}, nil
 }
 
-// losingTake checks whether the signed attempt can still win this generation.
-// The caller serializes this decision with match and observes the outputs first.
-func losingTake(current, candidate wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload, coversMatch bool, now time.Time) bool {
+// TakeReview pairs the validated candidate and its selected terms with the
+// coordinator's active signer. The offer retains its original signer, even
+// when a saved contribution must be returned after a rotation.
+type TakeReview struct {
+	Candidate    wire.Trade
+	Terms        TradeDetails
+	ActiveSigner string
+}
+
+type TakeEligibility uint8
+
+const (
+	TakeUncertain TakeEligibility = iota
+	TakeEligible
+	TakeExpired
+	TakeRetiredSigner
+	TakeDust
+)
+
+// Eligibility is shared by preparation, match and return. Neither a missing
+// generation nor an unknown signer transition proves that a take lost.
+// Ark observation and the operation's winner/return fence are separate proofs.
+func (r TakeReview) Eligibility(current wire.Trade, d TradeDetails, expectedRevision string, at time.Time) TakeEligibility {
 	revision, revErr := Decimal(current.Revision)
-	expected, expectedErr := Decimal(signed.Command.ExpectedRevision)
-	if revErr != nil || expectedErr != nil || revision < expected || d.Generation != p.Generation ||
-		d.DirectFunding == nil {
-		return false
+	expected, expectedErr := Decimal(expectedRevision)
+	if revErr != nil || expectedErr != nil || revision < expected ||
+		current.Id != r.Candidate.Id || d.Generation == "" || d.Generation != r.Terms.Generation ||
+		d.Operator == "" || d.Operator != r.Terms.Operator || d.Arbiter != r.Terms.Arbiter ||
+		d.LatestMatchAt != r.Terms.LatestMatchAt ||
+		d.DirectFunding == nil || r.Terms.DirectFunding == nil || *d.DirectFunding != *r.Terms.DirectFunding ||
+		r.Terms.AcceptedRate == nil {
+		return TakeUncertain
 	}
-	if revision == expected && current.State == "listed" && !OfferExpired(d, now.Unix()) &&
-		VerifyRate(*p.Rate, d.Arbiter, true) == nil && coversMatch {
-		if _, err := SettlementAmounts(candidate); err == nil {
-			return false
+	if d.Operator != r.ActiveSigner {
+		if !deployment.SignerSuccessor(d.Operator, r.ActiveSigner) {
+			return TakeUncertain
 		}
+		return TakeRetiredSigner
+	}
+	if revision != expected || current.State != "listed" || current.Taker != nil ||
+		OfferExpired(d, at.Unix()) || at.Unix() > d.LatestMatchAt || verifyRateAt(*r.Terms.AcceptedRate, d.Arbiter, true, at) != nil {
+		return TakeExpired
+	}
+	if _, err := SettlementAmounts(r.Candidate); err != nil {
+		return TakeDust
+	}
+	return TakeEligible
+}
+
+func (d TradeDetails) TakeCoverageUntil(at int64) int64 {
+	return at + d.DirectFunding.FundingWindow + d.CoverageWindow(d.PaymentMethod) + d.ReserveSeconds()
+}
+
+func TakeCoversMatch(d TradeDetails, expiry, at int64) bool {
+	return d.DirectFunding != nil && expiry >= d.TakeCoverageUntil(at)
+}
+
+// A swept output cannot cover a match. A missing observation cannot justify
+// either a match or a return, even if the listing has already closed.
+type takeFunding struct {
+	expiry time.Time
+	swept  bool
+}
+
+func (r TakeReview) fundedEligibility(current wire.Trade, d TradeDetails, expectedRevision string, funding takeFunding, at time.Time) TakeEligibility {
+	if !funding.swept && funding.expiry.IsZero() {
+		return TakeUncertain
+	}
+	decision := r.Eligibility(current, d, expectedRevision, at)
+	if decision == TakeEligible && (funding.swept || !TakeCoversMatch(r.Terms, funding.expiry.Unix(), at.Unix())) {
+		return TakeExpired
+	}
+	return decision
+}
+
+// CanCommit rechecks eligibility and both observed output lifetimes once
+// the listing and the contribution's unique operation are locked.
+func (r TakeReview) CanCommit(current wire.Trade, d TradeDetails, observedExpiry time.Time, claimed bool, at time.Time) bool {
+	return !claimed && r.Terms.TakerConsent != nil &&
+		r.fundedEligibility(current, d, r.Terms.TakerConsent.Command.ExpectedRevision, takeFunding{expiry: observedExpiry}, at) == TakeEligible
+}
+
+// FundedTake retains the validated consent and the two lifetimes from one
+// Ark snapshot. The take observation attests only to the taker's output.
+type FundedTake struct {
+	Review                   TakeReview
+	Consent                  wire.SignedTradeCommand
+	Authority                *Authority
+	ObservedAt               time.Time
+	MakerExpiry, TakerExpiry time.Time
+	FixtureOnlyClockOffset   int64
+}
+
+// Commit uses one instant after the listing, operation and standing locks.
+// Only the funding clock starts here. Payment readiness requires a payout.
+func (f FundedTake) Commit(ctx context.Context, current wire.Trade, listed TradeDetails, claimed bool, standing int, at time.Time) (wire.Trade, wire.Failure) {
+	r := f.Review
+	next, consent := r.Candidate, f.Consent
+	c := consent.Command
+	invalid := wire.Failure{Code: "trade_state", Message: "The match is missing its signed funding proof."}
+	if f.Authority == nil || f.Authority.PublicKey != listed.Arbiter || c.Action != "match" || c.TradeId != current.Id ||
+		next.Taker == nil || *next.Taker != c.Actor || r.Terms.Window < MinWindow || next.TradeWindow == nil || int64(*next.TradeWindow) != r.Terms.Window {
+		return current, invalid
+	}
+	expiry := f.MakerExpiry
+	if f.TakerExpiry.Before(expiry) {
+		expiry = f.TakerExpiry
+	}
+	consent.Recovery = nil
+	r.Terms.TakerConsent = &consent
+	// The proofs carry wall time. A backwards clock step during a wait must
+	// not produce a signed observation later than the match.
+	if f.ObservedAt.IsZero() || f.ObservedAt.Round(0).After(at) || !r.CanCommit(current, listed, expiry, claimed, at) {
+		return current, wire.Failure{Code: "take_expired", Message: "The funded take no longer covers the exact review. Keep its recovery record."}
+	}
+
+	d := r.Terms
+	observedAt := f.ObservedAt.Unix()
+	d.MatchedAt = at.Unix()
+	if current.Fixture && f.FixtureOnlyClockOffset != 0 {
+		// Local timeout scenarios backdate both proofs. The signed rate and
+		// listing still have to qualify at the real admission instant above.
+		observedAt += f.FixtureOnlyClockOffset
+		d.MatchedAt += f.FixtureOnlyClockOffset
+		if OfferExpired(listed, d.MatchedAt) || d.MatchedAt > d.LatestMatchAt || !TakeCoversMatch(d, expiry.Unix(), d.MatchedAt) {
+			return current, invalid
+		}
+	}
+	d.FundingDeadline = d.MatchedAt + d.DirectFunding.FundingWindow
+	d.Locks = append(slices.Clone(listed.Locks), d.Locks...)
+	d.TakerStanding = StandingTier(standing)
+	observation, err := f.Authority.signTakeObservation(ctx, c, observedAt, f.TakerExpiry.Unix())
+	if err != nil {
+		return current, invalid
+	}
+	consent.TakeObservation = &observation
+	proof, err := f.Authority.SignMatch(ctx, current.Id, d)
+	d.MatchProof = &proof
+	if err != nil || VerifyMatch(current.Id, d, listed.Arbiter) != nil {
+		return current, invalid
+	}
+	next.State = "matched"
+	PutDetails(&next, d)
+	return next, wire.Failure{}
+}
+
+// The caller serializes this decision with match and observes the outputs
+// first. A different winner must have an authenticated match.
+func (r TakeReview) losingTake(current wire.Trade, d TradeDetails, signed wire.SignedTradeCommand, p TradePayload, funding takeFunding, now time.Time) bool {
+	switch r.fundedEligibility(current, d, signed.Command.ExpectedRevision, funding, now) {
+	case TakeExpired, TakeRetiredSigner, TakeDust:
+	default:
+		return false
 	}
 	if current.Taker != nil {
 		var accepted TradePayload
@@ -171,21 +311,21 @@ func losingTake(current, candidate wire.Trade, d TradeDetails, signed wire.Signe
 	return true
 }
 
-func (a *Authority) ValidateSweptTakeReturn(current wire.Trade, signed wire.SignedTradeCommand, refresh DisputeRefresh, now time.Time) error {
+func (a *Authority) ValidateSweptTakeReturn(current wire.Trade, signed wire.SignedTradeCommand, activeSigner string, refresh DisputeRefresh, now time.Time) error {
 	actual, err := ReadDetails(current)
 	if err != nil {
 		return err
 	}
 	candidate, d, p, err := a.ValidateTakeReturn(current, signed)
-	// A swept contribution cannot cover a new match window.
-	if err != nil || !losingTake(current, candidate, actual, signed, p, false, now) {
+	review := TakeReview{Candidate: candidate, Terms: d, ActiveSigner: activeSigner}
+	if err != nil || !review.losingTake(current, actual, signed, p, takeFunding{swept: true}, now) {
 		return errors.New("take cannot be returned")
 	}
 	d.Outcome = "take_return"
 	return ValidateDisputeRefresh(candidate, d, d.Locks, signed.Command.Actor, refresh)
 }
 
-func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade, signed wire.SignedTradeCommand, observedExpiry, now time.Time) (Submission, error) {
+func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade, signed wire.SignedTradeCommand, activeSigner string, observedExpiry, now time.Time) (Submission, error) {
 	actual, err := ReadDetails(current)
 	if err != nil {
 		return Submission{}, err
@@ -194,7 +334,8 @@ func (a *Authority) SignLosingTakeReturn(ctx context.Context, current wire.Trade
 	if err != nil {
 		return Submission{}, err
 	}
-	if observedExpiry.Before(now.Add(30*time.Second)) || !losingTake(current, candidate, actual, signed, p, TakeCoversMatch(terms, observedExpiry.Unix(), now.Unix()), now) {
+	review := TakeReview{Candidate: candidate, Terms: terms, ActiveSigner: activeSigner}
+	if observedExpiry.Before(now.Add(30*time.Second)) || !review.losingTake(current, actual, signed, p, takeFunding{expiry: observedExpiry}, now) {
 		return Submission{}, errors.New("only a losing take may use this return authorization")
 	}
 	return a.signPayout(ctx, *p.Payout)

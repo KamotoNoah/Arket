@@ -150,7 +150,16 @@ export async function marketReadProbe(){
   let result:unknown;
   if(operation==="challenge")result={nonce:"fixture",network:NETWORK,coordinator:COORDINATOR};
   else if(operation==="authenticate"){account=(payload as {public_key:string}).public_key;result={actor:account};}
-  else if(operation==="snapshot"){const {details,...summary}=current??{};result=recipientRows?{trades:(payload as {recent?:boolean}).recent?recipientRows.slice(1):[],cursor:"0"}:(payload as {listed:boolean}).listed?marketPage?await marketPage:{trades:marketRows,cursor:"0"}:{trades:account==="worker-retry"?[current]:["third","receipt"].includes(account)?[summary]:[],cursor:"0"};}
+  else if(operation==="snapshot"){
+   const {listed,recent}=payload as {listed?:boolean;recent?:boolean};
+   const {details,...summary}=current??{};
+   // These two accounts exercise summary-only rows outside the recent set.
+   // A recent snapshot can omit terms only for already supplied details.
+   const summaryOnly=!recent&&["third","receipt"].includes(account);
+   result=recipientRows?{trades:recent?recipientRows.slice(1):[],cursor:"0"}
+     :listed?marketPage?await marketPage:{trades:marketRows,cursor:"0"}
+     :{trades:account==="worker-retry"?[current]:summaryOnly?[summary]:[],cursor:"0"};
+  }
   else if(operation==="trade"||operation==="listing"){if(readFailure)throw Error("Fixture refresh unavailable.");result=recipientRows?recipientRows.find(row=>row.id===(payload as {id:string}).id):held?await held.promise:current;if(recipientRows&&(payload as {summary?:boolean}).summary){const {details,...summary}=result as Trade;result=summary;}}
   else if(operation==="authorize")result={};
   else throw Error("Unexpected market read fixture operation: "+operation);
@@ -216,7 +225,7 @@ export async function marketReadProbe(){
   await act(async()=>root.render(<Screen/>));await show("receipt");
   await act(async()=>lockedUpsert({...current,revision:"99"}));await flush();
   samples.push({fixture:"lock and reopen same account",revision:market.history[0]?.revision});
-  readFailure=true;await emit("2");await until(()=>!!market.error);readFailure=false;
+  readFailure=true;await emit("2");await until(()=>market.privateError==="Fixture refresh unavailable.");readFailure=false;
   const afterFailure=reads().length;await act(async()=>market.upsert({...current,revision:"2"}));await emit("2");await flush();
   samples.push({fixture:"complete reply supersedes failed refresh",errorCleared:!market.error,detailReads:reads().length-afterFailure});
   let notices=0,retained=false;
@@ -386,6 +395,82 @@ export async function marketReadProbe(){
   return samples;
  }catch(error){throw new Error(String(error)+JSON.stringify({samples,screen:host.textContent,error:market.error,account,calls:calls.slice(-5)}));}
  finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}
+}
+
+export async function marketReadWarningProbe(){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ wallet.lock();
+ const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+ const detail=labFixture({scene:"matched",maker:"seller",viewer:"buyer"}).trade;
+ const offer={...labFixture({scene:"listed",maker:"seller",viewer:"buyer"}).trade,id:crypto.randomUUID()};
+ const summary={...offer,details:undefined,listing_display:{methods:["cash"]}};
+ const other=crypto.randomUUID();
+ let market!:ReturnType<typeof useMarket>,hint!:(change:Change)=>void;
+ let detailFails=true,openingFails=true,staleListing=false;
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,
+   tradeObserved:wallet.tradeObserved,cacheTrades:wallet.cacheTrades,authorizeTrade:wallet.authorizeTrade};
+ wallet.tradeIDs=async()=>({tradeIDs:[]});
+ wallet.tradeObserved=async()=>({});
+ wallet.cacheTrades=async()=>{};
+ wallet.authorizeTrade=async()=>detail.taker!;
+ wallet.watchMarket=(_after,change,state)=>{hint=change;state();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+   let result:unknown={},status=200;
+   if(operation==="authenticate")result={actor:(payload as {public_key:string}).public_key};
+   if(operation==="snapshot")result={trades:(payload as {listed?:boolean}).listed?[summary]:[],cursor:"0"};
+   if(operation==="trade"){
+     if(detailFails){status=403;result={message:"Saved trade unavailable"};}
+     else result=detail;
+   }
+   if(operation==="listing"){
+     if((payload as {id:string}).id===other){
+       if(staleListing)result={...offer,id:other,revision:"3"};
+       else {status=403;result={message:"Listing unavailable"};}
+     }
+     else if(openingFails){status=403;result={message:"Offer terms unavailable"};}
+     else result=offer;
+   }
+   return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status,payload:JSON.stringify(result)};
+ };
+ function Screen({open,actor}:{open:boolean;actor:string}){
+   market=useMarket(actor,undefined,open);
+   return null;
+ }
+ const render=async(open:boolean,actor="first")=>{
+   await act(async()=>root.render(<Screen open={open} actor={actor}/>));
+   await until(()=>market.connected&&market.ownReady&&!market.checking&&market.session?.actor===actor);
+ };
+ const warnings=()=>({offers:market.publicError,saved:market.privateError,any:!!market.error});
+ const refreshDetail=()=>hint({kind:"trade_changed",trade_id:detail.id,revision:detail.revision});
+ const refreshListing=()=>hint({kind:"listing_changed",trade_id:other,revision:"4"});
+ try{
+   await render(false);
+   await act(async()=>{refreshListing();refreshDetail();});
+   const both=warnings();
+   detailFails=false;
+   await act(async()=>refreshDetail());
+   await until(()=>market.activityTrades.some(row=>row.id===detail.id));
+   const afterDetail=warnings();
+   await act(async()=>market.select(summary));
+   await render(true);
+   const opening=warnings();
+   await render(false);
+   const afterClose=warnings();
+   staleListing=true;
+   await act(async()=>refreshListing());
+   const stale={...warnings(),published:market.listingAvailable(other)};
+   staleListing=false;
+   await act(async()=>hint({kind:"listing_removed",trade_id:other,revision:"4"}));
+   const afterRemoval=warnings();
+   openingFails=false;
+   await render(true);
+   await until(()=>!!market.selected?.details);
+   const reopened=warnings();
+   await act(async()=>hint({kind:"listing_changed",trade_id:other,revision:"5"}));
+   const beforeSwitch=warnings();
+   await render(false,"second");
+   return {both,afterDetail,opening,afterClose,stale,afterRemoval,reopened,beforeSwitch,afterSwitch:warnings()};
+ }finally{await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
 }
 
 // Recent trades are authenticated by account, so one can reappear even when

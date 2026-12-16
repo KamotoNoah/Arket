@@ -13,6 +13,7 @@ import {COORDINATOR,NETWORK,POLICY,hex,unhex,sats,sessionActorBytes,type Trade,t
 import {CHAIN} from "../deployment";
 import {
   canCancelEarly,
+  canCloseMakerTimeout,
   renewalLocks,
   fundingClosurePlan,
   sellerFunded,
@@ -162,6 +163,10 @@ export function tradeCommands(keys:WalletKeys,sessionActor:string,guard:()=>void
     if(!saved){
       const command:TradeCommand={command_id:crypto.randomUUID(),actor:tradeActor(keys,trade.id),trade_id:trade.id,expected_revision:trade.revision,
         action,payload:packed,network:NETWORK,coordinator:COORDINATOR};
+      // Observation, the grant and the command lookup can span the deadline.
+      // Only a new signature needs fresh consent. Saved bytes remain replayable.
+      if(action==="cancel_early"&&canCloseMakerTimeout(trade,command.actor,Date.now())!==(JSON.parse(packed).makerTimeout===true))
+        throw new Error("The funding deadline changed your options. Review the updated return before continuing.");
       const signed:SignedTradeCommand={command,signature:signTrade(tradeCommandBytes(command),keys,trade.id)};
       const reservation=reservationEntity(command);
       if(action==="pair_bond"&&trade.maker_role==="seller"&&!reservation)

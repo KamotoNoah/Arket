@@ -8,7 +8,7 @@ import {Wallet,RestArkProvider,RestIndexerProvider,EsploraProvider,InMemoryWalle
 import {boardingFixture} from "./boarding-fixture";
 import {deriveKeys,newPhrase} from "../src/wallet/keys";
 import {sdkMaintenance,durableSdkIntents} from "../src/wallet/sdk-maintenance";
-import {sharedIntentRepository,assertSdkOutpointsUnlocked} from "../src/wallet/input-exclusions";
+import {InputExclusions,assertSdkOutpointsUnlocked} from "../src/wallet/input-exclusions";
 import type {FinancialOperation} from "../src/wallet/financial";
 import {arkSnapshot,restoreExecutorFunds} from "../src/wallet/ark";
 import {InMemoryAssetSwapRepository,getSwapLockedOutpoints,type CorridorSwapRecord} from "@arkade-os/swap";
@@ -23,7 +23,7 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
  await swaps.saveSwapRecord(fixtureSwap("lightning_send","retained-attempt","pending",{
   attempts:[{kind:"fund",inputs:[locked],transaction:{id:"cc".repeat(32),phase:"submit_attempted"}}] as CorridorSwapRecord["attempts"],
  }));
- const intents=sharedIntentRepository(durableSdkIntents(stored),()=>[],()=>getSwapLockedOutpoints(swaps));
+ const intents=new InputExclusions(()=>undefined,swaps).share(durableSdkIntents(stored));
  let owner:ReturnType<typeof sdkMaintenance>|undefined,current=true,notifications=0;
  const provider=new Proxy(raw,{get(target,name){const value=owner?Reflect.get(owner.provider,name,owner.provider):Reflect.get(target,name,target);
   return typeof value==="function"?value.bind(owner?owner.provider:target):value;}});
@@ -32,7 +32,7 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:intents}});
  const entered=deferred(),gate=deferred();
  const states:unknown[]=[];let displayWork:Promise<unknown>|undefined,operation:Promise<unknown>|undefined;
- owner=sdkMaintenance(wallet,raw,intents,{current:()=>current,allowed:()=>current,receiving:()=>kind==="boarding",operations:()=>[],swaps,
+ owner=sdkMaintenance(wallet,raw,intents,{current:()=>current,allowed:()=>current,receiving:()=>kind==="boarding",
   chainTip:()=>wallet.onchainProvider.getChainTip(),changed:value=>states.push(value),boardingChanged:value=>states.push(value),
   refresh:()=>displayWork=(async()=>{entered.resolve();await gate.promise;if(display==="failed")throw new Error("fixture balance unavailable");return arkSnapshot(wallet);})(),exclusive:action=>action(),
   settled:()=>{assert.equal(owner!.active(),false);notifications++;}});
@@ -77,14 +77,14 @@ test(`SDK ${kind} completion releases deferred work independently of ${display} 
  }
 });
 
-for(const interruption of ["none","trade preparation","executor trade preparation","trade fee changed","trade fee unavailable","RFQ reserved","RFQ missing bindings","RFQ disjoint","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
+for(const interruption of ["none","trade preparation","executor trade preparation","trade fee changed","trade fee unavailable","RFQ reserved","RFQ missing bindings","RFQ disjoint","late swap","late intent","storage","storage after registration","forfeit storage","tip unavailable","market reserved","lost reply","closed session","session changed during persistence","session changed during forfeits","session changed in queue","stream disconnected","reserved"] as const)
 test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${interruption}`,{timeout:45000},async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const raw=new RestArkProvider(endpoint),indexer=new RestIndexerProvider(endpoint),stored=new InMemoryIntentRepository();
  let current=true,maintenance:ReturnType<typeof sdkMaintenance>|undefined,refreshes=0;
  const excluded:FinancialOperation[]=[];
  const swaps=new InMemoryAssetSwapRepository();
- const intents=sharedIntentRepository(durableSdkIntents(stored),()=>excluded,()=>getSwapLockedOutpoints(swaps));
+ const intents=new InputExclusions(()=>({operations:excluded,reservations:{inputs:[]}}),swaps).share(durableSdkIntents(stored));
  const provider=new Proxy(raw,{get(target,name){
   const override=maintenance?Reflect.get(maintenance.provider,name,maintenance.provider):undefined;
   const value=override??Reflect.get(target,name,target);return typeof value==="function"?value.bind(override?maintenance!.provider:target):value;
@@ -101,8 +101,8 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
   assert.equal(validationQueries,1,"one fetched contract map validates all inputs and outputs");
   validating=false;return settle(...args);
  });
- maintenance=sdkMaintenance(wallet,raw,intents,{current:()=>current,allowed:()=>current,receiving:()=>false,operations:()=>excluded,
-  swaps,chainTip:()=>wallet.onchainProvider.getChainTip(),changed:state=>phases.push(state.phase),refresh:async()=>{refreshes++;await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});},exclusive:action=>Promise.resolve().then(()=>{
+ maintenance=sdkMaintenance(wallet,raw,intents,{current:()=>current,allowed:()=>current,receiving:()=>false,
+  chainTip:()=>wallet.onchainProvider.getChainTip(),changed:state=>phases.push(state.phase),refresh:async()=>{refreshes++;await (await wallet.getContractManager()).refreshVtxos({includeInactive:true,after:0});},exclusive:action=>Promise.resolve().then(()=>{
    if(interruption==="session changed in queue")current=false;
    validating=true;validationQueries=0;return action();
   })});
@@ -148,6 +148,20 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
       attempts:[{kind:"fund",inputs:interruption==="RFQ missing bindings"?[]:[{txid:reserved,vout:0}],transaction:{id:"cb".repeat(32),phase:"submit_attempted"}}] as CorridorSwapRecord["attempts"],
     }));
   }
+  if(interruption==="late swap"||interruption==="late intent"){
+    const save=stored.saveBatchRegistration.bind(stored);
+    t.mock.method(stored,"saveBatchRegistration",async(intent:Parameters<typeof save>[0])=>{
+      await save(intent);
+      if(intent.state!=="waiting_for_batch"||intent.registrationId)return;
+      if(interruption==="late intent")await save({...intent,proofTxId:"cc".repeat(32)});
+      else{
+        reserved=id;
+        await swaps.saveSwapRecord(fixtureSwap("lightning_send","saved-rfq","pending",{
+          attempts:[{kind:"fund",inputs:[{txid:id,vout:0}],transaction:{id:intent.proofTxId,phase:"submit_attempted"}}] as CorridorSwapRecord["attempts"],
+        }));
+      }
+    });
+  }
   if(interruption==="storage")t.mock.method(stored,"saveBatchRegistration",async()=>{throw new Error("fixture disk full");});
   if(interruption==="tip unavailable")f.bitcoinOutage(true);
   if(interruption==="market reserved"){
@@ -188,6 +202,11 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
     assert.deepEqual(await maintenance.renew(),{stage:"No Ark funds are ready to renew yet."});
    else await assert.rejects(maintenance.renew());
    assert.equal(f.calls.register,["lost reply","storage after registration","forfeit storage","session changed during forfeits","stream disconnected"].includes(interruption)?1:0);
+   if(interruption==="late swap"||interruption==="late intent"){
+     const rows=await collectIntents(stored);
+     assert.equal(rows.filter(row=>row.state==="cancelled").length,1);
+     assert.deepEqual(await intents.getLockedVtxoOutpoints(),[{txid:id,vout:0}],"only the unsent registration releases its claim");
+   }
    if(interruption==="storage after registration")assert.equal(f.calls.confirm,0);
    if(interruption==="forfeit storage")assert.equal(f.calls.finalize,0);
    if(interruption==="session changed during forfeits")assert.equal(f.calls.finalize,0);
@@ -206,7 +225,7 @@ test(`ordinary SDK renewal owns settlement and retains durable exclusions: ${int
 for(const stop of ["pause","close"] as const)
 test(`SDK maintenance starts once and rejects a held boarding callback after ${stop}`,async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
- const repository=durableSdkIntents(new InMemoryIntentRepository());
+ const repository=new InputExclusions(()=>undefined).share(durableSdkIntents(new InMemoryIntentRepository()));
  const wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:keys.bitcoin,walletMode:"hd",settlementConfig:false,
   arkProvider:new RestArkProvider(endpoint),indexerProvider:new RestIndexerProvider(endpoint),onchainProvider:new EsploraProvider(f.bitcoinURL),
   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:repository}});
@@ -215,7 +234,7 @@ test(`SDK maintenance starts once and rejects a held boarding callback after ${s
  t.mock.method(wallet,"getBoardingUtxos",async()=>{entered();await held;return [];});
  t.mock.method(VtxoManager.prototype,"getRecoverableBalance",async()=>{startupReads++;return {recoverable:0n,subdust:0n,includesSubdust:false,vtxoCount:0};});
  const owner=sdkMaintenance(wallet,wallet.arkProvider,repository,{current:()=>true,allowed:()=>true,receiving:()=>receiving,
-  operations:()=>[],changed:()=>{publications++;},boardingChanged:()=>{publications++;},refresh:async()=>{},
+  changed:()=>{publications++;},boardingChanged:()=>{publications++;},refresh:async()=>{},
   chainTip:()=>wallet.onchainProvider.getChainTip(),exclusive:action=>action()});
  try{
   assert.equal(owner.started,false);owner.start();await read;
@@ -273,7 +292,7 @@ test("SDK balances converge across partial executor discovery, spent inputs and 
 for(const failure of ["none","lost registration","local storage","changed consent"] as const)
 test(`ordinary SDK cooperative withdrawal: ${failure}`,async t=>{
  const f=await boardingFixture(),keys=deriveKeys(newPhrase()),endpoint=f.bitcoinURL.replace(/\/api$/,"");
- const raw=new RestArkProvider(endpoint),stored=new InMemoryIntentRepository(),repository=durableSdkIntents(stored);
+ const raw=new RestArkProvider(endpoint),stored=new InMemoryIntentRepository(),repository=new InputExclusions(()=>undefined).share(durableSdkIntents(stored));
  let owner:ReturnType<typeof sdkMaintenance>|undefined;
  const provider=new Proxy(raw,{get(target,name){const value=owner?Reflect.get(owner.provider,name,owner.provider):Reflect.get(target,name,target);
   return typeof value==="function"?value.bind(owner?owner.provider:target):value;}});
@@ -286,7 +305,7 @@ test(`ordinary SDK cooperative withdrawal: ${failure}`,async t=>{
   await f.fundVirtual(ArkAddress.decode(await wallet.getAddress()).pkScript,42000);
   const destination=(await OnchainWallet.create(keys.bitcoin,"mutinynet",wallet.onchainProvider)).address;
   const plan=await prepareWithdrawal(wallet,destination,"20000");
-  owner=sdkMaintenance(wallet,raw,repository,{current:()=>true,allowed:()=>true,receiving:()=>false,operations:()=>[],
+  owner=sdkMaintenance(wallet,raw,repository,{current:()=>true,allowed:()=>true,receiving:()=>false,
    changed:()=>{throw new Error("withdrawal must not publish renewal progress");},refresh:async()=>{},
    chainTip:()=>wallet.onchainProvider.getChainTip(),exclusive:action=>action()});
   if(failure==="lost registration")f.loseRegisterReply(true);
@@ -325,7 +344,7 @@ async function conversionFixture(){
  const f=await boardingFixture(),phrase=newPhrase(),keys=deriveKeys(phrase),endpoint=f.bitcoinURL.replace(/\/api$/,"");
  const raw=new RestArkProvider(endpoint),stored=new InMemoryIntentRepository(),walletRepository=new InMemoryWalletRepository(),contracts=new InMemoryContractRepository();
  const session={current:true,enabled:true,states:[] as NonNullable<import("../src/wallet/types").WalletState["conversion"]>[],operations:[] as FinancialOperation[],queued:undefined as (()=>Promise<void>)|undefined,settled:()=>{}};
- const intents=sharedIntentRepository(durableSdkIntents(stored),()=>session.operations);
+ const intents=new InputExclusions(()=>({operations:session.operations,reservations:{inputs:[]}})).share(durableSdkIntents(stored));
  let owner:ReturnType<typeof sdkMaintenance>|undefined,refreshing:Promise<unknown>|undefined;
  const provider=new Proxy(raw,{get(target,name){const value=owner?Reflect.get(owner.provider,name,owner.provider):Reflect.get(target,name,target);
   return typeof value==="function"?value.bind(owner?owner.provider:target):value;}});
@@ -333,7 +352,7 @@ async function conversionFixture(){
   onchainProvider:new EsploraProvider(f.bitcoinURL),storage:{walletRepository,contractRepository:contracts,intentRepository:intents}});
  const done=deferred();
  session.settled=done.resolve;
- owner=sdkMaintenance(wallet,raw,intents,{current:()=>session.current,allowed:()=>session.current,receiving:()=>session.enabled,operations:()=>session.operations,
+ owner=sdkMaintenance(wallet,raw,intents,{current:()=>session.current,allowed:()=>session.current,receiving:()=>session.enabled,
   changed:()=>{},conversionChanged:next=>session.states.push(next),refresh:()=>refreshing=arkSnapshot(wallet),settled:()=>session.settled(),
   chainTip:()=>wallet.onchainProvider.getChainTip(),exclusive:async action=>{await session.queued?.();return action();}});
  await wallet.getAddress();const address=await wallet.getBoardingAddress();const deposit=await f.deposit(address,42000);
@@ -410,7 +429,7 @@ test(`SDK fee-reviewed Bitcoin conversion: ${mode}`,{timeout:45000},async t=>{
   // recreate this lost-response authorization or its signing session.
   const freshStore=new InMemoryIntentRepository();for(const intent of saved)await freshStore.saveBatchRegistration(intent);
   const imported=structuredClone(await collectIntents(freshStore));
-  const fresh=sharedIntentRepository(durableSdkIntents(freshStore),()=>[]),states:NonNullable<import("../src/wallet/types").WalletState["conversion"]>[]=[];
+  const fresh=new InputExclusions(()=>undefined).share(durableSdkIntents(freshStore)),states:NonNullable<import("../src/wallet/types").WalletState["conversion"]>[]=[];
   const raw=new RestArkProvider(h.endpoint);
   let deleteRequests=0;
   raw.deleteIntent=async()=>{deleteRequests++;};
@@ -428,7 +447,7 @@ test(`SDK fee-reviewed Bitcoin conversion: ${mode}`,{timeout:45000},async t=>{
    arkProvider:provider,indexerProvider:new RestIndexerProvider(h.endpoint),onchainProvider:new EsploraProvider(h.f.bitcoinURL),
    storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:fresh}});
   await restored.getAddress();assert.equal(await restored.getBoardingAddress(),h.address);
-  restoredOwner=sdkMaintenance(restored,raw,fresh,{current:()=>true,allowed:()=>true,receiving:()=>true,operations:()=>[],
+  restoredOwner=sdkMaintenance(restored,raw,fresh,{current:()=>true,allowed:()=>true,receiving:()=>true,
    changed:()=>{},conversionChanged:value=>states.push(value),refresh:async()=>{},exclusive:action=>action(),chainTip:()=>restored!.onchainProvider.getChainTip()});
   await restoredOwner.conversion("inspect");assert.equal(states.at(-1)!.id,id);assert.equal(states.at(-1)!.review?.fee,"100");assert.equal(states.at(-1)!.phase,"paused");
   const {deleteProof,deleteProofMessage}=saved[0];

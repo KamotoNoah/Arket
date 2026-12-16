@@ -173,7 +173,7 @@ func TestOfferDraftDeletionExpiryAndReservations(t *testing.T) {
 func TestPublicTimerAdmissionAndExactWithdrawal(t *testing.T) {
 	for _, role := range []string{"buyer", "seller"} {
 		t.Run(role, func(t *testing.T) {
-			api, maker, taker, listed, payout, _ := listedOffer(t, role)
+			api, maker, _, listed, payout, _ := listedOffer(t, role)
 			ctx := context.Background()
 			d, _ := market.ReadDetails(listed)
 			if d.PublicUntil < time.Now().Unix()+86390 {
@@ -186,19 +186,17 @@ func TestPublicTimerAdmissionAndExactWithdrawal(t *testing.T) {
 			d.PublicUntil = time.Now().Unix() - 1
 			market.PutDetails(&paused.Trade, d)
 			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET details=$2 WHERE id=$1`, listed.Id, paused.Trade.Details)
-			maker.call(t, "command", tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade)), 409, nil)
-			// Check the SQL boundary too: a previously observed open row cannot match after expiry.
-			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='listed' WHERE id=$1`, listed.Id)
+			resume := tradeSigned(maker, paused.Trade, "resume", offerGeneration(paused.Trade))
+			maker.call(t, "command", resume, 409, nil)
+			// An earlier resume proposal also has to qualify under the row lock.
 			open := paused.Trade
 			open.State = "listed"
-			next := open
-			next.State = "matched"
-			actor := taker.actor
-			next.Taker = &actor
-			result, err := api.Store.ApplyTrade(ctx, signFixtureTrade(taker, open, "match", market.TradePayload{Person: &d.Maker, Window: d.Window}).Command, next, nil, time.Time{}, nil)
-			if err != nil || result.Status != 409 {
-				t.Fatal("expired row matched", result.Status, err)
+			result, err := api.Store.ApplyTrade(ctx, resume.Command, open, nil, time.Time{}, nil)
+			var refusal wire.Failure
+			if err != nil || result.Status != 409 || json.Unmarshal(result.Body, &refusal) != nil || refusal.Code != "offer_expired" {
+				t.Fatal("expired row resumed", result.Status, refusal.Code, err)
 			}
+			api.Store.Pool.Exec(ctx, `UPDATE arket_v1.trades SET state='listed' WHERE id=$1`, listed.Id)
 			if _, err := api.Store.Listing(ctx, listed.Id); err == nil {
 				t.Fatal("expired public detail remains visible")
 			}
@@ -293,5 +291,84 @@ func TestMatchDuringFinalPublicMinute(t *testing.T) {
 	again := taker.call(t, "command", cmd, 200, nil)
 	if receipt.Trade.State != "matched" || string(first) != string(again) {
 		t.Fatal("last-minute match did not retain its exact receipt")
+	}
+}
+
+func TestFundedTakeExpiryDuringStandingWait(t *testing.T) {
+	for _, cutoff := range []string{"public timer", "rate"} {
+		t.Run(cutoff, func(t *testing.T) {
+			api, _, taker, listed, _, reader := listedOffer(t, "seller")
+			payload := taker.fundFixtureTake(t, listed, reader, listed.FiatMinor, nil)
+			terms, err := market.ReadDetails(listed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			expires := time.Now().Add(3 * time.Second).Truncate(time.Second)
+			if cutoff == "public timer" {
+				terms.PublicUntil = expires.Unix()
+				settleDetails(t, api.Store, listed.Id, &terms)
+			} else {
+				rate := *payload.Rate
+				rate.AsOf = expires.Add(-market.RateQuoteLifetime).UTC().Format(time.RFC3339Nano)
+				rate, err = api.TradeAuthority.SignRate(ctx, rate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				payload.Rate = &rate
+			}
+			signed := taker.prepareFixtureTake(t, listed, payload)
+			gate, err := api.Store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Rollback(ctx)
+			if _, err = gate.Exec(ctx, `SELECT 1 FROM arket_v1.standing_windows WHERE window_key=$1 FOR UPDATE`, taker.standingWindowKey()); err != nil {
+				t.Fatal(err)
+			}
+
+			// Prove the funded command reached the standing lock while eligible.
+			done := make(chan wire.ServiceResponse, 1)
+			go func() { done <- taker.invoke("command", signed) }()
+			for {
+				var blocked bool
+				err := api.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+					WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))`, gate.Conn().PgConn().PID()).Scan(&blocked)
+				if err != nil || !time.Now().Before(expires) {
+					t.Fatal("match did not reach standing before expiry", err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case reply := <-done:
+					t.Fatal("command skipped the standing lock", reply.Status)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			<-time.After(time.Until(expires))
+			if err := gate.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			reply := <-done
+			var refusal wire.Failure
+			if reply.Status != 409 || json.Unmarshal([]byte(reply.Payload), &refusal) != nil || refusal.Code != "take_expired" {
+				t.Fatalf("late match returned %d %s", reply.Status, refusal.Code)
+			}
+			current, err := api.Store.PublicTrade(ctx, listed.Id)
+			if err != nil || current.Taker != nil || current.State != "listed" || current.Revision != listed.Revision {
+				t.Fatal("refusal changed the offer", err)
+			}
+			taker.call(t, "receipt", signed, 404, nil)
+			// A leaked winner fence would block this full, repeatable return.
+			assertTakeReturn(t, taker, signed, payload, terms.Operator)
+			taker.call(t, "command", signed, 409, nil)
+			var status wire.TakeStatus
+			taker.call(t, "take", wire.TakeRequest{Phase: "status", Signed: signed}, 200, &status)
+			if status.State != "return_authorized" || status.Receipt != nil {
+				t.Fatalf("unexpected decision after the return: %s", status.State)
+			}
+		})
 	}
 }

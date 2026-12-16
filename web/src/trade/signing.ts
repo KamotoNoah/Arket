@@ -4,7 +4,7 @@ import {activeSignerAfter} from "../deployment";
 import {expiredOffer,inactiveDraft} from "./catalog";
 import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
-import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
+import {sameReleaseAfterRenewalApproval,canCancelEarly,canCloseMakerTimeout,contributionTotal,details,earlyReturnAmounts,fundingClosurePlan,fundingContributions,makerTimeoutSplit,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
 import {sameReviewTerms} from "./lifecycle";
 import {contributionLabel,contributionOwner,validFundingWindow,type Allocation} from "./terms";
 
@@ -44,7 +44,23 @@ export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(tra
   fundingWindowClosed,waitingForMakerPairing,sellerSecureReview};
 }
 
-export function captureTradeReview(trade:Trade, actor:string, session:string|undefined, requested:ReviewAction,closure?:ReturnType<typeof settlementPlan>){
+function captureEarlyReturn(trade:Trade,actor:string,action:TraderReviewAction,d:TradeDetails,now:number){
+ if(action!=="cancel_early"&&action!=="return_cancelled")return;
+ const closure=action==="cancel_early"?fundingClosurePlan(trade,actor,now,d):undefined;
+ const plan=closure??settlementPlan(trade,{outcome:"early_refund",actor,parsed:d});
+ const amounts=earlyReturnAmounts(plan),role=roleOf(trade,actor)!;
+ const ownReturn=amounts[role];
+ if(action==="return_cancelled")return {kind:"independent" as const,ownReturn};
+ if(closure){
+  // The taker's return and the later claim on the maker's deposit settle separately.
+  const unlockAt=d.latestMatchAt&&d.directFunding?d.latestMatchAt+d.directFunding.fundingWindow:undefined;
+  return {kind:"closure" as const,ownReturn,compensation:makerTimeoutSplit(trade).compensation,unlockAt};
+ }
+ const compensation=amounts[role==="buyer"?"seller":"buyer"],platformFee=amounts.coordinator;
+ return {kind:"voluntary" as const,ownReturn,compensation,platformFee,penalty:compensation+platformFee};
+}
+
+export function captureTradeReview(trade:Trade, actor:string, session:string|undefined, requested:ReviewAction,now=Date.now()){
  const terms=details(trade);
  const funding=isFundingAction(requested.action);
  // The taker's priced selection differs from the original public offer.
@@ -56,8 +72,7 @@ export function captureTradeReview(trade:Trade, actor:string, session:string|und
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
   fee:BigInt(actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats),
   estimatedFee:requested.action!=="match"&&estimatedTrade(trade),
-  earlyReturn:requested.action==="cancel_early"||requested.action==="return_cancelled"
-   ?earlyReturnAmounts(closure??settlementPlan(trade,{outcome:"early_refund",actor,parsed:terms})):undefined,
+  earlyReturn:captureEarlyReturn(trade,actor,requested.action,terms,now),
   lockedDeposit:terms.locks.some(lock=>lock.role===(actor===trade.maker?"maker_bond":"taker_bond"))?BigInt(actor===trade.maker?trade.maker_bond_sats:trade.taker_bond_sats):0n,
  };
 }
@@ -72,6 +87,8 @@ export function reviewAfterRenewalApproval(review:TradeReview|undefined,trade:Tr
 export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined,context?:FundingContext){
  return review.actor===actor&&review.session===session&&sameReviewTerms(review.source,trade)
   &&(!review.funding||fundingReviewState(trade,actor,context).action===review.action)
+  &&(review.action!=="cancel_early"||canCancelEarly(trade,actor,review.terms)&&
+    canCloseMakerTimeout(trade,actor,context?.now??Date.now(),review.terms)===(review.earlyReturn?.kind==="closure"))
   &&(review.action!=="release"||!closedTrade(trade));
 }
 

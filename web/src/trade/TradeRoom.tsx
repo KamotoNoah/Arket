@@ -15,7 +15,7 @@ import {
   contributionTotal,
   fundingContributions,
   canCancelEarly,
-  makerPenalty,makerTimeoutSplit,disputeWindowOpen,fundingClosurePlan,earlyReturnSummary,sellerFunded,
+  makerPenalty,disputeWindowOpen,canCloseMakerTimeout,earlyReturnSummary,sellerFunded,
   roleOf,
   rulingSigner,
   requiredRulingExecutor,
@@ -174,7 +174,6 @@ function ReadyTradeRoom({
     error: Error;
     fundingAction?: FundingRequest["action"];
     earlyAction?:"cancel_early"|"return_cancelled";
-    defaultClosure?:boolean;
     cancellationRevision?: string;
     publication?:{revision:string;generation:string};
   }>();
@@ -186,7 +185,6 @@ function ReadyTradeRoom({
   const [openedReview,setConfirmation]=useState<TradeReview>();
   const confirmation=useMemo(()=>reviewAfterRenewalApproval(openedReview,trade),[openedReview,trade]);
   const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
-  const [defaultReview,setDefaultReview]=useState<TradeReview>();
   const currentActor=useRef(actor);
   currentActor.current=actor;
   const [selectedAmount,setSelectedAmount]=useState<string>();
@@ -361,27 +359,9 @@ function ReadyTradeRoom({
       },
     }:undefined);
   },[thread,scope.admission,chatView,chatRevision,state.connected,trade,wallet]);
-  async function run(
-    action:
-      | "publish"
-      | "match"
-      | "lock"
-      | "paid"
-      | "release"
-      | "withdraw"
-      | "cancel_early"
-      | "return_cancelled"
-      | "renew_escrow"
-      | "cancel"
-      | "decline"
-      | "retract"
-      | "refund"
-      | "dispute"
-      | "accept_ruling"
-      | "sync",
-    review?:TradeReview,
-    fundingClosure=false,
-  ) {
+  async function run(request:TradeReview|"decline"|"retract"|"sync") {
+    const action=typeof request==="string"?request:request.action;
+    let review=typeof request==="string"?undefined:request;
     clickStart.current = performance.now();
     observedAfterClick.current = {};
     if(action==="match"){journey.current={id:trade.id,take:clickStart.current};diagnosticStage("trade.takeConfirm",clickStart.current);}
@@ -389,9 +369,9 @@ function ReadyTradeRoom({
     setWorking({
       publish:"Preparing your deposit…",match:"Locking your funds…",lock:"Locking your trade funds...",
       paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
-      cancel_early:"Cancelling the trade...",return_cancelled:"Returning your funds...",
+      cancel_early:review?.earlyReturn?.kind==="closure"?"Returning your funds...":"Cancelling the trade...",return_cancelled:"Returning your funds...",
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
-      renew_escrow:"Approving escrow renewal…",refund:"Returning the locked funds...",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
+      refund:"Returning the locked funds...",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
     }[action]);
     setCheckError(undefined);
     setActionError(undefined);
@@ -407,7 +387,7 @@ function ReadyTradeRoom({
       }
       const status=review&&currentReview.current(review);
       if(status==="changed"){
-        throw new Error("This trade changed. Review the updated terms before trying again.");
+        throw new Error(review?.earlyReturn?"Review the updated return before continuing.":"This trade changed. Review the updated terms before trying again.");
       }
       if(status==="reprice"){
         setConfirmation(review);
@@ -418,7 +398,7 @@ function ReadyTradeRoom({
         ? await wallet.tradeAction({trade:current.current,action,appearance:review.choice.appearance,fiat:before.fiat_minor,
             rate:review.terms.acceptedRate,paymentMethod:review.choice.method,
             acceptedDescription:acceptedReview===review&&review.terms.contractDescription?review.terms.makerConsent.signature:undefined})
-        : await wallet.tradeAction({trade:before,action,fundingClosure});
+        : await wallet.tradeAction({trade:before,action,fundingClosure:review?.earlyReturn?.kind==="closure"});
       if (reply.trade&&recovery.current.sessionActor===session) onTrade(reply.trade);
     } catch (e) {
       const failure =
@@ -430,8 +410,7 @@ function ReadyTradeRoom({
           error: failure,
           ...(isFundingAction(action)?{fundingAction:action}:{}),
           ...(action==="publish"?{publication:{revision:before.revision,generation:details(before).generation}}:{}),
-          ...(fundingClosure?{defaultClosure:true}:{}),
-          ...(["cancel_early","return_cancelled"].includes(action)?{earlyAction:action as "cancel_early"|"return_cancelled"}:{}),
+          ...(action==="cancel_early"||action==="return_cancelled"?{earlyAction:action}:{}),
           ...(action === "decline" || action === "retract"
             ? { cancellationRevision: before.revision }
             : {}),
@@ -509,8 +488,8 @@ function ReadyTradeRoom({
     if(await thread.send()==="failed")feedbackCue("reject");
   }
   const buyerAutoPair=waitingForMakerPairing&&actor===trade.maker&&!!d.directFunding?.autoPairBuyer;
-  const closurePlan=fundingClosurePlan(trade,actor,now,d);
-  const makerTimeoutAvailable=!!closurePlan?.details.makerTimeout;
+  // A click or a failed preparation can render the retry before the clock ticks.
+  const makerTimeoutAvailable=canCloseMakerTimeout(trade,actor,at??Date.now(),d);
   const lockAmount = contributionTotal(targets);
   const saleReserve=actor===trade.maker&&role==="seller"?d.directFunding?.autoPairSellerMaxSats:undefined;
   const reserve=BigInt(saleReserve??0);
@@ -603,7 +582,7 @@ function ReadyTradeRoom({
   const lockedDeposit = d.locks.some(lock=>lock.role===bondRole) ? BigInt(actor===trade.maker?trade.maker_bond_sats:trade.taker_bond_sats) : 0n;
   const early=d.earlyCancellation,earlyLeg=early?.returns[actor],cancelledByMe=early?.consent.command.actor===actor;
   const makerTimeout=early?.makerTimeout===true;
-  const retryEarly=!actionError?.defaultClosure&&actionError?.earlyAction==="cancel_early"&&canCancelEarly(trade,actor,d)?"cancel_early":
+  const retryEarly=actionError?.earlyAction==="cancel_early"&&canCancelEarly(trade,actor,d)?"cancel_early":
     actionError?.earlyAction==="return_cancelled"&&d.outcome==="early_refund"&&!earlyLeg?"return_cancelled":undefined;
   const earlyReturn=useMemo(()=>earlyReturnSummary(trade,actor,d),[trade,actor,d]);
   const peerCompensation=earlyReturn?.compensation??0n,penaltyFee=earlyReturn?.platformFee??0n;
@@ -635,7 +614,7 @@ function ReadyTradeRoom({
     feedbackCue("selection");
     setConfirmation(action==="match"&&quote
       ? captureTradeReview(quote,actor,state.sessionActor,{action,offer:trade,choice:{appearance:candidateAppearance,method:selectedMethod}})
-      : action!=="match"?captureTradeReview(trade,actor,state.sessionActor,{action}):undefined);
+      : action!=="match"?captureTradeReview(trade,actor,state.sessionActor,{action},at):undefined);
   };
   // Receive, the forced rate read and the final review share one selection.
   // A late rate may update the display but cannot restore a dismissed request.
@@ -657,7 +636,7 @@ function ReadyTradeRoom({
     if(step==="review")ask(funding.action);
   },[funding,step]);
   function withdrawOffer(){
-    if(expiredOffer(trade,now,d))void run("withdraw",captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
+    if(expiredOffer(trade,now,d))void run(captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
     else ask("withdraw");
   }
   const handledClose=useRef<string|undefined>(undefined);
@@ -675,9 +654,9 @@ function ReadyTradeRoom({
     confirmation.actor===confirmation.trade.maker&&confirmation.trade.maker_role==="seller"&&!confirmation.terms.makerBondPaired;
   const financialReview=confirmation?.funding?confirmation:undefined;
   const reviewedEconomics=confirmation?.trade.economics??DEFAULT_ECONOMICS;
-  const reviewedEarlyReturn=confirmation?.earlyReturn;
-  const reviewedRole=confirmation&&roleOf(confirmation.trade,confirmation.actor);
-  const reviewedCompensation=reviewedEarlyReturn&&reviewedRole?reviewedEarlyReturn[reviewedRole==="buyer"?"seller":"buyer"]:0n;
+  const cancellation=confirmation?.earlyReturn?.kind==="voluntary"?confirmation.earlyReturn:undefined;
+  const closure=confirmation?.earlyReturn?.kind==="closure"?confirmation.earlyReturn:undefined;
+  const unlockAt=closure?.unlockAt;
   const status=confirmation&&reviewStatus(confirmation);
   const reviewChanged=status==="changed";
   const priceChanged=status==="reprice";
@@ -912,15 +891,6 @@ function ReadyTradeRoom({
       {disputeUnlocked?"Open dispute":d.fundingDeadline?`Dispute available at ${new Date(d.fundingDeadline*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}`:"Dispute unavailable"}
     </Button>
   );
-  function reviewFundingClosure(){
-    if(!closurePlan||!role)return;
-    feedbackCue("selection");
-    setDefaultReview(captureTradeReview(trade,actor,state.sessionActor,{action:"cancel_early"},closurePlan));
-  }
-  const split=defaultReview?makerTimeoutSplit(defaultReview.trade):undefined;
-  const reviewedTerms=defaultReview?.terms;
-  const unlockAt=reviewedTerms?.latestMatchAt&&reviewedTerms.directFunding
-    ?reviewedTerms.latestMatchAt+reviewedTerms.directFunding.fundingWindow:undefined;
   const membershipBlocked=failure?.message===tradeMembershipRequired||workerFailure===tradeMembershipRequired&&!actionError;
   const recoveryAction=<><p>Restore this trade’s saved wallet record to continue.</p>
     <Button onClick={onRecovery}>Open backup &amp; recovery</Button></>;
@@ -935,9 +905,9 @@ function ReadyTradeRoom({
   );
   const helpActions = role && trade.state==="matched" ? (
     <div className="trade-action-help">
-      {makerTimeoutAvailable
-        ?<Button variant="quiet" disabled={busy||!state.connected} onClick={reviewFundingClosure}>Recover locked funds</Button>
-        :<Button variant="quiet" disabled={busy||!state.connected||!canCancelEarly(trade,actor,d)} onClick={()=>ask("cancel_early")}>Cancel trade</Button>}
+      <Button variant="quiet" disabled={busy||!state.connected||!canCancelEarly(trade,actor,d)} onClick={()=>ask("cancel_early")}>
+        {makerTimeoutAvailable?"Recover locked funds":"Cancel trade"}
+      </Button>
       {disputeAction}
       {!makerTimeoutAvailable&&<HelpTip label="early cancellation">Before payment is ready, you can cancel once your deposit is confirmed. The penalty is {percentText(economics.slashBps)}% of the matched deposit. The other trader receives {percentText(10000-economics.slashPlatformBps)}% of that penalty and the platform receives {percentText(economics.slashPlatformBps)}%. Review the exact amounts before confirming. Any sale amount you locked is returned. A pending deposit or move must finish first.</HelpTip>}
     </div>
@@ -1051,7 +1021,7 @@ function ReadyTradeRoom({
 
         </section>
       );
-  if(actor===trade.maker && (makerTimeout || fundingWindowClosed && trade.taker && fundingClosurePlan(trade,trade.taker,now,d))){
+  if(actor===trade.maker && (makerTimeout || fundingWindowClosed && trade.taker && canCloseMakerTimeout(trade,trade.taker,now,d))){
     const settled=early?.penalty?.observed || trade.state==="refunded";
     return <section className="trade-actions"><div className="receipt">
       <h3>The funding window ended</h3>
@@ -1347,7 +1317,7 @@ function ReadyTradeRoom({
                   retryFunding?ask(retryFunding):void run("sync")
                 }
               >
-                {retryEarly?retryEarly==="cancel_early"?"Review cancellation again":"Review return again":retryAcceptance ? "Try accepting again"
+                {retryEarly?retryEarly==="cancel_early"&&!makerTimeoutAvailable?"Review cancellation again":"Review return again":retryAcceptance ? "Try accepting again"
                   : retryFunding==="publish" ? "Review publishing again" : retryFunding ? "Review funding again" : "Check progress"}
               </Button>
             )}
@@ -1490,22 +1460,10 @@ function ReadyTradeRoom({
             {!!renewalFeeReview.fee&&<div><dt>Change to your wallet</dt><dd>{sats(String(renewalFeeReview.change))} sats</dd></div>}
           </dl>
         </Dialog>}
-      {defaultReview&&role&&<Dialog open onClose={()=>setDefaultReview(undefined)} title="Recover your locked funds?"
-        footer={<Button variant="primary" disabled={busy||!tradeReviewIsCurrent(defaultReview,trade,actor,state.sessionActor)}
-          onClick={()=>{const reviewed=defaultReview;setDefaultReview(undefined);void run("cancel_early",reviewed,true);}}>Return my funds</Button>}>
-        <p>The maker missed the funding deadline. Confirm to recover your full contribution.</p>
-        <dl className="value-list">
-          <div><dt>Your contribution returned</dt><dd>{sats(String(defaultReview.earlyReturn![roleOf(defaultReview.trade,defaultReview.actor)!]))} sats</dd></div>
-          {split&&<div><dt>Your share of the maker’s deposit</dt><dd>{sats(String(split.compensation))} sats</dd></div>}
-        </dl>
-        <p>{unlockAt&&unlockAt*1000>now
-          ?<>The maker’s deposit unlocks {timeLeft(unlockAt,now)} (<time dateTime={new Date(unlockAt*1000).toISOString()}>{new Date(unlockAt*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</time>). </>
-          :unlockAt?"The maker’s deposit is already unlocked. ":""}Once the Ark operator confirms the payout, your share appears in your wallet automatically. No further action is needed.</p>
-      </Dialog>}
       <Dialog open={!!confirmation} onClose={()=>{if(!busy)setConfirmation(undefined);}}
         focusSelector={instructionsReview?"[data-dialog-heading]":undefined}
-        title={reviewedSecure?"Secure trade?":financialReview?`Lock ${sats(String(reviewedAmount))} sats`:
-          confirmation?.action==="paid"?"Confirm you sent the payment?":confirmation?.action==="cancel_early"?(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)===confirmation.lockedDeposit?"Cancel and forfeit your deposit?":"Cancel and pay a penalty?"):confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
+        title={closure?"Recover your locked funds?":reviewedSecure?"Secure trade?":financialReview?`Lock ${sats(String(reviewedAmount))} sats`:
+          confirmation?.action==="paid"?"Confirm you sent the payment?":cancellation?(cancellation.penalty===confirmation?.lockedDeposit?"Cancel and forfeit your deposit?":"Cancel and pay a penalty?"):confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
           confirmation?.action==="accept_ruling"?"Approve dispute payment?":confirmation?.action==="release"?"Release Bitcoin?":confirmation?.action==="dispute"?"Open a dispute?":"Close this offer?"}
         footer={<div className="signing-review-actions">
           {priceChanged?<Button variant="primary" disabled={busy||rateLoading}
@@ -1521,15 +1479,15 @@ function ReadyTradeRoom({
                 return;
               }
               setConfirmation(undefined);
-              void run(confirmation.action,confirmation);
+              void run(confirmation);
             }}>
-            {reviewedSecure?"Confirm and secure trade":financialReview?`Lock ${sats(String(reviewedAmount))} sats to escrow`:confirmation?.action==="cancel_early"?`Cancel and pay ${sats(String(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)))} sats`:confirmation?.action==="return_cancelled"?"Return my funds":confirmation?.action==="cancel"?"Ask to cancel":confirmation?.action==="paid"?"Confirm payment sent":confirmation?.action==="accept_ruling"?"Confirm dispute payment":confirmation?.action==="release"?"Confirm payment and release":confirmation?.action==="dispute"?"Open dispute":confirmation?.action==="withdraw"?"Close offer":"Agree and return funds"}
+            {reviewedSecure?"Confirm and secure trade":financialReview?`Lock ${sats(String(reviewedAmount))} sats to escrow`:cancellation?`Cancel and pay ${sats(String(cancellation.penalty))} sats`:closure||confirmation?.action==="return_cancelled"?"Return my funds":confirmation?.action==="cancel"?"Ask to cancel":confirmation?.action==="paid"?"Confirm payment sent":confirmation?.action==="accept_ruling"?"Confirm dispute payment":confirmation?.action==="release"?"Confirm payment and release":confirmation?.action==="dispute"?"Open dispute":confirmation?.action==="withdraw"?"Close offer":"Agree and return funds"}
           </Button>}
           <Button variant="quiet" onClick={()=>setConfirmation(undefined)}>Back to trade</Button>
         </div>}>
         <div className="form-stack trade-signing-review">
           {priceChanged&&<p role="status">{rateError||"This price has expired. Review the current amount before locking funds."}</p>}
-          {confirmation&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
+          {confirmation&&!closure&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
           {financialReview?<>
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
             {reviewedSecure&&<p>Combine your existing {sats(String(financialReview.lockedDeposit))}-sat deposit and {sats(String(reviewedAmount))} sats from your wallet in one escrow output.</p>}
@@ -1573,9 +1531,18 @@ function ReadyTradeRoom({
                 I’ve read and accept the maker’s instructions.
               </label>
             </section>}
-          </>:confirmation?.action==="cancel_early"?<>
-            <p>Cancel before payment is ready and pay a {sats(String(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)))}-sat penalty. This cannot be undone.</p>
-            <p>The other trader receives {sats(String(reviewedCompensation))} sats and the platform receives {sats(String(reviewedEarlyReturn?.coordinator??0n))} sats.</p>
+          </>:closure?<>
+            <p>The maker missed the funding deadline. Confirm to recover your full contribution.</p>
+            <dl className="value-list">
+              <div><dt>Your contribution returned</dt><dd>{sats(String(closure.ownReturn))} sats</dd></div>
+              <div><dt>Your share of the maker’s deposit</dt><dd>{sats(String(closure.compensation))} sats</dd></div>
+            </dl>
+            <p>{unlockAt&&unlockAt*1000>now
+              ?<>The maker’s deposit unlocks {timeLeft(unlockAt,now)} (<time dateTime={new Date(unlockAt*1000).toISOString()}>{new Date(unlockAt*1000).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short"})}</time>). </>
+              :unlockAt?"The maker’s deposit is already unlocked. ":""}Once the Ark operator confirms the payout, your share appears in your wallet automatically. No further action is needed.</p>
+          </>:cancellation?<>
+            <p>Cancel before payment is ready and pay a {sats(String(cancellation.penalty))}-sat penalty. This cannot be undone.</p>
+            <p>The other trader receives {sats(String(cancellation.compensation))} sats and the platform receives {sats(String(cancellation.platformFee))} sats.</p>
           </>:confirmation?.action==="return_cancelled"?<>
             <p>Return your contribution without a fee. The other trader's compensation payment is separate.</p>
           </>:confirmation?.action==="dispute"?
@@ -1599,7 +1566,9 @@ function ReadyTradeRoom({
             {confirmation.terms.readinessProof&&!confirmation.terms.payout&&confirmation.terms.paymentReport&&<p>Escrow renewed. The buyer approved these amounts and destinations when reporting payment. Arket’s arbitrator co-signs with you and the Ark provider.</p>}
           </>
           :confirmation?.action==="refund"?<p>Return each trader’s locked funds without a fee or penalty. Agree only if no payment is owed.</p>:null}
-          {reviewChanged&&<Notice tone="caution">This trade changed. Close this review and check the updated terms.</Notice>}
+          {reviewChanged&&<Notice tone="caution">{cancellation&&makerTimeoutAvailable
+            ?"The maker missed the deadline. Go back to review your full return without a penalty."
+            :"This trade changed. Close this review and check the updated terms."}</Notice>}
 
         </div>
       </Dialog>

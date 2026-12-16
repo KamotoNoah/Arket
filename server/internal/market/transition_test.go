@@ -1,7 +1,6 @@
 package market
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -39,58 +38,16 @@ func TestSellerFundingLimit(t *testing.T) {
 	}
 }
 
-func TestLockedMatchRequiresFundingProofs(t *testing.T) {
-	ctx := context.Background()
-	const matchedAt = 1700000000
-	authority, err := NewAuthority("")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestGenericSigningCannotCommitMatch(t *testing.T) {
 	current := wire.Trade{Id: "71000000-0000-4000-8000-000000000001", State: "listed"}
 	command := wire.TradeCommand{Action: "match", TradeId: current.Id}
-	match, err := authority.SignMatch(ctx, current.Id, TradeDetails{Window: MinWindow, MatchedAt: matchedAt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	observation, err := authority.SignTakeObservation(ctx, command, matchedAt, matchedAt+MinWindow+DefaultFundingWindow+EscrowReserve)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		sign func(*TradeDetails) error
-		want string
-	}{
-		{name: "no signer", want: "trade_state"},
-		{name: "payout signer only", want: "trade_state", sign: func(d *TradeDetails) error {
-			d.Released = &Submission{}
-			return nil
-		}},
-		{name: "match stamp without take observation", want: "trade_state", sign: func(d *TradeDetails) error {
-			d.MatchProof = &match
-			return nil
-		}},
-		{name: "match stamp and take observation", sign: func(d *TradeDetails) error {
-			d.MatchProof = &match
-			d.TakerConsent.TakeObservation = &observation
-			return nil
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			next := current
-			next.State = "matched"
-			terms := TradeDetails{Arbiter: authority.PublicKey, MatchedAt: matchedAt, Window: MinWindow,
-				TakerConsent: &wire.SignedTradeCommand{Command: command}}
-			PutDetails(&next, terms)
-			proposal := *next.Details
-			failure, err := CommitLockedTrade(current, terms, command, &next, time.Time{}, nil, matchedAt, tc.sign)
-			if err != nil || failure.Code != tc.want {
-				t.Fatalf("locked match returned %q, %v; want %q", failure.Code, err, tc.want)
-			}
-			if tc.want != "" && *next.Details != proposal {
-				t.Fatal("a refused match published signing material")
-			}
-		})
+	next := current
+	next.State = "matched"
+	signed := false
+	failure, err := CommitLockedTrade(current, TradeDetails{}, command, &next, time.Time{}, nil, 1700000000,
+		func(*TradeDetails) error { signed = true; return nil })
+	if err != nil || failure.Code != "trade_state" || signed {
+		t.Fatalf("match reached a generic signer: %v, %s, %v", signed, failure.Code, err)
 	}
 }
 

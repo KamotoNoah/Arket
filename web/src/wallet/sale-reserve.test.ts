@@ -4,6 +4,8 @@ import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DefaultContractHandler,DefaultVtxo,InMemoryIntentRepository,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
+import {InMemoryAssetSwapRepository,type CorridorSwapRecord} from "@arkade-os/swap";
+import {fixtureSwap} from "../../test/swap-record";
 import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
 import {details,fundingTargets,selectTradeAmount,settlementPlan,tradeCommandSlot,verifyTradeConsent} from "../trade/model";
@@ -11,7 +13,7 @@ import {hex} from "../protocol";
 import {PinnedArkProvider,walletNetwork} from "./ark";
 import {escrowContract} from "./contracts";
 import {FinancialJournal,localFinancialReservations,validateFunding} from "./financial";
-import {reservedInputs,sharedIntentRepository} from "./input-exclusions";
+import {reservedInputs} from "./input-exclusions";
 import {deriveKeys,newPhrase} from "./keys";
 import {financialPSBT,selectedInputs} from "./psbt";
 import {reserveSpentBy,retireSale,salePublication} from "./sale-reserve";
@@ -51,14 +53,15 @@ async function fixture(observed=true){
   verifyTradeConsent(trade);
   const plan=settlementPlan(trade,{outcome:"pairing"});
   const actor=escrowSigner(seller,member);
+  const swaps=new InMemoryAssetSwapRepository();
   const provider=new PinnedArkProvider(walletNetwork.url,()=>restored,seller.accountID,{
     current:()=>true,tradeWriter:()=>({dispatchFence:()=>true}),
-  } as never);
+  } as never,swaps);
   const coin={txid,vout:1,value:100000,script:hex(tree.pkScript),
     expiresAt:new Date(Date.now()+30*86400_000),isSpent:false,isUnrolled:false,virtualStatus:{state:"settled"},
     tapTree:tree.encode(),forfeitTapLeafScript:tree.forfeit()};
   const extra={...coin,txid:"fe".repeat(32),vout:0,value:5000};
-  const repo=sharedIntentRepository(new InMemoryIntentRepository(),()=>restored.operations.values());
+  const repo=provider.exclusions.share(new InMemoryIntentRepository());
   let selected=0;
   provider.wallet={...f.wallet,identity:seller.bitcoin,intentRepository:repo,
     contractRepository:{async getContractsPage(){return {items:[{type:"default",params:member.params,script:coin.script}]};}},
@@ -68,7 +71,7 @@ async function fixture(observed=true){
     async getContractManager(){return {annotateVtxos:async()=>[coin]};},
     indexerProvider:{async getVtxos(){return {vtxos:[coin]};}},
   } as unknown as Wallet;
-  return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,draft,selected:()=>selected,
+  return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,swaps,draft,selected:()=>selected,
     reload:()=>localFinancialReservations(seller.accountID,seller.recovery),
     pair:(automaticSale=true,current=plan)=>provider.pairSale(member,current,actor.signer,{automaticSale}),
     close(){actor.raw.fill(0);f.close();}};
@@ -126,6 +129,33 @@ test("publication reserves the precise wallet output across reload and pairs onl
     done.stages.set("observed",{stage:"observed",arkTxid:done.id,spentSale:f.txid});
     assert.deepEqual(reservedInputs([op,done]),[]);
   }finally{f.close();}
+});
+
+for(const owner of ["SDK intent","swap"] as const)
+test(`pairing exempts only the publication when a late ${owner} claims its sale reserve`,async t=>{
+  const f=await fixture();
+  t.after(()=>f.close());
+  const point={txid:f.txid,vout:1},other={txid:"fe".repeat(32),vout:0};
+  assert.deepEqual(await f.repo.financialLocks(f.txid),[]);
+  // Inject a claim after the reserve is chosen, during the operator read.
+  const wallet=f.provider.wallet!,info=wallet.getOperatorInfo.bind(wallet);
+  t.mock.method(wallet,"getOperatorInfo",async()=>{
+    if(owner==="SDK intent"){
+      await f.repo.saveBatchRegistration({proofTxId:f.txid,proofInputs:[point],state:"waiting_for_batch",
+        registerProof:"proof",registerProofMessage:"register",deleteProof:"delete",deleteProofMessage:"delete",
+        createdAt:1,updatedAt:1,partialForfeits:[]});
+    }else{
+      await f.swaps.saveSwapRecord(fixtureSwap("lightning_send","saved-rfq","pending",{
+        attempts:[{kind:"fund",inputs:[point],transaction:{id:f.txid,phase:"submit_attempted"}}] as CorridorSwapRecord["attempts"],
+      }));
+    }
+    return info();
+  });
+  await assert.rejects(f.pair(),owner==="SDK intent"?/saved SDK settlement/:/saved Lightning attempt/);
+  assert.deepEqual(await f.repo.financialLocks(f.txid),[point]);
+  assert.equal((await f.repo.getLockedVtxoOutpoints()).some(p=>p.txid===other.txid&&p.vout===other.vout),false);
+  assert.deepEqual(f.restored.reservations.inputs,[]);
+  assert.equal(f.provider.preparing,false);
 });
 
 test("a retired publication releases its own sale amount across restarts and cannot auto-pair",async()=>{

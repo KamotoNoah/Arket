@@ -106,6 +106,7 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
     for(const row of rows){
       if(source==="active"||source==="more")active.add(row.id);
       else if(row.details&&projection.hasRevision("detail",row.id,BigInt(row.revision)))verified.add(row.id);
+      pass.checkCoverage("detail:"+row.id);
     }
     // The recent endpoint can omit details explicitly supplied by the active
     // snapshot. Never advertise a display cache or a membership hint.
@@ -119,6 +120,7 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
     if(!pass.current())return;
     if(projection.apply("detail",[trade]))accepted?.(trade);
     if(projection.hasRevision("detail",trade.id,BigInt(trade.revision)))verified.add(trade.id);
+    pass.checkCoverage("detail:"+trade.id);
   }
 
   function covered(id:string,revision=0n){
@@ -163,33 +165,54 @@ export function privateTradeReads({pass,projection,previous,load,accepted}:{
   return {priority,page,known:()=>known,reconcile,observe,open,publish};
 }
 
-// One observer pass owns revision-aware read admission and retry. Renderers
-// publish results; the Channel still owns grants and the committed cursor.
+export type MarketReadWarnings = { publicError: string; privateError: string };
+
+// A failure belongs to its read for this observer pass, even when another
+// attempt needs an explicit request. Only that read can clear its warning.
 export function marketReads(options: {
   current: () => boolean;
-  failed: (key: string, error: unknown) => boolean;
-  recovered: (key: string) => void;
+  failed: (error: unknown) => { retry: boolean; silent?: boolean };
+  warnings?: (warnings: MarketReadWarnings) => void;
 }) {
   type Read = { revision?: bigint; satisfied: () => boolean; load: () => Promise<void> };
   type Pass = { next: Read; dirty: boolean; done: Promise<void> };
+  type Failure = { read: Read; message?: string; delay?: number; timer?: ReturnType<typeof setTimeout> };
   const reads = new Map<string, Pass>();
-  const retries = new Map<string, { read: Read; delay: number; timer: ReturnType<typeof setTimeout> }>();
+  const failures = new Map<string, Failure>();
   let closed = false;
   const current = () => !closed && options.current();
 
+  function publishWarnings() {
+    const offers = new Set<string>(), saved = new Set<string>();
+    for (const [key, {message}] of failures) {
+      if (message) (key.startsWith("listing:") ? offers : saved).add(message);
+    }
+    options.warnings?.({publicError: [...offers].join(" "), privateError: [...saved].join(" ")});
+  }
+
+  function recover(key: string) {
+    const failure = failures.get(key);
+    if (!failure) return;
+    clearTimeout(failure.timer);
+    failures.delete(key);
+    if (failure.message) publishWarnings();
+  }
+
+  // A page, action reply or complete live change can cover the failed read
+  // without another request, including when no retry timer was scheduled.
+  function checkCoverage(key: string) {
+    if (current() && failures.get(key)?.read.satisfied()) recover(key);
+  }
+
   function refresh(key: string, read: Read): Promise<void> {
     if (!current()) return Promise.resolve();
-    const retry = retries.get(key);
+    const previous = failures.get(key);
     // A reconnect check or an older duplicate hint must not cancel a retry
     // for a newer change the coordinator explicitly promised.
-    if (retry?.read.revision !== undefined && read.revision !== undefined && read.revision < retry.read.revision && !retry.read.satisfied())
+    if (previous?.read.revision !== undefined && read.revision !== undefined && read.revision < previous.read.revision && !previous.read.satisfied())
       return Promise.resolve();
-    const recovered = () => {
-      if (retries.delete(key)) options.recovered(key);
-    };
     if (read.satisfied()) {
-      clearTimeout(retry?.timer);
-      recovered();
+      recover(key);
       return Promise.resolve();
     }
     const existing = reads.get(key);
@@ -200,7 +223,7 @@ export function marketReads(options: {
       }
       return existing.done;
     }
-    clearTimeout(retry?.timer);
+    clearTimeout(previous?.timer);
     const pass: Pass = { next: read, dirty: false, done: Promise.resolve() };
     pass.done = Promise.resolve().then(async () => {
       try {
@@ -208,15 +231,23 @@ export function marketReads(options: {
           pass.dirty = false;
           const selected = pass.next;
           if (current() && !selected.satisfied()) await selected.load();
-          if (current()) recovered();
+          if (current()) recover(key);
         } while (pass.dirty && current());
       } catch (error) {
         if (!current()) return;
-        if (options.failed(key, error)) {
-          const delay = retries.get(key)?.delay ?? 500;
-          const timer = setTimeout(() => void refresh(key, pass.next), delay);
-          retries.set(key, { read: pass.next, delay: Math.min(delay * 2, 5000), timer });
-        } else retries.delete(key);
+        const {retry, silent} = options.failed(error);
+        const prior = failures.get(key);
+        const failure: Failure = {read: pass.next};
+        if (!silent && !key.startsWith("updates:"))
+          failure.message = error instanceof Error && error.message || "Could not refresh this trade.";
+        if (retry) {
+          const delay = prior?.delay ?? 500;
+          failure.timer = setTimeout(() => void refresh(key, pass.next), delay);
+          failure.delay = Math.min(delay * 2, 5000);
+        }
+        if (retry || failure.message) failures.set(key, failure);
+        else failures.delete(key);
+        if (failure.message !== prior?.message) publishWarnings();
       } finally {
         reads.delete(key);
       }
@@ -225,11 +256,11 @@ export function marketReads(options: {
     return pass.done;
   }
   return {
-    current,refresh,
+    current,refresh,checkCoverage,
     close() {
       closed = true;
-      for (const { timer } of retries.values()) clearTimeout(timer);
-      retries.clear();
+      for (const { timer } of failures.values()) clearTimeout(timer);
+      failures.clear();
     },
   };
 }

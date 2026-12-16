@@ -83,6 +83,26 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
  }finally{await server.close();}
 });
 
+test("an offer, a selected listing and saved details keep independent warnings for one observer",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+   await server.listen();const address=server.httpServer!.address();
+   if(!address||typeof address==="string")throw Error("No fixture port.");
+   await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+   const result=await page.evaluate(async()=>{
+     const {marketReadWarningProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
+     return marketReadWarningProbe();
+   });
+   const clear={offers:"",saved:"",any:false},listing={offers:"Listing unavailable",saved:"",any:true};
+   expect(result).toEqual({
+     both:{...listing,saved:"Saved trade unavailable"},afterDetail:listing,
+     opening:{...listing,offers:"Offer terms unavailable"},afterClose:listing,
+     stale:{...listing,offers:"Offer update is still loading.",published:false},
+     afterRemoval:clear,reopened:clear,beforeSwitch:listing,afterSwitch:clear,
+   });
+ }finally{await server.close();}
+});
+
 test("a recent or history retry clears only the matching persona grant warning",async({page})=>{
  const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
  try{

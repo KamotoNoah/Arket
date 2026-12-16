@@ -8,7 +8,7 @@ import {offchainFixture} from "../../test/offchain-fixture";
 import {arkFixtureInfo} from "../../test/ark-fixture";
 import {resolveDescriptorSigner} from "@arkade-os/sdk";
 import {hex} from "../protocol";
-import {sharedIntentRepository,assertSdkOutpointsUnlocked} from "./input-exclusions";
+import {InputExclusions,assertSdkOutpointsUnlocked} from "./input-exclusions";
 
 async function fixture(t:TestContext){
   const phrase=newPhrase(),keys=deriveKeys(phrase),descriptors=await HDDescriptorProvider.create(keys.bitcoin,new InMemoryWalletRepository());
@@ -22,14 +22,14 @@ async function fixture(t:TestContext){
   let afterSave:()=>void=()=>{};
   const calls:{proof:string;message:string;forfeits:string[];replace?:boolean}[]=[];
   const store=new InMemoryIntentRepository(),blocked:{txid:string;vout:number}[]=[];
-  const repository=sharedIntentRepository(new Proxy(store,{get(target,name){
+  const repository=new InputExclusions(()=>({operations:[],reservations:{inputs:blocked}})).share(new Proxy(store,{get(target,name){
     if(name==="getBatchRegistrationsPage")return async(...args:Parameters<typeof store.getBatchRegistrationsPage>)=>{metrics.intentReads++;const page=await target.getBatchRegistrationsPage(...args);metrics.intentRows+=page.items.length;return page;};
     if(name==="saveBatchRegistration")return async(record:ArkIntent)=>{
       if(fail||acceptedWriteFails&&record.state==="delegation_scheduled")throw new Error("fixture storage unavailable");
       await target.saveBatchRegistration(record);afterSave();
     };
     const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;
-  }}),()=>[],async()=>blocked);
+  }}));
   const storage={walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:repository};
   let transport:()=>Promise<void>=async()=>{};
   const delegate:DelegateProvider={getDelegateInfo:async()=>{metrics.delegateInfo++;return {pubkey:"02"+hex(delegateScript.options.delegatePubKey),fee,delegateAddress:sdk.script.address("tark",sdk.operatorKey).encode()};},

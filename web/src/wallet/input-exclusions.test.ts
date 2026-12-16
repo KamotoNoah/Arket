@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {InMemoryIntentRepository,Intent} from "@arkade-os/sdk";
-import {reservedInputs,sharedIntentRepository,assertUnreserved,assertSdkInputsUnlocked} from "./input-exclusions";
+import {reservedInputs,InputExclusions} from "./input-exclusions";
 import "fake-indexeddb/auto";
 import {arkSnapshot} from "./ark";
 import {emptyArkBalance} from "../../test/ark-fixture";
@@ -12,10 +12,18 @@ import type {RecoveryHead} from "./recovery";
 test("one SDK intent boundary excludes retained inputs and rejects explicit conflicts before transport",async()=>{
   const sdk=await offchainFixture(),id=sdk.built.arkTx.id;
   const heads=new Map([[`financial:${id}:submit`,{record:{domain:"arket.recovery.v2",network:"mutinynet",entity:`financial:${id}:submit`,revision:1,parent:null,payload:{stage:"submit",request:sdk.request}}} as unknown as RecoveryHead]]);
-  const operations=financialOperations(heads),repo=sharedIntentRepository(new InMemoryIntentRepository(),()=>operations);
+  const operations=financialOperations(heads);
+  const inputs:{txid:string;vout:number}[]=[];
+  const exclusions=new InputExclusions(()=>({operations,reservations:{inputs}}));
+  const repo=exclusions.share(new InMemoryIntentRepository());
   assert.deepEqual(await repo.getLockedVtxoOutpoints(),[{txid:sdk.root.id,vout:0}]);
-  assert.throws(()=>assertUnreserved(sdk.request,operations),/another saved operation/);
-  assert.doesNotThrow(()=>assertUnreserved(sdk.request,operations,id));
+  await assert.rejects(exclusions.checkSubmission(sdk.request,repo,"payment"),/another saved operation/);
+  assert.deepEqual(await repo.financialLocks(id),[]);
+  const saved={stage:"submit" as const,request:sdk.request,payment:{destination:"retained",owned:[]}};
+  await exclusions.checkSubmission(sdk.request,repo,saved);
+  inputs.push({txid:sdk.root.id,vout:0});
+  await assert.rejects(exclusions.checkSubmission(sdk.request,repo,saved),/another saved operation/);
+  inputs.pop();
   operations[0].status="observed";
   assert.deepEqual(reservedInputs(operations),[]);
   await repo[Symbol.asyncDispose]();
@@ -26,21 +34,22 @@ test("a scoped financial exception never excludes the matching native SDK reserv
  const operation={id,status:"uncertain",stages:new Map([["submit",{stage:"submit",request:sdk.request}]])} as FinancialOperation;
  const native=new InMemoryIntentRepository();
  native.getLockedVtxoOutpoints=async except=>except===id?[]:[point];
- const repository=sharedIntentRepository(native,()=>[operation]);
- assert.deepEqual(await repository.getLockedVtxoOutpoints(undefined,id),[point]);
+ const repository=new InputExclusions(()=>({operations:[operation],reservations:{inputs:[]}})).share(native);
+ assert.deepEqual(await repository.financialLocks(id),[point]);
+ assert.deepEqual(await repository.getLockedVtxoOutpoints(id),[point]);
  assert.deepEqual(await repository.getLockedVtxoOutpoints(),[point,point]);
  await repository[Symbol.asyncDispose]();
 });
 
 test("exact dispatch rejects a native SDK reservation and fails closed if its repository is unavailable",async t=>{
-  const sdk=await offchainFixture(),repository=new InMemoryIntentRepository();
+  const sdk=await offchainFixture(),repository=new InMemoryIntentRepository(),exclusions=new InputExclusions(()=>undefined);
   t.mock.method(repository,"getBatchRegistrationsPage",async (filter:Parameters<typeof repository.getBatchRegistrationsPage>[0])=>{
     assert.deepEqual(filter?.containingInputs,[{txid:sdk.root.id,vout:0}]);
     return {items:[{state:"waiting_for_batch"}]} as never;
   });
-  await assert.rejects(assertSdkInputsUnlocked(sdk.request,repository),/saved SDK settlement/);
+  await assert.rejects(exclusions.checkSubmission(sdk.request,repository,"payment"),/saved SDK settlement/);
   t.mock.method(repository,"getBatchRegistrationsPage",async()=>{throw new Error("fixture read failure");});
-  await assert.rejects(assertSdkInputsUnlocked(sdk.request,repository),/fixture read failure/);
+  await assert.rejects(exclusions.checkSubmission(sdk.request,repository,"payment"),/fixture read failure/);
 });
 
 test("batch exclusions retain original inputs and omit the signed message input",async()=>{

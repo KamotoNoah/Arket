@@ -4,7 +4,7 @@ import type {TestContext} from "node:test";
 import {Wallet,RestArkProvider,RestIndexerProvider,InMemoryWalletRepository,InMemoryContractRepository,InMemoryIntentRepository,
  MnemonicIdentity,SingleKey,HDDescriptorProvider,resolveDescriptorSigner,DefaultContractHandler,Transaction,identityDescriptor,
  type ArkadeInfo,type ExtendedContractVtxo} from "@arkade-os/sdk";
-import {createSwapClient,InMemoryAssetSwapRepository,getSwapLockedOutpoints,type SwapClient,type CorridorSwapRecord,type SwapRecord} from "@arkade-os/swap";
+import {createSwapClient,InMemoryAssetSwapRepository,type SwapClient,type CorridorSwapRecord,type SwapRecord} from "@arkade-os/swap";
 import {sha256} from "@noble/hashes/sha2.js";
 import {offchainFixture} from "./offchain-fixture";
 import {arkFixtureInfo} from "./ark-fixture";
@@ -13,7 +13,7 @@ import {fixtureInvoice,lightningSolver,fixtureHtlc,fixtureHtlcParams} from "./li
 import {newPhrase} from "../src/wallet/keys";
 import {hex} from "../src/protocol";
 import {arkOnly,arkBalanceView} from "../src/wallet/ark";
-import {sharedIntentRepository} from "../src/wallet/input-exclusions";
+import {InputExclusions} from "../src/wallet/input-exclusions";
 import {lightningInvoice} from "../src/wallet/invoice";
 
 export async function swapClientFixture(t:TestContext,interruption?:string,hd=false){
@@ -71,7 +71,7 @@ export async function swapClientFixture(t:TestContext,interruption?:string,hd=fa
  const open=async()=>{
   wallet=await Wallet.create({oneShotSubmit:false,manualOnchainSync:true,identity:phrase?MnemonicIdentity.fromMnemonic(phrase,{isMainnet:false}):SingleKey.fromHex(privateKey!),walletMode:hd?"hd":"static",settlementConfig:false,arkProvider:provider,indexerProvider:indexer,
    onchainProvider:{...arkOnly,async getChainTip(){maturityReads++;return {height:100,time:bitcoinTime,hash:"03".repeat(32)};}},
-   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:sharedIntentRepository(new InMemoryIntentRepository(),()=>[],()=>getSwapLockedOutpoints(store))}});
+   storage:{walletRepository:new InMemoryWalletRepository(),contractRepository:new InMemoryContractRepository(),intentRepository:new InputExclusions(()=>undefined,store).share(new InMemoryIntentRepository())}});
   const view=new Proxy(wallet,{get(target,name){if(name==="getBalance")return ()=>arkBalanceView(target).getBalance();const value=Reflect.get(target,name,target);return typeof value==="function"?value.bind(target):value;}});
   client=createSwapClient({wallet:view,repository:store,restoreFamilies:["rfq"],policy:{drive:"manual"},discovery:{network:"mutinynet",snapshot:[{
    solver:"fixture-ln",source:"fixture",sourceType:"local",pair:"BTC/lightning:BTC",base_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_asset:{id:"btc",name:"Bitcoin",ticker:"BTC",decimals:8},quote_corridor:"lightning",

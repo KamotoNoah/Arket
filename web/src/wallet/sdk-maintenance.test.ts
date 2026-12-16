@@ -40,7 +40,7 @@ test("manual renewal explains SDK fee and output limits before settlement",async
  let reason="";
  t.mock.method(VtxoManager.prototype,"renewVtxos",async()=>{throw new Error(reason);});
  const owner=sdkMaintenance({settle(){assert.fail("unexpected settlement");},onchainProvider:{}} as never,{} as never,{} as never,
-   {current:()=>true,allowed:()=>true,receiving:()=>false,operations:()=>[],changed:()=>{},refresh:async()=>{},exclusive:action=>action(),chainTip:async()=>{throw new Error("unexpected chain read");}});
+   {current:()=>true,allowed:()=>true,receiving:()=>false,changed:()=>{},refresh:async()=>{},exclusive:action=>action(),chainTip:async()=>{throw new Error("unexpected chain read");}});
  try{
   reason="No VTXOs available to renew: every expiring VTXO is worth less than its own intent fee";
   assert.deepEqual(await owner.renew(),{stage:"Renewal would use all eligible funds in fees. Nothing was submitted."});

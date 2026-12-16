@@ -13,7 +13,7 @@ import type {Session,Snapshot,Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade} from "./view";
-import {marketReads,privateTradeReads,tradeUpdateTarget} from "./market-reads";
+import {marketReads,privateTradeReads,tradeUpdateTarget,type MarketReadWarnings} from "./market-reads";
 import {personaGrants} from "./persona-grants";
 import {useTradeUpdates} from "./useTradeUpdates";
 import type {TradeDestination,TradeUpdate,TradeUpdatePage} from "./update-view";
@@ -24,12 +24,14 @@ type ReadTarget = {kind:"listing"|"recipient";id:string} | {kind:"recent"} | {ki
 const initialPages=():Record<Scope,Page>=>({market:{loaded:false,loading:false,error:""},active:{loaded:false,loading:false,error:""},history:{loaded:false,loading:false,error:""}});
 
 export function useMarket(actor?: string, recoveryRevision?: number, chatVisible=false, updatesEnabled=false, transportReady=true) {
-  const [session, setSession] = useState<Session>();
+  const [observer,setObserver]=useState<{session:Session;reads:ReturnType<typeof marketReads>}>();
+  const session=observer?.session;
   const [listings, setListings] = useState<Trade[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [selection, setSelected] = useState<Trade>();
   const book=useMemo(()=>marketListings({storage:()=>localStorage,publish:setListings,select:setSelected}),[actor]);
-  const [error, setError] = useState("");
+  const [readWarnings,setReadWarnings]=useState<MarketReadWarnings>();
+  const [openingError,setOpeningError]=useState("");
   const [authenticationError,setAuthenticationError]=useState("");
   const [publicError,setPublicError]=useState(""),[privateError,setPrivateError]=useState("");
   const [grantError,setGrantError]=useState("");
@@ -71,7 +73,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   };
   useEffect(() => {
     pageReader.current=undefined;detailReader.current=undefined;privateReader.current=undefined;setOwnReady(false);setChecking(!!actor);
-    setPublicError("");setPrivateError("");setGrantError("");setStreamError("");setAuthenticationError("");setError("");setConnected(false);
+    setPublicError("");setPrivateError("");setGrantError("");setStreamError("");setAuthenticationError("");setReadWarnings(undefined);setConnected(false);
     const continuing=previousActor.current===actor;
     const pageState=continuing?{...pages}:initialPages();
     for(const key of ["market","active","history"] as const)pageState[key]={...pageState[key],loading:false};
@@ -84,13 +86,12 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     }
     if (!actor) {
       alive.current = false;
-      setSession(undefined);
+      setObserver(undefined);
       setReady(false);
       setConnected(false);
       setListings([]);
       setTrades([]);
       setSelected(undefined);
-      setError("");
       return;
     }
     alive.current = true;
@@ -102,16 +103,18 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     // that trade across retries from any page, independently of read errors.
     const retryRecentGrants=new Error("Retry recent persona grants.");
     const current=()=>!disposed&&accountScope.current===scope;
-    const reads=marketReads({current,
-      failed:(key,error)=>{
-        if(error!==retryRecentGrants&&!key.startsWith("updates:"))setError(error instanceof Error?error.message:"Could not refresh this trade.");
+    const reads=marketReads({current,warnings:setReadWarnings,
+      failed:error=>{
+        if(error===retryRecentGrants)return {retry:true,silent:true};
         if(error instanceof RequestError&&error.status===401)setReconnect(n=>n+1);
-        return !(error instanceof RequestError)||error.status===408||error.status===429||error.status>=500;
+        return {retry:!(error instanceof RequestError)||error.status===408||error.status===429||error.status>=500};
       },
-      recovered:key=>{if(!key.startsWith("updates:"))setError("");},
     });
     const privateReads=privateTradeReads({pass:reads,projection,previous:previousTrades,
-      load:id=>request<Trade>("trade",{id}),accepted:book.observe});
+      load:id=>request<Trade>("trade",{id}),accepted:trade=>{
+        book.observe(trade);
+        reads.checkCoverage("listing:"+trade.id);
+      }});
     privateReader.current=privateReads;
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
@@ -167,7 +170,10 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           const authorized=scope!=="history"||await grants.request(historyIDs);if(!current())return;
           const snapshot=await request<Snapshot>("snapshot",input);if(!current())return;
           if(snapshot.next&&(!snapshot.trades.length||snapshot.next!==snapshot.trades.at(-1)!.id||after&&snapshot.next<=after))throw new Error("The platform returned an invalid page boundary.");
-          if(scope==="market")book.page(snapshot.trades);
+          if(scope==="market"){
+            book.page(snapshot.trades);
+            for(const trade of snapshot.trades)reads.checkCoverage("listing:"+trade.id);
+          }
           else {
             privateReads.page(scope==="history"?"history":reset?"active":"more",snapshot.trades);
             if(scope==="active"){
@@ -241,8 +247,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const start = async () => {
       try {
         const session = await request<Session>("authenticate",{public_key:actor});
-        if (disposed) return;
-        setSession(session);
+        if(!current())return;
+        setObserver({session,reads});
         await Promise.all([openMarket(),openPrivate()]);
       }catch(error){if(current())setAuthenticationError(error instanceof Error?error.message:"Could not connect to the platform.");}
       finally{if(current())setChecking(false);}
@@ -262,8 +268,12 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           if(disposed||accountScope.current!==scope)return;
           if(updatesEnabled&&change.update)updateBatch.push(change.update);
           if(change.kind==="listing_changed"||change.kind==="listing_removed"){
-            if(!book.applyChange(change))void refresh<Trade>({kind:"listing",id:change.trade_id},book.observe,
-              ()=>book.remove(change.trade_id,change.revision),BigInt(change.revision));
+            if(!book.applyChange(change))void refresh<Trade>({kind:"listing",id:change.trade_id},trade=>{
+              if(trade.id!==change.trade_id||BigInt(trade.revision)<BigInt(change.revision))
+                throw new Error("Offer update is still loading.");
+              book.observe(trade);
+            },()=>book.remove(change.trade_id,change.revision),BigInt(change.revision));
+            else reads.checkCoverage("listing:"+change.trade_id);
           }
           else if(change.kind==="chat_changed"){
             if((!change.update||tradeUpdateTarget(change.update.action)==="chat")&&change.trade_id===visibleChat())chatHint=change.trade_id;
@@ -336,22 +346,28 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       reads.close();
     };
   }, [reconnect, actor, recoveryRevision, transportReady]);
+  // Opening signed terms is specific to this selection. A public summary
+  // can satisfy a listing refresh without satisfying the open room.
   const selectedListing=chatVisible&&selected?.listing_display&&!selected.details?selected:undefined;
   useEffect(()=>{
-    if(!selectedListing||!actor||session?.actor!==actor)return;
+    if(!selectedListing||!actor||observer?.session.actor!==actor||!observer.reads.current())return;
     let live=true;
     const {id,revision}=selectedListing;
     setOpeningTrade(id);
     void request<Trade>("listing",{id}).then(full=>{
-      if(!live||accountScope.current!==scope)return;
+      if(!live||!observer.reads.current())return;
       book.opened(selectedListing,full);
+      observer.reads.checkCoverage("listing:"+id);
     }).catch(error=>{
-      if(!live||accountScope.current!==scope)return;
-      if(error instanceof RequestError&&error.status===404)book.remove(id,revision);
-      setError(error instanceof Error?error.message:"Could not open this offer.");
+      if(!live||!observer.reads.current())return;
+      if(error instanceof RequestError&&error.status===404){
+        book.remove(id,revision);
+        observer.reads.checkCoverage("listing:"+id);
+      }
+      setOpeningError(error instanceof Error?error.message:"Could not open this offer.");
     }).finally(()=>{if(live)setOpeningTrade(old=>old===id?undefined:old);});
-    return ()=>{live=false;setOpeningTrade(old=>old===id?undefined:old);};
-  },[selectedListing,actor,scope,session,reconnect]);
+    return ()=>{live=false;setOpeningError("");setOpeningTrade(old=>old===id?undefined:old);};
+  },[selectedListing,actor,scope,observer,reconnect,transportReady]);
   const currentSession=!!actor&&session?.actor===actor;
   // Locally known trades are displayable as soon as the device cache or the
   // saved membership is read; live reads and the stream still need the session.
@@ -393,6 +409,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,projection]);
   const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
     currentSession?trades:[],canAlert,reminders,deadlines);
+  const offersError=openingError||publicError||readWarnings?.publicError||"";
   const savedError=privateError||(checking?"":grantError);
   return {
     updates,
@@ -424,9 +441,9 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       setSelected(chosen);
       if(closedTrade(chosen)&&!chosen.details)void detailReader.current?.(chosen);
     },
-    error:authenticationError||publicError||savedError||streamError||error,
-    publicError:publicError||error,
-    privateError:savedError||error,
+    error:authenticationError||publicError||savedError||streamError||offersError||readWarnings?.privateError||"",
+    publicError:offersError,
+    privateError:savedError||readWarnings?.privateError||"",
     connectionError:authenticationError||streamError,
     connected:currentSession&&connected,
     ready:currentSession&&ready,

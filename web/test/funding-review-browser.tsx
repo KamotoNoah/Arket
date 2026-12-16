@@ -8,6 +8,7 @@ import {wallet} from "../src/wallet/client";
 import {FinancialPending,PublishRefusal} from "../src/wallet/types";
 
 export type Scenario="live"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
+ "return-open"|"clock-return"|"return-preparing"|"clock-return-preparing"|"return-retry"|
  "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|
  "take-receive"|"take-revision"|"take-terms"|"take-session"|"take-actor"|"take-hidden"|"take-shortfall"|"take-repriced"|"take-unavailable"|"take-rate-error";
 
@@ -15,8 +16,10 @@ export async function fundingReviewProbe(scenario:Scenario){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  wallet.lock();
  const taking=scenario.startsWith("take-")||scenario==="match"||scenario==="reprice"||scenario==="removed";
- const {trade,state,actor}=labFixture(taking?{scene:"listed",maker:"seller",viewer:"buyer"}:{scene:"draft",maker:"buyer",viewer:"buyer"});
- const terms=details(trade),expiry=terms.draftExpiresAt!*1000;
+ const returning=scenario.includes("return");
+ const {trade,state,actor}=labFixture(returning?{scene:"matched",maker:"seller",viewer:"buyer"}:
+  taking?{scene:"listed",maker:"seller",viewer:"buyer"}:{scene:"draft",maker:"buyer",viewer:"buyer"});
+ const terms=details(trade),expiry=(returning?terms.fundingDeadline!:terms.draftExpiresAt!)*1000;
  const host=document.createElement("div");document.body.append(host);
  const root=createRoot(host);
  const clock=Date.now;
@@ -28,12 +31,13 @@ export async function fundingReviewProbe(scenario:Scenario){
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareTrade:async()=>{},
   prepareMarketplace:async()=>{preparations++;if(scenario!=="retry")await ready;},
-  tradeAction:async({action,trade})=>{
+  tradeAction:async({action,trade,fundingClosure})=>{
    if(action==="sync"){
     if(details(trade).funding){checks++;throw new FinancialPending("Checking saved deposit.");}
     return {};
    }
-   calls.push(action);
+   calls.push(fundingClosure?"closure":action);
+   if(scenario==="return-retry"&&calls.length===1)throw Error("Return unavailable.");
    if(scenario==="retry")throw new PublishRefusal({kind:"wallet"},"Could not publish.");
    return {};
   },tradeChat:async()=>({messages:[]}),
@@ -68,6 +72,32 @@ export async function fundingReviewProbe(scenario:Scenario){
   entry:!!button(entry),confirm:!!button(confirm)&&!button(confirm)?.disabled,retry:!!button("Try again"),
   reprice:!!button("Review current price"),receiving:!!funding});
  try{
+  if(returning){
+   await show();
+   await click("Cancel trade");
+   const penalty="Cancel and pay 5,000 sats";
+   if(scenario==="return-open"){
+    now=expiry;
+    await show();
+    if(!button(penalty)?.disabled)throw Error("Stale cancellation still available.");
+    await click("Back to trade");
+   }else{
+    if(scenario==="clock-return")now=expiry;
+    if(scenario==="return-retry")release();
+    await click(penalty);
+    now=expiry;
+    if(!wallClock)await show();
+   }
+   await act(async()=>release());
+   await show();
+   const before={calls:[...calls],preparations};
+   await click(preparations?"Review return again":"Recover locked funds");
+   const review=document.querySelector("dialog[open]")?.textContent;
+   if(button(penalty)||!review?.includes("Your contribution returned5,000 sats")||
+      !review.includes("Your share of the maker’s deposit2,500 sats"))throw Error("Missing full return review: "+review);
+   await click("Return my funds");
+   return {before,calls,preparations};
+  }
   if(scenario==="reserved"){
    now=expiry;
    const saved={...terms,funding:{[actor]:{operation:"saved",locks:[]}}};

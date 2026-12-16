@@ -329,6 +329,48 @@ test(`renewed release keeps the exact seller proposal across a concurrent approv
  }finally{walletNetwork.arbiter=prior;f.close();}
 });
 
+for(const saved of [false,true])
+test(`funding deadline during the taker's command lookup ${saved?"preserves the signed cancellation":"stops a new penalty"}`,async t=>{
+ const f=await earlyCancelFixture("seller","buyer"),prior=walletNetwork.arbiter;
+ t.after(()=>{walletNetwork.arbiter=prior;f.close();});
+ walletNetwork.arbiter=f.data.arbiter;
+ await writeMember(f.buyerMember);
+ const deadline=f.data.fundingDeadline!*1000;
+ t.mock.timers.enable({apis:["Date"],now:deadline-1});
+ const bodies:string[]=[];
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="receipt")return Response.json({code:"not_found"},{status:404});
+  assert.equal(operation,"command");
+  bodies.push(options.body as string);
+  if(bodies.length===1)throw new TypeError("Cancellation reply lost");
+  const signed=JSON.parse(bodies[1]),signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery))));
+  return Response.json({command_id:signed.command.command_id,trade:f.cancelled},{headers:{"Arket-Recovery-Receipt":signature}});
+ });
+ channel.grant=async()=>{};
+ const payload={generation:f.data.generation,previousState:"matched",locks:f.data.locks,payout:f.unsigned};
+ const submit=()=>tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel).post(f.initial,"cancel_early",payload);
+ if(saved)await assert.rejects(submit(),/Cancellation reply lost/);
+
+ // Cross the deadline on the last asynchronous read before a new signature.
+ const get=IDBObjectStore.prototype.get;
+ t.mock.method(IDBObjectStore.prototype,"get",function(this:IDBObjectStore,...args:Parameters<typeof get>){
+  const request=get.apply(this,args);
+  if(this.name==="commands")request.addEventListener("success",()=>t.mock.timers.tick(1));
+  return request;
+ });
+ if(saved){
+  assert.deepEqual(await submit(),f.cancelled);
+  assert.equal(bodies.length,2);
+  assert.equal(bodies[1],bodies[0]);
+ }else{
+  await assert.rejects(submit(),/Review the updated return/);
+  assert.deepEqual(bodies,[]);
+ }
+ assert.equal(Date.now(),deadline);
+ const rows=(await all<SavedCommand>("commands")).filter(row=>row.signed.command.trade_id===f.initial.id);
+ assert.deepEqual(rows.map(row=>row.status),saved?["done"]:[]);
+});
+
 for(const action of ["cancel_early","return_cancelled"] as const)
 test(`early return retries a refusal with fresh transport, then reopens an accepted lost reply: ${action}`,async()=>{
  const f=await tradeCryptoFixture("seller"),member=f.buyerMember,prior=walletNetwork.arbiter;

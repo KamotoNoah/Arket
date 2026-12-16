@@ -35,7 +35,56 @@ func (s *Store) SavedTradeCommand(ctx context.Context, c wire.TradeCommand) (*Re
 // All network observations occur before entry; the expected revision binds them
 // to this locked row. No database transaction spans Ark or relay work.
 func (s *Store) ApplyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, release ...func(*market.TradeDetails) error) (Result, error) {
-	return s.applyTrade(ctx, c, next, chat, observedExpiry, window, nil, release...)
+	return s.applyTrade(ctx, c, next, chat, observedExpiry, window, nil, nil, release...)
+}
+
+func (s *Store) ApplyFundedTake(ctx context.Context, take market.FundedTake, window *market.StandingWindowProof) (Result, error) {
+	c := take.Consent.Command
+	if c.Action != "match" {
+		return Result{}, errors.New("expected a funded take")
+	}
+	return s.applyTrade(ctx, c, take.Review.Candidate, nil, time.Time{}, window, nil, &take)
+}
+
+// The listing is already locked. Take returns use the same operation lock.
+// Standing can wait on another trade, so only decide and sign after that wait.
+func commitFundedTake(ctx context.Context, tx pgx.Tx, current wire.Trade, d market.TradeDetails, take *market.FundedTake, window *market.StandingWindowProof) (wire.Trade, wire.Failure, error) {
+	if take == nil || window == nil {
+		return current, wire.Failure{Code: "trade_state", Message: "A match needs the funded take and its standing reservation."}, nil
+	}
+	c := take.Consent.Command
+	var payload market.TradePayload
+	if err := json.Unmarshal([]byte(c.Payload), &payload); err != nil {
+		return current, wire.Failure{}, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "take-operation:"+payload.Operation); err != nil {
+		return current, wire.Failure{}, err
+	}
+	var claimed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id IN ($2,$3))`,
+		d.Arbiter, "take-return:"+payload.Operation, "take-winner:"+payload.Operation).Scan(&claimed); err != nil {
+		return current, wire.Failure{}, err
+	}
+	// A return may already have closed standing for this take. Report that
+	// permanent decision without trying to join the standing window again.
+	var count int
+	if !claimed {
+		var err error
+		count, err = reserveStandingWindow(ctx, tx, c, *window, false)
+		if errors.Is(err, errStandingWindow) {
+			return current, wire.Failure{Code: "standing_admission", Message: "Recheck your reputation before continuing this offer."}, nil
+		}
+		if err != nil {
+			return current, wire.Failure{}, err
+		}
+	}
+	next, failure := take.Commit(ctx, current, d, claimed, count, time.Now())
+	if failure.Code != "" {
+		return current, failure, nil
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
+		d.Arbiter, "take-winner:"+payload.Operation, market.TradeDigest(c), []byte(`{}`))
+	return next, wire.Failure{}, err
 }
 
 // Keep the private thread cursors out of the ruling, participant archives and
@@ -44,10 +93,10 @@ func (s *Store) ApplyReviewedRuling(ctx context.Context, c wire.TradeCommand, ne
 	if c.Action != "ruling" {
 		return Result{}, errors.New("expected a ruling")
 	}
-	return s.applyTrade(ctx, c, next, nil, observedExpiry, nil, reviewed)
+	return s.applyTrade(ctx, c, next, nil, observedExpiry, nil, reviewed, nil)
 }
 
-func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, reviewed map[string]string, release ...func(*market.TradeDetails) error) (Result, error) {
+func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.Trade, chat *wire.SignedTradeCommand, observedExpiry time.Time, window *market.StandingWindowProof, reviewed map[string]string, take *market.FundedTake, release ...func(*market.TradeDetails) error) (Result, error) {
 	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
 		return Result{}, e
@@ -159,31 +208,6 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "funding_pending", Message: "The maker timeout no longer applies. Refresh the trade before cancelling."}), nil
 				}
 			}
-			if c.Action == "match" {
-				d, err := market.ReadDetails(next)
-				if err != nil {
-					return Result{}, err
-				}
-				var payload market.TradePayload
-				if err := json.Unmarshal([]byte(c.Payload), &payload); err != nil {
-					return Result{}, err
-				}
-				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "take-operation:"+payload.Operation); err != nil {
-					return Result{}, err
-				}
-				var returning bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM arket_v1.commands WHERE actor=$1 AND command_id IN ($2,$3))`,
-					currentDetails.Arbiter, "take-return:"+payload.Operation, "take-winner:"+payload.Operation).Scan(&returning); err != nil {
-					return Result{}, err
-				}
-				if !market.CanCommitDirectTake(currentDetails, d, observedExpiry, returning, time.Now().Unix()) {
-					return result(409, wire.Failure{Code: "take_expired", Message: "The funded take no longer covers the exact review. Keep its recovery record."}), nil
-				}
-				if _, err := tx.Exec(ctx, `INSERT INTO arket_v1.commands(actor,command_id,digest,status,result) VALUES ($1,$2,$3,200,$4)`,
-					currentDetails.Arbiter, "take-winner:"+payload.Operation, market.TradeDigest(c), []byte(`{}`)); err != nil {
-					return Result{}, err
-				}
-			}
 			if c.Action == "renew_escrow" && current.State == "adjudicating" {
 				retired, err := retireUndispatchedRuling(ctx, tx, current, currentDetails, c)
 				if err != nil {
@@ -230,10 +254,9 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "refresh_pending", Message: "Escrow renewal is awaiting confirmation."}), nil
 				}
 			}
-			// A pass presented with publish or match spends its serial here,
-			// exactly once, inside the same transaction as the join. A New
-			// declaration admits under the same rules and spends no serial.
-			if window != nil {
+			// Maker contributions reserve standing before spending. Matching
+			// reuses the taker's preparation under the operation lock below.
+			if window != nil && c.Action != "match" {
 				count, err := reserveStandingWindow(ctx, tx, c, *window, false)
 				if errors.Is(err, errStandingWindow) {
 					return result(409, wire.Failure{Code: "standing_admission", Message: "Recheck your reputation before continuing this offer."}), nil
@@ -241,16 +264,12 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 				if err != nil {
 					return Result{}, err
 				}
-				if c.Action == "publish" || c.Action == "match" {
+				if c.Action == "publish" {
 					d, err := market.ReadDetails(next)
 					if err != nil {
 						return Result{}, err
 					}
-					if c.Action == "publish" {
-						d.MakerStanding = market.StandingTier(count)
-					} else {
-						d.TakerStanding = market.StandingTier(count)
-					}
+					d.MakerStanding = market.StandingTier(count)
 					market.PutDetails(&next, d)
 				}
 			}
@@ -275,7 +294,12 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return result(409, wire.Failure{Code: "financial_inputs_reserved", Message: "Bitcoin inputs overlap retained work. Keep the original recovery records; unrelated funds remain available."}), nil
 				}
 			}
-			failure, err := market.CommitLockedTrade(current, currentDetails, c, &next, observedExpiry, frozenChat, lockedAt, release...)
+			var failure wire.Failure
+			if c.Action == "match" {
+				next, failure, err = commitFundedTake(ctx, tx, current, currentDetails, take, window)
+			} else {
+				failure, err = market.CommitLockedTrade(current, currentDetails, c, &next, observedExpiry, frozenChat, lockedAt, release...)
+			}
 			if err != nil {
 				return Result{}, err
 			}
@@ -411,7 +435,7 @@ func savedTakeReturn(ctx context.Context, reader interface {
 	return &payout, json.Unmarshal(raw, &payout)
 }
 
-func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation string, observedExpiry time.Time, authority *market.Authority, refresh *market.DisputeRefresh) (TakeReturn, error) {
+func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTradeCommand, operation, activeSigner string, observedExpiry time.Time, authority *market.Authority, refresh *market.DisputeRefresh) (TakeReturn, error) {
 	var payout TakeReturn
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -450,9 +474,9 @@ func (s *Store) AuthorizeTakeReturn(ctx context.Context, signed wire.SignedTrade
 		}
 	}
 	if refresh == nil {
-		payout.Submission, err = authority.SignLosingTakeReturn(ctx, current, signed, observedExpiry, time.Now())
+		payout.Submission, err = authority.SignLosingTakeReturn(ctx, current, signed, activeSigner, observedExpiry, time.Now())
 	} else {
-		err = authority.ValidateSweptTakeReturn(current, signed, *refresh, time.Now())
+		err = authority.ValidateSweptTakeReturn(current, signed, activeSigner, *refresh, time.Now())
 		payout.Refresh = refresh
 	}
 	if err != nil {

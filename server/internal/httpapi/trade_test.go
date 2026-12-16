@@ -320,16 +320,17 @@ func signFixtureTrade(b *browser, t wire.Trade, action wire.TradeCommandAction, 
 	signed.Recovery = &recovery
 	return signed
 }
-func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
+func fundedBuyerListing(t *testing.T, network *WalletNetwork) (*API, *browser, *browser, *browser, wire.Trade, *tradeIndexer) {
+	t.Helper()
 	db, _ := setup(t)
 	authority, e := market.NewAuthority("")
 	if e != nil {
 		t.Fatal(e)
 	}
 	reader := &tradeIndexer{}
-	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}}
+	api := &API{Store: db, Hub: &Hub{}, Origin: "http://arket.test", Fixture: true, WalletNetwork: network, TradeAuthority: authority, Ark: &ark.Observer{Indexer: reader}}
 	server := httptest.NewServer(api.testHandler(nil))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	maker, a, b := newBrowser(t, server), newBrowser(t, server), newBrowser(t, server)
 	_, fee := api.financialConfig()
 	person := func(actor string) market.Participant {
@@ -388,6 +389,12 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	authority.CheckpointScript = strings.TrimSpace(string(checkpointHex))
+	return api, maker, a, b, listed, reader
+}
+
+func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
+	api, maker, a, b, listed, reader := fundedBuyerListing(t, nil)
+	db, authority := api.Store, api.TradeAuthority
 	pa := a.fundFixtureTake(t, listed, reader, "12346", nil)
 	pb := b.fundFixtureTake(t, listed, reader, "18000", nil)
 	before, err := db.Snapshot(t.Context(), nil, true, "", false, "")
@@ -412,10 +419,10 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(book.Trades, before.Trades) {
 		t.Fatalf("preparing a take changed the public order book: %v %+v", err, book.Trades)
 	}
-	d, _ = market.ReadDetails(listed)
+	d, _ := market.ReadDetails(listed)
 	d.DirectFunding = nil
 	settleDetails(t, db, listed.Id, &d)
-	reads = reader.reads
+	reads := reader.reads
 	refusal := a.invoke("command", ca)
 	if refusal.Status != 409 || reader.reads != reads {
 		t.Fatalf("offer without signed funding terms reached matching: %d %s", refusal.Status, refusal.Payload)
@@ -465,6 +472,41 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 		loser, lost, contribution, winner, won = b, cb, pb, a, ca
 	}
 	winner.call(t, "take", wire.TakeRequest{Phase: "return", Signed: won}, 409, nil)
+	expectedID := assertTakeReturn(t, loser, lost, contribution, d.Operator)
+	// A late request can arrive after the buyer-maker pairs with the
+	// winning seller. Only the other seller's original spend is refundable.
+	paired, err := market.ReadDetails(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired.MakerBondPaired = true
+	script, err := market.ContractScript(current, paired, "maker_bond")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired.Locks[0].Txid = strings.Repeat("a7", 32)
+	paired.Locks[0].Script = hex.EncodeToString(script)
+	later := current
+	later.State = "funded"
+	market.PutDetails(&later, paired)
+	now := time.Now()
+	late, err := authority.SignLosingTakeReturn(t.Context(), later, lost, d.Operator, now.Add(time.Hour), now)
+	if err != nil {
+		t.Fatal("losing seller could not recover after pairing", err)
+	}
+	replayed, err := market.ParsePSBT(late.SignedArkTx)
+	if err != nil || replayed.UnsignedTx.TxID() != expectedID || market.VerifySignatures(replayed, d.Operator) != nil {
+		t.Fatal("pairing changed the losing seller's return")
+	}
+	if _, err := authority.SignLosingTakeReturn(t.Context(), later, won, d.Operator, now.Add(time.Hour), now); err == nil {
+		t.Fatal("winning seller could also claim a separate return")
+	}
+	loser.call(t, "command", tradeSigned(loser, current, "paid", struct{}{}), 403, nil)
+	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 200, nil)
+}
+
+func assertTakeReturn(t *testing.T, loser *browser, lost wire.SignedTradeCommand, contribution market.TradePayload, operator string) string {
+	t.Helper()
 	request := wire.TakeRequest{Phase: "return", Signed: lost}
 	var returned market.Submission
 	firstReturn := loser.call(t, "take", request, 200, &returned)
@@ -478,39 +520,60 @@ func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	expected, err := market.ParsePSBT(contribution.Payout.SignedArkTx)
 	if err != nil || refund.UnsignedTx.TxID() != expected.UnsignedTx.TxID() ||
 		len(contribution.Locks) != 1 || refund.UnsignedTx.TxOut[0].Value != contribution.Locks[0].Value ||
-		market.VerifySignatures(refund, d.Operator) != nil {
+		market.VerifySignatures(refund, operator) != nil {
 		t.Fatal("losing taker did not receive the co-signed full return to its original address")
 	}
-	// A late request can arrive after the buyer-maker pairs with the
-	// winning seller. Only the other seller's original spend is refundable.
-	paired, err := market.ReadDetails(current)
-	if err != nil {
+	return expected.UnsignedTx.TxID()
+}
+
+func TestFundedTakeAfterSignerRetirement(t *testing.T) {
+	network := &WalletNetwork{Signer: "03" + deployment.RetiredSignerKeys()[0], Fixture: true}
+	api, _, a, b, listed, reader := fundedBuyerListing(t, network)
+	d, err := market.ReadDetails(listed)
+	if err != nil || !deployment.RetiredSigner(d.Operator) {
+		t.Fatal("expected an offer made with the previous Ark signer", err)
+	}
+	contribution := a.fundFixtureTake(t, listed, reader, "12346", nil)
+	signed := signFixtureTrade(a, listed, "match", contribution)
+	prepare := wire.TakeRequest{Phase: "prepare", Signed: signed}
+	first := a.call(t, "take", prepare, 200, nil)
+	request := wire.TakeRequest{Phase: "return", Signed: signed}
+	var failure wire.Failure
+	a.call(t, "take", request, 409, &failure)
+	if failure.Code != "take_return" {
+		t.Fatalf("funded take could still match under the original signer: %+v", failure)
+	}
+	other := signFixtureTrade(b, listed, "match", b.fundFixtureTake(t, listed, reader, "18000", nil))
+
+	// The active signer changes while the rate and both outputs are still good.
+	api.WalletNetwork = nil
+	if again := a.call(t, "take", prepare, 200, nil); string(first) != string(again) {
+		t.Fatal("signer retirement changed the retained preparation")
+	}
+	a.call(t, "command", signed, 409, &failure)
+	if failure.Code != "take_expired" {
+		t.Fatalf("wrong refusal after retirement: %+v", failure)
+	}
+	coins := reader.coins
+	reader.coins = coins[:1] // Only the maker bond is visible.
+	a.call(t, "take", request, 409, &failure)
+	if failure.Code != "take_unobserved" {
+		t.Fatalf("retirement cannot prove the contribution exists: %+v", failure)
+	}
+	reader.coins = coins
+	if err := market.VerifyRate(*contribution.Rate, d.Arbiter, true); err != nil {
 		t.Fatal(err)
 	}
-	paired.MakerBondPaired = true
-	script, err = market.ContractScript(current, paired, "maker_bond")
-	if err != nil {
-		t.Fatal(err)
+	assertTakeReturn(t, a, signed, contribution, d.Operator)
+	b.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: other}, 409, &failure)
+	if failure.Code != "take_admission" {
+		t.Fatalf("new preparation with retired signer: %+v", failure)
 	}
-	paired.Locks[0].Txid = strings.Repeat("a7", 32)
-	paired.Locks[0].Script = hex.EncodeToString(script)
-	later := current
-	later.State = "funded"
-	market.PutDetails(&later, paired)
-	now := time.Now()
-	late, err := authority.SignLosingTakeReturn(t.Context(), later, lost, now.Add(time.Hour), now)
-	if err != nil {
-		t.Fatal("losing seller could not recover after pairing", err)
+	var status wire.TakeStatus
+	b.call(t, "take", wire.TakeRequest{Phase: "status", Signed: other}, 200, &status)
+	if status.State != "refused" {
+		t.Fatalf("new preparation refusal was not retained: %+v", status)
 	}
-	replayed, err := market.ParsePSBT(late.SignedArkTx)
-	if err != nil || replayed.UnsignedTx.TxID() != expected.UnsignedTx.TxID() || market.VerifySignatures(replayed, d.Operator) != nil {
-		t.Fatal("pairing changed the losing seller's return")
-	}
-	if _, err := authority.SignLosingTakeReturn(t.Context(), later, won, now.Add(time.Hour), now); err == nil {
-		t.Fatal("winning seller could also claim a separate return")
-	}
-	loser.call(t, "command", tradeSigned(loser, current, "paid", struct{}{}), 403, nil)
-	maker.call(t, "command", tradeSigned(maker, current, "chat", market.TradePayload{Cipher: strings.Repeat("a", 100), Commitment: strings.Repeat("11", 32)}), 200, nil)
 }
 
 type cancellationFixture struct {

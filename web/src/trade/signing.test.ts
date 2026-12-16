@@ -184,6 +184,29 @@ test("a seller's lock review ends when the funding window closes",()=>{
  assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:end}),false);
 });
 
+for(const maker of ["buyer","seller"] as const)test(`a taker's cancellation review expires exactly when full recovery opens, maker ${maker}`,()=>{
+ const viewer=maker==="buyer"?"seller":"buyer";
+ const {trade,actor}=labFixture({scene:"matched",maker,viewer});
+ const d=details(trade),end=d.fundingDeadline!*1000,sale=viewer==="seller"?100000n:0n;
+ const cancel=captureTradeReview(trade,actor,"session",{action:"cancel_early"},end-1);
+ const recover=captureTradeReview(trade,actor,"session",{action:"cancel_early"},end);
+ assert.deepEqual(cancel.earlyReturn,{kind:"voluntary",ownReturn:sale,penalty:5000n,platformFee:2500n,compensation:2500n});
+ assert.deepEqual(recover.earlyReturn,{kind:"closure",ownReturn:sale+5000n,compensation:2500n,unlockAt:d.latestMatchAt!+d.directFunding!.fundingWindow});
+ for(const [now,closed] of [[end-1,false],[end,true],[end+1,true]] as const){
+  assert.equal(tradeReviewIsCurrent(cancel,trade,actor,"session",{now}),!closed);
+  assert.equal(tradeReviewIsCurrent(recover,trade,actor,"session",{now}),closed);
+ }
+ assert.equal(tradeReviewIsCurrent(recover,trade,actor,"next",{now:end}),false);
+ assert.equal(tradeReviewIsCurrent(recover,trade,trade.maker,"session",{now:end}),false);
+ const pending={...trade,details:JSON.stringify({...d,funding:{[actor]:{operation:"saved",locks:[]}}})};
+ assert.equal(tradeReviewIsCurrent(recover,pending,actor,"session",{now:end}),false);
+ for(const [value,owner] of [[trade,trade.maker],[{...trade,details:JSON.stringify({...d,makerBondPaired:true})},actor]] as const){
+  const review=captureTradeReview(value,owner,"session",{action:"cancel_early"},end-1);
+  assert.equal(review.earlyReturn?.kind,"voluntary");
+  assert.equal(tradeReviewIsCurrent(review,value,owner,"session",{now:end}),true);
+ }
+});
+
 test("a priced take stays current against its original offer and expires if that offer changes",async()=>{
  const f=await tradeCryptoFixture("seller");
  try{

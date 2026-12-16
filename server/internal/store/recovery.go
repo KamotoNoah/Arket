@@ -84,8 +84,8 @@ func (s *Store) TakeWriterGrant(ctx context.Context, c wire.WriterCommand) (*Tak
 
 // PrepareTake records one wallet's exact authorization. It neither reserves
 // the offer nor changes its public projection. Match commits the funded winner.
-func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, rate market.RateQuote,
-	standing *market.StandingPresentation, value wire.StoredCoordinatorRecovery, window *market.StandingWindowProof, settlementValid bool, grant ...TakeWriterGrant) (wire.StoredCoordinatorRecovery, error) {
+func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, review market.TakeReview,
+	value wire.StoredCoordinatorRecovery, window *market.StandingWindowProof, grant ...TakeWriterGrant) (wire.StoredCoordinatorRecovery, error) {
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return value, err
@@ -123,8 +123,7 @@ func (s *Store) PrepareTake(ctx context.Context, c wire.TradeCommand, rate marke
 	}
 	if !retained {
 		d, err := market.ReadDetails(current)
-		if !settlementValid || err != nil || d.DirectFunding == nil || current.State != "listed" || current.Revision != c.ExpectedRevision ||
-			market.OfferExpired(d, time.Now().Unix()) || market.VerifyRate(rate, d.Arbiter, true) != nil {
+		if err != nil || d.Generation != r.Generation || review.Eligibility(current, d, c.ExpectedRevision, time.Now()) != market.TakeEligible {
 			return refuse()
 		}
 		if window != nil {
@@ -167,7 +166,7 @@ ON CONFLICT(actor,command_id) DO UPDATE SET status=excluded.status WHERE arket_v
 		if err != nil {
 			return value, err
 		}
-		asOf, err := time.Parse(time.RFC3339Nano, rate.AsOf)
+		asOf, err := time.Parse(time.RFC3339Nano, review.Terms.AcceptedRate.AsOf)
 		if err != nil {
 			return value, err
 		}

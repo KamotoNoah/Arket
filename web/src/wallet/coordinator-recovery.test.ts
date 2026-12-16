@@ -11,7 +11,7 @@ import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runt
 import { read,writeCommand } from "../trade/storage";
 import {receivingAddress,tradeCommandSlot} from "../trade/model";
 import { EscrowReservations,exitReservationView } from "./escrow-reservations";
-import {sharedIntentRepository} from "./input-exclusions";
+import {InputExclusions} from "./input-exclusions";
 import { FinancialJournal } from "./financial";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import { deriveKeys, newPhrase, escrowKey, tradeIdentity, signTrade } from "./keys";
@@ -487,7 +487,7 @@ test("a refused pairing frees only its exclusive input across restart, exit chec
     return [head.record.entity,head];
   }));
   let journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
-  const selection=sharedIntentRepository(new InMemoryIntentRepository(),()=>journal.operations.values(),async()=>[...journal.reservations.inputs]);
+  const selection=new InputExclusions(()=>journal).share(new InMemoryIntentRepository());
   const locked=()=>selection.getLockedVtxoOutpoints();
   const owner=()=>tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
   const replay=(interrupt=false)=>restoreCoordinatorHistory(keys,authority,async after=>historyPage(records,after),()=>{},

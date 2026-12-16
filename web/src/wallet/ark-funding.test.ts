@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
+import {InMemoryIntentRepository,DefaultContractHandler,DefaultVtxo,DelegateContractHandler,DelegateVtxo,ExecutorContractHandler,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
 import {decodePSBT,encodePSBT,offchainFixture,takeStanding} from "../../test/offchain-fixture";
 import {labFixture} from "../dev/trade-scenes";
 import {hex} from "../protocol";
@@ -28,7 +28,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
   const baseline=await identityDescriptor(sdk.identity);
   const stop=new WalletRefusal("Fixture stopped at the journal before disclosure.");
   let writes=0;
-  const journal={operations:new Map(),phase:async()=>({}),prepareFunding:async(request:Parameters<typeof validateFunding>[0],funding:Parameters<typeof validateFunding>[1])=>{
+  const journal={operations:new Map(),reservations:{inputs:[]},phase:async()=>({}),prepareFunding:async(request:Parameters<typeof validateFunding>[0],funding:Parameters<typeof validateFunding>[1])=>{
     writes++;
     validateFunding(request,funding);
     assert.equal(funding.trade?.action,action);
@@ -66,6 +66,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
     const tx=encodePSBT(await sdk.identity.sign(built.arkTx));
     const primary=type==="executor"?input:change;
     provider.wallet={
+      intentRepository:provider.exclusions.share(new InMemoryIntentRepository()),
       identity:sdk.identity,network:{hrp:"tark"},offchainTapscript:primary,operatorPubkey:sdk.operatorKey,
       defaultContractScript:hex(primary.pkScript),
       isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},

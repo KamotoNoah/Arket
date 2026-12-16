@@ -1,14 +1,12 @@
 import {ownedContractHandler,ownedContractKey,ownedContractTypes} from "./owned-contract";
 import {collectIntents,collectContracts,iteratePages,Estimator,isVirtualCoin} from "@arkade-os/sdk";
-import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap";
 import {
   ArkAddress, classifyBoardingExpiry, Transaction, VtxoManager, contractSigner, identityDescriptor, Intent,
   type ArkProvider, type ArkIntent, type BatchFinalizationEvent, type IntentRepository, type Wallet, VtxoScript, Ramps, type SettleParams,
 } from "@arkade-os/sdk";
 import {hex,sats,fromBase64} from "../protocol";
 import {RenewalPaused,FinancialPending,type WalletCommand,type WalletState} from "./types";
-import {reservedInputs} from "./input-exclusions";
-import type {FinancialOperation} from "./financial";
+import {checkRegistration,type SharedIntents} from "./input-exclusions";
 import {assertSettlementIntent,settlementBinding,intentBinding,type ObservedIntent,type WithdrawalPlan} from "./withdrawal";
 import {sameRecoveryValue} from "./recovery-store";
 
@@ -111,10 +109,9 @@ export function durableSdkIntents(repository:IntentRepository,changed:(id:string
   }}) as DurableIntents;
 }
 
-export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:DurableIntents,options:{
+export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:SharedIntents<DurableIntents>,options:{
   current:()=>boolean;allowed:(reviewedWithdrawal?:boolean)=>boolean;receiving:()=>boolean;
   watchingDeposit?:()=>boolean;
-  operations:()=>Iterable<FinancialOperation>;retainedInputs?:()=>Iterable<import("@arkade-os/sdk").Outpoint>;swaps?:AssetSwapRepository;
   changed:(state:{phase:"running"|"ready"|"paused";stage:string;reason?:"provider"|"fee"|"recovery"|"outcome"})=>void;
   refresh:()=>Promise<unknown>;
   settled?:()=>void;
@@ -170,18 +167,15 @@ export function sdkMaintenance(wallet:Wallet,provider:ArkProvider,repository:Dur
       if(tradePreparation)assertSettlementIntent(intent,tradePreparation,[]);
       if(approvedWithdrawal)assertSettlementIntent(intent,approvedWithdrawal);
       if(approvedConversion)assertSettlementIntent(intent,approvedConversion,[]);
-      const blocked=new Set([...reservedInputs(options.operations(),undefined,options.retainedInputs?.()),...options.swaps?await getSwapLockedOutpoints(options.swaps):[]].map(p=>`${p.txid}:${p.vout}`));
-      if(saved.proofInputs.some(p=>blocked.has(`${p.txid}:${p.vout}`)))throw new Error("These inputs are reserved by another saved operation.");
+      await checkRegistration(repository,saved);
       // Persist the conservative attempted state before the first transmission.
       // A crash/lost reply stays excluded; no fresh signing session retries it.
       const prepared={...saved,state:"waiting_for_batch" as const,...(tradePreparation?{tradePreparation:tradePreparation.scope}:{})};
       attemptID=id;
       try{
         await repository.saveBatchRegistration(prepared);
+        await checkRegistration(repository,saved);
         await dispatchGuard();
-        const retained=reservedInputs(options.operations(),undefined,options.retainedInputs?.());
-        if(saved.proofInputs.some(p=>retained.some(point=>point.txid===p.txid&&point.vout===p.vout)))
-          throw new FinancialPending("These inputs are reserved by another saved operation.");
         if(approvedConversion)publishConversion({phase:"running",id,review:approvedConversion.review,stage:"Conversion is in progress. Waiting for the Ark provider."});
         return await transmit(async()=>{
           registrationEntered=true;

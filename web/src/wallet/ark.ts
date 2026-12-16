@@ -9,7 +9,7 @@ import {coordinator,defaultCoordinatorRelay} from "../service";
 import {collectContracts} from "@arkade-os/sdk";
 import {sdkMaintenance,durableSdkIntents} from "./sdk-maintenance";
 import {walletDiscoveryComplete,saveNetworkConfig} from "./storage";
-import {sharedIntentRepository,assertUnreserved,reservedInputs,assertSdkInputsUnlocked} from "./input-exclusions";
+import {InputExclusions} from "./input-exclusions";
 import {PaymentAmountError,paymentAmount} from "../protocol";
 import {
   CachingArkProvider,
@@ -37,7 +37,7 @@ import {
   combineTapscriptSigs,
   resolveEventSource
 } from "@arkade-os/sdk";
-import { IndexedDbAssetSwapRepository,getSwapLockedOutpoints,type AssetSwapRepository } from "@arkade-os/swap";
+import { IndexedDbAssetSwapRepository,type AssetSwapRepository } from "@arkade-os/swap";
 import {observeBoarding,observeWithdrawalBitcoin} from "./boarding";
 import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
 import {
@@ -198,12 +198,13 @@ export class PinnedArkProvider extends RestArkProvider {
   private sdkSince?:number;
   private batchStream?:{ready:Promise<void>;signal:AbortSignal;lost:()=>void};
   maintenance?:ReturnType<typeof sdkMaintenance>;
+  readonly exclusions:InputExclusions;
   constructor(
     url: string,
     private readonly journal: () => FinancialJournal | undefined,
     private readonly account: string,
     private readonly spending?: SpendingSession,
-    private readonly swaps?:AssetSwapRepository,
+    swaps?:AssetSwapRepository,
   ) {
     super(url,{validateInfo:operatorPin(walletNetwork.signer),eventSource:url=>{
       const source=resolveEventSource()(url),stream=this.batchStream;
@@ -213,6 +214,7 @@ export class PinnedArkProvider extends RestArkProvider {
         source.addEventListener("error",stream.lost);
       return source;
     }});
+    this.exclusions=new InputExclusions(journal,swaps);
   }
   private financial(recover=false,operation?:string,execution=this.preparation?.kind==="funding"?this.preparation.execution:undefined) {
     const journal = this.journal();
@@ -231,7 +233,7 @@ export class PinnedArkProvider extends RestArkProvider {
       if(this.journal()!==journal || !value) throw new Error("Writer coordination: verify recovery and claim this browser before financial work.");
       return value;
     };
-    const disclosureGuard=(id:string)=>{
+    const submission=(id:string)=>{
       if(journal.operations.get(id)?.status==="superseded"){
         throw new Error("Financial approval was superseded by an observed settlement.");
       }
@@ -240,25 +242,22 @@ export class PinnedArkProvider extends RestArkProvider {
         throw new Error("Financial submission is missing.");
       }
       if(submit.payment)checkPaymentFields(submit.payment);
-      return fence;
+      return submit;
     };
     const transport:Pick<ArkProvider,"submitTx"|"finalizeTx">={
         submitTx: async (signedArkTx, checkpointTxs) => {
-          const id=financialPSBT(signedArkTx).id,guard=disclosureGuard(id);
-          if(!wallet.intentRepository)throw new Error("SDK intent storage is unavailable.");
-          await assertSdkInputsUnlocked({signedArkTx,checkpointTxs},wallet.intentRepository);
-          const saved=journal.operations.get(id)?.stages.get("submit")??await journal.saved(id,"submit");
-          if(saved?.stage==="submit"&&saved.payment?.trade&&checkpointTxs.some(cp=>{
+          const id=financialPSBT(signedArkTx).id,saved=submission(id);
+          if(saved.payment?.trade&&checkpointTxs.some(cp=>{
             const input=financialPSBT(cp).getInput(0);return input.tapScriptSig?.length||input.tapKeySig||input.finalScriptWitness?.length||input.finalScriptSig?.length;
           }))
             throw new Error("Financial trade checkpoint signatures must remain withheld until finalization.");
-          guard();
           const recovery=await recoveryRecord(this.account,`financial:${id}:submit`);
-          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},guard,false,recovery);
+          await this.exclusions.checkSubmission({signedArkTx,checkpointTxs},wallet.intentRepository,saved);
+          return writer.execute(fence(),id,"submit",{signedArkTx,checkpointTxs},fence,false,recovery);
         },
         finalizeTx: async (arkTxid,finalCheckpointTxs) => {
-          const guard=disclosureGuard(arkTxid);
-          const beforeSend=()=>{guard();journal.checkFinalize(arkTxid);};
+          submission(arkTxid);
+          const beforeSend=()=>{fence();journal.checkFinalize(arkTxid);};
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
           await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},beforeSend,false,recovery);
@@ -308,18 +307,18 @@ export class PinnedArkProvider extends RestArkProvider {
           // still validates those exact inputs; it cannot rebuild/select others.
           const record=await recoveryRecord(this.account,`financial:${id}:submit`);
           if(record?.dispatch?.state!=="prepared"){
-            disclosureGuard(id)();
+            submission(id);fence();
             return;
           }
           await requireFreshInputs(wallet,saved.request,this.preparation&&"selection" in this.preparation?this.preparation.selection:undefined);
         }
-        disclosureGuard(id)(); // Recheck after asynchronous eligibility reads.
+        submission(id);fence(); // Recheck after asynchronous eligibility reads.
       },
       async id => {
         const submit=await journal.saved(id,"submit");
         if(submit?.stage!=="submit") throw new Error("Financial submission is missing.");
-        const guard=disclosureGuard(id);
-        guard();
+        submission(id);
+        fence();
         const coins=selectedInputs(submit.request).map(input=>({
           txid:input.txid,vout:input.vout,value:Number(input.value),script:input.script,
           createdAt:new Date(),isUnrolled:false,virtualStatus:{state:"settled" as const},
@@ -336,9 +335,9 @@ export class PinnedArkProvider extends RestArkProvider {
           const intent=tradePayment
             ?{message:{type:"get-pending-tx" as const,expire_at:0},proof:tradePayment.pendingProof}
             :await wallet.makeGetPendingTxIntentSignature(coins.slice(i,i+proofLimit));
-          guard();
+          fence();
           const response=(await this.getPendingTxs(intent)).find(tx=>tx.arkTxid===id);
-          guard();
+          fence();
           if(response){
             verifySubmissionResponse(submit.request,response,recordedOperator(submit,walletNetwork.signer.slice(2)));
             return response;
@@ -379,22 +378,24 @@ export class PinnedArkProvider extends RestArkProvider {
       checkpoints.some(cp=>cp.length+176>MAX_ARK_PSBT_CHARS)))
       throw new TradeFundsUnavailable("This contribution needs too many wallet inputs. Renew your Ark funds in Wallet and try again.");
     if(this.sdkSince!==undefined){timings.sdkPreparationMs+=performance.now()-this.sdkSince;this.sdkSince=undefined;}
-    if(this.swaps){
-      const request={signedArkTx:tx,checkpointTxs:checkpoints},id=financialPSBT(tx).id;
-      const locked=new Set((await getSwapLockedOutpoints(this.swaps,id)).map(p=>`${p.txid}:${p.vout}`));
-      if(selectedInputs(request).some(p=>locked.has(`${p.txid}:${p.vout}`)))throw new FinancialPending("These inputs belong to a saved Lightning attempt.");
-      this.checkSession();
-    }
+    const request={signedArkTx:tx,checkpointTxs:checkpoints};
+    this.checkSession();
     if(!this.preparation||this.preparation.kind==="payment"){
-      this.checkSession();
-      const request={signedArkTx:tx,checkpointTxs:checkpoints};
-      assertUnreserved(request,this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs);
-      if(!this.wallet!.intentRepository)throw new Error("SDK intent storage is unavailable.");
-      await assertSdkInputsUnlocked(request,this.wallet!.intentRepository);
-      this.checkSession();
-      if(this.spending?.reservationsKnown?.()===false)throw new FinancialPending("Saved trade reservations are not restored.");
-      await beforeDisclosure?.("wallet");
-      this.checkSession();
+      // SDK swap attempts invoke submitTx directly with their saved transaction.
+      const scope=this.preparation||beforeDisclosure?"payment":"swap";
+      const checkInputs=async()=>{
+        this.checkSession();
+        await this.exclusions.checkSubmission(request,this.wallet!.intentRepository,scope);
+        this.checkSession();
+        if(this.spending?.reservationsKnown?.()===false)throw new FinancialPending("Saved trade reservations are not restored.");
+      };
+      await checkInputs();
+      if(beforeDisclosure){
+        // Do not create a pending marker for an existing conflict. A new
+        // claim can arrive while the SDK is persisting that marker.
+        await beforeDisclosure("wallet");
+        await checkInputs();
+      }
       if(this.preparation?.kind==="payment")this.preparation.dispatched=true;
       const started=performance.now();
       try{return await super.submitTx(tx,checkpoints);}
@@ -402,6 +403,8 @@ export class PinnedArkProvider extends RestArkProvider {
     }
     const journal=this.journal();
     if(!journal || !this.wallet) throw new Error("Verify recovery before financial preparation.");
+    await this.exclusions.checkSubmission(request,this.wallet.intentRepository,"funding");
+    this.checkSession();
     const transaction=financialPSBT(tx);
     if(this.preparation?.kind==="funding"&&transaction.inputsLength>50){
       const info=await this.wallet.getOperatorInfo({requireLive:true});
@@ -419,7 +422,6 @@ export class PinnedArkProvider extends RestArkProvider {
     }
     const phase=await journal.phase(transaction.id,"submit");
     const saved=phase.value;
-    const request={signedArkTx:tx,checkpointTxs:checkpoints};
     const preparing=this.preparation;
     let preparedFunding:EscrowFunding|undefined;
     if(preparing?.kind==="funding"){
@@ -565,32 +567,29 @@ export class PinnedArkProvider extends RestArkProvider {
       // reply was lost before finalization. Supply SDK-annotated ordinary inputs
       // for this explicit check; never use it as a routine history refresh.
       const snapshots=await Promise.all(ownedContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
-      const excluded=new Set(reservedInputs(this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs).map(input=>`${input.txid}:${input.vout}`));
-      const coins=snapshots.flat().flatMap(contract=>contract.vtxos).filter(coin=>!excluded.has(`${coin.txid}:${coin.vout}`));
+      const coins=await this.exclusions.ordinaryCoins(snapshots.flat().flatMap(contract=>contract.vtxos),this.wallet!.intentRepository);
       this.checkSession();
-      return await this.wallet!.finalizePendingTxs(await manager.annotateVtxos(coins));
+      const annotated=coins.length?await manager.annotateVtxos(coins):[];
+      this.checkSession();
+      // The SDK treats [] as a request for an unrestricted scan. Preserve
+      // the pending flag when no authorized ordinary input can be queried.
+      if(!annotated.length)return {pending:[],finalized:[]};
+      return await this.wallet!.finalizePendingTxs(annotated);
     }finally{this.finishPreparation();}
   }
   override async getPendingTxs(intent:Parameters<ArkProvider["getPendingTxs"]>[0]){
     const response=await super.getPendingTxs(intent);
     if(this.preparation?.kind!=="sdk-recovery")return response;
     this.checkSession();
-    const blocked=new Set((this.swaps?await getSwapLockedOutpoints(this.swaps):[]).map(p=>`${p.txid}:${p.vout}`));
-    // RFQ recovery owns its exact persisted finalize boundary; the ordinary
-    // wallet's boolean pending flag must never finalize one behind its back.
-    const pending=response.filter(tx=>!selectedInputs({signedArkTx:tx.finalArkTx,checkpointTxs:tx.signedCheckpointTxs}).some(p=>blocked.has(`${p.txid}:${p.vout}`)));
+    const pending=await this.exclusions.ordinaryPending(response,this.wallet!.intentRepository);
+    this.checkSession();
     // finalizePendingTxs clears its flag for an empty response in the pinned SDK.
     // Absence cannot prove an interrupted submit was rejected. Throw before
     // that SDK write, retaining its own durable pending marker across reload.
     // A funding bundle that was rejected before transport recovers by resuming
     // its exact saved operation, which does not pass through this gate.
     if(!pending.length)throw new ProviderConfirmationRequired("The provider has not reported a pending payment or an authoritative rejection. No replacement was sent.");
-    // SDK recovery may discover unrelated pending work. Existing marketplace
-    // and guarded inputs must keep their original exact-recovery authority.
-    return pending.filter(tx=>{
-      assertUnreserved({signedArkTx:tx.finalArkTx,checkpointTxs:tx.signedCheckpointTxs},this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs);
-      return true;
-    });
+    return pending;
   }
   private finishPreparation() {
     this.preparation=undefined;
@@ -603,10 +602,8 @@ export class PinnedArkProvider extends RestArkProvider {
     if(!this.wallet || !journal)
       throw new Error("Connect your wallet before sending.");
     if(this.preparation) throw new Error("A wallet payment is already being prepared.");
-    // The SDK treats a lock-repository read failure as best effort. Refuse
-    // malformed retained exclusions before it signs or sets its pending flag;
-    // the exact selected inputs are checked again at the transport boundary.
-    reservedInputs(journal.operations.values());
+    // The SDK can continue after a failed selection read. Fail before signing
+    // or setting its pending flag, then recheck the chosen inputs at dispatch.
     const intents=this.wallet.intentRepository;
     if(!intents)throw new Error("The SDK intent repository is unavailable. No payment was started.");
     await intents.getLockedVtxoOutpoints();
@@ -708,10 +705,7 @@ export class PinnedArkProvider extends RestArkProvider {
       const payout=await signSellerPairing(wallet,plan,maker,coins);
       const tx=financialPSBT(payout.signedArkTx);
       verifyMixedPayment(plan,payout,member,tx.outputsLength===3?[1]:[],false);
-      if(!wallet.intentRepository)throw new Error("Wallet input reservations unavailable.");
-      await assertSdkInputsUnlocked(payout,wallet.intentRepository);
-      const swaps=this.swaps?await getSwapLockedOutpoints(this.swaps):[];
-      assertUnreserved(payout,journal.operations.values(),held?.txid,[...journal.reservations.inputs,...swaps]);
+      await this.exclusions.checkSubmission(payout,wallet.intentRepository,{publication:held?.txid});
       if(!plan.details.fundingDeadline||Date.now()>=plan.details.fundingDeadline*1000)throw new WalletRefusal("The funding window has ended.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
@@ -893,12 +887,7 @@ export async function connectArk(
   const walletRepository = sdkWalletRepository(actor);
   const contractRepository=sdkContracts(actor);
   const storedIntents=sdkIntents(actor);
-  // Observation must retain known exclusions even while archive admission is
-  // incomplete. Throwing here makes the SDK fail open to an unfiltered balance.
-  // New ordinary dispatch is separately refused by send() before signing.
-  const intentRepository=sharedIntentRepository(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)),()=>journal()?.operations.values()??[],async()=>{
-    return [...journal()?.reservations.inputs??[],...await getSwapLockedOutpoints(swaps)];
-  });
+  const intentRepository=transport.exclusions.share(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)));
   async function close() {
     try {
       await transport.maintenance?.close();
@@ -982,7 +971,6 @@ export async function connectArk(
       watchingDeposit:spending?.watchingDeposit,
       boardingChanged:next=>spending?.boardingChanged?.(next),
       conversionChanged:next=>spending?.conversionChanged?.(next),
-      operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.reservations.inputs??[],swaps,
       changed:next=>spending?.maintenanceChanged?.(next),
       refresh:()=>spending?.refresh?.()??Promise.resolve(),
       settled:()=>spending?.settled?.(),
@@ -1006,7 +994,7 @@ export async function connectArk(
       async renewalFeePolicy(){return (await transport.getInfo()).fees.intentFee;},
       // The Bitcoin dispute owner may recognize one exact, non-executable
       // recipient approval. Native SDK/swap reservations are never excepted.
-      getLockedVtxoOutpoints:(exceptFinancial?:string)=>intentRepository.getLockedVtxoOutpoints(undefined,exceptFinancial),
+      getLockedVtxoOutpoints:intentRepository.financialLocks,
       async discover(force=false){
         if(transport.maintenance?.active())throw new Error("A signing session is active. Finish it before discovery.");
         const provider = `${walletNetwork.url}|${walletNetwork.signer}|${executorURL ?? ""}`;

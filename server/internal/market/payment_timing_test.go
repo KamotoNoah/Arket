@@ -75,23 +75,27 @@ func TestMixedOfferLockedTakeUsesSelectedMethod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rate, err := a.SignRate(t.Context(), RateQuote{Currency: "EUR", Rate: "100000", AsOf: time.Now().UTC().Format(time.RFC3339Nano), Source: "Yadio"})
+	at := time.Unix(1772816400, 0) // Friday, 6 March 2026.
+	rate, err := a.SignRate(t.Context(), RateQuote{Currency: "EUR", Rate: "100000", AsOf: at.UTC().Format(time.RFC3339Nano), Source: "Yadio"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const at = 1772816400 // Friday, 6 March 2026.
 	terms := TradeDetails{Arbiter: a.PublicKey, Window: MinWindow, PaymentOptions: []PaymentOption{{Method: "sepa-instant", Class: SpeedInstant, Seconds: MinWindow}, {Method: "sepa", Class: SpeedStandard, Seconds: 48 * 3600}}, PaymentMethod: "sepa",
 		PaymentMethods: []string{"sepa", "sepa-instant"}, DirectFunding: &wire.DirectFundingTerms{FundingWindow: DefaultFundingWindow}}
+	terms.Operator, terms.Generation, terms.LatestMatchAt = "fixture", "generation", at.Unix()
+	maximum := "200000"
+	listed := wire.Trade{State: "listed", Revision: "1", PrincipalSats: "100000", MakerRole: "buyer", MaximumSats: &maximum}
 	selected := terms
 	selected.PaymentMethod = "sepa-instant"
-	selected.TakerConsent = &wire.SignedTradeCommand{}
+	selected.TakerConsent = &wire.SignedTradeCommand{Command: wire.TradeCommand{ExpectedRevision: listed.Revision}}
 	selected.AcceptedRate = &rate
-	until := time.Unix(at+DefaultFundingWindow+MinWindow+EscrowReserve, 0)
-	if !CanCommitDirectTake(terms, selected, until, false, at) || CanCommitDirectTake(terms, selected, until.Add(-time.Second), false, at) {
+	review := TakeReview{Candidate: listed, Terms: selected, ActiveSigner: terms.Operator}
+	until := time.Unix(at.Unix()+DefaultFundingWindow+MinWindow+EscrowReserve, 0)
+	if !review.CanCommit(listed, terms, until, false, at) || review.CanCommit(listed, terms, until.Add(-time.Second), false, at) {
 		t.Fatal("instant take did not enforce its own exact coverage boundary")
 	}
-	terms.PaymentMethod, selected.PaymentMethod = "sepa-instant", "sepa"
-	if CanCommitDirectTake(terms, selected, until, false, at) {
+	terms.PaymentMethod, review.Terms.PaymentMethod = "sepa-instant", "sepa"
+	if review.CanCommit(listed, terms, until, false, at) {
 		t.Fatal("regular SEPA used instant coverage")
 	}
 }
