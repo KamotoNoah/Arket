@@ -215,13 +215,27 @@ to stop. Locking the wallet ends that ownership.
 Dispute work runs outside the financial queue and permits ordinary wallet work.
 Recovery review and fee quotes check for an active exit without claiming one.
 
-`web/src/trade/market-reads.ts` owns in-flight read coalescing and retry within
-one observer pass. The projection, worker and room use the same
+[Persona grants](web/src/trade/persona-grants.ts) run in batches of four within
+one observer pass. Active trades go first. Recent trades, history, room reads
+and recipient checks share the result for each trade. A successful retry clears
+only that trade’s warning. The channel handles challenges and token replacement.
+
+`web/src/trade/market-reads.ts` owns page coverage, in-flight reads and retries
+within one observer pass. The active snapshot can stop at 50 trades or 4 MiB.
+After all grants arrive, the replacement page supersedes the provisional page.
+The client checks previously active or pending trades still missing from the
+authenticated reads. The same revision can satisfy that check. A live change
+promising a newer revision keeps its target across retries.
+
+The projection, worker and room use the same
 [trade follow-up rules](web/src/trade/follow-up.ts). The worker continues a
 match or seller release even with the room closed. Either trader can renew
 escrow. Only the buyer can replace a missing payout before reporting payment.
 The worker checks membership and the current authority before acting.
-It also retains unfinished trade context, recipient payout preparation and
+Before reporting success or failure, [wallet follow-up](web/src/wallet/trade-follow-up.ts)
+checks the session and latest queued revision. A late reply leaves feedback
+pending for the newer check. Saved Take recovery reports its own outcome.
+The worker also retains unfinished trade context, recipient payout preparation and
 standing claims. When one early return is confirmed, both projections report
 the change. Only the participant who received the return can claim standing.
 
@@ -1163,9 +1177,18 @@ Read-only observation and history never occupy the financial queue.
 An unlocked Market and its listing share a currency read for at most 30 seconds
 and never past the take cutoff. Manual refresh, offer renewal and returning from
 Receive request a new quote. A shortfall opens Receive with the difference
-from spendable funds. The local selection expires on a revision change, leaving
-the trade or locking. No reservation hides the listing. Funding still requires
-an explicit review and independent wallet verification.
+from spendable funds. Partial credits reduce the suggested amount. The page
+keeps the [funding request](web/src/trade/funding-request.ts) through the
+fresh quote. Leaving the room or changing the wallet session, persona, trade
+revision, terms, chosen amount or payment method clears the request. Review
+opens only if spendable funds still cover the new quote. The listing stays
+available to others. Spending requires explicit approval and independent
+wallet verification.
+
+The [funding review](web/src/trade/signing.ts) checks whether the action is
+still available when entering review, confirming and returning from wallet
+preparation. A draft can expire without a revision change. Expiry closes a new
+publication while leaving an existing funding reservation available for recovery.
 
 `web/src/trade/market-reads.ts` coalesces in-flight reads and checks room revisions
 and notification event sequences independently. `web/src/trade/owned-trades.ts`

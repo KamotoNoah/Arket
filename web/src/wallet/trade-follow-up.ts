@@ -7,7 +7,12 @@ import type {RecoveryReplicas} from "./recovery";
 import {queueRecovery,type SavedRecord} from "./recovery-store";
 import {FinancialBusy,PairingObservationPending,TradeFundsUnavailable,WalletPaymentPending,type TradeActionRequest,type WalletState} from "./types";
 
-export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progress:NonNullable<WalletState["tradeProgress"]>):NonNullable<WalletState["tradeFeedback"]>{
+type TradeProgress=NonNullable<WalletState["tradeProgress"]>;
+
+const covers=(result:Trade,latest:Trade)=>result.id===latest.id&&BigInt(result.revision)>=BigInt(latest.revision);
+const nextRetry=(failures:number)=>Date.now()+Math.min(500*2**failures,60000);
+
+export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progress:TradeProgress):NonNullable<WalletState["tradeFeedback"]>{
   const {trade:_,...feedback}=progress;
   const entries=Object.entries(previous??{}).filter(([id])=>id!==feedback.id);
   // Trade records own verified milestones. Never evict live feedback to keep recent terminal text.
@@ -23,6 +28,7 @@ export function tradeFollowUp(options:{
   sync:(trade:Trade)=>Promise<Trade>;
   role:(trade:Trade)=>Trade["maker_role"]|undefined;
   checkRenewal?:(id:string,generation:string)=>Promise<Trade>;
+  completed?:(trade:Trade,stage?:string)=>void;
   failed:(trade:Trade,error:unknown,failures:number)=>void;
   syncReady?:(id:string)=>void;
 }){
@@ -59,6 +65,23 @@ export function tradeFollowUp(options:{
   let deferred:string|undefined;
   let queued=false,closed=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
+  let active:{id:string;completion?:TradeProgress}|undefined;
+
+  // A payout or pairing can report its final stage inside sync. Publish that
+  // stage with the checked result, once the latest observation is known.
+  // Saved Take recovery reports its own outcome independently of follow-up.
+  function acceptProgress(progress:TradeProgress){
+    if(closed)return false;
+    if(!active||active.id!==progress.id)return true;
+    if(progress.takeRecovery){
+      active.completion=progress;
+      return true;
+    }
+    const latest=pending.get(progress.id)?.trade;
+    if(progress.trade&&latest&&!covers(progress.trade,latest))return false;
+    active.completion=progress.pending?undefined:progress;
+    return progress.pending;
+  }
 
   function wake(){
     if(closed)return;
@@ -85,10 +108,17 @@ export function tradeFollowUp(options:{
         const item=[...pending.values()].find(entry=>entry.retryAt<=Date.now());
         if(!item){await checkDue();return;}
         const trade=item.trade,started=Date.now();
+        active={id:trade.id};
+        let result:Trade;
         try{
-          const result=await options.sync(trade);
+          result=await options.sync(trade);
           if(closed)return;
-          if(item.trade!==trade&&BigInt(item.trade.revision)>BigInt(result.revision))return;
+          if(!covers(result,item.trade)){
+            // Keep a newer observation's schedule. An older receipt returned
+            // for the current check needs backoff to avoid a tight retry loop.
+            if(item.trade===trade)item.retryAt=nextRetry(item.failures++);
+            return;
+          }
           const follow=followUpFor(result,options.role(result));
           trackRenewal(result,follow.watch);
           if(follow.action&&BigInt(result.revision)>BigInt(trade.revision)){
@@ -101,7 +131,7 @@ export function tradeFollowUp(options:{
         }catch(error){
           if(closed||item.trade!==trade||error instanceof FinancialBusy)return;
           item.retryAt=error instanceof TradeFundsUnavailable||error instanceof WalletPaymentPending
-            ? Infinity : Date.now()+Math.min(500*2**item.failures++,60000);
+            ? Infinity : nextRetry(item.failures++);
           // At the cutoff the taker can resume the exact admitted pairing.
           // Wake once there even if a pre-cutoff read was still in flight.
           if(error instanceof PairingObservationPending){
@@ -110,8 +140,13 @@ export function tradeFollowUp(options:{
           }
           // A failing trade waits for its own deadline while others can run.
           options.failed(trade,error,item.failures);
+          return;
         }
+        const completion=active.completion;
+        if(!completion?.takeRecovery)
+          options.completed?.(result,completion?.trade?.revision===result.revision?completion.stage:undefined);
       }finally{
+        active=undefined;
         queued=false;
         wake();
       }
@@ -152,12 +187,13 @@ export function tradeFollowUp(options:{
 
   return {
     observe,
+    acceptProgress,
     // Release starts immediately on its own receipt, without waiting for
     // the room or the projection. Other commands can advance existing work.
     update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"),
     defer,
     wake,
-    close(){closed=true;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();},
+    close(){closed=true;active=undefined;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();},
   };
 }
 

@@ -388,6 +388,119 @@ export async function marketReadProbe(){
  finally{held?.resolve(current!);await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);JSON.parse=nativeParse;}
 }
 
+// Recent trades are authenticated by account, so one can reappear even when
+// the active pass couldn't authorize its persona.
+export async function personaGrantProbe(withHistory:boolean){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ wallet.lock();
+ const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+ const {trade,actor}=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"});
+ const active={...trade,id:crypto.randomUUID(),revision:"7"};
+ const closed={...trade,id:crypto.randomUUID(),state:"completed" as const,details:undefined};
+ const ids=withHistory?[active.id,closed.id]:[active.id];
+ const attempts=new Map<string,number>(),heads:string[]=[];
+ let market!:ReturnType<typeof useMarket>;
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,
+   tradeObserved:wallet.tradeObserved,cacheTrades:wallet.cacheTrades,authorizeTrade:wallet.authorizeTrade,tradeUpdateRead:wallet.tradeUpdateRead};
+ wallet.tradeIDs=async()=>({tradeIDs:ids,pendingTradeIDs:ids});
+ wallet.authorizeTrade=async id=>{
+   const count=(attempts.get(id)??0)+1;
+   attempts.set(id,count);
+   if(count===1)throw Error("Trade access is unavailable. Unlock or reconnect to retry.");
+   return actor;
+ };
+ wallet.tradeObserved=async()=>({});wallet.cacheTrades=async()=>{};
+ wallet.tradeUpdateRead=async()=>({baseline:"0",trades:{}});
+ wallet.watchMarket=(_after,_change,state)=>{state();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+   let result:unknown;
+   if(operation==="authenticate")result={actor};
+   else if(operation==="snapshot"){
+     const request=payload as {recent?:boolean;history?:boolean};
+     result={trades:request.recent?[active]:request.history&&attempts.get(closed.id)===2?[closed]:[],cursor:"0"};
+   }else if(operation==="changes"){
+     heads.push(...(payload as {heads:string[]}).heads);
+     result={updates:[]};
+   }else throw Error("Unexpected persona probe operation "+operation);
+   return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status:200,payload:JSON.stringify(result)};
+ };
+ function Screen(){market=useMarket(actor,0,false,true);return null;}
+ try{
+   await act(async()=>root.render(<Screen/>));
+   await until(()=>market.ownReady&&!market.checking);
+   const recent={warning:!!market.privateError,owner:market.ownActor(active)===actor,revision:market.trades[0]?.revision};
+   if(withHistory)await act(async()=>{await market.more("history");});
+   await act(wait);
+   return {recent,attempts:ids.map(id=>attempts.get(id)),heads:ids.map(id=>heads.filter(value=>value===id).length),
+     history:market.history.length,warning:market.privateError};
+ }finally{await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
+}
+
+// Drive the real observer across both private snapshot limits. Authorization
+// starts over on each connection, as it does for a new worker session.
+export async function reconnectPageProbe(count:number,payloadBytes:number){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ wallet.lock();
+ const host=document.body.appendChild(document.createElement("div")),root=createRoot(host);
+ const {trade,actor}=labFixture({scene:"buyer-funded",maker:"buyer",viewer:"buyer"});
+ const rows:Trade[]=Array.from({length:count},(_,index)=>({...trade,
+   id:"71000000-0000-4000-8000-"+String(count*100+index).padStart(12,"0"),revision:"7",
+   details:JSON.stringify({locks:[],payload:"x".repeat(payloadBytes)})}));
+ const sizes=rows.map(row=>new TextEncoder().encode(JSON.stringify(row)).length);
+ const last=rows.at(-1)!;
+ const granted=new Set<string>(),calls:string[]=[];
+ let market!:ReturnType<typeof useMarket>;
+ const original={service:wallet.service,tradeIDs:wallet.tradeIDs,watchMarket:wallet.watchMarket,
+   tradeObserved:wallet.tradeObserved,cacheTrades:wallet.cacheTrades,authorizeTrade:wallet.authorizeTrade};
+ wallet.tradeIDs=async()=>({tradeIDs:rows.map(row=>row.id)});
+ wallet.authorizeTrade=async id=>{granted.add(id);return actor;};
+ wallet.tradeObserved=async()=>({});wallet.cacheTrades=async()=>{};
+ wallet.watchMarket=(_after,_change,state)=>{state();return ()=>{};};
+ wallet.service=async(operation,payload)=>{
+   let result:unknown;
+   if(operation==="authenticate"){granted.clear();result={actor};}
+   else if(operation==="snapshot"){
+     const p=payload as {listed?:boolean;recent?:boolean;after?:string;known?:Record<string,string>};
+     const page:Trade[]=[];
+     let bytes=0,next:string|undefined;
+     if(p.recent){
+       for(const row of rows.slice(0,10))page.push(p.known?.[row.id]===row.revision?{...row,details:undefined}:row);
+     }else if(!p.listed){
+       for(const [i,row] of rows.entries()){
+         if(!granted.has(row.id)||row.state==="completed"||p.after&&row.id<=p.after)continue;
+         bytes+=sizes[i];
+         if(page.length===50||bytes>4*1024*1024&&page.length){next=page.at(-1)!.id;break;}
+         page.push(row);
+       }
+     }
+     result={trades:page,next,cursor:"0"};
+   }else if(operation==="trade"){
+     const {id,summary}=payload as {id:string;summary?:boolean};
+     const row=rows.find(value=>value.id===id)!;
+     calls.push(summary?"summary":id===last.id?row.revision:"other");
+     result=summary?{...row,details:undefined}:row;
+   }else throw Error("Unexpected reconnect operation "+operation);
+   return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status:200,payload:JSON.stringify(result)};
+ };
+ function Screen(){market=useMarket(actor);return null;}
+ const settled=()=>until(()=>market.ownReady&&!market.checking);
+ const reconnect=async()=>{calls.length=0;await act(async()=>market.reconnect());await settled();};
+ try{
+   await rememberTrades(rows);
+   await act(async()=>root.render(<Screen/>));await settled();
+   const boundary=rows.findIndex(row=>row.id===market.pages.active.next)+1;
+   if(boundary)await act(async()=>{await market.more("active");});
+   await act(async()=>market.select(last));
+   await reconnect();
+   await act(()=>new Promise<void>(resolve=>setTimeout(resolve,600)));
+   const unchanged={active:market.trades.length,reads:[...calls],error:market.error};
+   rows[count-1]={...last,state:"completed",revision:"8"};
+   await reconnect();
+   return {boundary,unchanged,completed:{active:market.trades.length,history:market.history.length,
+     selected:market.selected?.state,reads:[...calls],error:market.error}};
+ }finally{await act(async()=>root.unmount());host.remove();Object.assign(wallet,original);}
+}
+
 // A closed trade can disappear from the active snapshot before a cached
 // room has been corrected by the bounded, authenticated recent snapshot.
 export async function cachedTradeCorrectionProbe(){

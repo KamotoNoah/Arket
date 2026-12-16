@@ -1,10 +1,10 @@
-import {missingSats,type FundingRequest} from "./funding-request";
+import {currentFunding,fundingNeed,fundingStep,type FundingRequest} from "./funding-request";
 import {PersonaChoice} from "./PersonaChoice";
-import {activeSignerAfter,CHAIN} from "../deployment";
+import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
-import {captureTradeReview,reviewAfterRenewalApproval,sameReviewTerms,tradeReviewIsCurrent,type TradeReview} from "./signing";
+import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft} from "../ui/time";
-import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,inactiveDraft,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -25,8 +25,8 @@ import {
   validateTradePolicy,
   type TradeDetails,
 } from "./model";
-import {ESCROW_RENEWAL_WINDOW_MS,rotationTarget} from "./lifecycle";
-import { sats, fiat, POLICY, type Trade } from "../protocol";
+import {ESCROW_RENEWAL_WINDOW_MS,rotationTarget,sameReviewTerms} from "./lifecycle";
+import { sats, fiat, type Trade } from "../protocol";
 import { Persona, freshPersonaAppearance } from "../ui/Persona";
 import { closedTrade,agreedTimePassed,emptyTradeChat,fundingWaiting,estimatedTrade,tradePeople,tradeRoomStatus } from "./view";
 import {chatDeadline} from "./payment-timing";
@@ -43,7 +43,7 @@ import {useTradeSync} from "./useTradeSync";
 import {useBankingReturn} from "./useBankingReturn";
 import { feedbackCue, feedbackHaptic } from "../ui/feedback";
 import {DisputePayouts} from "./DisputeAllocation";
-import {depositSats,allocateContributions,validFundingWindow,DEFAULT_ECONOMICS,percentText,saleReserveIssue} from "./terms";
+import {depositSats,allocateContributions,DEFAULT_ECONOMICS,percentText,saleReserveIssue} from "./terms";
 import {OfferAvailabilityControls,type OfferAvailability} from "./TradeLists";
 import {TradeSigningReview} from "./SigningReview";
 import {PaymentTerms,MethodChoices} from "./PaymentMethod";
@@ -172,18 +172,17 @@ function ReadyTradeRoom({
   const busy=!!working||!!progress?.pending;
   const [actionError, setActionError] = useState<{
     error: Error;
-    fundingAction?: "publish"|"match"|"lock";
+    fundingAction?: FundingRequest["action"];
     earlyAction?:"cancel_early"|"return_cancelled";
     defaultClosure?:boolean;
     cancellationRevision?: string;
     publication?:{revision:string;generation:string};
   }>();
   const [selectedMethod,setSelectedMethod]=useState(d.taker || d.paymentMethods.length===1 ? d.paymentMethod : preferredMethod && d.paymentMethods.includes(preferredMethod)?preferredMethod:"");
-  const retiredOffer=!!activeSignerAfter(d.operator);
-  const fundingTermsAvailable=!retiredOffer&&trade.policy_id===POLICY&&!!d.directFunding&&validFundingWindow(d.directFunding.fundingWindow);
-  const offerAvailable=available&&trade.state==="listed"&&fundingTermsAvailable&&!expiredOffer(trade,now);
-  const currentOfferAvailability=useRef(offerAvailable);
-  currentOfferAvailability.current=offerAvailable;
+  const fundingContext={terms:d,available,pending:!!(progress?.pending&&progress.funding),now:at};
+  const {action:fundingAction,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,fundingTermsAvailable,
+    offerAvailable,fundingWindowClosed,waitingForMakerPairing,sellerSecureReview}=useMemo(()=>
+    fundingReviewState(trade,actor,{...fundingContext,now}),[trade,actor,d,available,fundingContext.pending,now]);
   const [openedReview,setConfirmation]=useState<TradeReview>();
   const confirmation=useMemo(()=>reviewAfterRenewalApproval(openedReview,trade),[openedReview,trade]);
   const [acceptedReview,setAcceptedReview]=useState<TradeReview>();
@@ -191,9 +190,22 @@ function ReadyTradeRoom({
   const currentActor=useRef(actor);
   currentActor.current=actor;
   const [selectedAmount,setSelectedAmount]=useState<string>();
-  useEffect(()=>setSelectedAmount(undefined),[trade.id]);
+  useEffect(()=>setSelectedAmount(undefined),[trade.id,trade.revision,visible,state.sessionActor]);
   useEffect(()=>{if(offerAvailable&&confirmation?.action==="match")void wallet.prepareTrade(trade).catch(()=>{});},[offerAvailable,confirmation?.action,trade.id,d.generation,state.sessionActor]);
   const [marketRate,setMarketRate]=useState<ExchangeRate>(),[rateError,setRateError]=useState(""),[rateLoading,setRateLoading]=useState(false),[rateTick,setRateTick]=useState(0);
+  // Recheck the latest committed room after wallet preparation. In production
+  // the review reads the clock at the point of use, even between timer ticks.
+  function reviewStatus(review:TradeReview){
+    if(!tradeReviewIsCurrent(review,trade,actor,state.sessionActor,fundingContext))return "changed";
+    if(review.action==="match"&&(!takeRateUsable(review.terms.acceptedRate,at)||
+      review.terms.acceptedRate?.signature!==marketRate?.signature))return "reprice";
+    return "current";
+  }
+  const currentReview=useRef(reviewStatus);
+  useLayoutEffect(()=>{
+    currentReview.current=reviewStatus;
+    return ()=>{currentReview.current=()=>"changed";};
+  });
   const [renewOfferQuote,setRenewOfferQuote]=useState<{trade:Trade;rate:ExchangeRate;amount:bigint;session?:string}>();
   function currentOfferReview(offer:Trade,session:string|undefined){
     return recovery.current.sessionActor===session&&currentActor.current===offer.maker&&sameReviewTerms(offer,current.current);
@@ -228,6 +240,7 @@ function ReadyTradeRoom({
   }
   function refreshMatchPrice(){
     setMarketRate(undefined);
+    setRateError("");
     setRateTick(n=>n+1);
   }
   const agingQuote=!!marketRate&&!takeRateUsable(marketRate,at);
@@ -385,7 +398,6 @@ function ReadyTradeRoom({
     let before = review?.trade??current.current;
     const session=recovery.current.sessionActor;
     try {
-      if(action==="match"&&!currentOfferAvailability.current)throw new Error("This offer is no longer available.");
       if (action !== "sync") feedbackCue("commit");
       if(!['paid','decline','retract','sync'].includes(action))
         await wallet.prepareMarketplace();
@@ -393,10 +405,11 @@ function ReadyTradeRoom({
         review=reviewAfterRenewalApproval(review,current.current)!;
         before=review.trade;
       }
-      if(review&&(!tradeReviewIsCurrent(review,current.current,currentActor.current,recovery.current.sessionActor)||review.action==="match"&&!currentOfferAvailability.current)){
+      const status=review&&currentReview.current(review);
+      if(status==="changed"){
         throw new Error("This trade changed. Review the updated terms before trying again.");
       }
-      if(review?.action==="match"&&!takeRateUsable(review.terms.acceptedRate,at)){
+      if(status==="reprice"){
         setConfirmation(review);
         refreshMatchPrice();
         return;
@@ -415,7 +428,7 @@ function ReadyTradeRoom({
       } else {
         setActionError({
           error: failure,
-          ...(action==="publish"||action==="match"||action==="lock"?{fundingAction:action}:{}),
+          ...(isFundingAction(action)?{fundingAction:action}:{}),
           ...(action==="publish"?{publication:{revision:before.revision,generation:details(before).generation}}:{}),
           ...(fundingClosure?{defaultClosure:true}:{}),
           ...(["cancel_early","return_cancelled"].includes(action)?{earlyAction:action as "cancel_early"|"return_cancelled"}:{}),
@@ -495,31 +508,17 @@ function ReadyTradeRoom({
     clickStart.current=performance.now();observedAfterClick.current={};
     if(await thread.send()==="failed")feedbackCue("reject");
   }
-  const pendingFunding = Object.keys(d.funding ?? {}).length > 0;
-  const fundingWindowClosed=trade.state==="matched"&&!!d.fundingDeadline&&now>=d.fundingDeadline*1000;
-  const waitingForMakerPairing=!!d.directFunding&&trade.state==="matched"&&!d.makerBondPaired&&!d.outcome;
   const buyerAutoPair=waitingForMakerPairing&&actor===trade.maker&&!!d.directFunding?.autoPairBuyer;
-  const sellerSecureReview=waitingForMakerPairing&&actor===trade.maker&&role==="seller";
   const closurePlan=fundingClosurePlan(trade,actor,now,d);
   const makerTimeoutAvailable=!!closurePlan?.details.makerTimeout;
-  const targets = useMemo(()=>
-    role && (!waitingForMakerPairing||sellerSecureReview) && !d.outcome && ["draft", "matched"].includes(trade.state)
-      ? fundingContributions(trade, actor, d)
-      : [],[trade,actor,d,role,waitingForMakerPairing,sellerSecureReview]);
   const lockAmount = contributionTotal(targets);
   const saleReserve=actor===trade.maker&&role==="seller"?d.directFunding?.autoPairSellerMaxSats:undefined;
-  // A reserved sale stays in the wallet and is omitted from availableSats.
-  // Publication creates the reserve. A manual match can use it for this trade.
   const reserve=BigInt(saleReserve??0);
   const reserveIssue=saleReserve&&sellerSecureReview?saleReserveIssue(reserve,lockAmount):undefined;
-  const walletNeeded=trade.state==="draft"?lockAmount+reserve:
-    sellerSecureReview?(lockAmount>reserve?lockAmount-reserve:0n):lockAmount;
-  const retiredDraft=retiredOffer&&trade.state==="draft"&&!pendingFunding&&!progress?.pending;
-  const needsFunding = targets.length > 0&&!retiredDraft;
+  const needsFunding = fundingAction==="publish"||fundingAction==="lock";
   const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
   const rotating=!!rotationTarget(d);
   const sellerCanRelease=trade.state==="payment_sent"&&role==="seller"&&!missingReport;
-  const ownFundingPending=!!d.funding?.[actor]||!!(progress?.pending&&progress.funding);
   // Display only: the next move is ours, so our face is Attentive and theirs is
   // Curious. It grants no authority and changes no state.
   const myTurn =
@@ -533,12 +532,10 @@ function ReadyTradeRoom({
     ? error || (progress?.error?new Error(progress.error):undefined) : undefined);
   const checking = failure instanceof FinancialPending;
   const continueTake = retryMatch && !!d.directFunding && checking;
-  const retryFunding = actionError?.fundingAction === (trade.state==="draft"?"publish":"lock") &&
-    needsFunding && !fundingWindowClosed && !d.funding?.[actor]
-    ? actionError.fundingAction : undefined;
+  const retryFunding = needsFunding&&actionError?.fundingAction===fundingAction?fundingAction:undefined;
   const publishIssue=retryFunding==="publish"&&failure instanceof PublishRefusal?failure.issue:undefined;
   const editTiming=publishIssue?.kind==="timing"&&onEditOfferTiming&&
-    actionError?.publication?.revision===trade.revision&&!inactiveDraft(trade,now);
+    actionError?.publication?.revision===trade.revision;
   const suggestion=publishIssue?.kind==="timing"?publishIssue.suggestion:undefined;
   const publishWaiting=checking&&trade.state==="draft";
   const publishFeedback=useRef<HTMLDivElement>(null);
@@ -548,7 +545,7 @@ function ReadyTradeRoom({
     notice.focus({preventScroll:true});
     notice.scrollIntoView({block:"center",behavior:"instant"});
   },[publishIssue,publishWaiting,visible]);
-  const retryAcceptance = retryMatch && actionError?.fundingAction==="match";
+  const retryAcceptance = fundingAction==="match" && actionError?.fundingAction==="match";
   const needsRulingConsent =
     !!role &&
     !!d.ruling &&
@@ -618,51 +615,47 @@ function ReadyTradeRoom({
   const waitingForMatch = trade.state === "listed" && actor === trade.maker && !expiredOffer(trade, now, d);
   const exceptional = !!(terminalOutcome || d.dispute || d.cancellation);
   const fundingLabel = sellerSecureReview?`Lock ${sats(String(lockAmount))} sats`:`Lock ${sats(String(lockAmount))} sats${trade.state==="draft"?" and publish offer":""}`;
-  const required=takeAmount??walletNeeded;
-  const shortfall=missingSats(required,state.availableSats);
-  const needsFunds=shortfall>0n&&!busy&&!checking&&!ownFundingPending&&!pendingFunding&&
-    !fundingWindowClosed&&!inactiveDraft(trade,now)&&(needsFunding||taking&&!!quote);
-  const [resumeTake,setResumeTake]=useState(false);
+  const {required,shortfall,covered}=fundingNeed(fundingAction,takeAmount??lockAmount,state.availableSats,reserve);
+  const needsFunds=shortfall>0n&&!busy&&!checking&&!!fundingAction&&!!quote;
   function addFunds(){
+    if(!fundingAction||fundingReviewState(trade,actor,fundingContext).action!==fundingAction)return;
     if(!onFunding){onWallet();return;}
     // Pin the displayed selection, including a range's implicit minimum.
     if(taking&&rangeOffer)setSelectedAmount(enteredAmount);
     setConfirmation(undefined);
-    onFunding({tradeID:trade.id,revision:trade.revision,amount:String(shortfall),required:String(required),
-      action:taking?"match":trade.state==="draft"?"publish":"lock"});
+    onFunding({source:trade,actor,session:state.sessionActor,amount:shortfall,required,action:fundingAction,phase:"receiving",
+      choice:taking&&selectedFiat?{fiat:selectedFiat,method:selectedMethod}:undefined});
   }
   const fundButton=<Button variant="primary" disabled={!state.connected||taking&&(!selectedMethod||!actor||rateLoading||!!selectionError)}
     onClick={addFunds}>Receive {sats(String(shortfall))} sats</Button>;
   const ask=(action:TradeReview["action"])=>{
-    if(action==="match"&&(!taking||!quote))return;
+    if(isFundingAction(action)&&fundingReviewState(trade,actor,fundingContext).action!==action)return;
+    if(action==="match"&&!quote)return;
     if(action==="match"&&!takeRateUsable(marketRate,at)){refreshMatchPrice();return;}
     feedbackCue("selection");
     setConfirmation(action==="match"&&quote
       ? captureTradeReview(quote,actor,state.sessionActor,{action,offer:trade,choice:{appearance:candidateAppearance,method:selectedMethod}})
       : action!=="match"?captureTradeReview(trade,actor,state.sessionActor,{action}):undefined);
   };
+  // Receive, the forced rate read and the final review share one selection.
+  // A late rate may update the display but cannot restore a dismissed request.
+  const step=funding&&(currentFunding(funding,visible?trade:undefined,actor,state.sessionActor)
+    ? fundingStep(funding,{
+      action:fundingAction,fiat:selectedFiat,method:selectedMethod,
+      ready:state.connected&&!checking&&!busy&&!confirmation,
+      waitingForRate:!rateError&&(rateLoading||!marketRate),
+      covered:covered&&!!quote&&(!taking||!rateError),
+    }) : "dismiss");
   useEffect(()=>{
-    if(!funding)return;
-    const eligible=visible&&!fundingWindowClosed&&!inactiveDraft(trade,now)&&
-      (funding.action==="match"?taking:needsFunding&&!ownFundingPending);
-    if(!eligible){onFunding?.();return;}
-    if(!funding.funded)return;
-    onFunding?.();
-    if(busy||!state.connected||!actor||pendingFunding||checking)return;
-    // Receiving cannot authorize a spend. Recompute terms and require a new
-    // review, even if the old quote still looks usable.
-    if(funding.action==="match"){
+    if(!funding||step==="wait")return;
+    if(step==="reprice"){
       refreshMatchPrice();
-      setResumeTake(true);
-    }else if(!shortfall)ask(funding.action);
-  },[funding,visible,trade,now,taking,needsFunding,ownFundingPending]);
-  useEffect(()=>{
-    if(!resumeTake)return;
-    if(visible&&taking&&!busy&&!rateError&&(rateLoading||!marketRate))return;
-    setResumeTake(false);
-    if(visible&&taking&&!busy&&quote&&!rateError&&!shortfall&&actor&&selectedMethod&&state.connected&&!checking&&!confirmation)
-      ask("match");
-  },[resumeTake,visible,taking,rateLoading,rateError,marketRate,busy]);
+      onFunding?.({...funding,phase:"repricing"});
+      return;
+    }
+    onFunding?.();
+    if(step==="review")ask(funding.action);
+  },[funding,step]);
   function withdrawOffer(){
     if(expiredOffer(trade,now,d))void run("withdraw",captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
     else ask("withdraw");
@@ -674,7 +667,9 @@ function ReadyTradeRoom({
     if(closeReview.split(":")[2]==="renew")void reviewReturnedOffer();
     else withdrawOffer();
   },[closeReview,actor,trade.id,trade.revision,trade.state]);
-  useEffect(()=>{if(!offerAvailable&&confirmation?.action==="match")setConfirmation(undefined);},[offerAvailable,confirmation?.action]);
+  useEffect(()=>{
+    if(confirmation?.funding&&confirmation.action!==fundingAction)setConfirmation(undefined);
+  },[fundingAction,confirmation]);
   const reviewedAmount=confirmation?.amount??0n;
   const reviewedSecure=confirmation?.action==="lock"&&!!confirmation.terms.directFunding&&
     confirmation.actor===confirmation.trade.maker&&confirmation.trade.maker_role==="seller"&&!confirmation.terms.makerBondPaired;
@@ -683,9 +678,9 @@ function ReadyTradeRoom({
   const reviewedEarlyReturn=confirmation?.earlyReturn;
   const reviewedRole=confirmation&&roleOf(confirmation.trade,confirmation.actor);
   const reviewedCompensation=reviewedEarlyReturn&&reviewedRole?reviewedEarlyReturn[reviewedRole==="buyer"?"seller":"buyer"]:0n;
-  const reviewChanged=confirmation&&!tradeReviewIsCurrent(confirmation,trade,actor,state.sessionActor);
-  const priceChanged=confirmation?.action==="match"&&(!takeRateUsable(confirmation.terms.acceptedRate,at??Date.now())||
-    confirmation.terms.acceptedRate?.signature!==marketRate?.signature);
+  const status=confirmation&&reviewStatus(confirmation);
+  const reviewChanged=status==="changed";
+  const priceChanged=status==="reprice";
   const reviewedOption=confirmation?.action==="match"?confirmation.terms.paymentOptions?.find(o=>o.method===confirmation.choice.method):undefined;
   const instructionsReview=confirmation?.action==="match"&&confirmation.terms.contractDescription?confirmation:undefined;
   const instructionsAccepted=!instructionsReview||!reviewChanged&&acceptedReview===instructionsReview;
@@ -1141,7 +1136,7 @@ function ReadyTradeRoom({
       >
         {showActionStatus && <TradeProgress id="trade-next-action" message={actionStatus}
           milestone={busy?milestone:undefined} working={busy&&!waitingOnMaker}/>}
-        {inactiveDraft(trade,now)?<p role="status">This draft has expired. Create a new offer.</p>
+        {draftInactive?<p role="status">This draft has expired. Create a new offer.</p>
           :retiredDraft&&<p role="status">Ark changed its signing key. Create a new offer.</p>}
         {!role&&!savedTake&&(!available||trade.state==="listed"&&!fundingTermsAvailable)&&<p role="status">This offer is no longer available. Return to the market to choose another.</p>}
         {taking && !(savedTake&&progress.pending) && (
@@ -1154,7 +1149,7 @@ function ReadyTradeRoom({
           {selectionError&&!rateLoading&&<Notice tone="caution">{selectionError}</Notice>}
           {!needsFunds&&<Button
             variant="primary"
-            disabled={busy || rateLoading || !!rateError || !actor || !selectedMethod || !!selectionError}
+            disabled={busy || rateLoading || !!rateError || fundingAction!=="match" || !selectedMethod || !!selectionError}
             onClick={() => ask("match")}
           >
             {takeAmount===undefined?"Accept offer":`Lock ${sats(String(takeAmount))} sats and accept offer`}
@@ -1184,13 +1179,11 @@ function ReadyTradeRoom({
         </div>}
         {needsFunding && !state.connected &&
           <TradeProgress message="Checking your available funds…" label="Checking available funds" working={!busy}/>}
-        {needsFunding && !needsFunds && !fundingWindowClosed && !inactiveDraft(trade,now) && !publishIssue && (
+        {needsFunding && !needsFunds && !publishIssue && (
           <Button
             variant="primary"
-            disabled={busy || checking || verifyingSecurity || ownFundingPending || !state.connected}
-            onClick={() =>
-              ask(trade.state === "draft" ? "publish" : "lock")
-            }
+            disabled={busy || checking || verifyingSecurity || !state.connected}
+            onClick={() => ask(fundingAction)}
           >
             {fundingLabel}
           </Button>
@@ -1515,13 +1508,15 @@ function ReadyTradeRoom({
           confirmation?.action==="paid"?"Confirm you sent the payment?":confirmation?.action==="cancel_early"?(reviewedCompensation+(reviewedEarlyReturn?.coordinator??0n)===confirmation.lockedDeposit?"Cancel and forfeit your deposit?":"Cancel and pay a penalty?"):confirmation?.action==="return_cancelled"?"Return your locked funds?":confirmation?.action==="cancel"?"Request cancellation?":confirmation?.action==="refund"?"Agree to cancellation?":
           confirmation?.action==="accept_ruling"?"Approve dispute payment?":confirmation?.action==="release"?"Release Bitcoin?":confirmation?.action==="dispute"?"Open a dispute?":"Close this offer?"}
         footer={<div className="signing-review-actions">
-          {priceChanged?<Button variant="primary" disabled={busy||rateLoading||reviewChanged||!offerAvailable}
+          {priceChanged?<Button variant="primary" disabled={busy||rateLoading}
             onClick={()=>{if(!marketRate||rateError)refreshMatchPrice();else if(quote)ask("match");else setConfirmation(undefined);}}>
             {rateLoading?"Updating price…":rateError?"Retry price update":"Review current price"}
-          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||confirmation?.action==="match"&&!offerAvailable||!!financialReview&&(!state.connected||(confirmation?.action==="match"?reviewedAmount:walletNeeded)>BigInt(state.availableSats??"0"))}
+          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!!financialReview&&(!state.connected||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
             onClick={()=>{
-              if(!confirmation||!instructionsAccepted||confirmation.action==="match"&&!offerAvailable||!tradeReviewIsCurrent(confirmation,current.current,currentActor.current,recovery.current.sessionActor))return;
-              if(confirmation.action==="match"&&!takeRateUsable(confirmation.terms.acceptedRate,at)){
+              if(!confirmation||!instructionsAccepted)return;
+              const status=currentReview.current(confirmation);
+              if(status==="changed"){setConfirmation(undefined);return;}
+              if(status==="reprice"){
                 refreshMatchPrice();
                 return;
               }

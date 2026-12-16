@@ -170,18 +170,16 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
   if(tradeQueue)return tradeQueue;
   const current=()=>keys===owner&&state.sessionActor===session&&state.status==="unlocked";
   const busy=()=>!current()||admission.foreground>0||state.marketRecoveryRequired===true||admission.busy();
-  function publish(trade:Trade,error?:unknown,failures=0){
+  function failed(trade:Trade,error:unknown,failures:number){
     if(!current())return;
     const previous=state.tradeFeedback?.[trade.id];
     if(error instanceof PairingObservationPending){
       awaitPairing(owner,error);
-    }else if(error){
+    }else{
       if(error instanceof WalletPaymentPending)state={...state,ordinaryCheckNeeded:true};
       const blocked=tradeProgressBlock(error);
       const message=walletErrorMessage(error)??(failures===1?undefined:"The next trade step couldn’t be verified. Your saved records are intact.");
       recordTradeProgress({id:trade.id,stage:previous?.stage??"Checking your trade",pending:false,blocked,error:message});
-    }else{
-      recordTradeProgress({id:trade.id,stage:previous?.stage??"Checking your trade",pending:false,trade});
     }
     self.postMessage({state});
   }
@@ -198,11 +196,16 @@ function tradeFollowUpFor(owner:WalletKeys,session:string|undefined){
     sync:async trade=>{
       if(!connection)await handle({method:"connect"});
       if(busy())throw new FinancialBusy("Waiting for the current wallet operation.");
-      const result=await trades().followTrade(trade);
-      publish(result);
-      return result;
+      return trades().followTrade(trade);
     },
-    failed:publish,
+    completed:(trade,stage)=>{
+      if(!current())return;
+      const previous=state.tradeFeedback?.[trade.id];
+      state={...state,timings:{...timings}};
+      recordTradeProgress({id:trade.id,stage:stage??previous?.stage??"Checking your trade",pending:false,trade});
+      self.postMessage({state});
+    },
+    failed,
     syncReady:id=>{
       if(!current())return;
       state={...state,tradeSync:{id,wake:(state.tradeSync?.wake??0)+1}};self.postMessage({state});
@@ -407,7 +410,14 @@ function trades(){
     },
     reservationsKnown:()=>current()&&!state.marketRecoveryRequired&&state.inputBindingsKnown!==false,
     currentProgress:id=>current()?state.tradeFeedback?.[id]:undefined,
-    progress:(id,stage,pending,funding,trade,takeRecovery)=>{if(!current())return;state={...state,timings:{...timings}};recordTradeProgress({id,stage,pending,funding,trade,takeRecovery});self.postMessage({state});},
+    progress:(id,stage,pending,funding,trade,takeRecovery)=>{
+      if(!current())return;
+      const progress={id,stage,pending,funding,trade,takeRecovery};
+      if(tradeQueue&&!tradeQueue.acceptProgress(progress))return;
+      state={...state,timings:{...timings}};
+      recordTradeProgress(progress);
+      self.postMessage({state});
+    },
     refresh:async()=>{if(!current())return;await observation?.refresh().catch(()=>{});if(current()){publishFinancialRecovery();trading?.reconcile();}},
   });
   trading={...session,account:accountStanding,retryReputation,refreshReputation:()=>publishStanding().catch(()=>{})};

@@ -53,6 +53,7 @@ import {forgetPlace,returnTrade,savedPlace} from "./trade/mobile-return";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
 import {fetchRate,fetchWindowPolicies,marketRates} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
+import {currentFunding,type FundingRequest} from "./trade/funding-request";
 
 // Connection display reads the browser's current fact, separately from the
 // coordinator stream. It grants no spending authority and schedules no work.
@@ -151,7 +152,7 @@ function App() {
     setSettingsSection(section);
     setPage("Settings");
   }
-  const [funding,setFunding]=useState<import("./trade/funding-request").FundingRequest>();
+  const [funding,setFunding]=useState<FundingRequest>();
   const [preferredMethod,setPreferredMethod]=useState<string>();
   const [closeReview,setCloseReview]=useState<string>();
   const availability=useOfferAvailability(wallet,market.upsert,identity.sessionActor,market.pendingAvailability);
@@ -308,9 +309,9 @@ function App() {
     if (marketReview) returnOffer.current = trade.id;
     setPage(marketReview ? "Market" : "Trades", null);
   }
-  const fundingHere=showTrade&&trade?.id===funding?.tradeID&&trade?.revision===funding?.revision?funding:undefined;
+  const fundingHere=funding&&showTrade&&trade?currentFunding(funding,trade,market.ownActor(trade),identity.sessionActor):undefined;
   useLayoutEffect(()=>{if(funding&&!fundingHere)setFunding(undefined);},[funding,fundingHere]);
-  const receivingForTrade=fundingHere?.funded?undefined:fundingHere;
+  const receivingForTrade=fundingHere?.phase==="receiving"?fundingHere:undefined;
   const route = unlocked ? page : "Home";
   const walletView = route === "Activity" && activityView === "wallet";
   useLayoutEffect(() => {

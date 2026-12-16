@@ -55,6 +55,15 @@ export function sameSignedFields(left:unknown,right:unknown):boolean{
     Object.hasOwn(right,key)&&Reflect.get(left,key)===Reflect.get(right,key));
 }
 
+// A refreshed read can correct a same-revision snapshot. Ignore only display
+// metadata and recovery locators when comparing a selection or review.
+function reviewTerms(trade:Trade){
+  return {...trade,event_at:undefined,event_seq:undefined,listing_display:undefined,recipient_recovery:undefined,economics:undefined};
+}
+export function sameReviewTerms(before:Trade,after:Trade){
+  return sameSignedFields(before.economics,after.economics)&&sameSignedFields(reviewTerms(before),reviewTerms(after));
+}
+
 const lockFields=["role","txid","vout","value","script"] as const;
 export function completeLock(lock:LockedOutput){
   if(!lock||!lockFields.every(field=>Object.hasOwn(lock,field)))return false;

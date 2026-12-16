@@ -85,13 +85,14 @@ test("other trades cannot replace a pending trade's feedback or retain its signe
   assert.equal(feedback.first.pending,false);
 });
 
-test("a wallet wake retains both matched trades and a newer revision arriving during a pass",async()=>{
+test("a wallet wake retains both trades and publishes only the current revision of each",async()=>{
   let busy=true;
-  const queue:(()=>Promise<void>)[]=[],calls:string[]=[];
+  const queue:(()=>Promise<void>)[]=[],calls:string[]=[],published:Trade[]=[];
   let finish!:(result:Trade)=>void;
   const held=new Promise<Trade>(resolve=>{finish=resolve;});
   const first=trade("first","1"),second=trade("second","4"),newer=trade("first","2");
   const session=tradeFollowUp({role:()=>"buyer",busy:()=>busy,enqueue:work=>{queue.push(work);},failed:(_trade,error)=>{throw error;},
+    completed:result=>published.push(result),
     sync:async value=>{calls.push(value.id+":"+value.revision);return value===first?held:value;}});
   try{
     session.observe(first);session.observe(second);session.observe(first);
@@ -101,9 +102,95 @@ test("a wallet wake retains both matched trades and a newer revision arriving du
     const work=queue.shift()!();
     session.observe(newer);session.observe(first);
     finish(first);await work;
+    assert.deepEqual(published,[]);
     while(queue.length)await queue.shift()!();
     assert.deepEqual(calls,["first:1","first:2","second:4"]);
+    assert.deepEqual(published,[newer,second]);
   }finally{session.close();}
+});
+
+test("an older receipt cannot settle the current check or cause a tight retry loop",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],published:Trade[]=[];
+  const current=trade("sale","2"),receipts=[trade("sale","1"),trade("other","3"),current];
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+    sync:async()=>receipts.shift()!,completed:value=>published.push(value),failed:(_,error)=>{throw error;}});
+  try{
+    session.observe(current);
+    for(const delay of [500,1000]){
+      await queue.shift()!();
+      assert.deepEqual(published,[]);
+      t.mock.timers.tick(delay-1);
+      assert.equal(queue.length,0);
+      t.mock.timers.tick(1);
+    }
+    await queue.shift()!();
+    assert.deepEqual(published,[current]);
+    assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
+test("a late payout cannot clear live feedback before the latest check finishes",async()=>{
+  const queue:(()=>Promise<void>)[]=[],updates:{revision:string;stage?:string;pending:boolean}[]=[];
+  const initial=trade("sale","1"),latest={...initial,revision:"2",state:"funded" as const};
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+    sync:async value=>value,
+    completed:(result,stage)=>updates.push({revision:result.revision,stage,pending:false}),
+    failed:(_,error)=>{throw error;}});
+  function progress(value:Trade,stage:string,pending:boolean){
+    if(session.acceptProgress({id:value.id,trade:value,stage,pending}))
+      updates.push({revision:value.revision,stage,pending});
+  }
+  try{
+    session.observe(initial);
+    const first=queue.shift()!();
+    progress(initial,"Securing funds",true);
+    progress(initial,"Finished",false);
+    session.observe(latest);
+    progress(initial,"Late receipt",true);
+    await first;
+    assert.deepEqual(updates,[{revision:"1",stage:"Securing funds",pending:true}]);
+    const second=queue.shift()!();
+    progress(latest,"Funds secured",false);
+    assert.equal(updates.length,1);
+    await second;
+    assert.deepEqual(updates.slice(1),[{revision:"2",stage:"Funds secured",pending:false}]);
+    assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
+test("a saved Take reports its return without a generic completion replacing it",async()=>{
+  const queue:(()=>Promise<void>)[]=[],published:string[]=[];
+  const value=trade("sale","1");
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+    sync:async trade=>trade,failed:(_,error)=>{throw error;},completed:()=>published.push("checked")});
+  try{
+    session.observe(value);
+    const check=queue.shift()!();
+    for(const takeRecovery of ["returning","returned"] as const){
+      const progress={id:value.id,stage:takeRecovery,takeRecovery,pending:takeRecovery==="returning"};
+      if(session.acceptProgress(progress))published.push(takeRecovery);
+    }
+    await check;
+    assert.deepEqual(published,["returning","returned"]);
+  }finally{session.close();}
+});
+
+test("closing a session drops unfinished follow-up feedback on success or failure",async()=>{
+  for(const fail of [false,true]){
+    const queue:(()=>Promise<void>)[]=[],posts:string[]=[];
+    const current=trade("sale","1");
+    const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),
+      sync:async value=>{if(fail)throw new Error("Late error");return value;},
+      completed:()=>posts.push("completed"),failed:()=>posts.push("failed")});
+    session.observe(current);
+    const check=queue.shift()!();
+    session.close();
+    assert.equal(session.acceptProgress({id:current.id,stage:"Late stage",pending:true}),false);
+    await check;
+    assert.deepEqual(posts,[]);
+    assert.equal(queue.length,0);
+  }
 });
 
 test("release receipt starts wallet follow-up without a mounted trade room",async()=>{
@@ -305,19 +392,22 @@ test("a pending pairing wakes at the funding deadline once, then backs off again
 });
 
 test("a newer trade can progress immediately after a stale check fails",async()=>{
-  const queue:(()=>Promise<void>)[]=[],checked:Trade[]=[];
+  const queue:(()=>Promise<void>)[]=[],checked:Trade[]=[],published:Trade[]=[];
   const matched=trade("first","1"),funded={...matched,state:"funded" as const,revision:"2"};
   let reject!:(error:Error)=>void;
   const held=new Promise<Trade>((_,fail)=>{reject=fail;});
   const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:(_trade,error)=>{throw error;},
+    completed:value=>published.push(value),
     sync:async value=>{checked.push(value);return value===matched?held:value;}});
   try{
     session.observe(matched);
     const work=queue.shift()!();
     session.update(funded);
     reject(new Error("Previous revision failed"));await work;
+    assert.deepEqual(published,[]);
     await queue.shift()!();
     assert.deepEqual(checked,[matched,funded]);
+    assert.deepEqual(published,[funded]);
     assert.equal(queue.length,0);
   }finally{session.close();}
 });

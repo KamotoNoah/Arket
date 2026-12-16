@@ -1,4 +1,4 @@
-import {missingSats,type FundingRequest} from "../trade/funding-request";
+import {receiveProgress,type FundingRequest} from "../trade/funding-request";
 import {CopyOutpoint} from "../ui/CopyOutpoint";
 import {WalletSigningReview} from "./WalletSigningReview";
 import {ConnectionSettings} from "../ConnectionChoice";
@@ -260,11 +260,13 @@ export function WalletPanel({
     wallet.receiveView(true);
     return ()=>wallet.receiveView(false);
   },[receive,state.connected,state.boardingEnabled,state.sessionActor]);
-  const remaining=topUp?missingSats(BigInt(topUp.required),state.availableSats):0n;
-  // A partial credit can reduce the suggested request. Never increase it
-  // automatically, override a manual amount or change an issued invoice.
-  const lightningAmount=enteredReceiveAmount??(topUp?
-    remaining>0n&&remaining<BigInt(topUp.amount)?String(remaining):topUp.amount:"");
+  const [conversionOpen,setConversionOpen]=useState(false);
+  const progress=topUp&&receiveProgress(topUp,{
+    availableSats:state.availableSats,connected:state.connected,preparing:!!pending.receive,
+    conversionPending:conversionOpen&&state.conversion?.phase!=="completed",
+  });
+  const remaining=progress?.remaining??0n;
+  const lightningAmount=enteredReceiveAmount??progress?.suggested??"";
   const [receiver,setReceiver]=useState<{account:typeof state.accountID; actor:typeof state.sessionActor; url:string}>();
   const lnurl=receiver && receiver.account===state.accountID && receiver.actor===state.sessionActor ? receiver.url : undefined;
   const receiveOpening = useRef(0);
@@ -273,7 +275,6 @@ export function WalletPanel({
     setReceiveInvoiceID(undefined);
     setLightningAmount(undefined);
   }
-  const [conversionOpen,setConversionOpen]=useState(false);
   const [logoutOpen,setLogoutOpen]=useState(false),[logoutBackedUp,setLogoutBackedUp]=useState(false);
   function closeLogout(){setLogoutOpen(false);setLogoutBackedUp(false);}
   const receivingContent=useRef<HTMLElement>(null);
@@ -658,10 +659,8 @@ export function WalletPanel({
     return ()=>{resetReceiveInvoice();setConversionOpen(false);setReceive(false);};
   },[topUp]);
   useEffect(()=>{
-    if(!topUp||!state.connected||state.availableSats===undefined||remaining||pending.receive||
-       conversionOpen&&state.conversion?.phase!=="completed")return;
-    onTopUp?.({...topUp,funded:true});
-  },[topUp,remaining,pending.receive,conversionOpen,state.conversion?.phase,state.connected,state.availableSats,onTopUp]);
+    if(topUp&&progress?.funded)onTopUp?.({...topUp,phase:"funded"});
+  },[topUp,progress?.funded,onTopUp]);
   function closeReceive(){
     closeConversion();
     resetReceiveInvoice();

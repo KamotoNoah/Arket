@@ -1,0 +1,137 @@
+import {act,useState,type ComponentProps} from "react";
+import {createRoot} from "react-dom/client";
+import {labFixture,labRate,LAB_TIME} from "../src/dev/trade-scenes";
+import {details} from "../src/trade/model";
+import type {FundingRequest} from "../src/trade/funding-request";
+import {TradeRoom,type TradeRoomActions} from "../src/trade/TradeRoom";
+import {wallet} from "../src/wallet/client";
+import {FinancialPending,PublishRefusal} from "../src/wallet/types";
+
+export type Scenario="live"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
+ "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|
+ "take-receive"|"take-revision"|"take-terms"|"take-session"|"take-actor"|"take-hidden"|"take-shortfall"|"take-repriced"|"take-unavailable"|"take-rate-error";
+
+export async function fundingReviewProbe(scenario:Scenario){
+ (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
+ wallet.lock();
+ const taking=scenario.startsWith("take-")||scenario==="match"||scenario==="reprice"||scenario==="removed";
+ const {trade,state,actor}=labFixture(taking?{scene:"listed",maker:"seller",viewer:"buyer"}:{scene:"draft",maker:"buyer",viewer:"buyer"});
+ const terms=details(trade),expiry=terms.draftExpiresAt!*1000;
+ const host=document.createElement("div");document.body.append(host);
+ const root=createRoot(host);
+ const clock=Date.now;
+ let now=taking?LAB_TIME:expiry-1000;
+ const wallClock=scenario.startsWith("clock");
+ if(wallClock)Date.now=()=>now;
+ let release!:()=>void,preparations=0,checks=0;
+ const ready=new Promise<void>(resolve=>{release=resolve;});
+ const calls:string[]=[];
+ const actions:TradeRoomActions={...wallet,prepareTrade:async()=>{},
+  prepareMarketplace:async()=>{preparations++;if(scenario!=="retry")await ready;},
+  tradeAction:async({action,trade})=>{
+   if(action==="sync"){
+    if(details(trade).funding){checks++;throw new FinancialPending("Checking saved deposit.");}
+    return {};
+   }
+   calls.push(action);
+   if(scenario==="retry")throw new PublishRefusal({kind:"wallet"},"Could not publish.");
+   return {};
+  },tradeChat:async()=>({messages:[]}),
+ };
+ let funding:FundingRequest|undefined,credit!:()=>void,refreshes=0;
+ function Room(props:ComponentProps<typeof TradeRoom>){
+  const [request,setRequest]=useState<FundingRequest>();
+  funding=request;
+  credit=()=>setRequest(current=>current&&{...current,phase:"funded"});
+  return <TradeRoom {...props} funding={request} onFunding={setRequest}/>;
+ }
+ const show=({value=trade,owner=actor,next=state,available=true,visible=true}={})=>act(async()=>root.render(
+  <Room trade={value} ownActor={owner} state={next} wallet={actions} visible={visible} readRate={async(_currency,_signal,refresh)=>{
+   if(refresh&&scenario.startsWith("take-")){
+    refreshes++;
+    await ready;
+    if(scenario==="take-rate-error")throw Error("Rate unavailable");
+    if(scenario==="take-repriced")return labRate("USD",now,"62500");
+   }
+   return labRate("USD",now);
+  }}
+   onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} onRecovery={()=>{}} chatRevision={0} receivedAt={0}
+   at={wallClock?undefined:now} available={available} availability={{state:()=>undefined,change:async()=>{}}}/>));
+ const button=(label:string)=>[...document.querySelectorAll("button")].find(b=>b.textContent?.includes(label));
+ const click=(label:string)=>act(async()=>{
+  const target=button(label);
+  if(!target||target.disabled)throw Error("Unavailable button: "+label);
+  target.click();
+ });
+ const entry=taking?"and accept offer":"and publish offer",confirm="sats to escrow";
+ const snapshot=()=>({calls,preparations,expired:host.textContent?.includes("This draft has expired."),
+  entry:!!button(entry),confirm:!!button(confirm)&&!button(confirm)?.disabled,retry:!!button("Try again"),
+  reprice:!!button("Review current price"),receiving:!!funding});
+ try{
+  if(scenario==="reserved"){
+   now=expiry;
+   const saved={...terms,funding:{[actor]:{operation:"saved",locks:[]}}};
+   await show({value:{...trade,details:JSON.stringify(saved)}});
+   const initial=checks;
+   await click("Check progress");
+   return {...snapshot(),checkedAgain:checks>initial};
+  }
+  if(scenario.startsWith("take-")){
+   await show({next:{...state,availableSats:"0"}});
+   await click("Receive 5,000 sats");
+   if(funding?.action!=="match")throw Error("Expected a take top-up.");
+   await show({next:{...state,availableSats:"5000"}});
+   await act(async()=>credit());
+   if(refreshes!==1||button("Back to trade"))throw Error("Expected one fresh rate before review.");
+   switch(scenario){
+    case "take-revision":await show({value:{...trade,revision:"3"}});break;
+    case "take-terms":await show({value:{...trade,details:JSON.stringify({...terms,generation:"new-generation"})}});break;
+    case "take-session":await show({next:{...state,sessionActor:"new-session"}});break;
+    case "take-actor":await show({owner:"another identity"});break;
+    case "take-hidden":await show({visible:false});await show();break;
+    case "take-shortfall":await show({next:{...state,availableSats:"2000"}});break;
+    case "take-unavailable":await show({next:{...state,availableSats:undefined}});break;
+   }
+   await act(async()=>release());
+   const result={...snapshot(),review:!!button("Back to trade"),shortfall:!!button("Receive 3,000 sats")};
+   if(result.review)await click("Back to trade");
+   await show();
+   return {...result,reopened:!!button("Back to trade")};
+  }
+  if(scenario==="receive"||scenario==="receive-expired"){
+   await show({next:{...state,availableSats:"0"}});
+   await click("Receive 5,000 sats");
+   if(funding?.action!=="publish")throw Error("Expected a publication top-up.");
+   if(scenario==="receive-expired")now=expiry;
+   await show();
+   await act(async()=>credit());
+   return snapshot();
+  }
+  await show();
+  if(scenario==="clock-entry")now=expiry;
+  await click(entry);
+  if(scenario==="clock-entry")return snapshot();
+  if(!snapshot().confirm)throw Error("Expected an open review.");
+  if(scenario==="expired"){now=expiry;await show();return snapshot();}
+  if(scenario==="clock")now=expiry;
+  await click(confirm);
+  switch(scenario){
+   case "retry":
+    if(!button("Try again"))throw Error("Expected a wallet retry.");
+    now=expiry;await show();break;
+   case "preparing":now=expiry;await show();break;
+   case "clock-preparing":now=expiry;break;
+   case "terms":await show({value:{...trade,details:JSON.stringify({...terms,generation:"new-generation"})}});break;
+   case "session":await show({next:{...state,sessionActor:"new-session"}});break;
+   case "actor":await show({owner:"another identity"});break;
+   case "pending":await show({next:{...state,tradeProgress:{id:trade.id,stage:"Checking deposit",pending:true,funding:true}}});break;
+   case "removed":await show({available:false});break;
+   case "reprice":now+=14*60_000;await show();break;
+  }
+  await act(async()=>release());
+  return snapshot();
+ }finally{
+  Date.now=clock;
+  await act(async()=>root.unmount());host.remove();
+ }
+}

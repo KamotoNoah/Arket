@@ -13,7 +13,8 @@ import type {Session,Snapshot,Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade} from "./view";
-import {marketReads,tradeDetailReads,tradeUpdateTarget} from "./market-reads";
+import {marketReads,privateTradeReads,tradeUpdateTarget} from "./market-reads";
+import {personaGrants} from "./persona-grants";
 import {useTradeUpdates} from "./useTradeUpdates";
 import type {TradeDestination,TradeUpdate,TradeUpdatePage} from "./update-view";
 
@@ -31,6 +32,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const [error, setError] = useState("");
   const [authenticationError,setAuthenticationError]=useState("");
   const [publicError,setPublicError]=useState(""),[privateError,setPrivateError]=useState("");
+  const [grantError,setGrantError]=useState("");
   const [streamError,setStreamError]=useState("");
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
@@ -46,10 +48,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   if(accountScope.current.actor!==actor||accountScope.current.recoveryRevision!==recoveryRevision)accountScope.current={actor,recoveryRevision};
   const scope=accountScope.current;
   const alive = useRef(true);
-  const readDetail = useMemo(() => tradeDetailReads(
-    id => request<Trade>("trade", {id}),
-    () => alive.current && accountScope.current === scope,
-  ), [scope]);
+  const privateReader=useRef<ReturnType<typeof privateTradeReads>|undefined>(undefined);
   const previousActor=useRef<string|undefined>(undefined);
   const pageReader=useRef<((scope:Scope,reset?:boolean)=>Promise<void>)|undefined>(undefined);
   const detailReader=useRef<((trade:Trade)=>Promise<void>)|undefined>(undefined);
@@ -68,12 +67,11 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     if(actor&&session?.actor===actor)projection.retry(id);
   });
   const upsert = (trade: Trade) => {
-    if (!alive.current || accountScope.current!==scope || !projection.apply("detail",[trade])) return;
-    book.observe(trade);
+    if(accountScope.current===scope)privateReader.current?.publish(trade);
   };
   useEffect(() => {
-    pageReader.current=undefined;detailReader.current=undefined;setOwnReady(false);setChecking(!!actor);
-    setPublicError("");setPrivateError("");setStreamError("");setAuthenticationError("");setError("");setConnected(false);
+    pageReader.current=undefined;detailReader.current=undefined;privateReader.current=undefined;setOwnReady(false);setChecking(!!actor);
+    setPublicError("");setPrivateError("");setGrantError("");setStreamError("");setAuthenticationError("");setError("");setConnected(false);
     const continuing=previousActor.current===actor;
     const pageState=continuing?{...pages}:initialPages();
     for(const key of ["market","active","history"] as const)pageState[key]={...pageState[key],loading:false};
@@ -100,61 +98,28 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     let stopStream:(()=>void)|undefined;
     const owned=projection.ids;
     let priority=new Set<string>();
-    let activeGrants=Promise.resolve(),grantTail=Promise.resolve();
-    // One bounded grant path for foreground discovery and lazy history. Failures
-    // belong to their identity; a closed trade cannot abort active loading.
-    const grantBatch=(ids:string[])=>{
-      const work=grantTail.then(()=>Promise.allSettled(ids.map(async id=>{
-        if(disposed)throw new Error("Observer closed.");
-        return wallet.authorizeTrade(id,actor);
-      })));
-      void work.then(results=>{
-        if(disposed||accountScope.current!==scope)return;
-        let changed=false;
-        for(const [index,result] of results.entries()){
-          const id=ids[index]!;
-          if(result.status!=="fulfilled")continue;
-          if(actors.current.get(id)!==result.value){
-            actors.current.set(id,result.value);
-            changed=true;
-          }
-          if(updatesEnabled&&!checkedUpdateHeads.has(id)){
-            checkedUpdateHeads.add(id);
-            pendingUpdateHeads.add(id);
-          }
-        }
-        if(changed)showActors(n=>n+1);
-        if(updatesEnabled)void checkUpdateHeads();
-      });
-      grantTail=work.then(()=>{});return work;
-    };
-    const grantHistory=async(ids:string[])=>{
-      await activeGrants;
-      let failed=0;
-      for(let offset=0;offset<ids.length&&!disposed;offset+=4)
-        failed+=(await grantBatch(ids.slice(offset,offset+4))).filter(result=>result.status==="rejected").length;
-      return failed;
-    };
+    // A failed recent grant needs the read's backoff. Its warning follows
+    // that trade across retries from any page, independently of read errors.
+    const retryRecentGrants=new Error("Retry recent persona grants.");
     const current=()=>!disposed&&accountScope.current===scope;
     const reads=marketReads({current,
       failed:(key,error)=>{
-        if(!key.startsWith("updates:"))setError(error instanceof Error?error.message:"Could not refresh this trade.");
+        if(error!==retryRecentGrants&&!key.startsWith("updates:"))setError(error instanceof Error?error.message:"Could not refresh this trade.");
         if(error instanceof RequestError&&error.status===401)setReconnect(n=>n+1);
         return !(error instanceof RequestError)||error.status===408||error.status===429||error.status>=500;
       },
       recovered:key=>{if(!key.startsWith("updates:"))setError("");},
     });
-    // Only this observer's freshly authorized active page can suppress details.
-    // Display caches and membership hints never establish a revision.
-    let activeDetails=new Map<string,string>();
-    const recentSnapshot=<T,>()=>request<T>("snapshot",{recent:true,known:activeDetails.size?Object.fromEntries(activeDetails):undefined});
+    const privateReads=privateTradeReads({pass:reads,projection,previous:previousTrades,
+      load:id=>request<Trade>("trade",{id}),accepted:book.observe});
+    privateReader.current=privateReads;
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
       const satisfied=()=>revision!==undefined&&(target.kind==="listing"?book.hasRevision(target.id,revision):
         target.kind==="recipient"&&hasRevision("recipient",target.id,revision));
       return reads.refresh(key,{revision,satisfied,load:async()=>{
         try{
-          const value=await (target.kind==="recent"?recentSnapshot<T>()
+          const value=await (target.kind==="recent"?request<T>("snapshot",{recent:true,known:privateReads.known()})
             :target.kind==="updateHeads"?request<T>("changes",{heads:target.ids})
             :target.kind==="listing"?request<T>("listing",{id:target.id})
             :request<T>("trade",{id:target.id,summary:true}));
@@ -166,73 +131,67 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         }
       }});
     };
-    const checkedUpdateHeads=new Set<string>(),pendingUpdateHeads=new Set<string>();
-    let checkingUpdateHeads=false;
-    const checkUpdateHeads=async()=>{
-      if(checkingUpdateHeads)return;
-      checkingUpdateHeads=true;
-      try{
-        while(!disposed&&pendingUpdateHeads.size){
-          const ids=[...pendingUpdateHeads].slice(0,4);
-          for(const id of ids)pendingUpdateHeads.delete(id);
-          await refresh<TradeUpdatePage>({kind:"updateHeads",ids},page=>{
-            if(accountScope.current!==scope)return;
-            updates.grant(ids);
-            updates.ingest(page.updates,"heads");
-          });
+    const grants=personaGrants({
+      current,
+      authorize:id=>wallet.authorizeTrade(id,actor),
+      accepted:personas=>{
+        let changed=false;
+        for(const [id,persona] of personas){
+          if(actors.current.get(id)===persona)continue;
+          actors.current.set(id,persona);
+          changed=true;
         }
-      }finally{checkingUpdateHeads=false;}
-    };
+        if(changed)showActors(n=>n+1);
+      },
+      failures:errors=>{
+        const messages=new Set(Array.from(errors.values(),savedTradeFailure));
+        setGrantError(messages.size?"Some saved trades couldn’t be loaded. " + [...messages].join(" ") + " This is separate from wallet spending permission.":"");
+      },
+      checkUpdates:updatesEnabled?ids=>refresh<TradeUpdatePage>({kind:"updateHeads",ids},page=>{
+        updates.grant(ids);
+        updates.ingest(page.updates,"heads");
+      }):undefined,
+    });
     const pageWork=new Map<Scope,Promise<void>>();
-    let currentActiveIDs=new Set<string>();
     const loadPage=(scope:Scope,reset=false):Promise<void>=>{
       const existing=pageWork.get(scope);if(existing)return existing;
       if(!reset&&pageState[scope].loaded&&!pageState[scope].next&&!pageState[scope].error)return Promise.resolve();
       const after=reset?undefined:pageState[scope].next;
       const history=scope==="history"?[...owned].sort().filter(id=>!after||id>after):[];
-      const candidates=history.filter(id=>!priority.has(id)),historyIDs=candidates.slice(0,50);
+      const candidates=history.filter(id=>!priority.has(id)||!grants.granted.has(id)),historyIDs=candidates.slice(0,50);
       const through=candidates.length>50?historyIDs.at(-1):history.at(-1);
       const input={listed:scope==="market",history:scope==="history",...(after?{after}:{}),...(through?{through}:{})};
       pageState[scope]={...pageState[scope],loading:true,error:""};setPages({...pageState});
       const work=(async()=>{
         try{
-          const failed=scope==="history"?await grantHistory(historyIDs):0;if(disposed)return;
+          const authorized=scope!=="history"||await grants.request(historyIDs);if(!current())return;
           const snapshot=await request<Snapshot>("snapshot",input);if(!current())return;
           if(snapshot.next&&(!snapshot.trades.length||snapshot.next!==snapshot.trades.at(-1)!.id||after&&snapshot.next<=after))throw new Error("The platform returned an invalid page boundary.");
           if(scope==="market")book.page(snapshot.trades);
           else {
-            projection.apply(scope==="active"&&reset?"active":"page",snapshot.trades);
+            privateReads.page(scope==="history"?"history":reset?"active":"more",snapshot.trades);
             if(scope==="active"){
-              if(reset){
-                currentActiveIDs=new Set(snapshot.trades.map(value=>value.id));
-                activeDetails=new Map(snapshot.trades.filter(t=>t.details&&hasRevision("detail",t.id,BigInt(t.revision)))
-                  .slice(0,50).map(t=>[t.id,t.revision]));
-              }
               setSelected(old=>old??snapshot.trades.find(value=>!["draft","listed","paused"].includes(value.state))??snapshot.trades[0]);
             }
           }
-          if(failed)throw new Error("Some history identities could not be authorized. Retry history; your active trades remain available.");
+          if(!authorized)throw new Error("Some history identities could not be authorized. Retry history; your active trades remain available.");
           const next=snapshot.next??(through&&[...owned].some(id=>id>through)?through:undefined);
           pageState[scope]={next,loaded:true,loading:false,error:""};
         }catch(error){
-          if(disposed)return;
+          if(!current())return;
           pageState[scope]={...pageState[scope],loading:false,error:error instanceof Error?error.message:"Could not load these trades."};
           if(error instanceof RequestError&&error.status===401)setReconnect(n=>n+1);
-        }finally{pageWork.delete(scope);if(!disposed)setPages({...pageState});}
+        }finally{pageWork.delete(scope);if(current())setPages({...pageState});}
       })();pageWork.set(scope,work);return work;
     };
     pageReader.current=loadPage;
-    const refreshDetail=(id:string,revision?:bigint,apply=upsert)=>
-      readDetail.observe(reads,projection,current,id,revision,apply);
+    const refreshDetail=privateReads.observe;
     detailReader.current=async trade=>{
       if(hasRevision("detail",trade.id,BigInt(trade.revision)))return;
       setOpeningTrade(trade.id);
       try{
-        const [grant]=await grantBatch([trade.id]);if(disposed)return;
-        if(grant.status==="rejected")throw grant.reason;
-        await refreshDetail(trade.id,BigInt(trade.revision));
-      }catch(error){if(!disposed)setError(error instanceof Error?error.message:"Could not authorize this trade.");}
-      finally{if(!disposed)setOpeningTrade(old=>old===trade.id?undefined:old);}
+        if(await grants.request([trade.id])&&current())await refreshDetail(trade.id,BigInt(trade.revision));
+      }finally{if(current())setOpeningTrade(old=>old===trade.id?undefined:old);}
     };
     const discoverRecipient=(id:string,revision?:bigint)=>refresh<Trade>({kind:"recipient",id},async summary=>{
       if(!current())return;projection.recipientHint(summary);
@@ -243,7 +202,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         needsRecovery=reply.recipientRecoveryRequired;
       }
       if(!current())return;
-      if(!closedTrade(summary)||needsRecovery)await refreshDetail(id,BigInt(summary.revision),full=>{upsert(full);if(!closedTrade(full))setSelected(old=>old??full);});
+      if(!closedTrade(summary)||needsRecovery)await refreshDetail(id,BigInt(summary.revision),full=>{if(!closedTrade(full))setSelected(old=>old??full);});
       else {
         // This scope checked canonical local material, rather than treating a
         // terminal display row as acknowledgement. Fresh sessions check again.
@@ -348,64 +307,25 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
         if(!current())return;
         setPendingAvailability(membership.pendingAvailability??[]);
         projection.membership(membership.tradeIDs??[],cached);
-        // Display hints cannot hide a pending command or financial operation.
-        priority=new Set([...membership.pendingTradeIDs??[],
-          ...(previousSelected&&!closedTrade(previousSelected)&&owned.has(previousSelected.id)?[previousSelected.id]:[]),
-          ...[...owned].filter(id=>{const view=projection.hint(id);return view&&!closedTrade(view);})]);
+        priority=privateReads.priority(membership.pendingTradeIDs??[],previousSelected);
         setReady(true);
-        const failed=new Set<string>(),granted=new Set<string>(),ids=[...priority];
-        const grantOwned=async(batch:string[])=>{
-          const needed=batch.filter(id=>!granted.has(id));
-          if(!needed.length)return;
-          const results=await grantBatch(needed);
-          results.forEach((result,i)=>{
-            if(result.status==="rejected")failed.add(savedTradeFailure(result.reason));
-            else granted.add(needed[i]);
-          });
-        };
-        activeGrants=(async()=>{
-          // Show the first authorized trades promptly, then reconcile the complete set.
-          // This active pass never enumerates history. The bounded recent
-          // projection below grants at most ten additional personas.
-          for(let offset=0;offset<Math.max(1,ids.length)&&!disposed;offset+=4){
-            await grantOwned(ids.slice(offset,offset+4));
-            if(disposed)return;
-            if(offset===0||offset+4>=ids.length){
-              await loadPage("active",true);if(disposed)return;setOwnReady(true);
-            }
-          }
-        })();
-        await activeGrants;if(disposed)return;
-        // One bounded recent read uses the existing encrypted-account binding.
-        // Grant only these ten personas; Home never enumerates history pages.
+        await grants.active(priority,async()=>{
+          await loadPage("active",true);
+          if(current())setOwnReady(true);
+        });
+        if(!current())return;
+        // The account read covers up to ten recent trades without enumerating history.
         await refresh<Snapshot>({kind:"recent"},async recent=>{
-          const failed=await grantHistory(recent.trades.map(trade=>trade.id).filter(id=>!granted.has(id)));if(disposed)return;
-          projection.apply("recent",recent.trades);
-          if(failed)throw new Error("Some recent trades could not be opened. Checking their saved identities again.");
+          const authorized=await grants.request(recent.trades.map(trade=>trade.id));
+          if(!current())return;
+          privateReads.page("recent",recent.trades);
+          if(!authorized)throw retryRecentGrants;
         });
 
-        // A trade can finish while the observer reconnects. An active-only
-        // snapshot cannot prove what happened to a previously loaded row that
-        // disappeared; refresh just those known entities, not completed history.
-        const missing=new Map<string,bigint>();
-        for(const trade of previousTrades)if(!closedTrade(trade)&&!currentActiveIDs.has(trade.id))
-          missing.set(trade.id,BigInt(trade.revision)+1n);
-        for(const id of membership.pendingTradeIDs??[])if(!currentActiveIDs.has(id)&&!missing.has(id))missing.set(id,0n);
-        const targets=[...missing];
-        for(let offset=0;offset<targets.length&&!disposed;offset+=4)
-          await Promise.all(targets.slice(offset,offset+4).map(([id,revision])=>refreshDetail(id,revision)));
-        if(disposed)return;
-        // Every membership can owe recipient material, independently of its
-        // display cache or outgoing operations. Bounded authenticated summaries
-        // supply exact locators; the worker checks durable journal admission.
-        const unknown=[...owned].filter(id=>
-          !currentActiveIDs.has(id)&&!hasRevision("detail",id)&&!hasRevision("recipient",id));
-        for(let offset=0;offset<unknown.length&&!disposed;offset+=4){
-          const batch=unknown.slice(offset,offset+4);
-          await grantOwned(batch);if(disposed)return;
-          await Promise.all(batch.filter(id=>granted.has(id)).map(id=>discoverRecipient(id)));
-        }
-        if(current()&&failed.size)setPrivateError("Some saved trades couldn’t be loaded. " + [...failed].join(" ") + " This is separate from wallet spending permission.");
+        // Recipient material is independent of display and outgoing operations.
+        // Each authorized summary supplies exact locators for the worker check.
+        const unknown=await privateReads.reconcile(grants.granted);
+        await grants.request(unknown,id=>discoverRecipient(id));
       }catch(error){if(current())setPrivateError(error instanceof Error?error.message:"Could not load saved trades.");}
     }
     void start();
@@ -473,12 +393,13 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
   const deadlines=useMemo(()=>canAlert?queue.deadlines.filter(eligible):undefined,[queue,canAlert,projection]);
   const updates = useTradeUpdates(updatesEnabled?actor:undefined,chatVisible?selected?.id:undefined,
     currentSession?trades:[],canAlert,reminders,deadlines);
+  const savedError=privateError||(checking?"":grantError);
   return {
     updates,
     caseReply:updates.recent.find(row=>row.trade_id===selected?.id&&tradeUpdateTarget(row.action)==="case")?.seq,
     readSavedTrade:(event:TradeDestination)=>{
-      const known=!("seq" in event)||hasRevision("detail",event.trade_id)?projection.get(event.trade_id):undefined;
-      return readDetail.open(event,known,upsert);
+      if(accountScope.current!==scope||!privateReader.current)return Promise.reject(new Error("Wallet session changed."));
+      return privateReader.current.open(event);
     },
     session,
     activityTrades,
@@ -503,9 +424,9 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       setSelected(chosen);
       if(closedTrade(chosen)&&!chosen.details)void detailReader.current?.(chosen);
     },
-    error:authenticationError||publicError||privateError||streamError||error,
+    error:authenticationError||publicError||savedError||streamError||error,
     publicError:publicError||error,
-    privateError:privateError||error,
+    privateError:savedError||error,
     connectionError:authenticationError||streamError,
     connected:currentSession&&connected,
     ready:currentSession&&ready,

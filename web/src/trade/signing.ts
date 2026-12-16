@@ -1,27 +1,52 @@
 import {closedTrade,estimatedTrade} from "./view";
-import type {Trade} from "../protocol";
+import {POLICY,type Trade} from "../protocol";
+import {activeSignerAfter} from "../deployment";
+import {expiredOffer,inactiveDraft} from "./catalog";
+import type {FundingRequest} from "./funding-request";
 import type {SigningDiagram,SigningPerson,SigningParty} from "../ui/SigningFlow";
-import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers} from "./model";
-import {sameSignedFields} from "./lifecycle";
-import {contributionLabel,contributionOwner,type Allocation} from "./terms";
+import {sameReleaseAfterRenewalApproval,contributionTotal,details,earlyReturnAmounts,fundingContributions,payoutAmounts,roleOf,settlementPlan,type Participant,type RulingApprovers,type TradeDetails} from "./model";
+import {sameReviewTerms} from "./lifecycle";
+import {contributionLabel,contributionOwner,validFundingWindow,type Allocation} from "./terms";
 
 export type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
 type MatchChoice={appearance:string;method:string};
 type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">};
 
-// A refreshed read can correct a same-revision snapshot. Ignore only display
-// metadata and recovery locators when deciding whether an approval is current.
-function reviewTerms(trade:Trade){
- return {...trade,event_at:undefined,event_seq:undefined,listing_display:undefined,recipient_recovery:undefined,economics:undefined};
+export function isFundingAction(action:string):action is FundingRequest["action"]{
+ return action==="publish"||action==="lock"||action==="match";
 }
-export function sameReviewTerms(before:Trade,after:Trade){
- return sameSignedFields(before.economics,after.economics)&&sameSignedFields(reviewTerms(before),reviewTerms(after));
+
+type FundingContext={terms?:TradeDetails;available?:boolean;pending?:boolean;now?:number};
+
+// A saved operation can outlive the deadline. Keep it visible for recovery,
+// but never authorize a second contribution through a fresh review.
+export function fundingReviewState(trade:Trade,actor:string,{terms:d=details(trade),available=true,pending=false,now=Date.now()}:FundingContext={}){
+ const role=roleOf(trade,actor);
+ const pendingFunding=Object.keys(d.funding??{}).length>0;
+ const retiredOffer=!!activeSignerAfter(d.operator);
+ const retiredDraft=trade.state==="draft"&&retiredOffer&&!pendingFunding&&!pending;
+ const draftInactive=inactiveDraft(trade,now);
+ const fundingTermsAvailable=!retiredOffer&&trade.policy_id===POLICY&&!!d.directFunding&&validFundingWindow(d.directFunding.fundingWindow);
+ const offerAvailable=available&&trade.state==="listed"&&fundingTermsAvailable&&!expiredOffer(trade,now,trade.listing_display??d);
+ const fundingWindowClosed=trade.state==="matched"&&!!d.fundingDeadline&&now>=d.fundingDeadline*1000;
+ const waitingForMakerPairing=!!d.directFunding&&trade.state==="matched"&&!d.makerBondPaired&&!d.outcome;
+ const sellerSecureReview=waitingForMakerPairing&&actor===trade.maker&&role==="seller";
+ const targets=role&&(!waitingForMakerPairing||sellerSecureReview)&&!d.outcome&&["draft","matched"].includes(trade.state)
+  ?fundingContributions(trade,actor,d):[];
+ let action:FundingRequest["action"]|undefined;
+ if(actor&&!pending&&!pendingFunding&&!d.rollover&&!d.outcome){
+  if(!role&&offerAvailable)action="match";
+  if(targets.length&&trade.state==="draft"&&actor===trade.maker&&!d.locks.length&&!draftInactive&&!retiredOffer)action="publish";
+  if(targets.length&&trade.state==="matched"&&!fundingWindowClosed)action="lock";
+ }
+ return {action,targets,pendingFunding,retiredOffer,retiredDraft,draftInactive,fundingTermsAvailable,offerAvailable,
+  fundingWindowClosed,waitingForMakerPairing,sellerSecureReview};
 }
 
 export function captureTradeReview(trade:Trade, actor:string, session:string|undefined, requested:ReviewAction,closure?:ReturnType<typeof settlementPlan>){
  const terms=details(trade);
- const funding=requested.action==="publish"||requested.action==="lock"||requested.action==="match";
+ const funding=isFundingAction(requested.action);
  // The taker's priced selection differs from the original public offer.
  const source=requested.action==="match"?requested.offer:trade;
  return {
@@ -44,8 +69,9 @@ export function reviewAfterRenewalApproval(review:TradeReview|undefined,trade:Tr
  return captureTradeReview(trade,review.actor,review.session,{action:"release"});
 }
 
-export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined){
+export function tradeReviewIsCurrent(review:TradeReview, trade:Trade,actor:string,session:string|undefined,context?:FundingContext){
  return review.actor===actor&&review.session===session&&sameReviewTerms(review.source,trade)
+  &&(!review.funding||fundingReviewState(trade,actor,context).action===review.action)
   &&(review.action!=="release"||!closedTrade(trade));
 }
 
@@ -69,7 +95,7 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
     owner===role?"Your deposit":contributionLabel(lock.role,trade.maker_role);
   return {label,amount:String(lock.value),outpoint:`${lock.txid}:${lock.vout}`,person:person(owner)};
  };
- if(["publish","match","lock"].includes(action)){
+ if(isFundingAction(action)){
   const total=contributionTotal(fundingContributions(trade,actor,d,taking));
   const publicationDeposit=action==="publish";
   const reserved=publicationDeposit?d.directFunding?.autoPairSellerMaxSats:undefined;

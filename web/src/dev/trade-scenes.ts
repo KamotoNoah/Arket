@@ -85,8 +85,8 @@ const publicKey = (n:number) => hex(schnorr.getPublicKey(new Uint8Array(32).fill
 const person = (n:number):Participant => ({actor:publicKey(n),key:publicKey(n+2),chat:publicKey(n+4),payoutKey:publicKey(n+6),address:"lab-preview-not-a-payment-address",bitcoinAddress:"lab-preview-not-a-payment-address",appearance:String(n).repeat(64)});
 export const LAB_PEOPLE = {buyer:person(1),seller:person(2)};
 const rateKey=new Uint8Array(32).fill(9);
-export function labRate(currency="USD",now=Date.now()):ExchangeRate {
-  const rate:ExchangeRate={currency,rate:"100000",as_of:new Date(now).toISOString(),source:"Yadio",signature:""};
+export function labRate(currency="USD",now=Date.now(),value="100000"):ExchangeRate {
+  const rate:ExchangeRate={currency,rate:value,as_of:new Date(now).toISOString(),source:"Yadio",signature:""};
   rate.signature=hex(schnorr.sign(sha256(rateBytes(rate)),rateKey,new Uint8Array(32)));
   return rate;
 }

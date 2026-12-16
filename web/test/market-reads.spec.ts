@@ -83,6 +83,41 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
  }finally{await server.close();}
 });
 
+test("a recent or history retry clears only the matching persona grant warning",async({page})=>{
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  for(const withHistory of [false,true]){
+   const result=await page.evaluate(async withHistory=>{
+     const {personaGrantProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
+     return personaGrantProbe(withHistory);
+   },withHistory);
+   expect(result).toEqual({recent:{warning:withHistory,owner:true,revision:"7"},attempts:withHistory?[2,2]:[2],
+     heads:withHistory?[1,1]:[1],history:withHistory?1:0,warning:""});
+  }
+ }finally{await server.close();}
+});
+
+test("reconnect checks unchanged and completed trades across the 50 row and 4 MiB limits",async({page})=>{
+ test.setTimeout(60_000);
+ const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
+ try{
+  await server.listen();const address=server.httpServer!.address();
+  if(!address||typeof address==="string")throw Error("No fixture port.");
+  await page.goto(`http://127.0.0.1:${address.port}/wasm_exec.js`);
+  for(const [count,payloadBytes,boundary] of [[50,0,0],[51,0,50],[12,370*1024,11]]){
+   const result=await page.evaluate(async args=>{
+     const {reconnectPageProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");
+     return reconnectPageProbe(args.count,args.payloadBytes);
+   },{count,payloadBytes});
+   expect(result).toEqual({boundary,unchanged:{active:count,reads:boundary?["7"]:[],error:""},
+     completed:{active:count-1,history:1,selected:"completed",reads:["8"],error:""}});
+  }
+ }finally{await server.close();}
+});
+
 test("authenticated recent details correct the cached room even at the same revision",async({page})=>{
  const server=await createServer({configFile:"web/vite.config.ts",server:{host:"127.0.0.1",port:0,hmr:false}});
  try{

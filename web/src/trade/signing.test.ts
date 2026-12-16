@@ -5,7 +5,8 @@ import {hex,type Trade} from "../protocol";
 import type {SigningNode} from "../ui/SigningFlow";
 import {escrowContract,type EscrowBinding} from "../wallet/contracts";
 import {signDisputeRefresh} from "../wallet/trade";
-import {captureTradeReview,reviewAfterRenewalApproval,tradeReviewIsCurrent,tradeSigningDiagram} from "./signing";
+import {captureTradeReview,fundingReviewState,reviewAfterRenewalApproval,tradeReviewIsCurrent,tradeSigningDiagram} from "./signing";
+import {labFixture,LAB_TIME} from "../dev/trade-scenes";
 import {binding,details,earlyReturnTrade,payouts,payoutAmounts,selectTradeAmount} from "./model";
 import {returnContributions} from "./terms";
 import {renewalConsent,reportPaymentFixture,renewEscrowFixture,tradeCryptoFixture,withdrawalCryptoFixture,refundCryptoFixture} from "../../test/trade-fixture";
@@ -155,18 +156,48 @@ test("a trade review retains its terms and expires with the revision, actor or s
  }finally{f.close();}
 });
 
+test("only a live, unreserved draft can start or confirm a new publication",()=>{
+ const {trade,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"});
+ const d=details(trade),expires=d.draftExpiresAt!*1000;
+ const review=captureTradeReview(trade,actor,"session",{action:"publish"});
+ for(const [now,eligible] of [[expires-1,true],[expires,false]] as const){
+  assert.equal(fundingReviewState(trade,actor,{now}).action,eligible?"publish":undefined);
+  assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now}),eligible);
+ }
+ for(const change of [{discardedAt:LAB_TIME/1000},{funding:{[actor]:{operation:"saved",locks:[]}}},
+  {locks:[{role:"maker_bond"}]},{rollover:{}}]){
+  const reserved={...trade,details:JSON.stringify({...d,...change})};
+  assert.equal(fundingReviewState(reserved,actor,{now:LAB_TIME}).action,undefined);
+  assert.equal(fundingReviewState(reserved,actor,{now:expires}).draftInactive,"discardedAt" in change);
+ }
+ assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:LAB_TIME,pending:true}),false);
+ assert.equal(fundingReviewState(trade,"another identity",{now:LAB_TIME}).action,undefined);
+ const retired=labFixture({scene:"draft",maker:"buyer",viewer:"buyer",scenario:"retired"});
+ assert.equal(fundingReviewState(retired.trade,actor,{now:LAB_TIME}).action,undefined);
+});
+
+test("a seller's lock review ends when the funding window closes",()=>{
+ const {trade,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"seller"});
+ const review=captureTradeReview(trade,actor,"session",{action:"lock"});
+ const end=details(trade).fundingDeadline!*1000;
+ assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:end-1}),true);
+ assert.equal(tradeReviewIsCurrent(review,trade,actor,"session",{now:end}),false);
+});
+
 test("a priced take stays current against its original offer and expires if that offer changes",async()=>{
  const f=await tradeCryptoFixture("seller");
  try{
-  const d={...f.data,taker:undefined,acceptedRate:undefined,locks:f.data.locks.slice(0,1)};
+  const d={...f.data,taker:undefined,acceptedRate:undefined,locks:f.data.locks.slice(0,1),directFunding:{fundingWindow:9000},publicUntil:LAB_TIME/1000+60};
   const offer={...f.trade,state:"listed" as const,taker:undefined,details:JSON.stringify(d)};
   const quote=selectTradeAmount(offer,offer.fiat_minor,d.rate,d);
   const actor=f.buyerMember.actor;
   const review=captureTradeReview(quote,actor,"session",{action:"match",offer,choice:{appearance:"",method:d.paymentMethod}});
   assert.notEqual(quote.details,offer.details);
-  assert.equal(tradeReviewIsCurrent(review,offer,actor,"session"),true);
-  assert.equal(tradeReviewIsCurrent(review,{...offer,maker_bond_sats:"2500"},actor,"session"),false);
-  assert.equal(tradeReviewIsCurrent(review,{...offer,details:JSON.stringify({...d,contractDescription:"Changed instructions"})},actor,"session"),false);
+  assert.equal(tradeReviewIsCurrent(review,offer,actor,"session",{now:LAB_TIME}),true);
+  assert.equal(tradeReviewIsCurrent(review,offer,actor,"session",{now:LAB_TIME,available:false}),false);
+  assert.equal(tradeReviewIsCurrent(review,offer,actor,"session",{now:d.publicUntil*1000}),false);
+  assert.equal(tradeReviewIsCurrent(review,{...offer,maker_bond_sats:"2500"},actor,"session",{now:LAB_TIME}),false);
+  assert.equal(tradeReviewIsCurrent(review,{...offer,details:JSON.stringify({...d,contractDescription:"Changed instructions"})},actor,"session",{now:LAB_TIME}),false);
  }finally{f.close();}
 });
 

@@ -5,7 +5,6 @@ import {CHAIN} from "../deployment";
 import {prioritizeTrades} from "./attention";
 import {noticeTag,noticeTarget} from "./notice-target";
 import {tradeNotifications} from "./notifications";
-import {missingSats} from "./funding-request";
 import {closedTrade,tradeStatus} from "./view";
 
 const funding=(start=1000)=>({
@@ -81,12 +80,6 @@ test("notice tags are unique, scoped to a known trade and contain no IDs",()=>{
  assert.notEqual(first,noticeTag(id));
  assert.equal(noticeTarget(first,[{id:"other"},{id}]),id);
  for(const tag of [first,id,"inbox","",first+"00"])assert.equal(noticeTarget(tag,[{id:"other"}]),undefined);
-});
-test("only the shortfall against spendable funds is requested",()=>{
- assert.equal(missingSats(129633n,"10000"),119633n);
- assert.equal(missingSats(5000n,"5000"),0n);
- assert.equal(missingSats(5000n,"7500"),0n);
- assert.equal(missingSats(5000n,undefined),0n);
 });
 
 test("only a currently published bonded offer schedules a private expiry reminder for the maker",()=>{

@@ -1,7 +1,9 @@
 import {test,expect,type Page} from "@playwright/test";
 import {createWallet,unlockWallet,openMarket,navigate} from "./helpers";
 import {boardingFixture} from "./boarding-fixture";
+import {labFixture} from "../src/dev/trade-scenes";
 import {POLICY,type Snapshot,type Trade} from "../src/protocol";
+import {details} from "../src/trade/model";
 import {deriveKeys,tradeIdentity} from "../src/wallet/keys";
 
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(done=>{resolve=done;});return {promise,resolve};};
@@ -49,7 +51,9 @@ for(const mode of ["large blocked history","failed history","unknown discovery",
    if(phase!=="request")return;
    if(request.operation==="snapshot"&&!input.listed){
     let trades:Trade[];
-    if(input.history){historyReads++;trades=history.filter(trade=>granted.has(trade.maker)&&(!input.after||trade.id>input.after)&&(!input.through||trade.id<=input.through));}
+    // These are summary rows. A recent page must supply any omitted details.
+    if(input.recent)trades=[];
+    else if(input.history){historyReads++;trades=history.filter(trade=>granted.has(trade.maker)&&(!input.after||trade.id>input.after)&&(!input.through||trade.id<=input.through));}
     else{activeReads++;trades=granted.has(active.maker)?[active]:[];}
     await f.fulfillService(request,200,{trades,cursor:"0"});return false;
    }
@@ -191,24 +195,56 @@ test("a delayed public page cannot resurrect a changed listing or discard loaded
 });
 
 test("authenticated cursor reset reconciles an active trade that completed while disconnected",async({browser})=>{
- const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage(),reset=gate(),release=gate(),trade=row(1,"matched");
- let completed=false,streams=0,details=0,history=0;
+ const f=await boardingFixture(),context=await browser.newContext(),page=await context.newPage(),ready=gate(),reset=gate(),release=gate();
+ const {trade}=labFixture({scene:"completed",maker:"seller",viewer:"seller"});
+ trade.id=row(1).id;
+ trade.revision="4";
+ let completed=false,streams=0,detailReads=0,history=0;
  f.serviceHook(async(request,phase)=>{
   if(phase!=="request")return;const input=JSON.parse(request.payload);
-  if(request.operation==="snapshot"&&!input.listed){if(input.history)history++;await f.fulfillService(request,200,{trades:completed?[]:[trade],cursor:"0"});return false;}
-  if(request.operation==="trade"&&input.id===trade.id){details++;await f.fulfillService(request,200,completed?{...trade,state:"completed",revision:"4"}:trade);return false;}
-  if(request.operation==="changes"&&++streams===1){reset.resolve();await release.promise;await f.fulfillService(request,409,{code:"cursor_reset",message:"Reload the market snapshot."});return false;}
+  if(request.operation==="snapshot"&&!input.listed){
+   await ready.promise;
+   if(input.history)history++;
+   // Neither the active nor the recent snapshot supplies the completed row.
+   const matched={...trade,state:"matched",revision:"3",details:undefined,event_at:undefined};
+   await f.fulfillService(request,200,{trades:completed||input.recent||input.history?[]:[matched],cursor:"0"});
+   return false;
+  }
+  if(request.operation==="trade"&&input.id===trade.id&&!input.summary&&completed){
+   detailReads++;
+   await f.fulfillService(request,200,trade);
+   return false;
+  }
+  // Update heads use the same operation, but only a cursor read can reset.
+  if(request.operation==="changes"&&typeof input.after==="string"&&++streams===1){
+   reset.resolve();await release.promise;
+   await f.fulfillService(request,409,{code:"cursor_reset",message:"Reload the market snapshot."});return false;
+  }
  });
  try{
-  await page.goto(f.url);await createWallet(page);await openMarket(page,false);await navigate(page,"Trades");await page.locator(`[data-activity-trade="${trade.id}"]`).click();await expect(page.getByRole("heading",{name:"Trade details unavailable",exact:true})).toBeVisible();
+  await page.goto(f.url);
+  const keys=deriveKeys(await createWallet(page));
+  try{
+   const seller=tradeIdentity(keys,trade.id),terms=details(trade);
+   trade.maker=seller.actor;
+   terms.maker.actor=seller.actor;
+   terms.maker.chat=seller.chatPublicKey;
+   trade.details=JSON.stringify(terms);
+  }finally{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);}
+  ready.resolve();
+  await openMarket(page,false);await navigate(page,"Trades");
+  await page.locator(`[data-activity-trade="${trade.id}"]`).click();
+  await expect(page.getByRole("heading",{name:"Trade details unavailable",exact:true})).toBeVisible();
   completed=true;await reset.promise;release.resolve();
-  await expect(page.getByRole("complementary",{name:"Trade room"}).getByRole("heading",{name:"Completed",exact:true})).toBeVisible();
-  expect(details).toBeGreaterThan(0);expect(history).toBe(0);
+  const room=page.getByRole("complementary",{name:"Trade room"});
+  await expect(room.getByRole("heading",{name:"Trade complete.",exact:true})).toBeVisible();
+  await expect(room.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","completed");
+  expect(detailReads).toBeGreaterThan(0);expect(history).toBe(0);
   await navigate(page,"Activity");
   await expect(page.locator("[data-activity-trade]")).toHaveCount(1);
   await expect(page.locator("[data-activity-trade]").locator(".status-label")).toHaveText("Completed");
   await expect(page.getByRole("navigation",{name:"Main navigation"}).getByRole("button",{name:"Your trades",exact:true}).locator(".nav-count")).toHaveCount(0);
- }finally{release.resolve();await context.close();await f.close();}
+ }finally{ready.resolve();release.resolve();await context.close();await f.close();}
 });
 
 for(const failedRead of [false,true])test(`overlapping listing hints retain the newest removal revision; failed fresh read ${failedRead}`,async({browser})=>{
