@@ -2,30 +2,23 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { components } from "../api.gen";
-import { COORDINATOR, NETWORK, hex, unhex,type Receipt } from "../protocol";
+import { COORDINATOR, NETWORK, hex, unhex } from "../protocol";
 import { signTrade, tradeActor, type WalletKeys } from "./keys";
-import { decodeRecovery, recoveryBundle, type RecoveryBundle, type RecoveryHead } from "./recovery";
-import {details,takeAccountBinding,tradeCommandBytes,tradeCommandSlot,verifyTradeConsent,type SignedTradeCommand} from "../trade/model";
+import { decodeRecovery, recoveryBundle, reservesWalletInputs, type RecoveryBundle, type RecoveryHead } from "./recovery";
+import {takeAccountBinding,tradeCommandBytes,tradeCommandSlot,type SignedTradeCommand} from "../trade/model";
+import {retainMatchReceipt,verifyMatchReceipt,type VerifiedMatch} from "./match-receipts";
 import {pendingCommands,retainRestoredCommand,retainMatchReceipts} from "../trade/storage";
 import type {ServiceResponse} from "../service";
-import {recoveryDigest,recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,localRecovery,recoveryRecord,saveRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
+import {recoveryDigest,recoveryImportProgress,commitRecoveryImport,nextRecoveryImport,localRecovery,sameRecoveryValue,type SavedRecord} from "./recovery-store";
 import {financialOperations,type FinancialOperation,type FinancialRecord} from "./financial";
 import type {TradeMember} from "../trade/model";
 import {RecoveryFailure} from "./types";
-import {activeEscrowInputs,retainedEscrowInputs,reservesWalletInputs} from "./boarding";
+import {reservationEntity,type EscrowReservations} from "./escrow-reservations";
 import type {StandingWindowState} from "./standing-window";
 
 export type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
 export type StoredCoordinatorRecovery = components["schemas"]["StoredCoordinatorRecovery"];
 type TradeDetailRequest = components["schemas"]["TradeDetailRequest"];
-
-export function verifyMatchReceipt(signed:SignedTradeCommand,receipt:Receipt){
-  const match=details(receipt.trade).takerConsent,c=signed.command;
-  if(receipt.command_id!==c.command_id||receipt.trade.id!==c.trade_id||
-    receipt.trade.taker!==c.actor||match?.signature!==signed.signature||
-    !sameRecoveryValue(match.command,c))throw new RecoveryFailure("invalid");
-  verifyTradeConsent(receipt.trade);
-}
 
 export async function readTradeWithMatchReceipt(
   id:string,actor:string,read:(payload:TradeDetailRequest)=>Promise<ServiceResponse>,current:()=>void,
@@ -47,8 +40,7 @@ export async function readTradeWithMatchReceipt(
   const row=pending.get(receipt.command_id);
   if(response.status===200&&row){
     try{
-      verifyMatchReceipt(row.signed,receipt);
-      await retainMatchReceipts([{...row,receipt}],current);
+      await retainMatchReceipt(row,receipt,current);
     }catch{/* Retain the pending command for its direct receipt lookup. */}
   }
   current();
@@ -174,7 +166,7 @@ export async function findStandingCheckpoint(
 export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string,
   archive:(after:string)=>Promise<components["schemas"]["CoordinatorArchive"]>,
   guard:()=>void,install:(member:TradeMember)=>Promise<void>,admit:(operation:FinancialOperation)=>Promise<void>,
-  retainInputs?:(points:ReturnType<typeof retainedEscrowInputs>)=>void,
+  reservations?:EscrowReservations,
   restoreStanding?:(state:StandingWindowState)=>Promise<void>){
   const entity=`coordinator-restore:${authority}`;
   const previous=await recoveryImportProgress(keys.accountID,authority);
@@ -197,7 +189,7 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
   }
   async function ingest(page:components["schemas"]["CoordinatorArchive"]){
   const records=new Map<string,SavedRecord>(),members=new Map<string,TradeMember>();
-  const restoredTakes:SignedTradeCommand[]=[],acceptedTakes:{id:string;signed:SignedTradeCommand;receipt:Receipt}[]=[];
+  const restoredTakes:SignedTradeCommand[]=[],acceptedTakes:VerifiedMatch[]=[];
   const standingRecords:{state:StandingWindowState;claim?:SignedTradeCommand}[]=[];
   for(const stored of page.records){
     guard();
@@ -205,16 +197,10 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
     const member=head.record.payload.member as TradeMember|undefined;
     if(member)members.set(member.id,member);
     const signed=head.record.payload.kind==="trade-command"?head.record.payload.signed as SignedTradeCommand:undefined;
-    if(reservesWalletInputs(head.record.entity)){
-      if(!member||!signed||head.record.revision!==1||head.record.parent!==null)throw new RecoveryFailure("invalid");
-      const points=await activeEscrowInputs(head.record.entity,head.record.payload);
-      const existing=await recoveryRecord(keys.accountID,head.record.entity);guard();
-      if(existing&&existing.event.id!==head.event.id)throw new RecoveryFailure("invalid");
-      if(!existing)await saveRecovery(keys.accountID,{entity:head.record.entity,event:head.event,parts:head.parts,
-        digest:recoveryDigest(head.record.payload),pending:0},guard,null);
-      guard();retainInputs?.(points);
-      await retainRestoredCommand(tradeCommandSlot(signed.command),{...signed,recovery:stored.recovery},guard);
-      guard();
+    if(reservesWalletInputs(head.record.entity)||signed&&reservationEntity(signed.command)){
+      if(!reservations||!member||!signed||head.record.revision!==1||head.record.parent!==null)throw new RecoveryFailure("invalid");
+      await reservations.save({entity:head.record.entity,event:head.event,parts:head.parts,
+        digest:recoveryDigest(head.record.payload),pending:0},{...signed,recovery:stored.recovery},guard);
     }
     if(head.record.payload.standingState!==undefined){
       const c=signed?.command;
@@ -254,9 +240,7 @@ export async function restoreCoordinatorHistory(keys:WalletKeys,authority:string
       if(!takeSubmit)throw new RecoveryFailure("invalid");
       const exact={...signed,recovery:stored.recovery};
       if(stored.matchReceipt){
-        const receipt=stored.matchReceipt;
-        verifyMatchReceipt(signed,receipt);
-        acceptedTakes.push({id:tradeCommandSlot(signed.command),signed:exact,receipt});
+        acceptedTakes.push(verifyMatchReceipt({id:tradeCommandSlot(signed.command),signed:exact},stored.matchReceipt));
       }else restoredTakes.push(exact);
     }
   }

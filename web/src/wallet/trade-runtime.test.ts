@@ -19,6 +19,7 @@ import {
   rulingDigest, rulingSelectionBytes,
   releaseApproval,
   tradeCommandBytes,
+  tradeCommandSlot,
   ownedPayouts,
   payoutTemplate,
   bondPairingTrade,
@@ -40,13 +41,12 @@ import {decodeRecovery,type RecoveryBundle} from "./recovery";
 import {sha256} from "@noble/hashes/sha2.js";
 import {commandAdmission} from "./command-admission";
 
-test("saved match renews transport only after an authenticated funding refusal",async()=>{
- const keys=deriveKeys(newPhrase()),trade_id=crypto.randomUUID();
- const command:TradeCommand={trade_id,actor:tradeIdentity(keys,trade_id).actor,
-  payload:JSON.stringify({take:{}}),action:"match",network:NETWORK,coordinator:COORDINATOR,
-  expected_revision:"1",command_id:crypto.randomUUID()};
- const saved:SavedCommand={id:command.command_id,signed:{command,signature:""},status:"pending"};
- const receipt={command_id:command.command_id,trade:{id:trade_id,revision:"2"}};
+test("saved match renews transport only after an authenticated funding refusal",async t=>{
+ const f=await earlyCancelFixture("buyer","buyer");
+ t.after(()=>f.close());
+ const keys=f.seller,{command,signature}=f.data.takerConsent!;
+ const saved:SavedCommand={id:tradeCommandSlot(command),signed:{command,signature},status:"pending"};
+ const receipt={command_id:command.command_id,trade:f.initial};
  const events:string[]=[],attempts:string[]=[];
  const persisted=async()=>(await all<SavedCommand>("commands")).find(row=>row.id===saved.id)!;
  const channel=serviceUnit(async(operation,options)=>{
@@ -1107,7 +1107,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     await assert.rejects(lock(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
     assert.equal(tradePayoutCalls,0);
     assert.equal(completeCalls,0);
-    assert.deepEqual([...journal.retainedInputs.values()],mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
+    assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
     const pending=[];
     for await(const saved of pendingCommands<SavedCommand>({trade:f.trade.id,actor:member.actor,action:"pair_bond"}))pending.push(saved.signed.command.payload);
     if(mode==="seller lost reservation reply")assert.deepEqual(JSON.parse(pending[0]).payout,mixed!.payout);

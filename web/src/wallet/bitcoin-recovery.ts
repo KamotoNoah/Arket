@@ -3,7 +3,7 @@ import type {EscrowExitMaterial} from "./escrow-exit";
 import {details,rulingDigest} from "../trade/model";
 import {bitcoinJournalEntity, validateBitcoinBroadcast, validateBitcoinRecords, type BitcoinBroadcast} from "./bitcoin-journal";
 export {validateBitcoinRecords} from "./bitcoin-journal";
-import {retainedEscrowInputs} from "./boarding";
+import {retainedEscrowInputs} from "./escrow-reservations";
 import {EsploraProvider,OnchainWallet,Transaction,TxWeightEstimator,UnilateralExit,P2A,CSVMultisigTapscript,type MnemonicIdentity,type OnchainProvider,type ExitFeeWallet,type ExecutorEvent} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
 import {CHAIN} from "../deployment";

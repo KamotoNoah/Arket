@@ -121,31 +121,17 @@ func (s *Store) FinishRollover(ctx context.Context, t wire.Trade, d market.Trade
 		d.PublicUntil = min(now, d.LatestMatchAt)
 	}
 	market.PutDetails(&t, d)
-	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$2,details=$3,revision=revision+1 WHERE id=$1 AND state='draft' AND details::jsonb#>>'{rollover,operation}'=$4 RETURNING revision::text`, t.Id, t.State, t.Details, op).Scan(&t.Revision)
+	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state=$2,details=$3,revision=revision+1
+		WHERE id=$1 AND state='draft' AND details::jsonb#>>'{rollover,operation}'=$4
+		RETURNING revision::text,maker,taker`, t.Id, t.State, t.Details, op).Scan(&t.Revision, &t.Maker, &t.Taker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
-		return err
-	}
-	// The maker signed the renewed draft. Publication is the coordinator's
-	// observation, so it has no second maker command in the recovery archive.
-	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state) VALUES('trade_changed',$1,$2,$3,clock_timestamp(),$4,'publish',$5)`, t.Id, t.Revision, []string{t.Maker}, d.Arbiter, t.State); err != nil {
-		return err
-	}
-	if t.State == "listed" {
-		summary, err := listingSummary(t)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,listing) VALUES('listing_changed',$1,$2,$3)`, t.Id, t.Revision, summary); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events','')`); err != nil {
+	// Publication observes the renewed draft without a second maker command.
+	if err = recordTradeChange(ctx, tx, "draft", &t, changeOrigin{actor: d.Arbiter, action: "publish"}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

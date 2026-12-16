@@ -63,6 +63,7 @@ test("marketplace read owner reuses complete replies and preserves newer hints a
    {fixture:"newer completed observation",workerMessages:1},
    {fixture:"pending notifications and account replacement",workerMessages:3,latestRevision:"53"},
    {fixture:"paused listing resists delayed pages and receipts",afterPage:false,afterReconnect:false,available:false,revision:"61"},
+   {fixture:"offline reopen across delayed snapshots",beforePause:{revision:"60",available:false,details:false},afterPause:{revision:null,available:false,details:false}},
    {fixture:"resume restores the same listing",listed:true,revision:"62"},
    {fixture:"public removal",listed:false,listingReads:0},
    {fixture:"offer results while private membership is held",loaded:true,privateReady:false},

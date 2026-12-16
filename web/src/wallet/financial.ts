@@ -1,3 +1,4 @@
+import {EscrowReservations} from "./escrow-reservations";
 import {ownedContractHandler,ownedContractKey} from "./owned-contract";
 import {checkSaleOutput,saleReserveUntil,reserveSpentBy} from "./sale-reserve";
 import {RecoveryFailure} from "./types";
@@ -502,10 +503,6 @@ export class FinancialJournal {
       for(const operation of operations)if(!this.operations.has(operation.id))this.operations.set(operation.id,operation);
     })().catch(error=>{this.history=undefined;throw error;});
   }
-  readonly retainedInputs=new Map<string,{txid:string;vout:number}>();
-  retainInputs(points:Iterable<{txid:string;vout:number}>){
-    for(const point of points)this.retainedInputs.set(`${point.txid}:${point.vout}`,point);
-  }
   readonly operations = new Map<string, FinancialOperation>();
   private reconciliation?: Promise<void>;
   private reconciliationRequested = false;
@@ -520,6 +517,7 @@ export class FinancialJournal {
     recovered: FinancialOperation[] = [],
     private readonly changed: () => void = () => {},
     private readonly replicate: () => void = () => {},
+    readonly reservations=new EscrowReservations(accountID,key),
   ) {
     for (const operation of recovered) this.operations.set(operation.id, operation);
   }

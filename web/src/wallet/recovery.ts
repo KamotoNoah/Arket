@@ -51,6 +51,12 @@ export type RecoveryRecord = {
   parent: string | null;
   payload: Record<string, unknown>;
 };
+// Immutable input bindings also belong in independent exit conflict checks.
+export const escrowCommandPrefixes={pair_bond:"seller-funding:",renew_escrow:"renewal-sponsor:"} as const;
+export function reservesWalletInputs(entity:string){
+  return entity.startsWith(escrowCommandPrefixes.pair_bond)||entity.startsWith(escrowCommandPrefixes.renew_escrow);
+}
+
 export type RecoveryBundle = { event: Event; parts?: Event[] };
 export type RecoveryHead = RecoveryBundle & { record: RecoveryRecord };
 export const retryDelay = (attempt: number) => Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6));
@@ -1062,7 +1068,7 @@ export class RecoveryReplicas {
         const financial=/^financial:[0-9a-f]{64}:(submit|finalize|observed|superseded|admission-refused|sale-retired|boarding|boarding-recovery|boarding-finalize|boarding-aborted)$/.exec(record.entity);
         return record.revision === 1 && record.parent === null && (record.entity.startsWith("exit:") ||
           record.entity.startsWith("exit-combined:") || record.entity.startsWith("bitcoin:") || record.entity.startsWith("bitcoin-preparation:") || record.entity.startsWith("lightning:") ||
-          record.entity.startsWith("renewal-sponsor:") || record.entity.startsWith("seller-funding:") || record.entity.startsWith("lightning-send:") || !!financial&&financial[1]===record.payload.stage ||
+          reservesWalletInputs(record.entity) || record.entity.startsWith("lightning-send:") || !!financial&&financial[1]===record.payload.stage ||
           record.entity.startsWith("bitcoin-outcome:")&&record.payload.kind==="bitcoin-dispute-delivery");
       } catch { return false; }
     });}finally{conversation.fill(0);}

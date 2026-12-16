@@ -176,6 +176,9 @@ reservations.
 | SDK batch durability, renewal and boarding | `web/src/wallet/sdk-maintenance.ts` |
 | Exact cooperative Bitcoin withdrawal review/receipt | `web/src/wallet/withdrawal.ts` |
 | Marketplace consent and execution | `web/src/wallet/trade-runtime.ts`, `web/src/wallet/trade.ts`, `web/src/wallet/financial.ts`, `web/src/wallet/writer.ts` |
+| Match receipt verification and durable command state | `web/src/wallet/match-receipts.ts`, `web/src/trade/storage.ts` |
+| Seller funding and paid escrow renewal reservations | `web/src/wallet/escrow-reservations.ts` |
+| Live listings and the public offline cache | `web/src/trade/listings.ts` |
 | Observer read coalescing, matched follow-up and post-observation retention | `web/src/trade/market-reads.ts`, `web/src/wallet/trade-follow-up.ts` |
 | Encrypted storage, replication and coordinator restore | `web/src/wallet/recovery.ts`, `web/src/wallet/recovery-store.ts`, `web/src/wallet/recovery-outbox.ts`, `web/src/wallet/coordinator-recovery.ts` |
 | Exit collection and explicit Bitcoin execution | `web/src/wallet/exit-collector.ts`, `web/src/wallet/exit.ts`, `web/src/wallet/bitcoin-recovery.ts`, `web/src/wallet/boarding-recovery.ts` |
@@ -184,6 +187,7 @@ reservations.
 | Range, bond and allocation policy | `web/src/trade/terms.ts`, `web/src/trade/model.ts`, `server/internal/market` |
 | Operator dashboard and signed case review | `web/src/trade/Arbiter.tsx`, `server/internal/httpapi/arbiter.go` |
 | Market state, receipts and streams | `server/internal/market` proposes transitions and rechecks them under the row lock; `server/internal/httpapi` authenticates and observes; `server/internal/store` commits and retains receipts |
+| Ordered changes and notification audiences | `server/internal/store/changes.go` |
 | Wire format | `api/openapi.yaml`, `api/signing.md`; generated `web/src/api.gen.ts` and `server/internal/wire/api.gen.go` |
 
 Owners close their subscriptions and reject stale account/connection results.
@@ -198,6 +202,15 @@ independently of the rest of the batch. `web/src/trade/market-reads.ts` owns in-
 and retry within one observer pass. `web/src/wallet/trade-follow-up.ts` owns unfinished
 post-observation retention (`trade-context`, recipient payout preparation and standing
 claims) alongside matched-trade follow-up and deferred sync.
+
+The listing projection compares revisions from snapshots, pages, live changes and
+local commands. A removal wins a tie. Only accepted public summaries can enter
+the 50-row offline cache. Cached rows grant no authority to take an offer.
+
+Every Match receipt must identify the signed command, trade, taker and accepted
+consent. The wallet verifies the trade before merging the receipt into its command
+slot. A competing reply preserves the first verified receipt and the saved transport
+attempt. Archive import verifies the page's Match receipts before merging the batch.
 
 `/__dev/trade-lab` (`web/src/dev/trade-lab.tsx`) renders the shared trade, list, review,
 preset, backup and activity components with non-payable fixtures and injected in-memory
@@ -314,6 +327,11 @@ dispatch in both trade and maintenance directions. Unknown bindings conservative
 effects; known bindings reserve only those exact inputs. Trade funding saves its exact
 inputs in the market journal before disclosure; resuming a trade never sets or clears an
 ordinary-payment marker.
+
+Seller funding and paid escrow renewal each reserve inputs under the original
+signed command. The wallet reconstructs a missing command slot from the encrypted
+record. A definitive refusal must be durable before the wallet releases that
+command's reservation. An input stays excluded while any other reservation needs it.
 
 Offline renewal uses the executor on Mainnet and Mutinynet. Arket registers its
 ordinary receive contract with Arkade Money's 30-minute renewal window and 1,000-sat
@@ -449,6 +467,10 @@ Trade updates use the authenticated `changes` operation: public listing hints ca
 listing data only, while private rows project committed action, state, sequence, time and
 roles through the event's original audience and current persona grants, with device-local
 encrypted read-through sequences (`tradeUpdateRead` in `web/src/wallet/storage.ts`).
+The store locks affected trades before ordering events in the same transaction.
+The private event supplies the sequence and time on the receipt. A public listing
+change also wakes the market. Otherwise the notification goes only to the private
+event's audience, including when a renewed offer remains paused.
 
 Installed apps and supported browsers show live alerts while the unlocked wallet
 is out of focus and connected. The existing authenticated observer works over

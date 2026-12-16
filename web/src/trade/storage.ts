@@ -1,5 +1,7 @@
 import {APP_STORAGE,COORDINATOR,DEPLOYMENT,NETWORK} from "../deployment";
 import type { Trade } from "../protocol";
+import type { VerifiedMatch } from "../wallet/match-receipts";
+import { sameSignedFields } from "./lifecycle";
 import type { SignedTradeCommand } from "./model";
 function requireCommandDeployment(row:{signed?:{command?:{network?:string;coordinator?:string}}}){
   const command=row.signed?.command;
@@ -8,9 +10,11 @@ function requireCommandDeployment(row:{signed?:{command?:{network?:string;coordi
 }
 export type TradeView=Pick<Trade,"id"|"revision"|"state">;
 // Public command/membership indices; vault secrets stay in the wallet worker.
-let database: Promise<IDBDatabase> | undefined;
+const databases=new WeakMap<IDBFactory,Promise<IDBDatabase>>();
 function db() {
-  return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
+  const cached=databases.get(indexedDB);
+  if(cached)return cached;
+  const opened=new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(`${APP_STORAGE}.market-operations`, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore("members",{keyPath:"id"});
@@ -21,7 +25,9 @@ function db() {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
-  }));
+  });
+  databases.set(indexedDB,opened);
+  return opened;
 }
 // Disposable display hints only; never included in command/financial backups.
 export async function rememberTrades(views:TradeView[]):Promise<void>{
@@ -103,56 +109,96 @@ export function writeMember(value: unknown): Promise<void> {
   return writeRow("members", value);
 }
 
-export async function writeCommand<T extends {id: string; signed: {command:{network?:string;coordinator?:string}}; status: "pending" | "done" | "rejected"}>(value: T, current: () => void): Promise<void> {
+type CommandRow = {
+  id: string;
+  signed: {
+    command: {network?:string; coordinator?:string; action?:string};
+    signature?: string;
+    recovery?: {digest: string};
+  };
+  status: "pending" | "done" | "rejected";
+  inputsRefused?: true;
+};
+
+export async function writeCommand<T extends CommandRow>(value: T, current: () => void): Promise<void> {
   requireCommandDeployment(value);
+  const action=value.signed.command.action;
+  if(action==="pair_bond"||action==="renew_escrow"){
+    if(value.inputsRefused)throw new Error("Only an exact refusal can release reserved inputs.");
+    return mergeSignedCommands([value],current,(row,existing)=>{
+      if(existing?.inputsRefused)throw new Error("This reservation was already refused.");
+      return row;
+    });
+  }
+  if(action==="match"){
+    if(value.status==="done")throw new Error("A match requires its verified command receipt.");
+    // A details read can finish the same take while a retry is waiting to
+    // persist its transport. Never replace the receipt or send a stale retry.
+    return mergeSignedCommands([value],current,(row,existing)=>{
+      if(existing?.status==="done")throw new Error("This take already has a match receipt.");
+      return row;
+    });
+  }
   return writeRow("commands", value, current);
 }
 
-// A coordinator archive can repeat a command already loaded locally. Keep
-// its newer authenticated transport or receipt in the same atomic owner.
-export async function retainRestoredCommand(id:string,signed:SignedTradeCommand,current:()=>void):Promise<void>{
-  const database=await db();
-  current();
-  requireCommandDeployment({signed});
-  return new Promise((resolve,reject)=>{
-    const tx=database.transaction("commands","readwrite",{durability:"strict"});
-    const store=tx.objectStore("commands"),present=store.get(id);
-    let failure:unknown;
-    present.onsuccess=()=>{
-      try{
-        current();
-        if(!present.result)store.add({id,signed,status:"pending"});
-        else if(present.result.signed?.signature!==signed.signature||
-          present.result.signed?.recovery?.digest!==signed.recovery?.digest)
-          throw new Error("The restored trade command conflicts with the saved operation.");
-      }catch(error){failure=error;tx.abort();}
-    };
-    tx.oncomplete=()=>resolve();
-    tx.onabort=tx.onerror=()=>reject(failure??tx.error);
-  });
-}
-
-export async function retainMatchReceipts(rows:{id:string;signed:SignedTradeCommand;receipt:import("../protocol").Receipt}[],current:()=>void):Promise<void>{
+// Read identity and merge the current row in the same strict transaction.
+// A second occurrence of a slot in a batch must see the first one's write.
+async function mergeSignedCommands<T extends Pick<CommandRow,"id"|"signed">>(
+  rows: readonly T[], current: () => void,
+  merge: (row:T, existing:CommandRow|undefined) => CommandRow|undefined,
+):Promise<void>{
   if(!rows.length)return;
   for(const row of rows)requireCommandDeployment(row);
   const database=await db();current();
   return new Promise((resolve,reject)=>{
     const tx=database.transaction("commands","readwrite",{durability:"strict"}),commands=tx.objectStore("commands");
     let failure:unknown;
-    for(const row of rows){
+    function next(index:number){
+      if(index===rows.length)return;
+      const row=rows[index];
       const request=commands.get(row.id);
       request.onsuccess=()=>{
         try{
           current();
-          const existing=request.result;
+          const existing:CommandRow|undefined=request.result;
           if(existing&&(existing.signed?.signature!==row.signed.signature||
-            existing.signed?.recovery?.digest!==row.signed.recovery?.digest))throw new Error("The received match receipt conflicts with the saved command.");
-          if(existing?.status!=="done")commands.put({...existing,id:row.id,signed:existing?.signed??row.signed,receipt:row.receipt,status:"done"});
+            existing.signed?.recovery?.digest!==row.signed.recovery?.digest||
+            !sameSignedFields(existing.signed?.command,row.signed.command)))
+            throw new Error("The trade command conflicts with the saved operation.");
+          const updated=merge(row,existing);
+          if(updated)commands.put(updated);
+          next(index+1);
         }catch(error){failure=error;tx.abort();}
       };
     }
+    next(0);
     tx.oncomplete=()=>resolve();
     tx.onabort=tx.onerror=()=>reject(failure??tx.error);
+  });
+}
+
+// Replaying an archive keeps any newer transport or receipt.
+export async function retainRestoredCommand(id:string,signed:SignedTradeCommand,current:()=>void){
+  let previous:CommandRow|undefined;
+  await mergeSignedCommands([{id,signed}],current,(row,existing)=>{
+    previous=existing;
+    if(!existing)return {...row,status:"pending"};
+  });
+  return previous;
+}
+
+export function retainMatchReceipts(rows:readonly VerifiedMatch[],current:()=>void){
+  return mergeSignedCommands(rows,current,({id,signed,receipt},existing)=>
+    existing?.status==="done"?undefined:{...existing,id,signed:existing?.signed??signed,receipt,status:"done"});
+}
+
+export async function rejectReservedCommand(row:{id:string;signed:SignedTradeCommand},current:()=>void){
+  const {action}=row.signed.command;
+  if(action!=="pair_bond"&&action!=="renew_escrow")throw new Error("This command cannot release reserved inputs.");
+  await mergeSignedCommands([row],current,(_row,existing)=>{
+    if(!existing)throw new Error("The original reserved command is missing.");
+    return {...existing,status:"rejected",transport:undefined,inputsRefused:true};
   });
 }
 async function writeRow<T>(store: "members" | "commands", value: T, current?: () => void): Promise<void> {

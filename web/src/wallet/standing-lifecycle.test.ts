@@ -1,5 +1,6 @@
 import {vaultDatabase} from "./vault";
 import {serviceUnit} from "../../test/service-unit";
+import {seedCommandRows} from "../../test/command-rows";
 import "fake-indexeddb/auto";
 import {beforeEach,test} from "node:test";
 import assert from "node:assert/strict";
@@ -145,7 +146,7 @@ test("accepted receipt after rejected slots remains discoverable",async()=>{
  const trade=crypto.randomUUID();
  for(let i=0;i<65;i++)await writeCommand({id:trade+":match:"+String(i).padStart(3,"0"),signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",actor,trade_id:trade,action:"match"}},status:"rejected"},()=>{});
  const receipt={command_id:"accepted"};
- await writeCommand({id:trade+":match:999",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",actor,trade_id:trade,action:"match"}},status:"done",receipt},()=>{});
+ await seedCommandRows([{id:trade+":match:999",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",actor,trade_id:trade,action:"match"}},status:"done",receipt}]);
  assert.deepEqual(await commandReceipts({trade,actor,action:"match"}),[receipt]);
 });
 test("a rejected older match cannot clear a newer uncertain admission",async()=>{

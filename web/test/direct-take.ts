@@ -13,6 +13,7 @@ import {
   verifyTapscriptSignatures, type OffchainTxAttempt
 } from "@arkade-os/sdk";
 import {boardingFixture} from "./boarding-fixture";
+import {seedCommandRows} from "./command-rows";
 import {COORDINATOR, NETWORK, POLICY, hex, sessionActorBytes, type Receipt, type Trade} from "../src/protocol";
 import {CoordinatorChannel,channelSessionBytes,savedServiceAttempt,type ServiceConnection} from "../src/service";
 import {DEFAULT_FUNDING_WINDOW} from "../src/trade/terms";
@@ -49,6 +50,7 @@ import {WriterClient} from "../src/wallet/writer";
 import {pendingCommands,read,writeCommand,writeMember} from "../src/trade/storage";
 import {walletNetwork} from "../src/wallet/ark";
 import {tradeSession,type SavedCommand} from "../src/wallet/trade-runtime";
+import {RecoveryFailure} from "../src/wallet/types";
 
 globalThis.IDBKeyRange=IDBKeyRange;
 
@@ -318,7 +320,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.deepEqual(f.serviceCalls.slice(requests).filter(call=>call.action==="match").map(call=>[call.operation,call.command]),
         [["take",win.signed.command.command_id],["take",win.signed.command.command_id]]);
 
-      await writeCommand(saved,()=>{});
+      await seedCommandRows([saved]);
       const winID=win.signed.command.command_id,otherID=attempts.find(attempt=>attempt!==win)!.signed.command.command_id;
       const readAsWinner=(input:{id:string;summary?:boolean;match_receipts?:string[]})=>
         win.p.channel.read("trade",input,()=>win.p.grant(win.owner));
@@ -360,8 +362,31 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     await assert.rejects(win.takeCall("return",win.signed),/only a losing take/i);
     const winningArchive=new class extends WriterClient{protected override async channel(){return win.p.channel;}}(win.p.keys);
     try{
-      const archived=(await winningArchive.archive()).records.find(record=>record.recovery.operation_id===win.signed.command.command_id);
-      assert.deepEqual(archived?.matchReceipt,JSON.parse(accepted.payload));
+      const page=await winningArchive.archive();
+      const archived=page.records.find(record=>record.recovery.operation_id===win.signed.command.command_id);
+      assert.ok(archived?.matchReceipt);
+      assert.deepEqual(archived.matchReceipt,JSON.parse(accepted.payload));
+      if(makerRole==="seller"){
+        const previousDB=globalThis.indexedDB;
+        globalThis.indexedDB=new IDBFactory();
+        try{
+          const members:string[]=[],admitted:string[]=[];
+          const restore=(matchReceipt:Receipt)=>restoreCoordinatorHistory(win.p.keys,arbiter,
+            async after=>after?winningArchive.archive(after):{...page,records:page.records.map(record=>
+              record===archived?{...record,matchReceipt}:record)},()=>{},
+            async member=>{members.push(member.id);},async op=>{admitted.push(op.id);});
+          await assert.rejects(restore({...archived.matchReceipt,command_id:crypto.randomUUID()}),RecoveryFailure);
+          assert.equal(members.length,0);
+          assert.equal(admitted.length,0);
+          assert.equal(await read("commands",saved.id),undefined);
+          await restore(archived.matchReceipt);
+          assert.ok(members.includes(id));
+          assert.deepEqual(admitted,[win.attempt.id]);
+          const restored=await read<SavedCommand>("commands",saved.id);
+          assert.equal(restored?.status,"done");
+          assert.deepEqual(restored.receipt,archived.matchReceipt);
+        }finally{globalThis.indexedDB=previousDB;}
+      }
     }finally{winningArchive.close();}
 
     await Promise.all(takers.map(p=>p.close()));
@@ -394,8 +419,8 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.equal(savedTake?.status,"pending");
 
       if(makerRole==="seller"){
-        for(let i=0;i<120;i++)await writeCommand({id:`completed-take-${i}`,status:"done",
-          signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",action:"match",trade_id:crypto.randomUUID(),actor:recovered.command.actor}}},()=>{});
+        await seedCommandRows(Array.from({length:120},(_,i)=>({id:`completed-take-${i}`,status:"done",
+          signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",action:"match",trade_id:crypto.randomUUID(),actor:recovered.command.actor}}})));
         let lookups=0;
         const lookup=IDBIndex.prototype.getAll;
         const indexReads=mock.method(IDBIndex.prototype,"getAll",function(this:IDBIndex,...args:Parameters<IDBIndex["getAll"]>){

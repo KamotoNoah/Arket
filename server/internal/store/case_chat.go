@@ -132,18 +132,7 @@ func (s *Store) CaseChat(ctx context.Context, c market.CaseThread, after, id str
 		return page, err
 	}
 	if notify {
-		// Like an escrow reminder, this advances only the change cursor.
-		// Only the addressed participant sees the hint. Never include the
-		// message, its ID or a link to the private thread in the event.
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
-			return page, err
-		}
-		_, err = tx.Exec(ctx, `WITH pending AS (
-            INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state)
-            VALUES ('chat_changed',$1,nextval('arket_v1.events_seq_seq'),ARRAY[$2::text],clock_timestamp(),$3,'case_reply','disputed')
-            RETURNING audience
-        ) SELECT pg_notify('arket_v1_events',array_to_string(audience,' ')) FROM pending`, c.Trade, c.Participant, c.Arbiter)
-		if err != nil {
+		if err := recordCaseReply(ctx, tx, c); err != nil {
 			return page, err
 		}
 	}

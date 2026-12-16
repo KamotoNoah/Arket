@@ -1,10 +1,12 @@
 package store
 
 import (
-	"arket/server/internal/market"
-	"arket/server/internal/wire"
 	"context"
 	"errors"
+
+	"arket/server/internal/market"
+	"arket/server/internal/wire"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) DueMakerPenalties(ctx context.Context, after string, now int64) ([]string, error) {
@@ -52,7 +54,7 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 		return err
 	}
 	p := d.ExpiryReturn
-	audience := []string{t.Maker}
+	previous := t.State
 	action := "withdraw"
 	if p != nil {
 		if t.State != "withdrawing" && t.State != "withdrawn" || t.Taker != nil {
@@ -62,7 +64,6 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 		return errors.New("missing timeout claim")
 	} else {
 		p = d.EarlyCancellation.Penalty
-		audience = append(audience, *t.Taker)
 		action = "maker_penalty"
 	}
 	if p.Operation != operation {
@@ -108,13 +109,7 @@ func (s *Store) saveMakerPenalty(ctx context.Context, id, operation, final strin
 			return err
 		}
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,$6,$5)`, id, t.Revision, audience, d.Arbiter, t.State, action); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',array_to_string($1::text[],' '))`, audience); err != nil {
+	if err = recordTradeChange(ctx, tx, previous, &t, changeOrigin{actor: d.Arbiter, action: action}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -130,25 +125,17 @@ func (s *Store) ReserveExpiredReturn(ctx context.Context, t wire.Trade, d market
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE arket_v1.trades SET state='withdrawing',details=$3,revision=revision+1 WHERE id=$1 AND revision=$2 AND state IN ('listed','paused') AND taker IS NULL`, t.Id, t.Revision, t.Details)
-	if err != nil || tag.RowsAffected() != 1 {
-		return false, err
+	previous := t.State
+	err = tx.QueryRow(ctx, `UPDATE arket_v1.trades SET state='withdrawing',details=$3,revision=revision+1
+		WHERE id=$1 AND revision=$2 AND state IN ('listed','paused') AND taker IS NULL
+		RETURNING revision::text,state,maker,taker`, t.Id, t.Revision, t.Details).Scan(&t.Revision, &t.State, &t.Maker, &t.Taker)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
-		return false, err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state) SELECT 'trade_changed',id,revision,ARRAY[maker],clock_timestamp(),$2,'withdraw',state FROM arket_v1.trades WHERE id=$1`, t.Id, d.Arbiter)
 	if err != nil {
 		return false, err
 	}
-	audience := t.Maker
-	if t.State == "listed" {
-		if _, err = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,state) SELECT 'listing_changed',id,revision,'removed' FROM arket_v1.trades WHERE id=$1`, t.Id); err != nil {
-			return false, err
-		}
-		audience = ""
-	}
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',$1)`, audience); err != nil {
+	if err = recordTradeChange(ctx, tx, previous, &t, changeOrigin{actor: d.Arbiter, action: "withdraw"}); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)

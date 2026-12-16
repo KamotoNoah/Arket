@@ -388,7 +388,7 @@ export class PinnedArkProvider extends RestArkProvider {
     if(!this.preparation||this.preparation.kind==="payment"){
       this.checkSession();
       const request={signedArkTx:tx,checkpointTxs:checkpoints};
-      assertUnreserved(request,this.journal()?.operations.values()??[],undefined,this.journal()?.retainedInputs.values());
+      assertUnreserved(request,this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs);
       if(!this.wallet!.intentRepository)throw new Error("SDK intent storage is unavailable.");
       await assertSdkInputsUnlocked(request,this.wallet!.intentRepository);
       this.checkSession();
@@ -565,7 +565,7 @@ export class PinnedArkProvider extends RestArkProvider {
       // reply was lost before finalization. Supply SDK-annotated ordinary inputs
       // for this explicit check; never use it as a routine history refresh.
       const snapshots=await Promise.all(ownedContractTypes.map(type=>manager.getContractsWithVtxos({type},100,{requireSynced:true,unspentOnly:false,maxSyncAgeMs:0})));
-      const excluded=new Set(reservedInputs(this.journal()?.operations.values()??[],undefined,this.journal()?.retainedInputs.values()).map(input=>`${input.txid}:${input.vout}`));
+      const excluded=new Set(reservedInputs(this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs).map(input=>`${input.txid}:${input.vout}`));
       const coins=snapshots.flat().flatMap(contract=>contract.vtxos).filter(coin=>!excluded.has(`${coin.txid}:${coin.vout}`));
       this.checkSession();
       return await this.wallet!.finalizePendingTxs(await manager.annotateVtxos(coins));
@@ -588,7 +588,7 @@ export class PinnedArkProvider extends RestArkProvider {
     // SDK recovery may discover unrelated pending work. Existing marketplace
     // and guarded inputs must keep their original exact-recovery authority.
     return pending.filter(tx=>{
-      assertUnreserved({signedArkTx:tx.finalArkTx,checkpointTxs:tx.signedCheckpointTxs},this.journal()?.operations.values()??[],undefined,this.journal()?.retainedInputs.values());
+      assertUnreserved({signedArkTx:tx.finalArkTx,checkpointTxs:tx.signedCheckpointTxs},this.journal()?.operations.values()??[],undefined,this.journal()?.reservations.inputs);
       return true;
     });
   }
@@ -711,7 +711,7 @@ export class PinnedArkProvider extends RestArkProvider {
       if(!wallet.intentRepository)throw new Error("Wallet input reservations unavailable.");
       await assertSdkInputsUnlocked(payout,wallet.intentRepository);
       const swaps=this.swaps?await getSwapLockedOutpoints(this.swaps):[];
-      assertUnreserved(payout,journal.operations.values(),held?.txid,[...journal.retainedInputs.values(),...swaps]);
+      assertUnreserved(payout,journal.operations.values(),held?.txid,[...journal.reservations.inputs,...swaps]);
       if(!plan.details.fundingDeadline||Date.now()>=plan.details.fundingDeadline*1000)throw new WalletRefusal("The funding window has ended.");
       this.checkSession();
       if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
@@ -897,7 +897,7 @@ export async function connectArk(
   // incomplete. Throwing here makes the SDK fail open to an unfiltered balance.
   // New ordinary dispatch is separately refused by send() before signing.
   const intentRepository=sharedIntentRepository(durableSdkIntents(storedIntents,(id,state)=>spending?.intentChanged?.(id,state)),()=>journal()?.operations.values()??[],async()=>{
-    return [...journal()?.retainedInputs.values()??[],...await getSwapLockedOutpoints(swaps)];
+    return [...journal()?.reservations.inputs??[],...await getSwapLockedOutpoints(swaps)];
   });
   async function close() {
     try {
@@ -982,7 +982,7 @@ export async function connectArk(
       watchingDeposit:spending?.watchingDeposit,
       boardingChanged:next=>spending?.boardingChanged?.(next),
       conversionChanged:next=>spending?.conversionChanged?.(next),
-      operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.retainedInputs.values()??[],swaps,
+      operations:()=>journal()?.operations.values()??[],retainedInputs:()=>journal()?.reservations.inputs??[],swaps,
       changed:next=>spending?.maintenanceChanged?.(next),
       refresh:()=>spending?.refresh?.()??Promise.resolve(),
       settled:()=>spending?.settled?.(),

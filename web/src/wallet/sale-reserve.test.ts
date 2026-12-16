@@ -1,10 +1,12 @@
+import {tradeCommands} from "./trade-runtime";
+import {writeMember} from "../trade/storage";
 import "fake-indexeddb/auto";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {DefaultContractHandler,DefaultVtxo,InMemoryIntentRepository,buildOffchainTx,identityDescriptor,type Wallet} from "@arkade-os/sdk";
 import {decodePSBT,encodePSBT,offchainFixture} from "../../test/offchain-fixture";
 import {signDirectFixture,tradeCryptoFixture} from "../../test/trade-fixture";
-import {details,fundingTargets,selectTradeAmount,settlementPlan,verifyTradeConsent} from "../trade/model";
+import {details,fundingTargets,selectTradeAmount,settlementPlan,tradeCommandSlot,verifyTradeConsent} from "../trade/model";
 import {hex} from "../protocol";
 import {PinnedArkProvider,walletNetwork} from "./ark";
 import {escrowContract} from "./contracts";
@@ -66,7 +68,7 @@ async function fixture(observed=true){
     async getContractManager(){return {annotateVtxos:async()=>[coin]};},
     indexerProvider:{async getVtxos(){return {vtxos:[coin]};}},
   } as unknown as Wallet;
-  return {trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,draft,selected:()=>selected,
+  return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,draft,selected:()=>selected,
     reload:()=>localFinancialReservations(seller.accountID,seller.recovery),
     pair:(automaticSale=true,current=plan)=>provider.pairSale(member,current,actor.signer,{automaticSale}),
     close(){actor.raw.fill(0);f.close();}};
@@ -109,7 +111,13 @@ test("publication reserves the precise wallet output across reload and pairs onl
     spend.payment.trade.member={...f.member,actor:f.trade.taker!};
     assert.equal(reserveSpentBy(spend),undefined);
     assert.equal(f.selected(),0);
-    f.restored.retainInputs(expected);
+    await writeMember(f.member);
+    const payload={locks:f.plan.locks,securePrincipal:f.trade.principal_sats,payout};
+    const packed=JSON.stringify(payload);
+    const slot=tradeCommandSlot({trade_id:f.trade.id,action:"pair_bond",expected_revision:f.trade.revision,payload:packed});
+    const owner=tradeCommands(f.seller,"01".repeat(32),undefined,undefined,undefined,undefined,f.restored);
+    await owner.saveCommand(f.trade,"pair_bond",payload,packed,slot);
+    assert.deepEqual(f.restored.reservations.inputs,expected);
     await assert.rejects(f.pair(),/another saved operation/);
     const op=f.journal.operations.get(f.txid)!;
     assert.ok(op.saleUntil);

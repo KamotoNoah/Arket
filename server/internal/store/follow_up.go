@@ -18,20 +18,14 @@ func (s *Store) FlagEscrowFollowUps(ctx context.Context, now int64) error {
 			  AND arket_v1.escrow_follow_up_due(details) <= $1
 			ORDER BY arket_v1.escrow_follow_up_due(details),id
 			LIMIT 100 FOR UPDATE SKIP LOCKED
-		), fence AS MATERIALIZED (
-			SELECT pg_advisory_xact_lock(186202) FROM (SELECT count(*) FROM due HAVING count(*) > 0) AS locked
 		), flagged AS (
 			UPDATE arket_v1.trades t
 			-- due contains only nonempty JSON objects without this field. Keep the
 			-- signed objects inside details byte-for-byte intact.
 			SET details = regexp_replace(t.details,'^[[:space:]]*[{]','{"followUpFlaggedAt":'||$1::bigint||',')
-			FROM due CROSS JOIN fence WHERE t.id=due.id RETURNING t.id,t.maker,t.taker,t.state,t.details
-		), events AS (
-		INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,state)
-		SELECT 'chat_changed',id,nextval('arket_v1.events_seq_seq'),ARRAY[maker,taker],clock_timestamp(),
-		       details::jsonb->>'arbiter','escrow_follow_up',state FROM flagged RETURNING audience
-		)
-		SELECT pg_notify('arket_v1_events',array_to_string(audience,' ')) FROM events`, now)
+			FROM due WHERE t.id=due.id
+			RETURNING t.id,t.maker,t.taker,t.state,t.details::jsonb->>'arbiter' AS arbiter
+		)`+recordFollowUpsSQL, now)
 	return err
 }
 

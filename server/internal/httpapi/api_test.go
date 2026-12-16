@@ -235,56 +235,69 @@ func participantEvent(t *testing.T, db *store.Store, tradeID, actor string) {
 		t.Fatal(err)
 	}
 }
+
 func TestParticipantEventsAndDurableReplay(t *testing.T) {
-	db, server := setup(t)
-	a, stranger := newBrowser(t, server), newBrowser(t, server)
+	api, maker, stranger, listed, _, _ := listedOffer(t, "seller")
 	var snapshot wire.Snapshot
-	a.call(t, "snapshot", map[string]any{"listed": true}, 200, &snapshot)
-	id := snapshot.Trades[0].Id
-	participantEvent(t, db, id, a.actor)
-	a.call(t, "trade", map[string]any{"id": id}, 200, nil)
-	stranger.call(t, "trade", map[string]any{"id": id}, 404, nil)
-	for _, actor := range []*browser{a, stranger} {
-		r := actor.invoke("changes", map[string]string{"after": "0"})
-		if r.Status != 200 {
-			t.Fatal(r.Payload)
-		}
-		var page struct {
-			Events []struct {
-				Change wire.Change `json:"change"`
-			}
-			Cursor string
-		}
-		if json.Unmarshal([]byte(r.Payload), &page) != nil {
-			t.Fatal("invalid page")
-		}
-		want := 1
-		if actor == a {
-			want = 2
-		}
-		if len(page.Events) != want || page.Events[0].Change.Kind != wire.ListingRemoved || page.Events[0].Change.Update != nil {
-			t.Fatal("event visibility changed", len(page.Events), want)
-		}
+	maker.call(t, "snapshot", map[string]bool{"listed": true}, 200, &snapshot)
+	pause := tradeSigned(maker, listed, "pause", offerGeneration(listed))
+	var receipt wire.Receipt
+	maker.call(t, "command", pause, 200, &receipt)
+	maker.call(t, "command", pause, 200, nil)
+	maker.call(t, "trade", map[string]any{"id": listed.Id}, 200, nil)
+	stranger.call(t, "trade", map[string]any{"id": listed.Id}, 404, nil)
+
+	type page struct {
+		Events []store.Event
+		Cursor string
 	}
-	restarted := &API{Store: db, Hub: &Hub{}, Fixture: true}
-	r := fixtureRequest(restarted, a.channel, a.token, "changes", map[string]string{"after": "1"})
-	if r.Status != 200 || !strings.Contains(r.Payload, "trade_changed") {
+	var own, public page
+	after := map[string]string{"after": snapshot.Cursor}
+	maker.call(t, "changes", after, 200, &own)
+	stranger.call(t, "changes", after, 200, &public)
+	if len(own.Events) != 2 || len(public.Events) != 1 || own.Cursor != public.Cursor {
+		t.Fatalf("pause or its replay changed visibility: maker %+v, public %+v", own, public)
+	}
+	private, removed := own.Events[0], public.Events[0]
+	if private.Change.Kind != wire.TradeChanged || private.Change.Update == nil || private.Change.Update.Action != "pause" ||
+		receipt.Trade.EventSeq == nil || *receipt.Trade.EventSeq != private.Seq ||
+		receipt.Trade.EventAt == nil || *receipt.Trade.EventAt != private.Change.Update.OccurredAt {
+		t.Fatal("the pause receipt did not identify the private change")
+	}
+	if removed.Seq != own.Events[1].Seq || removed.Change.Kind != wire.ListingRemoved ||
+		removed.Change.Revision != receipt.Trade.Revision || removed.Change.Update != nil || removed.Change.Listing != nil {
+		t.Fatalf("unexpected public removal: %+v", removed)
+	}
+	restarted := &API{Store: api.Store, Hub: &Hub{}, Fixture: true}
+	r := fixtureRequest(restarted, maker.channel, maker.token, "changes", map[string]string{"after": private.Seq})
+	var resumed page
+	if r.Status != 200 || json.Unmarshal([]byte(r.Payload), &resumed) != nil ||
+		len(resumed.Events) != 1 || resumed.Events[0].Seq != removed.Seq {
 		t.Fatal("committed cursor did not survive restart", r.Payload)
 	}
 }
+
 func TestEventPageCannotCrossItsCapturedCommittedCursor(t *testing.T) {
 	db, server := setup(t)
 	a := newBrowser(t, server)
 	var snapshot wire.Snapshot
 	a.call(t, "snapshot", map[string]bool{"listed": true}, 200, &snapshot)
-	ctx := context.Background()
+	ctx := t.Context()
+	offer := snapshot.Trades[0]
+	offer.Maker = a.actor
+	if _, err := db.Pool.Exec(ctx, `UPDATE arket_v1.trades SET maker=$2 WHERE id=$1`, offer.Id, offer.Maker); err != nil {
+		t.Fatal(err)
+	}
 	through, err := db.Cursor(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A commit between the cursor read and the page read belongs to the next
 	// catch-up. Returning it with the older cursor would rewind the subscriber.
-	participantEvent(t, db, snapshot.Trades[0].Id, a.actor)
+	ok, err := db.ReserveExpiredReturn(ctx, offer, market.TradeDetails{Arbiter: "arbiter"}, &market.MakerPenalty{Operation: "expired"})
+	if err != nil || !ok {
+		t.Fatal("could not reserve expired offer return", err)
+	}
 	events, err := db.Events(ctx, tokenHash(a.token+a.channel.Hex()), 0, through)
 	if err != nil || len(events) != 0 {
 		t.Fatal("page crossed its captured cursor", len(events), err)
@@ -294,7 +307,8 @@ func TestEventPageCannotCrossItsCapturedCommittedCursor(t *testing.T) {
 		Cursor string
 	}
 	a.call(t, "changes", map[string]string{"after": "0"}, 200, &page)
-	if len(page.Events) != 2 || page.Cursor != page.Events[1].Seq {
+	if len(page.Events) != 2 || page.Cursor != page.Events[1].Seq ||
+		page.Events[0].Change.Kind != wire.TradeChanged || page.Events[1].Change.Kind != wire.ListingRemoved {
 		t.Fatal("later commit was not caught up")
 	}
 	a.call(t, "changes", map[string]string{"after": page.Cursor}, 200, &page)

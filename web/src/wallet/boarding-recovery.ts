@@ -1,7 +1,8 @@
 import {CSVMultisigTapscript,DefaultVtxo,DefaultContractHandler,ExecutorContractHandler,identityDescriptor,deriveDescriptorLeafPubKey,resolveDescriptorSigner,HDDescriptorProvider,InMemoryWalletRepository,
  MultisigTapscript,Transaction,VtxoScript,timelockToSequence,type Contract,type MnemonicIdentity,type OnchainWallet,type OnchainProvider,type Wallet} from "@arkade-os/sdk";
 import {hex,unhex,fromBase64} from "../protocol";
-import {retainedEscrowInputs,validateBoarding} from "./boarding";
+import {validateBoarding} from "./boarding";
+import {retainedEscrowInputs} from "./escrow-reservations";
 import type {FinancialRecord} from "./financial";
 import type {RecoveryRecord} from "./recovery";
 import {prepareSavedOwnedExit,verifyExitGraph} from "./exit";

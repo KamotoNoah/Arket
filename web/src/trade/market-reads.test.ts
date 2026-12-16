@@ -42,7 +42,7 @@ test("a late failure cannot retry or update a replaced observer",async()=>{
   reads.close();
 });
 
-test("completeness distinguishes summaries from full details, enforces listing tombstones, and reopens rejected worker notifications",async()=>{
+test("completeness distinguishes summaries from full details and reopens rejected worker notifications",async()=>{
   const notified:string[]=[],opened:string[]=[];
   let failNext=true;
   const completeness=marketCompleteness({
@@ -67,16 +67,6 @@ test("completeness distinguishes summaries from full details, enforces listing t
   completeness.rememberDetails(detail);
   await setImmediate();
   assert.deepEqual(notified,["trade-1:5","trade-1:5"]);
-
-  const listed={id:"offer-1",revision:"2",state:"listed"} as Trade;
-  assert.equal(completeness.acceptListings([listed]).length,1);
-  assert.equal(completeness.listingAvailable("offer-1"),true);
-  // Pausing at revision 3 tombstones the listing; a delayed snapshot at rev 2 or 3 cannot relist it.
-  assert.equal(completeness.acceptListingVersion("offer-1",3n,false),true);
-  assert.equal(completeness.listingAvailable("offer-1"),false);
-  assert.equal(completeness.acceptListings([listed,{...listed,revision:"3"}]).length,0);
-  assert.equal(completeness.acceptListings([{...listed,revision:"4"}]).length,1);
-  assert.equal(completeness.listingAvailable("offer-1"),true);
 });
 
 test("restoring a funded trade schedules the worker once per revision and stops it when renewal becomes ineligible",()=>{

@@ -8,9 +8,10 @@ import {CHAIN} from "../deployment";
 import { Transaction } from "@arkade-os/sdk";
 import { serviceUnit } from "../../test/service-unit";
 import { needsPendingDetail,tradeCommands,type SavedCommand } from "./trade-runtime";
-import { read } from "../trade/storage";
+import { read,writeCommand } from "../trade/storage";
 import {receivingAddress,tradeCommandSlot} from "../trade/model";
-import { loadRetainedEscrowInputs } from "./boarding";
+import { EscrowReservations,exitReservationView } from "./escrow-reservations";
+import {sharedIntentRepository} from "./input-exclusions";
 import { FinancialJournal } from "./financial";
 import {sellerPairingFixture} from "../../test/seller-pairing-fixture";
 import { deriveKeys, newPhrase, escrowKey, tradeIdentity, signTrade } from "./keys";
@@ -201,7 +202,7 @@ import {arkFixtureInfo} from "../../test/ark-fixture";
 import {arkOnly} from "./ark";
 import {newTradeMember,installTradeMember} from "./trade";
 import {tradeCommandBytes,type TradeCommand,type TradeMember} from "../trade/model";
-import {recoveryImportProgress,localRecovery} from "./recovery-store";
+import {recoveryImportProgress,localRecovery,saveRecovery} from "./recovery-store";
 import {RecoveryFailure} from "./types";
 
 test("financial import stages split pages without exposing orphan phases, then resumes exact reservations",async()=>{
@@ -346,26 +347,19 @@ test("last-page member installation failure does not advance the cursor or admit
  }finally{await wallet.dispose();await restored.dispose();keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);secret.fill(0);}
 });
 
-for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of [false,true])test(`phrase restore keeps ${action} wallet inputs reserved until a confirmed ${advanced?"late":"initial"} refusal`,async()=>{
-  const phrase=newPhrase(),keys=deriveKeys(phrase),restored=deriveKeys(phrase);
-  const secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
+function sponsoredRefresh(sponsor:{txid:string;vout:number}){
+  const proof=new Transaction({version:2});
+  for(let index=0;index<3;index++)proof.addInput({txid:"46".repeat(32),index});
+  proof.addInput({txid:sponsor.txid,index:sponsor.vout});
+  for(let index=0;index<3;index++)proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
+  return {refresh:{feeSats:12,proof:encodePSBT(proof)}};
+}
+
+function archivedReservation(keys:ReturnType<typeof deriveKeys>,secret:Uint8Array,action:"renew_escrow"|"pair_bond",args:unknown){
+  const authority=hex(schnorr.getPublicKey(secret));
   const trade_id=crypto.randomUUID(),generation=crypto.randomUUID(),operation_id=crypto.randomUUID();
   const actor=tradeIdentity(keys,trade_id).actor,scope=action==="renew_escrow"?"renewal-sponsor":"seller-funding";
   const entity=`${scope}:${trade_id}:${operation_id}`;
-  let args,points;
-  if(action==="renew_escrow"){
-    const sponsor={txid:"73".repeat(32),vout:7};
-    const proof=new Transaction({version:2});
-    for(let index=0;index<3;index++)proof.addInput({txid:"46".repeat(32),index});
-    proof.addInput({txid:sponsor.txid,index:sponsor.vout});
-    for(let index=0;index<3;index++)proof.addOutput({script:new Uint8Array([0x51]),amount:1000n});
-    args={refresh:{feeSats:12,proof:encodePSBT(proof)}};
-    points=[sponsor];
-  }else{
-    const {plan,coins,payout,pairingConsent}=await sellerPairingFixture();
-    args={locks:plan.locks,securePrincipal:plan.trade.principal_sats,payout,pairingConsent};
-    points=coins.map(({txid,vout})=>({txid,vout}));
-  }
   const command:TradeCommand={network:"mutinynet",coordinator:"arket-local-v1",action,
     command_id:operation_id,trade_id,actor,expected_revision:"5",payload:JSON.stringify(args)};
   const signed={command,signature:signTrade(tradeCommandBytes(command),keys,trade_id)};
@@ -375,6 +369,24 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
   const recovery=coordinatorRecovery(keys,authority,{trade_id,generation,operation_id,phase:action,
     request_digest:hex(sha256(tradeCommandBytes(command)))},bundle);
   const record={recovery,signature:hex(schnorr.sign(sha256(coordinatorRecoveryBytes(recovery)),secret))};
+  return {trade_id,generation,actor,command,signed,record,entity};
+}
+
+for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of [false,true])test(`phrase restore keeps ${action} wallet inputs reserved until a confirmed ${advanced?"late":"initial"} refusal`,async()=>{
+  const phrase=newPhrase(),keys=deriveKeys(phrase),restored=deriveKeys(phrase);
+  const secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
+  let args,points;
+  if(action==="renew_escrow"){
+    const sponsor={txid:"73".repeat(32),vout:7};
+    args=sponsoredRefresh(sponsor);
+    points=[sponsor];
+  }else{
+    const {plan,coins,payout,pairingConsent,close}=await sellerPairingFixture();
+    args={locks:plan.locks,securePrincipal:plan.trade.principal_sats,payout,pairingConsent};
+    points=coins.map(({txid,vout})=>({txid,vout}));
+    close();
+  }
+  const {trade_id,generation,actor,command,signed,record}=archivedReservation(keys,secret,action,args);
   const journal=new FinancialJournal(restored.accountID,restored.recovery,undefined);
   try{
     let interrupt=true;
@@ -382,10 +394,10 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
       async saved=>{
         assert.equal(saved.actor,actor);
         if(interrupt)throw new Error("interrupted before archive cursor commit");
-      },async()=>assert.fail("unexpected financial dispatch"),points=>journal.retainInputs(points));
+      },async()=>assert.fail("unexpected financial dispatch"),journal.reservations);
     await assert.rejects(replay(),/interrupted before archive cursor commit/);
-    assert.deepEqual([...journal.retainedInputs.values()],points);
-    assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),points);
+    assert.deepEqual(journal.reservations.inputs,points);
+    assert.deepEqual((await EscrowReservations.open(restored.accountID,restored.recovery)).inputs,points);
     const saved=await read<SavedCommand>("commands",tradeCommandSlot(command));
     assert.ok(saved);
     assert.equal(needsPendingDetail(saved),false);
@@ -400,32 +412,109 @@ for(const action of ["renew_escrow","pair_bond"] as const)for(const advanced of 
       return Response.json({code:"revision_changed",message:"Trade changed."},{status:409});
     });
     channel.grant=async()=>{};
-    const owner=tradeCommands(restored,"01".repeat(32),undefined,async()=>channel,undefined,undefined,
-      async(_refresh,refused)=>{
-        assert.equal(refused,true);
-        journal.retainedInputs.clear();
-      });
+    const owner=tradeCommands(restored,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
     if(advanced){
       const closed={id:trade_id,maker_role:"seller",maker:actor,revision:"8",state:"refunded",details:JSON.stringify({generation})} as Trade;
       const approved={...saved,status:"done" as const};
-      await owner.reconcileReservation(approved,{...closed,revision:command.expected_revision},journal);
-      await owner.reconcileReservation(approved,{...closed,details:JSON.stringify({generation,renewal:signed,pairingConsent:signed})},journal);
+      await owner.reconcileReservation(approved,{...closed,revision:command.expected_revision});
+      await owner.reconcileReservation(approved,{...closed,details:JSON.stringify({generation,renewal:signed,pairingConsent:signed})});
       assert.deepEqual(calls,[]);
-      await owner.reconcileReservation(approved,closed,journal);
-      assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),points);
+      await owner.reconcileReservation(approved,closed);
+      assert.deepEqual((await EscrowReservations.open(restored.accountID,restored.recovery)).inputs,points);
       refused=true;
-      await owner.reconcileReservation(approved,closed,journal);
+      await owner.reconcileReservation(approved,closed);
       assert.deepEqual(calls,["receipt","receipt"]);
     }else{
       await assert.rejects(owner.sendReceipt(saved),/Trade changed/);
       assert.deepEqual(calls,["receipt","command"]);
     }
-    assert.deepEqual(await loadRetainedEscrowInputs(restored.accountID,restored.recovery),[]);
+    assert.deepEqual((await EscrowReservations.open(restored.accountID,restored.recovery)).inputs,[]);
     interrupt=false;
     await replay();
-    assert.deepEqual([...journal.retainedInputs.values()],[]);
+    assert.deepEqual(journal.reservations.inputs,[]);
   }finally{
     for(const value of [keys,restored]){value.recovery.fill(0);value.lifecycles.fill(0);value.coordination.fill(0);}
     secret.fill(0);
   }
+});
+
+test("a refused pairing frees only its exclusive input across restart, exit checks and archive replay",async t=>{
+  const f=await sellerPairingFixture();
+  t.after(()=>f.close());
+  const keys=f.seller,secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
+  t.after(()=>{secret.fill(0);});
+  const [a,b]=f.coins.map(({txid,vout})=>({txid,vout}));
+  const pairing=archivedReservation(keys,secret,"pair_bond",{locks:f.plan.locks,securePrincipal:f.trade.principal_sats,payout:f.payout,pairingConsent:f.pairingConsent});
+  const renewal=archivedReservation(keys,secret,"renew_escrow",sponsoredRefresh(a));
+  const records=[pairing.record,renewal.record];
+  const archive=new Map(records.map(stored=>{
+    const head=openCoordinatorRecovery(keys,authority,stored);
+    return [head.record.entity,head];
+  }));
+  let journal=new FinancialJournal(keys.accountID,keys.recovery,undefined);
+  const selection=sharedIntentRepository(new InMemoryIntentRepository(),()=>journal.operations.values(),async()=>[...journal.reservations.inputs]);
+  const locked=()=>selection.getLockedVtxoOutpoints();
+  const owner=()=>tradeCommands(keys,"01".repeat(32),undefined,undefined,undefined,undefined,journal);
+  const replay=(interrupt=false)=>restoreCoordinatorHistory(keys,authority,async after=>historyPage(records,after),()=>{},
+    async()=>{if(interrupt)throw new Error("interrupted");},async()=>assert.fail("unexpected financial dispatch"),journal.reservations);
+  await assert.rejects(replay(true),/interrupted/);
+  const pair=await read<SavedCommand>("commands",tradeCommandSlot(pairing.command));
+  const renew=await read<SavedCommand>("commands",tradeCommandSlot(renewal.command));
+  assert.ok(pair&&renew);
+  assert.deepEqual(await locked(),[a,b]);
+  const refusal={status:409,code:"revision_changed"};
+  await owner().retainRefusal(pair,{...refusal,status:503});
+  await owner().retainRefusal(pair,{...refusal,code:"receipt_pending"});
+  await assert.rejects(owner().retainRefusal({...pair,signed:{...pair.signed,signature:"00".repeat(64)}},refusal));
+  await assert.rejects(journal.reservations.refuse(pair,refusal,()=>{throw new Error("wallet locked");}),/wallet locked/);
+  assert.deepEqual(await locked(),[a,b]);
+  assert.equal((await exitReservationView(archive)).size,2);
+
+  await owner().retainRefusal(pair,refusal);
+  assert.deepEqual(await locked(),[a]);
+  await assert.rejects(writeCommand(pair,()=>{}),/refused/);
+  const rejected=await read<SavedCommand>("commands",pair.id);
+  assert.ok(rejected?.inputsRefused);
+  await assert.rejects(owner().sendReceipt(rejected),/inputs were refused/);
+  journal=new FinancialJournal(keys.accountID,keys.recovery,undefined,[],undefined,undefined,
+    await EscrowReservations.open(keys.accountID,keys.recovery));
+  assert.deepEqual(await locked(),[a]);
+  await replay();
+  assert.deepEqual(await locked(),[a]);
+  assert.deepEqual([...(await exitReservationView(archive)).keys()],[renewal.entity]);
+  await owner().retainRefusal(renew,{status:409,code:"renewal_fee_changed"});
+  assert.deepEqual(await locked(),[]);
+  assert.deepEqual((await EscrowReservations.open(keys.accountID,keys.recovery)).inputs,[]);
+  assert.equal((await exitReservationView(archive)).size,0);
+  assert.equal(archive.size,2);
+});
+
+test("a missing reservation slot recovers the original signed command and encrypted bytes once",async t=>{
+  const keys=deriveKeys(newPhrase()),secret=schnorr.utils.randomSecretKey(),authority=hex(schnorr.getPublicKey(secret));
+  t.after(()=>{keys.recovery.fill(0);keys.coordination.fill(0);keys.lifecycles.fill(0);secret.fill(0);});
+  const point={txid:"73".repeat(32),vout:2};
+  const {record,entity,command,signed}=archivedReservation(keys,secret,"renew_escrow",sponsoredRefresh(point));
+  const head=openCoordinatorRecovery(keys,authority,record);
+  const member=head.record.payload.member as TradeMember;
+  const slot=tradeCommandSlot(command);
+  const saved={entity,event:head.event,parts:head.parts,digest:recoveryDigest(head.record.payload),pending:1 as const,background:1 as const};
+  const fresh=new EscrowReservations(keys.accountID,keys.recovery);
+  await assert.rejects(fresh.save(saved,{...signed,recovery:record.recovery,command:{...command,expected_revision:"7"}},()=>{}),RecoveryFailure);
+  assert.deepEqual(fresh.inputs,[]);
+  assert.deepEqual(await localRecovery(keys.accountID),[]);
+  // A tab closed after saving its ciphertext and before inserting a pending command.
+  await saveRecovery(keys.accountID,saved);
+  const reservations=await EscrowReservations.open(keys.accountID,keys.recovery);
+  assert.deepEqual(reservations.inputs,[point]);
+  assert.equal(await read("commands",slot),undefined);
+  const restore=(owner:TradeMember)=>reservations.recover("renew_escrow",owner,()=>{},(c,bundle)=>
+    coordinatorRecovery(keys,authority,{trade_id:c.trade_id,generation:owner.generation,operation_id:c.command_id,
+      phase:c.action,request_digest:hex(sha256(tradeCommandBytes(c)))},bundle));
+  assert.deepEqual(await restore({...member,generation:crypto.randomUUID()}),[]);
+  assert.deepEqual(await restore(member),[slot]);
+  assert.deepEqual(await restore(member),[]);
+  assert.deepEqual(await read("commands",slot),{id:slot,signed:{...signed,recovery:record.recovery},status:"pending"});
+  assert.deepEqual((await reservations.withArchive([head])).inputs,[point]);
+  await assert.rejects(reservations.withArchive([{...head,record:{...head.record,revision:2}}]),RecoveryFailure);
+  assert.deepEqual(reservations.inputs,[point]);
 });

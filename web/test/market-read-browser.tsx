@@ -244,12 +244,25 @@ export async function marketReadProbe(){
   await show("accepted-replacement");await act(async()=>market.upsert(current));await flush();
   rejectOld(Error("Fixture old account notification rejected."));await flush();await emit("53",20);await flush();
   samples.push({fixture:"pending notifications and account replacement",workerMessages:pendingNotices,latestRevision:market.history[0]?.revision});
-  current={...trade("buyer","60"),state:"listed"};marketRows=[current];await show("availability");await act(async()=>market.upsert(current));
-  const listed=current;
+  current={...trade("buyer","60"),state:"listed",taker:undefined};
+  const listed=current,publicRow={...listed,details:undefined,listing_display:{methods:["cash"]}};
+  marketRows=[publicRow];await show("availability");await act(async()=>market.upsert(current));
+  // A second observer with no transport can see only the saved public book.
+  const reopenOffline=async()=>{
+   const offline=createRoot(document.createElement("div"));
+   let view!:ReturnType<typeof useMarket>;
+   function Reopened(){view=useMarket("offline",undefined,false,false,false);return null;}
+   try{
+    await act(async()=>offline.render(<Reopened/>));
+    const row=view.listings.find(t=>t.id===listed.id);
+    return {revision:row?.revision??null,available:view.listingAvailable(listed.id),details:!!row?.details};
+   }finally{await act(async()=>offline.unmount());}
+  };
+  const beforePause=await reopenOffline();
   let pageReply!:(value:unknown)=>void;marketPage=new Promise(resolve=>{pageReply=resolve;});
   await act(async()=>market.reconnect());await flush();
   current={...listed,state:"paused",revision:"61"};await act(async()=>market.upsert(current));
-  pageReply({trades:[listed],cursor:"0",next:listed.id});marketPage=undefined;await until(()=>market.ownReady);await flush();
+  pageReply({trades:[publicRow],cursor:"0",next:listed.id});marketPage=undefined;await until(()=>market.ownReady);await flush();
   // The old action receipt, a delayed page and replayed hints all carry less
   // authority than the current tombstone. Reconnection retains it too.
   await act(async()=>market.upsert(listed));await act(async()=>hint({kind:"listing_changed",trade_id:listed.id,revision:"60"}));await flush();
@@ -257,6 +270,7 @@ export async function marketReadProbe(){
   const afterPage=market.listings.some(value=>value.id===listed.id);
   await act(async()=>market.reconnect());await until(()=>market.ownReady);await flush();
   samples.push({fixture:"paused listing resists delayed pages and receipts",afterPage,afterReconnect:market.listings.some(value=>value.id===listed.id),available:market.listingAvailable(listed.id),revision:market.trades[0]?.revision});
+  samples.push({fixture:"offline reopen across delayed snapshots",beforePause,afterPause:await reopenOffline()});
   current={...listed,revision:"62"};await act(async()=>market.upsert(current));await flush();
   samples.push({fixture:"resume restores the same listing",listed:market.listings.some(value=>value.id===listed.id),revision:market.listings[0]?.revision});
   const removalReads=calls.filter(c=>c.operation==="listing").length;
@@ -345,7 +359,7 @@ export async function marketReadProbe(){
    samples.push({fixture:"full reply during recipient recovery check",detailReads:oldReads().slice(offset).filter(row=>!row.summary).length,workerMessages:recipientNotices});
   }finally{releaseRecipient();}
   await act(async()=>root.render(null));
-  recipientRows=undefined;marketPage=undefined;marketRows=[listed];
+  recipientRows=undefined;marketPage=undefined;marketRows=[publicRow];
   wallet.tradeIDs=async()=>({tradeIDs:[]});
   function Viewer(){
     const view=useMarket("public-viewer",undefined,true);

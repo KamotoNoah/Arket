@@ -1,12 +1,11 @@
 import type {Trade} from "../protocol";
 import type {TradeDetails} from "./model";
 import {hasPayoutPreparation,escrowRenewalAt,needsEscrowRenewal} from "./lifecycle";
-import {closedTrade,mergeTrades} from "./view";
+import {closedTrade} from "./view";
 
-export type TradeRead = "listing" | "detail" | "recipient";
-export type ListingVersion = {revision:bigint; listed:boolean};
+type TradeRead = "detail" | "recipient";
 
-// Account-scoped revision completeness, listing tombstones, and coalesced
+// Account-scoped private trade completeness and coalesced
 // worker observation notifications. Summaries never satisfy detail reads.
 export function marketCompleteness(options:{
   notifyWorker:(trade:Trade)=>Promise<unknown>;
@@ -21,7 +20,6 @@ export function marketCompleteness(options:{
     matched?:boolean;
     renewal?:boolean;
   }>();
-  const listingVersions=new Map<string,ListingVersion>();
   // Full details join the device's encrypted display cache in one batch per
   // change; a failed cache write costs discovery work next time, nothing else.
   const pendingCache=new Map<string,Trade>();
@@ -39,7 +37,6 @@ export function marketCompleteness(options:{
   }
 
   function hasRevision(kind:TradeRead,id:string,minimum=0n){
-    if(kind==="listing")return (listingVersions.get(id)?.revision??-1n)>=minimum;
     const loaded=loadedDetails.get(id);
     return ((kind==="detail"?loaded?.revision:loaded?.recipientRevision)??-1n)>=minimum;
   }
@@ -75,43 +72,12 @@ export function marketCompleteness(options:{
     loadedDetails.set(id,progress);
   }
 
-  function acceptListingVersion(id:string,revision:bigint,listed:boolean){
-    const known=listingVersions.get(id);
-    if(known&&(known.revision>revision||known.revision===revision&&!known.listed&&listed))return false;
-    if(!known||known.revision!==revision||known.listed!==listed)listingVersions.set(id,{revision,listed});
-    return true;
-  }
-
-  function snapshotListingVersions(){
-    return new Map(listingVersions);
-  }
-
-  function acceptListings(incoming:Trade[]){
-    return incoming.filter(trade=>acceptListingVersion(trade.id,BigInt(trade.revision),true));
-  }
-
-  function mergeAcceptedListings(current:Trade[],incoming:Trade[],accepted:Trade[],beforeSnapshot?:ReadonlyMap<string,ListingVersion>){
-    if(beforeSnapshot){
-      const retained=new Set(incoming.map(trade=>trade.id));
-      for(const [id,version] of listingVersions)
-        if(version.listed&&version!==beforeSnapshot.get(id))retained.add(id);
-      return mergeTrades(current.filter(trade=>retained.has(trade.id)),accepted);
-    }
-    return accepted.length?mergeTrades(current,accepted):current;
-  }
-
   return {
     hasRevision,
     rememberDetails,
     rememberRecipientSummary,
-    acceptListingVersion,
-    acceptListings,
-    snapshotListingVersions,
-    mergeAcceptedListings,
-    listingAvailable:(id:string)=>listingVersions.get(id)?.listed!==false,
     clear(){
       loadedDetails.clear();
-      listingVersions.clear();
     },
   };
 }

@@ -14,6 +14,7 @@ import {walletNetwork} from "./ark";
 import {financialPSBT,psbtString} from "./psbt";
 import {signDisputeRefresh,signPayout} from "./trade";
 import {tradeSession} from "./trade-runtime";
+import {FinancialJournal} from "./financial";
 
 async function renewalFixture(t:TestContext){
  const f=await earlyCancelFixture("buyer","buyer");
@@ -89,7 +90,7 @@ async function renewalFixture(t:TestContext){
    calls.push("locks");
    return {vtxos:d.locks.map(l=>({...l,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),virtualStatus:{state:"settled"},status:{confirmed:true}}))};
   }}};
- const session=tradeSession({keys:buyer,standing:{},access:async()=>channel,capture:()=>{},reservationsKnown:()=>true,
+ const session=tradeSession({keys:buyer,journal:new FinancialJournal(buyer.accountID,buyer.recovery,undefined),standing:{},access:async()=>channel,capture:()=>{},reservationsKnown:()=>true,
   connection:{wallet,async renewalFeePolicy(){return {offchainInput:"0.0",offchainOutput:"0.0",onchainInput:"0.0",onchainOutput:"0.0"};}}} as unknown as Parameters<typeof tradeSession>[0]);
  t.after(()=>session.close());
  return {session,calls,observed,selectPayout:()=>current=selected,peerSponsor,stop:()=>{stopped=true;}};

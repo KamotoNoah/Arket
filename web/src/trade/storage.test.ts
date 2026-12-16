@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {pendingCommands,writeCommand,read} from "./storage";
 import {loadVault} from "../wallet/vault";
 import {localRecovery} from "../wallet/recovery-store";
+import {seedCommandRows} from "../../test/command-rows";
 
 test("a fresh profile ignores previous test sign-ins, commands and recovery without deleting them",async()=>{
  const previous=[
@@ -44,9 +45,9 @@ test("pending commands page within signed trade/account scope and keep retries b
 });
 
 test("pending take recovery reads the same indexed page with completed take history",async t=>{
- const builds=(status:"pending"|"done",id:string)=>writeCommand({id:`take:${id}`,status,
-  signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:id,actor:"same-wallet",action:"match"}}},()=>{});
- await builds("pending","pending-return");
+ const row=(status:"pending"|"done",id:string)=>({id:`take:${id}`,status,
+  signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:id,actor:"same-wallet",action:"match"}}});
+ await writeCommand(row("pending","pending-return"),()=>{});
  const original=IDBIndex.prototype.getAll;
  let reads=0;
  t.mock.method(IDBIndex.prototype,"getAll",function(this:IDBIndex,...args:Parameters<IDBIndex["getAll"]>){
@@ -60,7 +61,7 @@ test("pending take recovery reads the same indexed page with completed take hist
   return {ids,reads};
  };
  const baseline=await pending();
- for(let i=0;i<120;i++)await builds("done",`historical-${i}`);
+ await seedCommandRows(Array.from({length:120},(_,i)=>row("done",`historical-${i}`)));
  assert.deepEqual(baseline,{ids:["take:pending-return"],reads:1});
  assert.deepEqual(await pending(),baseline);
 });

@@ -13,7 +13,7 @@ import {FinancialJournal,financialOperations,localFinancialReservations,resumeFi
 import {reservedInputs} from "./input-exclusions";
 import {coordinatorRecovery} from "./coordinator-recovery";
 import {decodeRecovery,recoveryBundle} from "./recovery";
-import {localRecovery,saveRecovery} from "./recovery-store";
+import {localRecovery,saveRecovery,recoveryDigest} from "./recovery-store";
 import {signTrade} from "./keys";
 import {tradeCommands,type SavedCommand} from "./trade-runtime";
 import {sha256} from "@noble/hashes/sha2.js";
@@ -49,6 +49,8 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
     await saveRecovery(account,{...submit,dispatch:undefined});
     journal=new FinancialJournal(account,key,undefined);
   }
+  const {entity,payload}=decodeRecovery(key,record.event,record.parts);
+  await journal.reservations.save({...record,entity,digest:recoveryDigest(payload),pending:0},saved.signed,()=>{});
   const later={...trade,revision:String(BigInt(trade.revision)+2n)};
   let calls=0,conflict=false;
   const channel=serviceUnit(async operation=>{
@@ -57,9 +59,9 @@ test(`only a confirmed seller input conflict retires an unresolved pairing (${mo
     return conflict?Response.json({code:"pairing_inputs"},{status:409}):Response.json({code:"receipt_pending"},{status:404});
   });
   channel.grant=async()=>{};
-  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel);
-  const check=()=>owner.reconcileReservation(saved,later,journal);
-  await owner.reconcileReservation(saved,{...snapshot,revision:later.revision},journal);
+  const owner=tradeCommands(keys,"01".repeat(32),undefined,async()=>channel,undefined,undefined,journal);
+  const check=()=>owner.reconcileReservation(saved,later);
+  await owner.reconcileReservation(saved,{...snapshot,revision:later.revision});
   assert.equal(calls,0);
   await check();
   assert.equal((await localFinancialReservations(account,key))[0].status,"uncertain");

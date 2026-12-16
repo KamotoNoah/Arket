@@ -360,44 +360,9 @@ func (s *Store) applyTrade(ctx context.Context, c wire.TradeCommand, next wire.T
 					return Result{}, e
 				}
 			}
-			if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); e != nil {
-				return Result{}, e
-			}
-			audience := []string{next.Maker}
-			if next.Taker != nil {
-				audience = append(audience, *next.Taker)
-			}
-			if chat != nil {
-				_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('chat_changed',$1,nextval('arket_v1.events_seq_seq'),$2,clock_timestamp(),$3,$4,$5,$6)`, next.Id, audience, c.Actor, c.Action, c.CommandId, next.State)
-			} else {
-				var sequence string
-				var at time.Time
-				e = tx.QueryRow(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,$5,$6,$7) RETURNING seq::text,occurred_at`, next.Id, next.Revision, audience, c.Actor, c.Action, c.CommandId, next.State).Scan(&sequence, &at)
-				if e == nil {
-					stamp := at.UTC().Format(time.RFC3339Nano)
-					next.EventAt = &stamp
-					next.EventSeq = &sequence
-				}
-				if e == nil && (current.State == "listed" || next.State == "listed") {
-					var listing *wire.Trade
-					if next.State == "listed" {
-						summary, err := listingSummary(next)
-						if err != nil {
-							return Result{}, err
-						}
-						listing = &summary
-					}
-					_, e = tx.Exec(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,state,listing) VALUES ('listing_changed',$1,$2,NULL,CASE WHEN $3 THEN 'removed' END,$4)`, next.Id, next.Revision, next.State != "listed", listing)
-				}
-			}
-			if e != nil {
-				return Result{}, e
-			}
-			if chat == nil && (current.State == "listed" || next.State == "listed") {
-				audience = nil
-			}
-			if _, e = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',coalesce(array_to_string($1::text[],' '),''))`, audience); e != nil {
-				return Result{}, e
+			origin := changeOrigin{actor: c.Actor, action: string(c.Action), commandID: c.CommandId}
+			if err := recordTradeChange(ctx, tx, current.State, &next, origin); err != nil {
+				return Result{}, err
 			}
 			view, err := participantView(next, []string{c.Actor})
 			if err != nil {
@@ -1310,6 +1275,7 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 	if tag.RowsAffected() != 1 {
 		return wire.Trade{}, errors.New("observed batch differs from saved renewal")
 	}
+	previous := current.State
 	if early {
 		market.ObserveEarlyReturn(&current, &d, consent.Command.Actor, leaf)
 	} else if quiet {
@@ -1360,22 +1326,8 @@ func (s *Store) FinishEscrowBatch(ctx context.Context, tradeID string, source ma
 			return wire.Trade{}, err
 		}
 	}
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(186202)`); err != nil {
-		return wire.Trade{}, err
-	}
-	audience := []string{updated.Maker}
-	if updated.Taker != nil {
-		audience = append(audience, *updated.Taker)
-	}
-	var sequence string
-	var at time.Time
-	if err = tx.QueryRow(ctx, `INSERT INTO arket_v1.events(kind,trade_id,revision,audience,occurred_at,actor,action,command_id,state) VALUES ('trade_changed',$1,$2,$3,clock_timestamp(),$4,'review',$5,$6) RETURNING seq::text,occurred_at`, updated.Id, updated.Revision, audience, d.Arbiter, commitment, updated.State).Scan(&sequence, &at); err != nil {
-		return wire.Trade{}, err
-	}
-	stamp := at.UTC().Format(time.RFC3339Nano)
-	updated.EventAt = &stamp
-	updated.EventSeq = &sequence
-	if _, err = tx.Exec(ctx, `SELECT pg_notify('arket_v1_events',array_to_string($1::text[],' '))`, audience); err != nil {
+	origin := changeOrigin{actor: d.Arbiter, action: "review", commandID: commitment}
+	if err = recordTradeChange(ctx, tx, previous, &updated, origin); err != nil {
 		return wire.Trade{}, err
 	}
 	return updated, tx.Commit(ctx)

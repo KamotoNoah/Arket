@@ -8,7 +8,8 @@ import {paymentDestinations} from "./destination";
 import {caseChat,CaseChatError} from "./case-chat";
 import {classifyCommandError,commandAdmission,handoverAdmission,offerAvailability,walletErrorMessage} from "./command-admission";
 import {maintenanceCommand} from "./sdk-maintenance";
-import {loadRetainedEscrowInputs,activeEscrowInputs,reservesWalletInputs,RENEWAL_WINDOW_MS} from "./boarding";
+import {RENEWAL_WINDOW_MS} from "./boarding";
+import {EscrowReservations,exitReservationView} from "./escrow-reservations";
 import {
   deriveKeys,
   newPhrase,
@@ -489,10 +490,10 @@ async function adopt(phrase: string) {
     diagnosticStage("session.adopt.identity",at);at=performance.now();
     // Local authenticated records establish exclusions before ordinary dispatch.
     // Remote recovery remains an explicit marketplace/retained-operation action.
-    const [recovered, settings, retained, autoFundSales] = await Promise.all([
+    const [recovered, settings, reservations, autoFundSales] = await Promise.all([
       localFinancialReservations(next.accountID, next.recovery),
       loadWalletSettings(),
-      loadRetainedEscrowInputs(next.accountID,next.recovery),
+      EscrowReservations.open(next.accountID,next.recovery),
       // An unreadable preference leaves new offers manual without blocking unlock.
       automaticSaleFunding(next,undefined,changed).catch(()=>false),
     ]);
@@ -506,8 +507,7 @@ async function adopt(phrase: string) {
     const relays = settings.replicas === undefined ? walletNetwork.recoveryRelays : settings.replicas;
     const replicas = relays === undefined ? undefined : recoveryReaders.ensure(relays);
     const journal=new FinancialJournal(next.accountID,next.recovery,replicas,recovered,
-      ()=>{if(financialJournal===journal)publishFinancialRecovery();},()=>outbox?.wake());
-    journal.retainInputs(retained);
+      ()=>{if(financialJournal===journal)publishFinancialRecovery();},()=>outbox?.wake(),reservations);
     financialJournal=journal;
     diagnosticStage("session.adopt.records",at);diagnosticStage("session.adopt",started);
     observer = crypto.getRandomValues(new Uint8Array(32));
@@ -1348,7 +1348,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         journal.operations.set(operation.id,operation);
         // Import exact exclusions now. The existing observation owner checks
         // historical completion independently after reservation admission.
-      },points=>journal.retainInputs(points),async checkpoint=>{
+      },journal.reservations,async checkpoint=>{
         guard();await standingFor().restore(checkpoint);guard();
       }));
     guard();
@@ -1492,15 +1492,13 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     const {reader, release} = readers.borrow(command.relays);
     let detached = false;
     try {
-      const {records, exitPackages, destination} = await exitArchive(owner, reader).catch(error => {
+      const {records:archive, exitPackages, destination} = await exitArchive(owner, reader).catch(error => {
         throw new Error(`Could not read the saved unilateral exit records (${error instanceof Error ? error.name : "unknown"}).`);
       });
       const abort = new AbortController();
       requireCurrent();
-      // This view drives exit conflict checks. Keep the signed archive intact.
-      for(const [entity,{record}] of records){
-        if(reservesWalletInputs(entity)&&!(await activeEscrowInputs(entity,record.payload)).length)records.delete(entity);
-      }
+      const records=await exitReservationView(archive);
+      requireCurrent();
       for(const [entity,{event,record,parts}]of records)if(entity.startsWith("bitcoin:"))await saveRecovery(owner.accountID,{entity,event,parts,digest:recoveryDigest(record.payload),pending:1});
       const {bitcoinRecoveryProvider, readBitcoinFees, bitcoinRecoveryPackages, bitcoinRecoveryReview,
         savedBitcoinOutput, sweepSpendIssue, settledArkIssue, quoteExitFees, prepareFeeSponsorship, executeSavedExit} = await import("./bitcoin-recovery");
@@ -1808,7 +1806,9 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
       );
       requireCurrent();
       const recoveredFinancial = financialOperations(heads);
-      const retained=(await Promise.all([...heads.values()].map(({record})=>activeEscrowInputs(record.entity,record.payload)))).flat();
+      const current=financialJournal?.reservations??new EscrowReservations(owner.accountID,owner.recovery);
+      const reservations=await current.withArchive(heads.values());
+      requireCurrent();
       const recoveredMembers=new Map<string,TradeMember>();
       for(const {record} of heads.values())if(record.payload.kind==="trade"){
         const member=record.payload.member as TradeMember;
@@ -1849,9 +1849,8 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         recoveredFinancial,
         () => { if (financialJournal === journal) publishFinancialRecovery(); },
         () => outbox?.wake(),
+        reservations,
       );
-      journal.retainInputs(financialJournal?.retainedInputs.values()??[]);
-      journal.retainInputs(retained);
       financialJournal = journal;
       const savedWithdrawal=[...heads.values()].filter(head=>head.record.payload.stage==="boarding"&&
         (head.record.payload as Extract<import("./boarding").BoardingRecord,{stage:"boarding"}>).request.withdrawal)

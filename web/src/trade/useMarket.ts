@@ -1,4 +1,4 @@
-import {APP_STORAGE} from "../deployment";
+import {marketListings} from "./listings";
 import {inactiveDraft} from "./catalog";
 import {prioritizeTrades} from "./attention";
 import { useCallback,useMemo,useEffect, useEffectEvent, useRef, useState } from "react";
@@ -8,40 +8,25 @@ import {
   savedTradeFailure,
 } from "./client";
 import { all, rememberTrades, type TradeView } from "./storage";
-import {POLICY,type Session,type Snapshot,type Trade} from "../protocol";
+import type {Session,Snapshot,Trade} from "../protocol";
 import {wallet} from "../wallet/client";
 import type {WalletReply} from "../wallet/types";
 import {closedTrade,mergeTrades} from "./view";
-import {marketCompleteness,marketReads,tradeDetailReads,type ListingVersion,type TradeRead} from "./market-reads";
+import {marketCompleteness,marketReads,tradeDetailReads} from "./market-reads";
 import {useTradeUpdates} from "./useTradeUpdates";
 import type {TradeUpdate,TradeUpdatePage} from "./update-view";
 
 type Scope="market"|"active"|"history";
 type Page={next?:string;loaded:boolean;loading:boolean;error:string};
-type ReadTarget = {kind:Exclude<TradeRead,"detail">;id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
-// Only the public snapshot/stream populates this display fallback. It does
-// not seed live revision checks, authenticated pages, or take admission.
-const publicCacheKey=`${APP_STORAGE}.public-listings`;
-function savedPublicListings():Trade[]{
-  try{
-    const rows:unknown=JSON.parse(localStorage.getItem(publicCacheKey)??"null");
-    if(Array.isArray(rows))return rows.filter(row=>row?.policy_id===POLICY&&row.state==="listed"&&typeof row.id==="string"&&
-      typeof row.revision==="string"&&/^\d+$/.test(row.revision)&&!row.recipient_recovery&&!row.taker).slice(0,50);
-  }catch{}
-  return [];
-}
-function savePublicListings(rows:Trade[]){
-  try{localStorage.setItem(publicCacheKey,JSON.stringify(rows.filter(row=>row.state==="listed"&&!row.recipient_recovery&&!row.taker).slice(0,50)));}catch{}
-}
+type ReadTarget = {kind:"listing"|"recipient";id:string} | {kind:"recent"} | {kind:"updateHeads";ids:string[]};
 const initialPages=():Record<Scope,Page>=>({market:{loaded:false,loading:false,error:""},active:{loaded:false,loading:false,error:""},history:{loaded:false,loading:false,error:""}});
 
 export function useMarket(actor?: string, recoveryRevision?: number, chatVisible=false, updatesEnabled=false, transportReady=true) {
   const [session, setSession] = useState<Session>();
   const [listings, setListings] = useState<Trade[]>([]);
-  const publicDisplay=useRef<Trade[]|undefined>(undefined);
-  const [savedListings,setSavedListings]=useState(savedPublicListings);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [selection, setSelected] = useState<Trade>();
+  const book=useMemo(()=>marketListings({storage:()=>localStorage,publish:setListings,select:setSelected}),[actor]);
   const selected=useMemo(()=>{
     if(!selection)return undefined;
     const owned=trades.find(row=>row.id===selection.id);
@@ -80,7 +65,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     cacheWorker:trades=>wallet.cacheTrades(trades),
     opened:id=>setOpeningTrade(old=>old===id?undefined:old),
   });
-  const {hasRevision,rememberDetails,rememberRecipientSummary,acceptListingVersion,acceptListings,snapshotListingVersions,mergeAcceptedListings,listingAvailable}=completeness;
+  const {hasRevision,rememberDetails,rememberRecipientSummary}=completeness;
   const visibleChat=useEffectEvent(()=>chatVisible&&session?.actor===actor?selected?.id:undefined);
   const refreshChat=(id:string)=>setChatUpdate(old=>({id,revision:(old?.revision??0)+1}));
   const views=useRef(new Map<string,TradeView>());
@@ -100,16 +85,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     if(!actor||session?.actor!==actor)return;
     for(const trade of trades)if((!id||trade.id===id)&&hasRevision("detail",trade.id,BigInt(trade.revision)))rememberDetails(trade);
   });
-  const mergeListings=(incoming:Trade[],beforeSnapshot?:ReadonlyMap<string,ListingVersion>)=>{
-    const accepted=acceptListings(incoming);
-    if(beforeSnapshot||accepted.length)
-      setListings(old=>mergeAcceptedListings(old,incoming,accepted,beforeSnapshot));
-    return accepted;
-  };
-  const removeListing=(id:string,revision:string)=>{
-    if(acceptListingVersion(id,BigInt(revision),false))
-      setListings(old=>old.some(trade=>trade.id===id)?old.filter(trade=>trade.id!==id):old);
-  };
   const admitTradeRead=(trade:Trade)=>{
     const alreadyLoaded=hasRevision("detail",trade.id,BigInt(trade.revision));
     rememberDetails(trade);
@@ -122,9 +97,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     if (!alive.current || accountScope.current!==scope || !admitTradeRead(trade)) return;
     remember([trade]);
     setTrades(old=>mergeTrades(old,[trade]));
-    if(trade.state==="listed")mergeListings([trade]);
-    else removeListing(trade.id,trade.revision);
-    setSelected(old=>old?.id===trade.id?mergeTrades([old],[trade])[0]:old);
+    book.observe(trade);
+    if(trade.state!=="listed")setSelected(old=>old?.id===trade.id?mergeTrades([old],[trade])[0]:old);
   };
   useEffect(() => {
     pageReader.current=undefined;detailReader.current=undefined;setOwnReady(false);setChecking(!!actor);
@@ -136,8 +110,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const previousTrades=continuing?trades:[],previousSelected=continuing?selected:undefined;
     if(previousActor.current!==actor){
       previousActor.current=actor;actors.current.clear();completeness.clear();views.current.clear();ownedIDs.current.clear();
-      publicDisplay.current=undefined;setSavedListings(savedPublicListings());
-      setListings([]);setTrades([]);setSelected(undefined);setChatUpdate(undefined);setReady(false);setOpeningTrade(undefined);setPendingAvailability([]);
+      if(actor)book.restore();
+      setTrades([]);setSelected(undefined);setChatUpdate(undefined);setReady(false);setOpeningTrade(undefined);setPendingAvailability([]);
     }
     if (!actor) {
       alive.current = false;
@@ -205,7 +179,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const recentSnapshot=<T,>()=>request<T>("snapshot",{recent:true,known:activeDetails.size?Object.fromEntries(activeDetails):undefined});
     const refresh = <T>(target: ReadTarget, apply: (value: T) => void|Promise<void>, missing?:()=>void, revision?:bigint) => {
       const key=target.kind==="recent"?"recent":target.kind==="updateHeads"?"updates:"+target.ids.join(","):target.kind+":"+target.id;
-      const satisfied=()=>target.kind!=="recent"&&target.kind!=="updateHeads"&&revision!==undefined&&hasRevision(target.kind,target.id,revision);
+      const satisfied=()=>revision!==undefined&&(target.kind==="listing"?book.hasRevision(target.id,revision):
+        target.kind==="recipient"&&hasRevision("recipient",target.id,revision));
       return reads.refresh(key,{revision,satisfied,load:async()=>{
         try{
           const value=await (target.kind==="recent"?recentSnapshot<T>()
@@ -239,26 +214,6 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     };
     const pageWork=new Map<Scope,Promise<void>>();
     let currentActiveIDs=new Set<string>();
-    const applyListings=(incoming:Trade[],beforeSnapshot?:ReadonlyMap<string,ListingVersion>)=>{
-      const accepted=mergeListings(incoming,beforeSnapshot);
-      if(!accepted.length)return;
-      const byID=new Map(accepted.map(trade=>[trade.id,trade]));
-      setSelected(old=>{
-        const update=old&&byID.get(old.id);
-        if(!old||!update||old.details&&old.revision===update.revision)return old;
-        return mergeTrades([old],[update])[0];
-      });
-    };
-    const listing=(trade:Trade)=>{
-      applyListings([trade]);
-      if(listingAvailable(trade.id)&&publicDisplay.current){
-        const prior=publicDisplay.current.find(row=>row.id===trade.id);
-        if(!prior||BigInt(prior.revision)<=BigInt(trade.revision)){
-          publicDisplay.current=[trade,...publicDisplay.current.filter(row=>row.id!==trade.id)].slice(0,50);
-          savePublicListings(publicDisplay.current);
-        }
-      }
-    };
     const loadPage=(scope:Scope,reset=false):Promise<void>=>{
       const existing=pageWork.get(scope);if(existing)return existing;
       if(!reset&&pageState[scope].loaded&&!pageState[scope].next&&!pageState[scope].error)return Promise.resolve();
@@ -271,9 +226,9 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       const work=(async()=>{
         try{
           const failed=scope==="history"?await grantHistory(historyIDs):0;if(disposed)return;
-          const snapshot=await request<Snapshot>("snapshot",input);if(disposed)return;
+          const snapshot=await request<Snapshot>("snapshot",input);if(!current())return;
           if(snapshot.next&&(!snapshot.trades.length||snapshot.next!==snapshot.trades.at(-1)!.id||after&&snapshot.next<=after))throw new Error("The platform returned an invalid page boundary.");
-          if(scope==="market")applyListings(snapshot.trades);
+          if(scope==="market")book.page(snapshot.trades);
           else {
             for(const trade of snapshot.trades)owned.add(trade.id);
             remember(snapshot.trades);
@@ -366,13 +321,12 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
       finally{if(current())setChecking(false);}
     };
     async function openMarket(){
-      const beforeSnapshot=snapshotListingVersions();
+      const applySnapshot=book.snapshot();
       pageState.market={...pageState.market,loading:true,error:""};setPages({...pageState});
       try{
         const market=await request<Snapshot>("snapshot",{listed:true});
         if(!current())return;
-        applyListings(market.trades,beforeSnapshot);
-        publicDisplay.current=market.trades.slice(0,50);savePublicListings(publicDisplay.current);setSavedListings([]);
+        applySnapshot(market.trades);
         pageState.market={next:market.next,loaded:true,loading:false,error:""};setPages({...pageState});
         if(updatesEnabled)updates.start(market.cursor);
         let gap=continuing?previousSelected?.id:undefined,chatHint:string|undefined;
@@ -381,19 +335,8 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           if(disposed||accountScope.current!==scope)return;
           if(updatesEnabled&&change.update)updateBatch.push(change.update);
           if(change.kind==="listing_changed"||change.kind==="listing_removed"){
-            const remove=()=>{
-              removeListing(change.trade_id,change.revision);
-              if(publicDisplay.current?.some(row=>row.id===change.trade_id&&BigInt(row.revision)<=BigInt(change.revision))){
-                publicDisplay.current=publicDisplay.current.filter(row=>row.id!==change.trade_id||BigInt(row.revision)>BigInt(change.revision));
-                savePublicListings(publicDisplay.current);
-              }
-            };
-            if(change.kind==="listing_removed")remove();
-            else if(change.listing?.id===change.trade_id&&change.listing.revision===change.revision&&
-              change.listing.state==="listed"&&change.listing.listing_display&&!change.listing.details){
-              if(!hasRevision("listing",change.trade_id,BigInt(change.revision)))listing(change.listing);
-            }
-            else void refresh<Trade>({kind:"listing",id:change.trade_id},listing,remove,BigInt(change.revision));
+            if(!book.applyChange(change))void refresh<Trade>({kind:"listing",id:change.trade_id},book.observe,
+              ()=>book.remove(change.trade_id,change.revision),BigInt(change.revision));
           }
           else if(change.kind==="chat_changed"){
             if(change.update?.action!=="case_reply"&&change.trade_id===visibleChat())chatHint=change.trade_id;
@@ -425,7 +368,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           chatHint=gap=undefined;
         });
         if(previousSelected?.state==="listed"&&!market.trades.some(trade=>trade.id===previousSelected.id))
-          void refresh<Trade>({kind:"listing",id:previousSelected.id},listing,()=>removeListing(previousSelected.id,previousSelected.revision));
+          void refresh<Trade>({kind:"listing",id:previousSelected.id},book.observe,()=>book.remove(previousSelected.id,previousSelected.revision));
       }catch(error){if(current()){
         pageState.market={...pageState.market,loading:false};setPages({...pageState});
         setPublicError(error instanceof Error?error.message:"Could not load offers.");
@@ -521,16 +464,15 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     const {id,revision}=selectedListing;
     setOpeningTrade(id);
     void request<Trade>("listing",{id}).then(full=>{
-      if(!live)return;
-      if(full.id!==id||full.state!=="listed"||BigInt(full.revision)<BigInt(revision))throw new Error("Offer changed. Open its latest listing.");
-      setSelected(old=>old?.id===id?mergeTrades([old],[full])[0]:old);
+      if(!live||accountScope.current!==scope)return;
+      book.opened(selectedListing,full);
     }).catch(error=>{
-      if(!live)return;
-      if(error instanceof RequestError&&error.status===404)removeListing(id,revision);
+      if(!live||accountScope.current!==scope)return;
+      if(error instanceof RequestError&&error.status===404)book.remove(id,revision);
       setError(error instanceof Error?error.message:"Could not open this offer.");
     }).finally(()=>{if(live)setOpeningTrade(old=>old===id?undefined:old);});
     return ()=>{live=false;setOpeningTrade(old=>old===id?undefined:old);};
-  },[selectedListing,actor,session,reconnect]);
+  },[selectedListing,actor,scope,session,reconnect]);
   const currentSession=!!actor&&session?.actor===actor;
   // Locally known trades are displayable as soon as the device cache or the
   // saved membership is read; live reads and the stream still need the session.
@@ -583,13 +525,13 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     },
     session,
     activityTrades,
-    listings:actor&&!pages.market.loaded?mergeTrades(savedListings,listings):listings,
+    listings:actor&&previousActor.current===actor?listings:[],
     trades:queue.trades,
     priorities:queue.priorities,
     history:queue.history,
     pages,
     pendingAvailability,
-    listingAvailable:(id:string)=>pages.market.loaded&&listingAvailable(id),
+    listingAvailable:book.available,
     ownReady:currentSession&&ownReady,
     openingTrade,
     ownActor,
