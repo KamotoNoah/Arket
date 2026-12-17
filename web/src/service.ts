@@ -400,10 +400,11 @@ export class CoordinatorChannel{
     try{sub=relay.subscribe(filters,{eoseTimeout:6000,oneose:finish,onclose:finish,onevent:event=>{if(owned()&&++count<=limit){timings.serviceReplyEvents++;events++;this.receive(event);}else finish();}});if(!owned())finish();}
     catch{finish();}
    });
-   await read([{kinds:[1059],"#p":[this.publicKey],"#X":[replyToken(id,0)],limit:1}],1);
+   const partial=this.assembly.missing(this.connection.service,id);
+   if(!partial.length)await read([{kinds:[1059],"#p":[this.publicKey],"#X":[replyToken(id,0)],limit:1}],1);
    // Fresh wrappers may fill a page with the same logical chunks. Query only
    // missing positions: one result per indexed position, in bounded batches.
-   const missing=this.assembly.missing(this.connection.service,id);
+   const missing=partial.length?partial:this.assembly.missing(this.connection.service,id);
    for(let i=0;i<missing.length&&owned();i+=32){
     const positions=missing.slice(i,i+32);
     await read(positions.map(index=>({kinds:[1059],"#p":[this.publicKey],"#X":[replyToken(id,index)],limit:1})),positions.length);
@@ -481,10 +482,16 @@ export class CoordinatorChannel{
   const abort=()=>{this.finish(probe,deadline.aborted?"deadline":"aborted");if(deadline.aborted)this.stop?.check();reject(signal.reason instanceof Error?signal.reason:new Error("Service request interrupted."));};
   signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
   const retry=attempt.retry;attempt.retry=true;
+  // A relay can store the coordinator's reply but miss its live delivery.
+  // Check its indexed wrapper once before the deadline. Never republish the
+  // action or start a second request. Ordinary reads use their own catch-up.
+  const {operation,id}=attempt.request;
+  const catchUp=!retry&&(operation==="command"||operation==="take"||operation==="writer"||operation==="execute")
+    ?setTimeout(()=>{if(owned()&&!this.pending.get(id)?.reading)this.readReply(id);},4000):undefined;
   // Native relays acknowledge stored duplicate requests without broadcasting
   // them again. A resumed attempt needs its retained reply, not another effect.
   try{if(retry)this.readReply(attempt.request.id);publish();const result=await response;this.finish(probe,result.status>=400?"refused":"ok",result.status);if(result.status===401&&attempt.request.session===this.session)this.invalidateSession();return result;}
-  finally{this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(attempt.request.id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
+  finally{clearTimeout(catchUp);this.finish(probe,"ended");signal.removeEventListener("abort",abort);abortPublication.abort();this.pending.delete(id);this.pendingBytes-=pendingBytes;if(!this.pending.size)noteServiceRelayActivity(attempt.route.relays,0);}
  }
  async call<T>(operation:ServiceOperation,payload:unknown={},signal?:AbortSignal):Promise<T>{
   const response=await this.send(this.prepare(operation,payload),signal);

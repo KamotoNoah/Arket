@@ -51,6 +51,7 @@ function resume(background=false){
 }
 function networkChanged(online:boolean){
   offline=!online;
+  for(const listener of listeners)listener();
   worker?.postMessage({command:{method:"networkChanged"}});
   interrupted=true;
   if(online)resume(!!shell&&!marketIdle);
@@ -134,8 +135,11 @@ handover?.addEventListener("message",(event:MessageEvent<unknown>)=>{
 function update(next: WalletState,resumedActivity?:number) {
   // Opening progress belongs to this client session; worker snapshots remain
   // the authority for balance, backups and device permission.
-  if (next.sessionActor && next.sessionActor === state.sessionActor && !next.preparation)
-    next = { ...next, preparation: state.preparation };
+  if (next.sessionActor && next.sessionActor === state.sessionActor && !next.preparation){
+    const resumed = !state.connected && next.connected && state.preparation?.phase==="paused" &&
+      !next.discoveryRequired && !next.marketRecoveryRequired;
+    next = { ...next, preparation: resumed ? {phase:"ready"} : state.preparation };
+  }
   const opened=next.status==="unlocked"&&(state.status!=="unlocked"||next.sessionActor!==state.sessionActor);
   state = nativeTor?{...next,torRoute}:next;
   if(opened){idleMinutes=readLockMinutes();lastActive=resumedActivity??Date.now();scheduleIdle();}
@@ -237,7 +241,7 @@ function prepare(retryPaused=false): Promise<void> {
       if(!current())return;
       progress("paused",state.preparation?.phase==="discovery"
         ?"We couldn't finish finding your funds. Your wallet is still saved on this device. Try again to continue."
-        :"Your wallet couldn't connect. Your wallet is still saved on this device. Check your connection and try again.");
+        :"Couldn’t update your balance. Your wallet is saved on this device.");
     }
   })().finally(()=>{finishAdmission();if(preparing?.work===work)preparing=undefined;});
   preparing={session,work,admission};
@@ -438,6 +442,7 @@ export const wallet = {
   },
   disableDeviceVault:()=>deviceVault<void>("disable"),
   unlockDeviceVault:()=>deviceVault<void>("unlock"),
+ offerPolicy:(refresh=false)=>send({method:"offerPolicy",refresh}).then(reply=>reply.offerPolicy!),
  offerPresets:(values?:import("../trade/presets").OfferPreset[])=>send({method:"offerPresets",values}).then(reply=>reply.offerPresets!),
  cacheTrades:(trades:import("../protocol").Trade[])=>send({method:"cacheTrades",trades}).then(()=>{},()=>{}),
  tradeUpdateRead:(mark?:import("./storage").TradeUpdateMark)=>send({method:"tradeUpdateRead",mark}).then(reply=>reply.tradeUpdateRead!),
@@ -581,6 +586,7 @@ const subscribe = (listener: () => void) => {
   };
 };
 export const useWallet = () => useSyncExternalStore(subscribe, () => state);
+export const useOnline = () => useSyncExternalStore(subscribe, () => !offline && navigator.onLine);
 function resumeSavedSession(){
   if(restarting||mobileShell)return Promise.resolve(false);
   return savedSession.resume(

@@ -447,6 +447,20 @@ test("failed configuration does not start SDK provider reads",async()=>{
   }finally{lockWallet();}
 });
 
+test("a successful balance observation clears a paused connection without reopening",async()=>{
+  const active=await openingState({availableSats:"42000"});
+  try{
+    const opening=wallet.prepare();
+    active.reply({});
+    await tick();
+    active.onmessage?.({data:{id:active.messages.at(-1)!.id,error:"Provider unavailable"}});
+    await opening;
+    active.onmessage?.({data:{state:{status:"unlocked",sessionActor:"session",connected:true,availableSats:"43000"}}});
+    await wallet.prepareMarketplace();
+    assert.deepEqual(active.messages.map(({command})=>command.method),["inspect","configure","connect"]);
+  }finally{lockWallet();}
+});
+
 test("an explicit recovery audit neither reconnects nor starts phrase discovery",async()=>{
   const active=await openingState({connected:true,discoveryRequired:true});
   try{

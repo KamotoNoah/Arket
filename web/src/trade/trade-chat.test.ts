@@ -36,11 +36,20 @@ test("a refusal follows the signed message across rooms without overwriting a ne
   first.observe(first.read);await setImmediate();
   first.edit("First");
   const sending=first.send();
+  const local=first.snapshot();
+  assert.equal(local.draft.text,"");
+  assert.equal(local.messages.length,1);
+  assert.equal(local.messages[0],local.draft.saving);
+  assert.equal(local.messages[0].text,"First");
   first.edit("Second");
+  assert.equal(first.snapshot().messages,local.messages);
   await first.send();
   assert.equal(sends,1);
   save.resolve({id:"a"});await sending;
   assert.equal(first.snapshot().draft.text,"Second");
+  assert.equal(first.snapshot().draft.saving,undefined);
+  assert.equal(first.snapshot().messages.length,1);
+  assert.equal(first.snapshot().messages[0].id,"a");
   assert.equal(first.snapshot().messages[0].pending,true);
   first.close();
   const other=open(chats,wallet,{...trade,id:"two"});
@@ -120,12 +129,46 @@ test("a failed save retains the text and a retry only clears the original draft"
   room.edit("Keep me");
   assert.equal(await room.send(),"failed");
   assert.equal(room.snapshot().draft.text,"Keep me");
-  assert.equal(room.snapshot().draft.saving,false);
+  assert.equal(room.snapshot().draft.saving,undefined);
+  assert.deepEqual(room.snapshot().messages,[]);
   failed=false;
-  const sent=room.send();room.edit("New text");await sent;
-  assert.equal(room.snapshot().draft.text,"New text");
+  // The next draft may intentionally contain exactly the same words.
+  const sent=room.send();room.edit("Keep me");await sent;
+  assert.equal(room.snapshot().draft.text,"Keep me");
   assert.equal(room.snapshot().draft.error,undefined);
   room.close();
+});
+
+test("a failed local save can be retried once alongside a newer draft after reopening",async()=>{
+  const chats=tradeChats(),save=deferred<void>();
+  const sends:string[]=[];
+  const wallet:ChatWallet={...quiet,sendTradeChat:async(_,text)=>{
+    sends.push(text);
+    if(sends.length===1){await save.promise;throw Error("Storage unavailable");}
+    return {id:"signed"};
+  }};
+  const first=open(chats,wallet);
+  first.observe(first.read);await setImmediate();
+  first.edit("First");
+  const sending=first.send();
+  first.close();
+  const back=open(chats,wallet);
+  back.observe(back.read);await setImmediate();
+  assert.equal(back.snapshot().messages[0].text,"First");
+  back.edit("Second");
+  save.resolve();await sending;
+  assert.equal(back.snapshot().draft.text,"Second");
+  assert.deepEqual(back.snapshot().messages,[]);
+  const refused=back.snapshot().draft.refused!;
+  assert.equal(refused[0].text,"First");
+  await Promise.all([back.send(refused[0].id),back.send(refused[0].id)]);
+  await back.send(refused[0].id);
+  assert.deepEqual(sends,["First","First"]);
+  assert.equal(back.snapshot().draft.text,"Second");
+  assert.equal(back.snapshot().draft.error,undefined);
+  assert.deepEqual(back.snapshot().draft.refused,[]);
+  assert.deepEqual(back.snapshot().messages,[{id:"signed",actor:"alice",text:"First",pending:true}]);
+  back.close();
 });
 
 test("only two recently read rooms can reopen a verified live cursor, with at most 100 rows",async()=>{

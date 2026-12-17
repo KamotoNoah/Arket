@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useCallback,
   useRef,
 } from "react";
 import { useMarket } from "./trade/useMarket";
@@ -29,6 +30,7 @@ import { Button, Tabs, Empty } from "./ui/controls";
 import {feedbackCue} from "./ui/feedback";
 import {tradeChats} from "./trade/trade-chat";
 import {type OfferTerms} from "./trade/catalog";
+import type {DraftStep} from "./trade/OfferWizard";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
 const BitcoinDispute=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDispute})));
 import {BackupIndicator} from "./wallet/BackupStatus";
@@ -41,7 +43,7 @@ import { closedTrade, tradeStatus } from "./trade/view";
 import {mobileShell,desktopShell} from "./installed";
 import {DesktopActions} from "./ui/DesktopActions";
 import {forgetPlace,returnTrade,savedPlace} from "./trade/mobile-return";
-import {fetchRate,fetchWindowPolicies,marketRates} from "./trade/client";
+import {marketRates} from "./trade/client";
 import {readTradeDetails} from "./trade/lifecycle";
 import {currentFunding,type FundingRequest} from "./trade/funding-request";
 import {AppHeader} from "./ui/AppHeader";
@@ -140,6 +142,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
   const [offerRevision,setOfferRevision]=useState<{trade:Trade;terms:OfferTerms;review:boolean;discarded?:boolean}>();
   const creatingOffer=useRef(false);
   function reviseOffer(trade:Trade,changes?:Partial<Pick<OfferTerms,"publicDuration"|"paymentOptions">>){
+    if(creatingOffer.current){setOfferDialog(true);return;}
     const d=readTradeDetails(trade);
     setOfferRevision({trade,review:!!changes,terms:{
       economics:trade.economics,role:trade.maker_role,principal:trade.maximum_sats!,minimum:trade.minimum_sats!,
@@ -152,9 +155,10 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     setCreateError("");setOfferDraft(n=>n+1);setOfferOpened(true);setOfferDialog(true);
   }
   function openOffer(){
+    if(creatingOffer.current){setOfferDialog(true);return;}
     if(market.connectionError&&!market.checking)market.reconnect();
-    setCreateError("");
     if(offerRevision&&!offerRevision.discarded){
+      setCreateError("");
       setOfferDraft(n=>n+1);
       setOfferRevision(undefined);
     }
@@ -166,14 +170,19 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     navigationVersion.current++;
     wallet.restWhenHidden(false);
   },[]);
-  const [creating, setCreating] = useState(false),
+  const [creating, setCreating] = useState<DraftStep>(false),
     [createError, setCreateError] = useState("");
+  const readPolicy=useCallback((refresh=false)=>{
+    if(refresh)setCreateError("");
+    return wallet.offerPolicy(refresh);
+  },[]);
   async function createOffer(terms:OfferTerms) {
     if(creatingOffer.current)return;
     creatingOffer.current=true;
     feedbackCue("commit");
     const session=identity.sessionActor,navigation=navigationVersion.current;
-    setCreating(true);setCreateError("");
+    setCreating("wallet");setCreateError("");
+    void loadTradeRoom().catch(()=>{});
     try {
       await wallet.prepareMarketplace();
       if(sessionRef.current!==session)return;
@@ -183,6 +192,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         verifyRate(terms.rate,readTradeDetails(offerRevision.trade).arbiter,true);
       }
       if(offerRevision&&!offerRevision.discarded){
+        setCreating("discard");
         const result=await wallet.tradeAction({trade:offerRevision.trade,action:"discard"});
         if(sessionRef.current!==session)return;
         if(result.trade)market.upsert(result.trade);
@@ -190,6 +200,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
           throw new Error(result.availabilityFailure??"Couldn’t confirm the original draft was closed. Try again.");
         setOfferRevision({...offerRevision,discarded:true});
       }
+      setCreating("save");
       const reply=await wallet.tradeStart(terms);
       if(reply.trade&&sessionRef.current===session){
         market.rememberActor(reply.trade.id,reply.trade.maker);
@@ -397,7 +408,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
               !online
                 ? "Offline"
                 : route==="Home"||route==="Settings"
-                  ? identity.connected ? "Wallet connected" : "Opening wallet"
+                  ? identity.connected ? "Wallet connected" : identity.preparation?.phase==="paused" ? "Wallet connection paused" : "Opening wallet"
                   : updatesConnected ? "Updates connected" : "Connecting to updates"
             }
           />
@@ -424,7 +435,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         )}
         <div hidden={route !== "Home" && route !== "Settings"&&!receivingForTrade}>
           <WalletPanel key={identity.accountID}
-            state={identity}
+            state={identity} online={online}
             hideAmounts={hideHomeAmounts}
             onToggleAmounts={onToggleAmounts}
             dismissRestore={dismissRestore}
@@ -433,7 +444,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
             topUp={receivingForTrade} onTopUp={setFunding}
             settingsSection={settingsSection} onSettings={openSettingsScreen}
             onMarket={direction => {setMarketFilter(filter=>({...filter,direction}));setPage("Market");}}
-            onCreateOffer={openOffer}
+            onCreateOffer={openOffer} draftPending={!!creating}
             priorities={market.priorities}
             liveTrades={route === "Home" ? tradesInProgress.slice(0, 5) : []}
             publicOffers={route === "Home" ? publicOffers.slice(0, 5) : []}
@@ -569,7 +580,8 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         </div>
       </main>
       {offerOpened&&<Suspense fallback={<p role="status">Opening offer form…</p>}>
-        <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog} onClose={()=>setOfferDialog(false)} account={identity.accountID}
+        <OfferWizard readRate={readMarketRate} readPolicy={readPolicy} revision={offerRevision} key={`${identity.accountID??"locked"}:${offerDraft}`} open={offerDialog}
+          onClose={()=>{if(creatingOffer.current)navigationVersion.current++;setOfferDialog(false);}} account={identity.accountID}
           automaticSaleFunding={identity.automaticSaleFunding} presetStore={wallet.offerPresets} onPrepare={wallet.prepareTrade} onCreate={createOffer} creating={creating} error={createError}/>
       </Suspense>}
 

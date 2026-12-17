@@ -1,4 +1,4 @@
-import {fetchRate,fetchWindowPolicies} from "../src/trade/client";
+import {fetchRate} from "../src/trade/client";
 import {useState} from "react";
 import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
@@ -49,15 +49,15 @@ export async function templateFixture(){
    if(values&&held?.entered&&held.fail)throw Error("Fixture save refused before transaction admission.");
   });
  });
+ const readPolicy=async()=>labOfferPolicy;
  wallet.service=async(operation,payload)=>{
-  const result=operation==="configuration"?labOfferPolicy:
-   operation==="rates"?{currency:(payload as {currency:string}).currency,rate:"100000",source:"market",as_of:new Date().toISOString(),signature:"0".repeat(128)}:undefined;
+  const result=operation==="rates"?{currency:(payload as {currency:string}).currency,rate:"100000",source:"market",as_of:new Date().toISOString(),signature:"0".repeat(128)}:undefined;
   if(!result)throw Error("Unexpected fixture service call");
   return {protocol:"arket.service.v1",network:"mutinynet",service:"fixture",id:"fixture",operation,digest:"",status:200,payload:JSON.stringify(result)} as Awaited<ReturnType<typeof wallet.service>>;
  };
  let show!:(account:string,open:boolean)=>void;
  function Screen(){const [scope,setScope]=useState({account:"A",open:false,draft:0});show=(account,open)=>{if(activeAccount!==account){activeAccount=account;session++;}setScope(old=>({...old,account,open}));};
-  return <OfferWizard readRate={fetchRate} readPolicy={fetchWindowPolicies} key={`${scope.account}:${scope.draft}`} {...scope} presetStore={stores.get(scope.account)} creating={false} error="" onCreate={async()=>{stats.offers++;setScope(old=>({...old,open:false,draft:old.draft+1}));}} onClose={()=>show(scope.account,false)}/>;
+  return <OfferWizard readRate={fetchRate} readPolicy={readPolicy} key={`${scope.account}:${scope.draft}`} {...scope} presetStore={stores.get(scope.account)} creating={false} error="" onCreate={async()=>{stats.offers++;setScope(old=>({...old,open:false,draft:old.draft+1}));}} onClose={()=>show(scope.account,false)}/>;
  }
  flushSync(()=>root.render(<Screen/>));
  return {stats,saved:(account:string)=>offerPresets(keys.get(account)!),failRead:()=>{failed=true;},holdRead:()=>readGate=gate(),holdWrite:(fail=false)=>{writeGate=gate();writeGate.fail=fail;return writeGate;},

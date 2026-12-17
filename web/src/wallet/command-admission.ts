@@ -7,7 +7,7 @@ import {timings} from "./timings";
 // admitted; configure/connect can be abandoned at either point.
 const handoverReads=new Set<WalletCommand["method"]>(["inspect","unlock","create","restore","protect","reveal","deviceVaultKey",
   "activity","destination","recovery","discover","restoreReservations","prepareExits","tradeIDs","tradeIdentity","authorize",
-  "reviewTrade","serviceWatch","service","caseChat","offerPresets","tradeUpdateRead","cacheTrades","lightningDetails",
+  "reviewTrade","serviceWatch","service","caseChat","offerPolicy","offerPresets","tradeUpdateRead","cacheTrades","lightningDetails",
   "quoteLightning","tradeObserved","retryBackups","retryReputation","networkChanged","resume","lock"]);
 export function handoverAdmission(method:WalletCommand["method"]){
   if(method==="connect"||method==="configure")return "interruptible";

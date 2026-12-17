@@ -358,7 +358,7 @@
   .trade-detail > :is(.detail-navigation, .trade-introduction, .trade-terms, .trade-actions, .trade-chat-area, .dispute-evidence, .disclosure, .settings-section) {
     padding-inline: 0;
   }
-  .trade-detail > :is(.trade-room-instructions, .trade-action-feedback) { width: 100%; }
+  .trade-detail > .trade-room-instructions { width: 100%; }
   .trade-introduction { --trade-portrait: 52px; padding-block: var(--s3); }
   .trade-introduction.is-conversation { --trade-portrait: 44px; gap: var(--s2); padding-block: var(--s3); }
   .trade-personas { gap: var(--s3); }

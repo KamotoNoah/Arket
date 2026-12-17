@@ -1,5 +1,26 @@
 import { useEffect, useState } from "react";
 
+// Wake only when the guidance changes. A late timer (e.g. after suspension)
+// jumps straight to the current threshold instead of replaying stale hints.
+const progressDelays=[300,2000,8000,20000] as const;
+export function useProgressDelay(active:boolean){
+  const [delay,setDelay]=useState<0|typeof progressDelays[number]>(0);
+  useEffect(()=>{
+    if(!active){setDelay(0);return;}
+    const start=performance.now();
+    let timer:ReturnType<typeof setTimeout>;
+    const update=()=>{
+      const elapsed=performance.now()-start;
+      const next=progressDelays.find(ms=>ms>elapsed);
+      setDelay(progressDelays.findLast(ms=>ms<=elapsed)??0);
+      if(next)timer=setTimeout(update,Math.ceil(next-elapsed));
+    };
+    update();
+    return ()=>clearTimeout(timer);
+  },[active]);
+  return active?delay:0;
+}
+
 // A deadline is only useful as "how long do I have". The absolute time stays
 // beside it; nothing here invents a duration for a missing timestamp.
 export function useNow(intervalMs = 30_000, nextChangeAt?: number): number {

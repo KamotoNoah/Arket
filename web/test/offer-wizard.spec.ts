@@ -2,7 +2,7 @@ import {test,expect} from "@playwright/test";
 import {createWallet,unlockWallet,setAutomaticSaleFunding} from "./helpers";
 import {navigate,confirmOffer,prepareOfferReview,openSettingsSection,chooseOfferCurrency,replaceOfferMethod} from "../../scripts/live-browser";
 import {boardingFixture} from "./boarding-fixture";
-import {validFundingWindow} from "../src/trade/terms";
+import {DEFAULT_ECONOMICS,validFundingWindow} from "../src/trade/terms";
 import {uiCapture} from "./ui-review";
 
 test("wallet accepts every funding duration advertised by the coordinator",async()=>{
@@ -18,6 +18,47 @@ test("wallet accepts every funding duration advertised by the coordinator",async
    for(const seconds of policy.choices)expect(validFundingWindow(seconds),group+" funding window "+seconds).toBe(true);
   }
  }finally{await fixture.close();}
+});
+
+test("explicit settings retries repair invalid policy and a refused draft without resubmitting it",async({page})=>{
+ test.setTimeout(60000);
+ const f=await boardingFixture();
+ try{
+  const config=await f.configuration();
+  let reads=0;
+  f.serviceHook(async(request,phase)=>{
+    if(phase!=="request"||request.operation!=="configuration")return;
+    reads++;
+    if(reads===1)await f.fulfillService(request,200,{...config,offerLimits:undefined});
+    else if(reads===2)await f.fulfillService(request,200,{...config,economics:{...DEFAULT_ECONOMICS,makerFeeBps:75}});
+    else return;
+    return false;
+  });
+  await page.goto(f.url);await createWallet(page,false);
+  await page.getByRole("button",{name:"Create offer",exact:true}).click();
+  const dialog=page.getByRole("dialog",{name:"Create an offer"});
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  await expect(dialog).toContainText("Could not load fees");
+  expect(reads).toBe(1);
+  await dialog.getByRole("button",{name:"Try again",exact:true}).click();
+  await expect(dialog.getByLabel("Amount (USD)",{exact:true})).toBeVisible();
+  await dialog.getByRole("button",{name:"Back",exact:true}).click();
+  await prepareOfferReview(page,{minimum:"100"});
+  const fee=dialog.getByText("Platform fee",{exact:true}).locator("..");
+  await expect(fee).toContainText("0.75%");
+  await confirmOffer(page);
+  await expect(dialog).toContainText("trade limits or fees changed");
+  expect(reads).toBe(2);
+  await dialog.getByRole("button",{name:"Refresh market settings"}).click();
+  await expect(fee).toContainText("0.5%");
+  await expect(dialog.getByRole("region",{name:"Offer review"})).toContainText("$100.00");
+  expect(reads).toBe(3);
+  expect(f.serviceCalls.filter(call=>call.action==="draft")).toHaveLength(1);
+  await confirmOffer(page);
+  await expect(page.getByRole("complementary",{name:"Trade room"})).toBeVisible();
+  expect(f.serviceCalls.filter(call=>call.action==="draft")).toHaveLength(2);
+  expect(f.calls.submitArk).toBe(0);
+ }finally{await f.close();}
 });
 
 test("automatic sale funding is off by default and follows the current fixed sale quote",async({page})=>{
@@ -236,13 +277,21 @@ test("named offer templates reopen as editable drafts without carrying consent o
  const f=await boardingFixture(),context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
  try{
   await page.goto(f.url);await createWallet(page);await navigate(page,"Home");
+  const reads=(operation:string)=>f.serviceCalls.filter(call=>call.operation===operation).length;
+  await expect.poll(()=>reads("configuration")).toBeGreaterThan(0);
+  const startup=reads("configuration");
   await page.getByRole("button",{name:"Create offer",exact:true}).click();
   const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
+  await expect.poll(()=>reads("rates")).toBe(1);
+  expect(reads("configuration")).toBe(startup);
+  expect(reads("command")).toBe(0);
   const templates=dialog.getByRole("region",{name:"Offer presets",exact:true});
   const saveFirst=dialog.getByRole("button",{name:"Save this order as preset",exact:true});
   const manage=dialog.getByRole("button",{name:"Manage templates",exact:true});
   await expect(templates).toHaveCount(0);
   await prepareOfferReview(page,{role:"seller",minimum:"100.00",maximum:"200.00"});
+  expect(reads("rates")).toBe(1);
+  expect(reads("command")).toBe(0);
   await expect(saveFirst).toBeEnabled();
   await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
   await expect(manage).toHaveCount(0);
@@ -254,7 +303,7 @@ test("named offer templates reopen as editable drafts without carrying consent o
   await dialog.getByLabel("Template name").fill("Weekend range");
   await dialog.getByRole("button",{name:"Save",exact:true}).click();
   await expect(dialog.getByLabel("Offer template",{exact:true})).not.toHaveValue("");
-  const id=await dialog.getByLabel("Offer template",{exact:true}).inputValue(),reads=f.serviceCalls.filter(call=>call.operation==="rates").length;
+  const id=await dialog.getByLabel("Offer template",{exact:true}).inputValue();
   await dialog.getByRole("button",{name:"Edit payment and amount",exact:true}).click();
   await dialog.getByRole("button",{name:"Back",exact:true}).click();
   const side=await dialog.getByRole("region",{name:"Offer side",exact:true}).boundingBox();
@@ -263,8 +312,8 @@ test("named offer templates reopen as editable drafts without carrying consent o
   await dialog.getByLabel("Offer template",{exact:true}).selectOption("");await dialog.getByLabel("Offer template",{exact:true}).selectOption(id);
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog.getByLabel("Minimum amount (USD)")).toHaveValue("100.00");await expect(dialog.getByLabel("Maximum amount (USD)")).toHaveValue("200.00");
-  expect(f.serviceCalls.filter(call=>call.operation==="rates").length).toBe(reads);
-  expect(f.serviceCalls.filter(call=>call.operation==="command")).toHaveLength(0);
+  expect(reads("rates")).toBe(1);
+  expect(reads("command")).toBe(0);
   await page.reload();await unlockWallet(page);await navigate(page,"Home");await page.getByRole("button",{name:"Create offer",exact:true}).click();
   await expect(dialog.getByLabel("Offer template").locator("option")).toHaveCount(2);
   await dialog.getByLabel("Offer template").selectOption(id);

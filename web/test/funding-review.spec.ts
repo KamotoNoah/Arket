@@ -26,6 +26,9 @@ test("funding reviews recheck eligibility before and after wallet preparation",a
   }
   for(const changed of ["terms","session","actor","pending","removed"] as const)await check(changed,{calls:[],preparations:1});
   await check("match",{calls:["match"],preparations:1});
+  await check("late-pairing",{release:true,stale:false});
+  await check("pending-match",{calls:["match"],preparations:1,unavailable:false,entry:false,editable:false,
+    amounts:expect.stringMatching(/\$80\.00 USD.*80,000 sats/),status:expect.stringContaining("Funds locked")});
   await check("reprice",{calls:[],preparations:1,reprice:true});
   await check("retry",{calls:["publish"],expired:true,entry:false,retry:false});
   await check("receive",{calls:[],receiving:false,confirm:true});

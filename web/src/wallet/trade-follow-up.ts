@@ -13,7 +13,8 @@ const covers=(result:Trade,latest:Trade)=>result.id===latest.id&&BigInt(result.r
 const nextRetry=(failures:number)=>Date.now()+Math.min(500*2**failures,60000);
 
 export function retainTradeFeedback(previous:WalletState["tradeFeedback"],progress:TradeProgress):NonNullable<WalletState["tradeFeedback"]>{
-  const {trade:_,...feedback}=progress;
+  const {trade,...message}=progress;
+  const feedback=trade&&message.pending?{...message,phase:trade.state}:message;
   const entries=Object.entries(previous??{}).filter(([id])=>id!==feedback.id);
   // Trade records own verified milestones. Never evict live feedback to keep recent terminal text.
   return Object.fromEntries([...entries.filter(([,value])=>value.pending),...entries.filter(([,value])=>!value.pending).slice(-15),[feedback.id,feedback]]);
@@ -188,9 +189,8 @@ export function tradeFollowUp(options:{
   return {
     observe,
     acceptProgress,
-    // Release starts immediately on its own receipt, without waiting for
-    // the room or the projection. Other commands can advance existing work.
-    update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"),
+    // Act on an approval receipt without waiting for a projection round trip.
+    update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"&&action!=="refund"),
     defer,
     wake,
     close(){closed=true;active=undefined;deferred=undefined;clearTimeout(timer);pending.clear();watches.clear();},

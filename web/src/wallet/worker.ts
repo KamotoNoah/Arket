@@ -42,7 +42,7 @@ import {
   all as allMarket,
   pendingCommands,
 } from "../trade/storage";
-import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, walletNetwork } from "./ark";
+import { connectArk, arkOnlyHistory, localArkSnapshot, configureWalletNetwork, readOfferPolicy, useCachedWalletNetwork, sdkContracts, sdkWalletRepository, sdkIntents, sdkPending, observeArkFinalization, onchainAddress, walletNetwork } from "./ark";
 import { standingOwner, type StandingOwner } from "./standing-store";
 import {assertSdkOutpointsUnlocked} from "./input-exclusions";
 import {
@@ -495,7 +495,7 @@ async function adopt(phrase: string) {
       automaticSaleFunding: autoFundSales,
       discoveryRequired: settings.discoveryRequired,
       marketRecoveryRequired: settings.marketRecoveryRequired,
-      ...(saved?{address:saved.address,totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
+      ...(saved?{totalSats:saved.totalSats,availableSats:saved.availableSats,reservedSats:saved.reservedSats,
         recoverableSats:saved.recoverableSats,pendingRecoverySats:saved.pendingRecoverySats,
         belowMinimum:saved.belowMinimum}:{}),
     };
@@ -525,10 +525,18 @@ function applyNetworkFlags(){
     bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance,...(recoveryReaders?.active||!walletNetwork.recoveryRelays?{}:{relays:validateReplicas(walletNetwork.recoveryRelays)}) };
   self.postMessage({state});
 }
-async function refreshConfigurationView(owner:WalletKeys){
+function refreshConfigurationView(owner:WalletKeys){
   applyNetworkFlags();attachReplicas();
-  try { if(keys===owner) state = { ...state, standing: await standingFor().projection() }; }
-  catch { if(keys===owner) state = { ...state, standing: undefined }; }
+  void refreshStanding(owner);
+}
+// Reputation is independent of opening Ark. Never restore an old state snapshot
+// over a newer balance, issuer, or trade outcome when the local read finishes.
+async function refreshStanding(owner:WalletKeys){
+  const issuer=walletNetwork.standingKeys,previous=state.standing;
+  let projection;
+  try{projection=await standingFor().projection();}catch{}
+  if(keys!==owner||walletNetwork.standingKeys!==issuer||state.standing!==previous)return;
+  state={...state,standing:projection};self.postMessage({state});
 }
 function attachReplicas(){
   if(!keys||!financialJournal)return;
@@ -643,7 +651,7 @@ async function openWallet(owner:WalletKeys,coordinator:WriterSession) {
         activityChanged();
         state={...state,...snapshot,connected:true,boardingEnabled:walletNetwork.boardingEnabled,lightningEnabled:walletNetwork.lightningEnabled,
           bitcoinDisputesAcceptance:walletNetwork.bitcoinDisputesAcceptance};
-        cacheSnapshot({accountID:owner.accountID,address:snapshot.address,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
+        cacheSnapshot({accountID:owner.accountID,totalSats:snapshot.totalSats,availableSats:snapshot.availableSats,
           reservedSats:snapshot.reservedSats,recoverableSats:snapshot.recoverableSats,
           pendingRecoverySats:snapshot.pendingRecoverySats,belowMinimum:snapshot.belowMinimum});
         startWalletMaintenance();
@@ -875,7 +883,7 @@ async function handleTradeCommand(command: Extract<WalletCommand,{method:"tradeS
   }
 }
 
-async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
+async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"marketIdle"|"resume"|"receiveView"|"retryTorRelay"|"destination"|"tradeObserved"|"offerPolicy"|"offerPresets"|"tradeUpdateRead"|"deviceVaultKey"}>, display?:(reply:WalletReply)=>void): Promise<WalletReply> {
   if(command.method==="reviewTrade"){if(!admission.foreground)await trades().review(command.trade);return {};}
   if(command.method==="serviceWatch")throw new Error("Market observations use the session owner.");
   if(command.method==="service")throw new Error("Service requests use the session owner.");
@@ -947,17 +955,10 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
   if (state.status !== "unlocked")
     throw new Error("Save your recovery phrase first.");
   if (command.method === "configure") {
+    const owner=keys;
     await configureWalletNetwork();
-    applyNetworkFlags();
-    // The standing self-view projects this wallet's verified pass or its
-    // explicit New state: the mandatory path always has one answer.
-    if (keys) {
-      try { state = { ...state, standing: await standingFor().projection() }; }
-      catch { state = { ...state, standing: undefined }; }
-    }
-    attachReplicas();
-    // Subscriptions follow the unlocked session and its members, not the
-    // optional archive audit: configure alone starts receiving.
+    if(keys!==owner)throw new Error("Wallet session changed.");
+    refreshConfigurationView(owner);
     return { state };
   }
   if(command.method==="quoteLightning"||command.method==="payLightning"){
@@ -1993,8 +1994,10 @@ self.onmessage = (
     return;
   }
   // Observer/persona grants sign session challenges, never spending intent.
-  // Local access reads must remain available during SDK scans/financial waits.
-  if((command.method==="tradeChat"&&command.text===undefined&&!!connection)||command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"){
+  // Chat signs and saves its own command, never a wallet spend. Its delivery
+  // queue and guarded reads can run while Ark is securing this trade.
+  if((command.method==="tradeChat"&&!!connection)||command.method==="authorize"||command.method==="tradeIdentity"||command.method==="tradeIDs"||command.method==="reviewTrade"){
+    if(command.method==="tradeChat"&&command.text!==undefined)writer?.checkLease();
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
       ()=>handle(command,command.method==="tradeIDs"?display=>self.postMessage({id,display}):undefined),()=>"Trade access is unavailable. Unlock or reconnect to retry.","Trade access is unavailable. Unlock or reconnect to retry.");
     return;
@@ -2046,6 +2049,12 @@ self.onmessage = (
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
       async guard=>{await cachedTrades(owner,command.trades,guard);return {};},
       ()=>"Could not save these trades for this device.","Could not save these trades for this device.");
+    return;
+  }
+  if(command.method==="offerPolicy"){
+    admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>captureSession(),
+      async guard=>({offerPolicy:await readOfferPolicy(!!command.refresh,guard)}),
+      ()=>"The market settings are unavailable.");
     return;
   }
   if(command.method==="offerPresets"){

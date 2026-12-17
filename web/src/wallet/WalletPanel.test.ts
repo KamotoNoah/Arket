@@ -16,6 +16,29 @@ Object.assign(globalThis,{React});
 const homeControls={hideAmounts:false,onToggleAmounts(){}};
 import type {WalletState} from "./types";
 
+test("a saved balance keeps its scene and never grants permission to spend",()=>{
+  Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
+  const render=(online:boolean,phase:"connecting"|"paused",connected=false)=>{
+    const state:WalletState={status:"unlocked",connected,totalSats:"42241",availableSats:"42000",
+      preparation:{phase,message:phase==="paused"?"Wallet provider unavailable.":undefined}};
+    const html=renderToStaticMarkup(React.createElement(WalletPanel,{...homeControls,state,online,
+      view:"wallet",onSettings(){},onMarket(){},onCreateOffer(){}})).split('class="settings-page"')[0];
+    assert.match(html,/data-illustrated="true".*Last known balance.*42,000/);
+    assert.doesNotMatch(html,/42,241|Last checked balance|Your wallet is empty/);
+    const buttons=[...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+    for(const label of ["Send","Receive","Buy Bitcoin","Create offer"]){
+      const control=buttons.find(button=>button[2].replace(/<[^>]*>/g,"").trim().startsWith(label));
+      assert.ok(control,label);
+      assert.equal(/\bdisabled/.test(control[1]),label==="Send",label);
+    }
+    return html;
+  };
+  assert.match(render(true,"connecting"),/Updating balance/);
+  assert.match(render(true,"paused"),/Wallet provider unavailable.*Retry connection/);
+  for(const offline of [render(false,"paused"),render(false,"connecting",true)])
+    assert.doesNotMatch(offline,/Updating balance|Wallet provider unavailable|Retry connection/);
+});
+
 test("an unknown balance stays pending rather than zero, and a failed preparation stops loading with a retry",()=>{
   Object.defineProperty(globalThis,"location",{value:{origin:"http://localhost"},configurable:true});
   for(const failed of [false,true]){

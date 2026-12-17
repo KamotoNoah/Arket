@@ -82,8 +82,7 @@ export function useTradeUpdates(actor:string|undefined,visibleTrade:string|undef
       owner.seen.set(row.trade_id,row.seq);
       if(away)continue;
       audible.push(row);
-      if(presentTradeUpdate(row).attention&&
-        (visible.current!==row.trade_id||row.action==="chat"))attention.push(row);
+      if(visible.current!==row.trade_id&&presentTradeUpdate(row).attention)attention.push(row);
     }
     if(audible.length)soundUpdates(audible);
     setRecent(old=>{

@@ -5,10 +5,15 @@ import {closedTrade} from "./view";
 
 type Role = Trade["maker_role"];
 
-// Match and seller release must progress without an open room. Renewal
-// has its own authorization checks, independent of who runs ordinary sync.
-export function syncOwner(trade:Trade,role:Role){
-  return trade.state==="matched" || trade.state==="releasing" && role==="seller" ? "worker" : "room";
+// The seller executes an agreed payout. Early cancellation has independent
+// return legs and must never be mistaken for the two-party agreement.
+function sellerPayout(trade:Trade,d?:TradeDetails){
+  return trade.state==="releasing" || trade.state==="refunding" && !!trade.details &&
+    (d??readTradeDetails(trade)).outcome==="refund";
+}
+
+export function syncOwner(trade:Trade,role:Role,payout=sellerPayout(trade)){
+  return trade.state==="matched" || payout && role==="seller" ? "worker" : "room";
 }
 
 // An early return can finish one participant's trade while the other waits.
@@ -31,9 +36,9 @@ export function followUpFor(trade:Trade,role?:Role){
   const watch=at!==undefined && d ? {at,generation:d.generation} : undefined;
   const renew=needsEscrowRenewal(trade,d);
   const replace=needsRenewedPayout(trade,d);
-  const releasing=trade.state==="releasing";
+  const payout=sellerPayout(trade,d);
   let action:"sync"|"renew_escrow"|undefined;
-  if(role && syncOwner(trade,role)==="worker")action="sync";
+  if(role && syncOwner(trade,role,payout)==="worker")action="sync";
   else if(role && (renew || replace && role==="buyer"))action="renew_escrow";
 
   // Give the maker a chance to complete pairing before the taker tries.
@@ -43,8 +48,8 @@ export function followUpFor(trade:Trade,role?:Role){
     ? Math.min(Date.now()+2000,d.fundingDeadline*1000) : 0;
 
   // Keep one transition past active work to reconcile its last receipt
-  // and remove obsolete timers. A buyer checks receipts during release.
-  const track=trade.state==="matched" || releasing || !!watch || renew || replace;
+  // and remove obsolete timers. A buyer checks receipts during settlement.
+  const track=trade.state==="matched" || payout || !!watch || renew || replace;
   const notify=track || trade.state==="adjudicating" || !!d && !!retentionFor(trade,d);
-  return {action,watch,retryAt,track,notify,start:!!action || releasing};
+  return {action,watch,retryAt,track,notify,start:!!action || payout};
 }

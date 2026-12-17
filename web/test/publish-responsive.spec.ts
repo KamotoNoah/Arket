@@ -122,7 +122,8 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   funding.release();
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='pair_bond')).toBe(true);
   await expect(chat).toBeVisible();
-  await expect(paid).toBeDisabled();
+  await expect(paid).toHaveCount(0);
+  await expect(chat).toContainText("Do not send any payment yet.");
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
   releaseChat();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();
@@ -131,7 +132,9 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect(terms).toContainText('100,000');
   releasePairing();
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='payout')).toBe(true);
-  await expect(paid).toBeDisabled();
+  await expect(paid).toHaveCount(0);
+  await expect(maker.locator('#trade-next-action')).toContainText('Deposits locked');
+  await expect(maker.locator('#trade-next-action')).toContainText('preparing the payout approval');
   releasePayout();
   await expect(actions).toHaveAttribute('data-trade-state','funded');
   await expect(paid).toBeEnabled();
@@ -354,7 +357,7 @@ for(const recover of ['immediately','after a later confirmation','after reload']
      f.hideArkPending(true);f.loseArkSubmitReply();
     }finally{principal.release();}
     await expect.poll(()=>f.calls.pendingArk,{timeout:20000}).toBeGreaterThan(pendingReads);
-    await expect(taker.getByRole('button',{name:/^I've sent /})).toBeDisabled();
+    await expect(taker.getByRole('button',{name:/^I've sent /})).toHaveCount(0);
     expect(f.calls.submitArk).toBe(3);expect(f.calls.finalizeArk).toBe(2);
     expect(details(await f.trade(id)).locks.map(lock=>lock.role).sort()).toEqual(["maker_bond","taker_bond"]);
     f.hideArkPending(false);

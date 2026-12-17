@@ -78,7 +78,7 @@ test("a confirmed early return wakes both projections but only its owner claims 
 test("other trades cannot replace a pending trade's feedback or retain its signed trade payload",()=>{
   let feedback=retainTradeFeedback(undefined,{id:"first",stage:"Securing your contribution",pending:true,trade:trade("first","1")});
   for(let i=0;i<25;i++)feedback=retainTradeFeedback(feedback,{id:`other-${i}`,stage:"Checked trade",pending:false});
-  assert.deepEqual(feedback.first,{id:"first",stage:"Securing your contribution",pending:true});
+  assert.deepEqual(feedback.first,{id:"first",stage:"Securing your contribution",pending:true,phase:"matched"});
   assert.equal(Object.keys(feedback).length,17);
   feedback=retainTradeFeedback(feedback,{id:"first",stage:"Checking your trade",pending:false,error:"Continue your saved action"});
   assert.equal(feedback.first.error,"Continue your saved action");
@@ -193,16 +193,25 @@ test("closing a session drops unfinished follow-up feedback on success or failur
   }
 });
 
-test("release receipt starts wallet follow-up without a mounted trade room",async()=>{
+for(const action of ["refund","release"] as const)test(`${action} receipt starts wallet follow-up without a mounted trade room`,async()=>{
   const queue:(()=>Promise<void>)[]=[], calls:string[]=[];
-  const approved:Trade={...trade("sale","4"),state:"releasing"};
+  const approved:Trade={...trade("sale","4"),state:action==="refund"?"refunding":"releasing",details:JSON.stringify({outcome:action})};
   const session=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:work=>queue.push(work),failed:(_,error)=>{throw error;},
-    sync:async value=>{calls.push(value.id);return {...value,revision:"5",state:"completed"};}});
+    sync:async value=>{calls.push(value.id);return {...value,revision:"5",state:action==="refund"?"refunded":"completed"};}});
   try{
-    session.update(approved,"release");session.observe(approved);
+    session.update(approved,action);session.observe(approved);
     await queue.shift()!();
     assert.deepEqual(calls,["sale"]);
     assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
+test("neither a cancellation proposal nor an early return starts an agreed refund",()=>{
+  const session=tradeFollowUp({role:()=>"seller",busy:()=>false,enqueue:()=>assert.fail("unexpected payout"),
+    sync:async value=>value,failed:(_,error)=>{throw error;}});
+  try{
+    session.observe({...trade("sale","3"),state:"cancelling",details:"{}"});
+    session.observe({...trade("sale","4"),state:"refunding",details:JSON.stringify({outcome:"early_refund"})});
   }finally{session.close();}
 });
 

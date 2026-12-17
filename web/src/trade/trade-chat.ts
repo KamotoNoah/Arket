@@ -3,7 +3,7 @@ import type {ChatResult,WalletReply} from "../wallet/types";
 import type {TradeDetails} from "./model";
 
 type Message=NonNullable<WalletReply["messages"]>[number];
-type Draft={text:string;saving?:boolean;pending?:Message[];refused?:Message[];error?:string};
+type Draft={text:string;saving?:Message;pending?:Message[];refused?:Message[];error?:string};
 type History={admission:string;rows:Message[];cursor:string};
 export type ChatWallet=Pick<typeof import("../wallet/client").wallet,"tradeChat"|"watchTradeChat"|"sendTradeChat">;
 type ChatRead={
@@ -16,6 +16,12 @@ type ChatRead={
   onMessage:()=>void;
 };
 const empty:Draft={text:""};
+
+function unsent(draft:Draft,message:Message,error:string):Draft{
+  return draft.text
+    ? {...draft,error,refused:[...(draft.refused??[]),message]}
+    : {...draft,error,text:message.text};
+}
 
 // A new set of locks needs fresh admission, but the same two personas keep
 // their draft and cursor. Frozen chat always starts from the complete history.
@@ -35,6 +41,7 @@ export function tradeChats(){
   const history=new Map<string,History>();
   const viewers=new Map<string,(delivered?:boolean)=>void>();
   const stopDelivery=new WeakMap<Message,()=>void>();
+  let localID=0;
 
   function update(key:string,change:(draft:Draft)=>Draft,delivered=false){
     const old=drafts.get(key)??empty;
@@ -52,8 +59,7 @@ export function tradeChats(){
       if(!message)return old;
       if(result.status==="delivered")
         return {...old,pending:pending.map(row=>row===message?{...row,pending:false}:row)};
-      return {...old,pending:pending.filter(row=>row!==message),error:result.message,
-        ...(old.text?{refused:[...(old.refused??[]),message]}:{text:message.text})};
+      return unsent({...old,pending:pending.filter(row=>row!==message)},message,result.message);
     },result.status==="delivered");
   }
 
@@ -92,11 +98,14 @@ export function tradeChats(){
     let again=false,attempt=0,timer:ReturnType<typeof setTimeout>|undefined;
     let listener:(()=>void)|undefined;
 
+    let transcript:Message[]|undefined,outgoing:Message[]|undefined,saving:Message|undefined,messages:Message[]=[];
     function view(){
       const draft=drafts.get(key)??empty;
-      const messages=draft.pending?.length
-        ? [...rows,...draft.pending.filter(message=>!rows.some(row=>row.id===message.id))]
-        : rows;
+      // Typing the next draft shouldn't rebuild or scroll the transcript.
+      if(transcript!==rows||outgoing!==draft.pending||saving!==draft.saving){
+        transcript=rows;outgoing=draft.pending;saving=draft.saving;
+        messages=outgoing?.length||saving?rows.concat(outgoing??[],saving??[]):rows;
+      }
       return {draft,messages,loaded,admission,error};
     }
     let snapshot=view();
@@ -200,24 +209,30 @@ export function tradeChats(){
       void refresh(admissionOnly);
     }
 
-    async function send(){
+    async function send(retryID?:string){
       const read=current;
       const draft=drafts.get(key);
-      if(!read||frozen||admission!==read.admission||!draft?.text.trim()||draft.saving)return;
-      const value=draft.text;
-      update(key,old=>({...old,saving:true,error:undefined}));
+      if(!read||frozen||admission!==read.admission||!draft||draft.saving)return;
+      const retry=retryID?draft.refused?.find(message=>message.id===retryID):undefined;
+      const value=retryID?retry?.text:draft.text;
+      if(!value?.trim())return;
+      // A local bubble is not a saved command. Only the worker can assign a
+      // signed ID and own retries after the durable write.
+      const local={id:`local:${++localID}`,actor,text:value.trim(),pending:true};
+      update(key,old=>({...old,saving:local,error:undefined,
+        ...(retry?{refused:old.refused?.filter(message=>message!==retry)}:{text:""})}));
       const delivery=watchDelivery(key,read.trade.id,read.wallet);
       try{
         const {id}=await read.wallet.sendTradeChat(read.trade,value);
         const confirmed=rows.some(row=>row.id===id)||history.get(key)?.rows.some(row=>row.id===id);
-        const message={id,actor,text:value.trim(),pending:true};
-        update(key,old=>({...old,saving:false,text:old.text===value?"":old.text,
+        const message={...local,id};
+        update(key,old=>({...old,saving:undefined,
           pending:confirmed?old.pending:[...(old.pending??[]),message]}));
         if(confirmed)delivery.stop();
         else delivery.bind(message);
       }catch{
         delivery.stop();
-        update(key,old=>({...old,saving:false,error:"Message couldn't be saved. Edit it or try sending again."}));
+        update(key,old=>unsent({...old,saving:undefined},{...local,text:value},"Message couldn't be saved. Edit it or try sending again."));
         return current?.admission===read.admission?"failed":undefined;
       }
     }

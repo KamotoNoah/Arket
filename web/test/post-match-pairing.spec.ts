@@ -96,7 +96,7 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     expect(terms.locks.map(lock=>lock.value)).toEqual([5000,makerRole==="buyer"?105000:5000]);
     expect(terms.pairingConsent).toBeUndefined();
     expect(terms.paymentReadyAt).toBeUndefined();
-    if(makerRole==="seller")await expect(taker.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+    if(makerRole==="seller")await expect(taker.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
     await expect(taker.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
     if(timeout){
       const submits=f.calls.submitArk,finalizations=f.calls.finalizeArk;
@@ -134,7 +134,9 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
       }
       return;
     }
-    await expect(taker.locator("#trade-next-action")).toContainText("Waiting for maker approval");
+    const security=taker.locator("#trade-next-action");
+    await expect(security).toContainText("Offer accepted");
+    await expect(security).toContainText(makerRole==="buyer"?"The buyer’s wallet secures the deposit automatically.":"Waiting for the seller to secure the trade.");
     if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("Do not send any payment yet");
     else await expect(taker.getByText("Do not send any payment yet",{exact:false})).toHaveCount(0);
     await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);

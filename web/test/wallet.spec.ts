@@ -95,7 +95,12 @@ test("a delayed offer reply preserves navigation and an opened trade survives re
     });
     await confirmOffer(page);
     const id=JSON.parse((await draft).payload).command.trade_id;
+    const saving=page.getByRole("dialog",{name:"Create an offer",exact:true});
+    await expect(saving.getByRole("button",{name:"Saving draft…"})).toBeDisabled();
+    await expect(saving.getByRole("status")).toContainText(/Saving your draft|Waiting for the marketplace/);
+    expect(f.calls.submitArk).toBe(0);
     await page.keyboard.press("Escape");
+    await expect(page.getByRole("button",{name:"Open pending offer"})).toBeEnabled();
     await navigate(page,"Market");await navigate(page,"Home");
     release();stop();
     await expect.poll(()=>cachedTradesSaved(page)).toBe(true);

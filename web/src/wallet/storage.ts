@@ -54,7 +54,6 @@ export async function walletDiscoveryComplete(account:string,value:string,comple
 }
 type CachedWalletSnapshot = {
   accountID: string;
-  address?: string;
   totalSats?: string;
   availableSats?: string;
   reservedSats?: string;

@@ -348,6 +348,7 @@
 .trade-actions:empty { padding: 0; border: 0; }
 .trade-next-action {
   color: var(--text);
+  scroll-margin-block: calc(var(--topbar, 56px) + var(--s3)) calc(84px + env(safe-area-inset-bottom));
   line-height: var(--type-leading-reading);
   font-size: var(--type-size-body);
   max-width: 640px;
@@ -357,11 +358,7 @@
   gap: var(--s2);
   width: min(100%, 560px);
   margin-inline: auto;
-}
-.trade-detail > .trade-action-feedback {
-  width: calc(100% - 2 * var(--s6));
-  max-width: 560px;
-  padding-block: var(--s3);
+  text-align: start;
 }
 .trade-progress-copy {
   display: flex;
@@ -427,12 +424,11 @@
 .trade-actions.is-conversation {
   padding-block: var(--s4);
   gap: var(--s3);
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 .trade-actions > .feedback { display: grid; gap: var(--s3); width: min(100%, 560px); margin: 0; text-align: left; }
 .trade-actions > .feedback .button { justify-self: start; }
 .trade-actions > .feedback strong { margin: 0; }
-.trade-actions > .disclosure { width: min(100%, 560px); text-align: left; }
 .trade-actions.is-passive {
   padding: 0;
   gap: 0;
@@ -457,9 +453,13 @@
   font-size: var(--type-size-meta);
   margin-top: var(--s1);
 }
+.trade-payment-hold {
+  margin-block-end: var(--s2);
+  color: var(--caution);
+  font-size: var(--type-size-label);
+}
 .chat-transcript {
-  max-height: clamp(160px, 30dvh, 280px);
-  min-height: 112px;
+  height: clamp(160px, 30dvh, 280px);
   overflow: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -468,7 +468,7 @@
   margin-bottom: var(--s4);
 }
 .chat-transcript.is-empty {
-  min-height: 0;
+  height: auto;
 }
 .chat-message {
   flex-shrink: 0;
@@ -857,7 +857,6 @@
   }
 }
 @media (max-width: 350px) {
-  .chat-transcript { max-height: clamp(112px, 25dvh, 220px); }
   /* A 320px phone has to show the blocking funding action without scrolling, so
      the room tightens its rhythm instead of shrinking the amounts. */
   .trade-introduction {
@@ -1166,7 +1165,7 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
   border-block-start: 0;
 }
 @media (max-width: 700px) {
-  .trade-detail > :is(.trade-room-instructions, .trade-action-feedback) { width: calc(100% - 2 * var(--s4)); }
+  .trade-detail > .trade-room-instructions { width: calc(100% - 2 * var(--s4)); }
   .trade-terms:has(> .trade-room-instructions) { padding-block-end: var(--s2); }
   .trade-terms > .trade-room-instructions { gap: var(--s1); padding-block-start: var(--s2); }
 }

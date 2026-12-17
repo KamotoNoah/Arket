@@ -880,6 +880,17 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
  }finally{serviceReply=original;f.close();}
 });
 
+test("an admitted chat saves locally before any network authorization",async()=>{
+ const keys=deriveKeys(newPhrase()),trade={id:crypto.randomUUID(),revision:"4"} as Trade;
+ try{
+  const commands=tradeCommands(keys,"01".repeat(32),undefined,async()=>{throw new Error("Offline");});
+  const saved=await commands.saveChat(trade,{cipher:"fixture",commitment:"fixture"});
+  assert.equal(saved.status,"pending");
+  assert.equal(saved.transport,undefined);
+  assert.deepEqual(await read("commands",saved.id),saved);
+ }finally{keys.lifecycles.fill(0);keys.recovery.fill(0);keys.coordination.fill(0);}
+});
+
 for(const code of ["chat_full","chat_closed","lost reply"] as const)test(`chat admission retains exact lost replies but retires proven rejection: ${code}`,async()=>{
  const keys=deriveKeys(newPhrase()),original=serviceReply,trade={id:crypto.randomUUID(),revision:"4"} as Trade;
  serviceReply=async path=>{

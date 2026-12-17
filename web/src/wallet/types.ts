@@ -148,7 +148,7 @@ export type WalletState = {
     phase:"review"|"running"|"broadcast"|"confirmed"|"paused";stage:string;error?:string};
   tradeProgress?:{id:string;stage:string;pending:boolean;funding?:boolean;trade?:import("../protocol").Trade;error?:string;
     takeRecovery?:"checking"|"returning"|"returned"|"refused";blocked?:"funds"|"wallet-payment"|"wallet-read"};
-  tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">>;
+  tradeFeedback?:Record<string,Omit<NonNullable<WalletState["tradeProgress"]>,"trade">&{phase?:import("../protocol").Trade["state"]}>;
   tradeSync?:{id:string;wake:number};
   timings?:typeof import("./timings").timings;
   payment?: { id:string;address:string;amount:string;observed:boolean };
@@ -169,6 +169,7 @@ export type WalletCommand =
  | {method:"lock"|"lockForRestart"}
  | {method:"yieldWriter";account:string}
  | {method:"cacheTrades";trades:import("../protocol").Trade[]}
+ | {method:"offerPolicy";refresh?:boolean}
  | {method:"offerPresets";values?:import("../trade/presets").OfferPreset[]}
  | {method:"tradeUpdateRead";mark?:import("./storage").TradeUpdateMark}
  | {method:"serviceWatch";watch:string;after?:string}
@@ -239,6 +240,7 @@ export type WalletReply = {
   lightningInvoiceID?:string;
   receiverLnurl?:string;
  reload?:{ticket:string;capsule:import("./reload-session").ReloadCapsule};
+ offerPolicy?:import("../trade/offer-limits").OfferTimingPolicy;
  offerPresets?:import("../trade/presets").OfferPreset[];
  tradeUpdateRead?:import("./storage").TradeUpdateRead;
  service?:import("../service").ServiceResponse;

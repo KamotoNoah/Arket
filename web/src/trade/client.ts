@@ -1,5 +1,4 @@
 import {satsForFiat,type ExchangeRate} from "./catalog";
-import {offerPolicy,type OfferTimingPolicy} from "./offer-limits";
 import {freshRate,takeRateDeadline} from "./rates";
 import { wallet } from "../wallet/client";
 import {serviceTiming} from "../wallet/timings";
@@ -59,12 +58,4 @@ export function marketRates(read=fetchRate){
   signal.throwIfAborted();
   return rate;
  };
-}
-
-// Per-speed-class trade window policy published by the coordinator. The
-// wizard uses the authenticated advertised policy; no local fallback.
-export async function fetchWindowPolicies():Promise<OfferTimingPolicy>{
- const policy=offerPolicy(await request<OfferTimingPolicy>("configuration"));
- if(!policy)throw new Error("Trade policy is unavailable.");
- return policy;
 }

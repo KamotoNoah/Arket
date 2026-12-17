@@ -9,13 +9,13 @@ import {FinancialPending,PublishRefusal} from "../src/wallet/types";
 
 export type Scenario="live"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
  "return-open"|"return-seller"|"clock-return"|"return-preparing"|"clock-return-preparing"|"return-retry"|
- "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|
+ "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|"pending-match"|"late-pairing"|
  "take-receive"|"take-revision"|"take-terms"|"take-session"|"take-actor"|"take-hidden"|"take-shortfall"|"take-repriced"|"take-unavailable"|"take-rate-error";
 
 export async function fundingReviewProbe(scenario:Scenario){
  (globalThis as typeof globalThis&{IS_REACT_ACT_ENVIRONMENT:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  wallet.lock();
- const taking=scenario.startsWith("take-")||scenario==="match"||scenario==="reprice"||scenario==="removed";
+ const taking=scenario.startsWith("take-")||scenario==="match"||scenario==="reprice"||scenario==="removed"||scenario==="pending-match";
  const returning=scenario.includes("return");
  const sellerReturn=scenario==="return-seller";
  const {trade,state,actor}=labFixture(sellerReturn?{scene:"matched",maker:"buyer",viewer:"seller"}:returning?{scene:"matched",maker:"seller",viewer:"buyer"}:
@@ -31,13 +31,14 @@ export async function fundingReviewProbe(scenario:Scenario){
  const ready=new Promise<void>(resolve=>{release=resolve;});
  const calls:string[]=[];
  const actions:TradeRoomActions={...wallet,prepareTrade:async()=>{},
-  prepareMarketplace:async()=>{preparations++;if(scenario!=="retry")await ready;},
+  prepareMarketplace:async()=>{preparations++;if(scenario!=="retry"&&scenario!=="pending-match")await ready;},
   tradeAction:async({action,trade,fundingClosure})=>{
    if(action==="sync"){
     if(details(trade).funding){checks++;throw new FinancialPending("Checking saved deposit.");}
     return {};
    }
    calls.push(fundingClosure?"closure":action);
+   if(scenario==="pending-match")await ready;
    if(scenario==="return-retry"&&calls.length===1)throw Error("Return unavailable.");
    if(scenario==="retry")throw new PublishRefusal({kind:"wallet"},"Could not publish.");
    return {};
@@ -73,6 +74,28 @@ export async function fundingReviewProbe(scenario:Scenario){
   entry:!!button(entry),confirm:!!button(confirm)&&!button(confirm)?.disabled,retry:!!button("Try again"),
   reprice:!!button("Review current price"),receiving:!!funding});
  try{
+  if(scenario==="late-pairing"){
+   now=LAB_TIME;
+   const reported=labFixture({scene:"payment_sent",maker:"seller",viewer:"seller"});
+   const id=reported.trade.id;
+   await show({value:reported.trade,owner:reported.actor,next:{...reported.state,
+    tradeFeedback:{[id]:{id,stage:"Securing trade funds…",pending:true,phase:"matched"}}}});
+   return {release:!!button("Release Bitcoin"),stale:host.textContent?.includes("Securing trade funds")};
+  }
+  if(scenario==="pending-match"){
+   const offer={...trade,minimum_sats:"80000",details:JSON.stringify({...terms,minimumFiat:"8000"})};
+   await show({value:offer});
+   await click(entry);await click(confirm);
+   // Removal can race the private match after submission. A later public
+   // revision also resets the editable amount, which must not affect review.
+   await show({value:{...offer,revision:"2"},available:false,next:{...state,
+    tradeProgress:{id:trade.id,stage:"Confirming the match…",pending:true}}});
+   const result={...snapshot(),amounts:host.querySelector(".trade-principal")?.textContent,
+     status:host.querySelector("#trade-next-action")?.textContent,unavailable:host.textContent?.includes("no longer available"),
+     editable:!!host.querySelector(".trade-actions input")};
+   await act(async()=>release());
+   return result;
+  }
   if(returning){
    await show();
    await click("Cancel trade");

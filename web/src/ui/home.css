@@ -50,6 +50,7 @@
   letter-spacing: normal;
 }
 .balance-heading .icon-button { color: inherit; }
+.balance-sync { display: flex; margin-inline-start: var(--s2); }
 .balance-heading .icon-button svg { width: 17px; height: 17px; }
 .home-balance .amount-large {
   margin: 0;

@@ -822,7 +822,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   await confirmTradeAction(maker,"Lock 100,000 sats");
   await expect.poll(async()=>JSON.parse((await f.trade(id!)).details!).makerBondPaired,{timeout:30000}).toBe(true);
   await expect(room).toHaveAttribute("data-locked-outputs","2");
-  await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+  await expect(page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
   expect((await f.trade(id!)).state).toBe("matched");
   const checks=await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks);
   await uiCapture(page,`trade/${competing}-interference`,"verification-deferred",true);
@@ -831,7 +831,7 @@ for(const scope of ["claim","withdrawal","Bitcoin exit","claim with another trad
   const replaced=scope!==competing;
   const heldMs=replaced?1000:competing==="withdrawal"?11000:competing==="Bitcoin exit"?1000:20000;
   await new Promise(resolve=>setTimeout(resolve,heldMs));
-  await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+  await expect(page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
   expect(await page.evaluate(()=>(window as typeof window&{syncChecks:number}).syncChecks)-checks).toBeLessThanOrEqual(1);
   if(scope==="claim with another trade selected"){
    await navigate(page,"Market");

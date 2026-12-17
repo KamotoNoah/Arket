@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,useId,type KeyboardEvent} from "react";
 import {makerFundingPolicy,offerPaymentSchedule,methodAvailable,type SWIFTProfile} from "./payment-timing";
-import {formatWindow} from "../ui/time";
+import {formatWindow,useProgressDelay} from "../ui/time";
 import {ArrowLeft, ArrowRight, Check, Coins, ChevronDown, Pencil, Search} from "lucide-react";
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
@@ -124,14 +124,35 @@ function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:Off
 }
 const SIDE=0,AMOUNT=1,TIMING=2,PAYMENT=3,REVIEW=4;
 const headings=["What would you like to do?","Amount & methods","Offer timing","Time to pay and confirm","Review your offer"];
-export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating,error,presetStore,revision,readRate,readPolicy}:{readRate:(currency:string,signal:AbortSignal)=>Promise<ExchangeRate>;readPolicy:()=>Promise<OfferTimingPolicy>;revision?:{terms:OfferTerms;review:boolean};open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;creating:boolean;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>}) {
+function MarketRead({currency}:{currency?:string}){
+ const delay=useProgressDelay(true);
+ const message=delay>=20000?"The market is slow to respond. You can close this form and return while your wallet stays unlocked."
+   :delay>=8000?currency?`Waiting for the ${currency} rate. You can still edit the amount and methods.`:"Waiting for the market’s fees and limits. Your selection will stay here."
+   :delay>=2000?currency?`Checking the latest ${currency} price…`:"Checking fees, limits and payment windows…"
+   :currency?"Getting the live rate…":"Loading market settings…";
+ return <span className="loading-status" role="status">{message}</span>;
+}
+
+export type DraftStep=false|"wallet"|"discard"|"save";
+export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,onPrepare,creating:stage,error,presetStore,revision,readRate,readPolicy}:{
+ readRate:(currency:string,signal:AbortSignal,refresh?:boolean)=>Promise<ExchangeRate>;
+ readPolicy:(refresh:boolean)=>Promise<OfferTimingPolicy>;
+ revision?:{terms:OfferTerms;review:boolean};
+ open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;
+ onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;
+ creating:DraftStep;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>;
+}) {
  const formID=useId();
+ const creating=!!stage,delay=useProgressDelay(creating);
  const initial=revision?.terms;
  const [step,setStep]=useState(revision?(revision.review?REVIEW:TIMING):SIDE);
  const [reviewEdit,setReviewEdit]=useState(!!revision);
  const [role,setRole]=useState<"buyer"|"seller">(initial?.role??"buyer");
  const [appearance,setAppearance]=useState(()=>initial?.appearance||freshPersonaAppearance());
- useEffect(()=>{if(open&&step>=REVIEW)void onPrepare?.().catch(()=>{});},[open,step>=REVIEW,account,onPrepare]);
+ // Allocate the wallet's reusable review member during data entry. No draft,
+ // signature, reservation or deposit is submitted by this read.
+ const preparing=open&&step>=AMOUNT&&!creating;
+ useEffect(()=>{if(preparing)void onPrepare?.().catch(()=>{});},[preparing,account,onPrepare]);
  const [currency,setCurrency]=useState(initial?.currency??"USD"),[methods,setMethods]=useState<string[]>(initial?.paymentOptions.map(o=>o.method)??[]),
    [range,setRange]=useState(!!initial&&initial.minimumFiat!==initial.fiat),
    [minimum,setMinimum]=useState(initial?minorText(initial.minimumFiat,initial.currency):""),
@@ -146,26 +167,36 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  const [methodOptions,setMethodOptions]=useState<OfferTimingPolicy>();
  const limits=methodOptions?.offerLimits;
  const fixedPremium=limits&&limits.minPremiumBps===limits.maxPremiumBps;
- const premium=enteredPremium??(limits?String(Math.min(limits.maxPremiumBps,Math.max(0,limits.minPremiumBps))/100):"");
+ const premium=fixedPremium?String(limits.minPremiumBps/100):enteredPremium??(limits?String(Math.min(limits.maxPremiumBps,Math.max(0,limits.minPremiumBps))/100):"");
  const publicDuration=limits?Math.min(limits.maxListing,Math.max(limits.minListing,chosenListing??limits.defaultListing)):0;
  const economics=(methodOptions?methodOptions.economics:initial?.economics)??DEFAULT_ECONOMICS;
  const fundingPolicy=makerFundingPolicy(methods,methodOptions);
  const [requestedFunding,setFundingWindow]=useState(initial?.fundingWindow);
  const fundingWindow=requestedFunding&&fundingPolicy?.choices.includes(requestedFunding)?requestedFunding:fundingPolicy?.default;
  const [secondsByMethod,setSecondsByMethod]=useState<Record<string,number>>(()=>Object.fromEntries((initial?.paymentOptions??[]).map(o=>[o.method,o.seconds])));
- const [policyError,setPolicyError]=useState(false),[policyRetry,setPolicyRetry]=useState(0);
- useEffect(()=>{
-   if(!open)return;
-   let live=true;
-   setPolicyError(false);
-   readPolicy().then(policy=>{
-     if(!live)return;
+ const [policyState,setPolicyState]=useState<"loading"|"ready"|"failed">("loading");
+ const policyRead=useRef(0);
+ function loadPolicy(refresh=false){
+   const request=++policyRead.current;
+   setPolicyState("loading");
+   readPolicy(refresh).then(policy=>{
+     if(request!==policyRead.current)return;
      setMethodOptions(policy);
+     setPolicyState("ready");
      const current=policy.offerLimits;
-     if(!initial&&current.currencies.length)setCurrency(code=>allowed(current.currencies,code)?code:current.currencies[0]);
-   }).catch(()=>{if(live)setPolicyError(true);});
-   return()=>{live=false;};
- },[open,policyRetry,readPolicy]);
+     // Choose a default only once. A policy update must never reinterpret
+     // an entered amount as a different currency.
+     if(!initial&&!methodOptions&&current.currencies.length)
+       setCurrency(code=>allowed(current.currencies,code)?code:current.currencies[0]);
+     if(!initial&&methodOptions)
+       setMethods(values=>values.filter(id=>allowed(current.methods,id)&&methodAvailable(id,currency,policy.swiftProfiles)));
+   }).catch(()=>{if(request===policyRead.current)setPolicyState("failed");});
+ }
+ useEffect(()=>{
+   if(!open||creating)return;
+   loadPolicy();
+   return()=>{policyRead.current++;};
+ },[open,creating,readPolicy]);
  const swift=methods.includes("swift")?methodOptions?.swiftProfiles?.find(profile=>profile.currency===currency):undefined;
  const {groups,paymentOptions}=offerPaymentSchedule(methods,secondsByMethod,methodOptions?.paymentWindows,swift);
  const [rate,setRate]=useState<ExchangeRate|undefined>(initial?.rate),[rateError,setRateError]=useState(""),[loading,setLoading]=useState(false),[refresh,setRefresh]=useState(0),[validation,setValidation]=useState("");
@@ -176,14 +207,18 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
    target?.focus({preventScroll:true});target?.scrollIntoView({block:"nearest",behavior:"instant"});
    moved.current=false;editDescription.current=false;
  }},[step]);
+ // Fetch the selected currency as soon as the market policy confirms it.
+ // Crossing into the amount step keeps a pending read alive. Review freezes it.
+ const quoteNeeded=open&&!!methodOptions&&(!!revision||step<REVIEW)&&!creating;
  useEffect(()=>{
-   if(!open||step<AMOUNT||(!revision&&step>=REVIEW))return;
-   if(rate?.currency===currency&&freshRate(rate)&&refresh===rateRefresh.current)return;
+   if(!quoteNeeded)return;
+   if(rate?.currency===currency&&freshRate(rate)&&refresh===rateRefresh.current){
+     setLoading(false);setRateError("");return;
+   }
    const abort=new AbortController();setLoading(true);setRateError("");
-   readRate(currency,abort.signal).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
+   readRate(currency,abort.signal,refresh>0&&refresh!==rateRefresh.current).then(value=>{if(abort.signal.aborted)return;setRate(value);rateRefresh.current=refresh;}).catch(e=>{if(!abort.signal.aborted)setRateError(e.message);}).finally(()=>{if(!abort.signal.aborted)setLoading(false);});
    return ()=>abort.abort();
- // Keep the observed rate while editing payment terms. Review freezes it.
- },[open,currency,refresh,step>=AMOUNT&&step<REVIEW,revision,readRate]);
+ },[quoteNeeded,currency,refresh,readRate]);
  let terms:OfferTerms|undefined,amountError="",premiumBps=0;
  if(methodOptions&&limits)try {
    premiumBps=parsePremium(premium);
@@ -247,6 +282,15 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
                 </div>)}
               </dl>;
  const side=role==="buyer"?"Buy":"Sell";
+ const disabled=creating||!!revision&&(loading||!!rateError)||
+   step===AMOUNT&&(!methodOptions||!rate||loading||!!rateError||!methods.length)||
+   step===REVIEW&&(!terms||policyState!=="ready");
+ const saving=stage==="wallet"?"Checking wallet…":stage==="discard"?"Closing old draft…":"Saving draft…";
+ const progress=delay<2000?undefined:stage==="wallet"
+   ?"Checking your wallet and any reserved funds before saving."
+   :stage==="discard"?"Waiting for confirmation that the old draft is closed."
+   :delay<8000?"Saving your draft with the marketplace. Nothing is published."
+   :"Wallet checked. Waiting for the marketplace to confirm your draft.";
  return (
   <Dialog
     open={open}
@@ -258,6 +302,10 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
         : undefined
     }
     footer={
+      <>
+      {progress&&<p className="caption" role="status">{progress}
+        {delay>=20000&&" This is taking longer than usual. You can close this form and check Your trades. Keep the wallet unlocked."}
+      </p>}
       <div className="offer-wizard-actions">
         {(revision?step===REVIEW:step>SIDE)&&(
           <Button disabled={creating} onClick={()=>{goTo(step-1);}}>
@@ -268,25 +316,25 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           variant="primary"
           type="submit"
           form={formID}
-          disabled={
-            creating || (revision&&(loading||!!rateError)) ||
-            (step===AMOUNT&&(!methodOptions||!rate||loading||!!rateError||!methods.length)) ||
-            (step>=REVIEW&&!terms)
-          }
+          disabled={disabled}
+          aria-busy={creating}
         >
-          {revision&&step===REVIEW?(creating?"Saving offer…":"Save revised draft"):step===REVIEW?(creating?"Preparing your offer…":"Create offer draft"):reviewEdit?"Review changes":"Continue"}
+          {creating&&delay>=300?saving:revision&&step===REVIEW?"Save revised draft":step===REVIEW?"Create offer draft":reviewEdit?"Review changes":"Continue"}
           {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>
+      </>
     }
   >
     <form
       id={formID}
       className="offer-wizard"
+      inert={creating}
       onSubmit={event=>{
         event.preventDefault();
+        if(disabled)return;
         if(step<REVIEW)next();
-        else if(terms&&!creating&&(!revision||!loading&&!rateError))void onCreate(terms);
+        else if(terms)void onCreate(terms);
       }}
     >
       <section
@@ -316,7 +364,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             ))}
           </fieldset>
         )}
-        {step!==SIDE&&!limits&&!policyError&&<p role="status">Loading market settings…</p>}
+        {step!==SIDE&&policyState==="loading"&&<MarketRead/>}
         {step===AMOUNT&&limits&&(
           <>
             <div className="offer-amount-mode" role="group" aria-label="Amount type">
@@ -344,7 +392,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             </div>
             <div className="offer-rate" aria-live="polite">
               <div>
-                {loading?<span className="loading-status">Getting the live rate…</span>:rateError?<span>{rateError}</span>:rate?.currency===currency&&<>
+                {loading?<MarketRead key={currency} currency={currency}/>:rateError?<span>{rateError}</span>:rate?.currency===currency&&<>
                   <strong>1 BTC = {Number(adjustedRate(rate,terms?premiumBps:0)).toLocaleString("en-US",{maximumFractionDigits:8})} {currency}</strong>
                   <small>{terms?premiumLabel(premiumBps):"Market price"}</small>
                 </>}
@@ -402,7 +450,6 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             </details>
           </>
         )}
-        {(step===AMOUNT||step===TIMING||step===PAYMENT)&&policyError&&<Notice tone="caution">Could not load fees, limits or timing options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
         {step===REVIEW&&terms&&(
           <>
             {!revision&&<PersonaChoice offer appearance={appearance} disabled={creating} onChange={setAppearance}/>}
@@ -452,14 +499,17 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           </>
         )}
       </section>
-      {revision&&step===REVIEW&&policyError&&<Notice tone="caution">Could not load fees, limits or timing options. <Button onClick={()=>setPolicyRetry(n=>n+1)}>Try again</Button></Notice>}
+      {step!==SIDE&&policyState==="failed"&&<Notice tone="caution">Could not load fees, limits or timing options. <Button onClick={()=>loadPolicy(true)}>Try again</Button></Notice>}
       {revision&&rateError&&<Notice tone="caution">Couldn’t update the exchange rate. <Button onClick={()=>setRefresh(n=>n+1)}>Try again</Button></Notice>}
-      {revision&&amountError&&!loading&&!rateError&&<Notice tone="caution">{amountError}</Notice>}
+      {(revision||step===REVIEW)&&amountError&&!loading&&!rateError&&<Notice tone="caution">{amountError}
+        {!revision&&<Button onClick={()=>edit(AMOUNT)}>Edit amount and methods</Button>}
+      </Notice>}
       {(validation||error)&&<Notice tone="caution">{validation||error}
+        {error&&policyState==="ready"&&<Button onClick={()=>loadPolicy(true)}>Refresh market settings</Button>}
         {revision&&error&&<Button disabled={creating||loading} onClick={()=>setRefresh(n=>n+1)}>Update rate</Button>}
       </Notice>}
     </form>
-    {open&&!revision&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={step===SIDE||step===REVIEW}
+    {open&&!revision&&account&&presetStore&&<OfferPresets key={account} store={presetStore} visible={!creating&&(step===SIDE||step===REVIEW)}
       methodsReady={!!methodOptions} draft={presetDraft} apply={applyPreset} onNew={step===SIDE?()=>goTo(AMOUNT):undefined}/>}
   </Dialog>
  );

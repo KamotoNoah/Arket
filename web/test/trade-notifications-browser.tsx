@@ -50,8 +50,8 @@ export function mountNotifications(offer:boolean){
     else throw Error("Unexpected notification fixture operation "+operation);
     return {protocol:"arket.service.v1",network:NETWORK,service:"",id:"",operation,digest:"",status:200,payload:JSON.stringify(result)};
   };
-  function Screen({unlocked}:{unlocked:boolean}){
-    market=useMarket(unlocked?actor:undefined,0,false,true);
+  function Screen({unlocked,room=false}:{unlocked:boolean;room?:boolean}){
+    market=useMarket(unlocked?actor:undefined,0,room,true);
     return unlocked?<TradeUpdates {...market.updates} onOpen={async(row,current)=>{
       const saved=await market.readSavedTrade(row);
       if(!current()||saved.id!==trade.id)throw Error("Cannot open this update.");
@@ -63,6 +63,8 @@ export function mountNotifications(offer:boolean){
   return {
     network:NETWORK,nativeTor,opened,tradeID:trade.id,caseReply:()=>market.caseReply,
     ready:()=>market?.connected&&market.ownReady&&!market.checking&&market.updates.recent.length>0,
+    openRoom:()=>root.render(<Screen unlocked room/>),
+    latest:()=>market.updates.recent[0]?.seq,
     history:()=>market.updates.history(),
     async loadPortrait(){
       const {peer}=tradePeople(trade,actor);

@@ -1,10 +1,10 @@
-import {lazy,Suspense,useState,useLayoutEffect,useSyncExternalStore} from "react";
+import {lazy,Suspense,useState,useLayoutEffect,useEffect} from "react";
 import {AppHeader} from "./ui/AppHeader";
 import {DesktopActions} from "./ui/DesktopActions";
 import {Brand} from "./ui/Brand";
 import {NetworkLabel} from "./ui/NetworkLabel";
 import {TorSplash,useTorBootstrap} from "./ui/TorSplash";
-import {useWallet} from "./wallet/client";
+import {useWallet,useOnline,wallet} from "./wallet/client";
 import {useWalletAccess} from "./wallet/WalletAccess";
 import {desktopShell,mobileShell} from "./installed";
 import {forgetPlace} from "./trade/mobile-return";
@@ -15,21 +15,13 @@ const Session = lazy(()=>import("./main"));
 const Arbiter = lazy(() =>
   import("./trade/Arbiter").then((module) => ({ default: module.Arbiter })),
 );
-// Connection display reads the browser's current fact, separately from the
-// coordinator stream. It grants no spending authority and schedules no work.
-function watchNetwork(changed: () => void) {
-  window.addEventListener("online", changed);
-  window.addEventListener("offline", changed);
-  return () => {
-    window.removeEventListener("online", changed);
-    window.removeEventListener("offline", changed);
-  };
-}
-const browserOnline = () => navigator.onLine;
-
 function Wallet(){
-  const online=useSyncExternalStore(watchNetwork,browserOnline);
+  const online=useOnline();
   const identity=useWallet();
+  // Start opening alongside the lazy session bundle, even on a cold launch.
+  useEffect(()=>{
+    if(online&&identity.status==="unlocked")void wallet.prepare();
+  },[identity.status,identity.sessionActor,online]);
   const {torRoute}=identity;
   const bootstrap=useTorBootstrap(torRoute);
   const [hideAmounts,setHideAmounts]=useState(false);

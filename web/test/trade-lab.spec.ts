@@ -60,7 +60,7 @@ for(const width of [1440,390])test(`compact trade confirmation, empty chat and p
   await expect(dialog.locator(".dialog-consequences")).toHaveCount(0);
   await uiCapture(page,`compact-trade/${width}`,"funding-review",true);
   await dialog.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
-  await expect(page.getByRole("progressbar",{name:"Trade action in progress"})).toBeVisible();
+  await expect(page.locator("#trade-next-action")).toContainText("Preparing your deposit");
   await expect(page.getByText("Payment progress",{exact:true})).toHaveCount(0);
   await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","listed");
   await page.goto("/__dev/trade-lab?frame=1&state=funded&maker=seller&viewer=buyer&scenario=empty");
@@ -312,7 +312,7 @@ for(const maker of ["buyer","seller"] as const)test(`lab offer acceptance uses t
     await review.getByRole("button",{name:`Lock ${viewer==="seller"?"105,000":"5,000"} sats to escrow`,exact:true}).click();
     await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","matched");
     await expect(page.getByRole("region",{name:"Chat",exact:true})).toBeVisible();
-    if(viewer==="buyer")await expect(page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+    if(viewer==="buyer")await expect(page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
     await page.getByRole("button",{name:maker==="buyer"?"Simulate buyer wallet returning":"Simulate seller funding"}).click();
     await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded");
     await expect(page.locator(".trade-persona.is-own .identity-name")).toHaveText(selected!);
@@ -331,7 +331,8 @@ for(const maker of ["buyer","seller"] as const)test(`lab actions keep real confi
     await page.getByRole("button",{name:"Release Bitcoin",exact:true}).click();
     await expect(page.getByRole("dialog",{name:"Release Bitcoin?",exact:true})).toContainText(/received \$100(?:\.00)? USD via/);
     await page.getByRole("button",{name:"Confirm payment and release",exact:true}).click();
-    await expect(page.getByRole("progressbar",{name:"Trade action in progress"})).toBeVisible();
+    await expect(page.locator("#trade-next-action")).toContainText("Releasing Bitcoin");
+    await expect(page.getByRole("button",{name:"Release Bitcoin",exact:true})).toHaveCount(0);
     await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","completed");
     await expect(page.getByText("Trade complete.",{exact:true})).toBeVisible();
     await expect(page.locator(".trade-persona .identity-name")).toHaveText(names);
@@ -362,6 +363,39 @@ for(const maker of ["buyer","seller"] as const)test(`lab actions keep real confi
     expect(await page.evaluate(()=>(window as unknown as {labEffects:string[]}).labEffects)).toEqual([]);
     expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
   }finally{await context.close();}
+});
+
+test("a cancellation request replaces release controls until confirmed",async({page})=>{
+  await page.setViewportSize({width:360,height:640});
+  await page.goto("/__dev/trade-lab?frame=1&state=payment_sent&maker=buyer&viewer=seller");
+  const release=page.getByRole("button",{name:"Release Bitcoin",exact:true});
+  await expect(release).toBeInViewport({ratio:1});
+  await expect(page.locator("#trade-next-action")).toContainText("Check that you received it");
+  await page.getByText("More trade options",{exact:true}).click();
+  await page.getByRole("button",{name:"Ask to cancel"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Ask to cancel"}).click();
+  await expect(page.locator("#trade-next-action")).toHaveText(/Sending your cancellation request/);
+  await expect(release).toHaveCount(0);
+  await expect(page.getByText("Payment reported",{exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"Withdraw my request"})).toBeEnabled();
+});
+
+for(const viewer of ["buyer","seller"])test(`agreed returns show verified progress and delayed guidance to the ${viewer}`,async({page})=>{
+  await page.clock.install();
+  await page.goto(`/__dev/trade-lab?frame=1&state=refunding&maker=buyer&viewer=${viewer}`);
+  const status=page.locator("#trade-next-action");
+  await expect(status).toContainText("Return agreed");
+  await expect(status).toContainText(viewer==="buyer"?"automatically when online and unlocked":"Your wallet is preparing both returns");
+  await page.clock.fastForward(500);
+  await expect(page.getByRole("progressbar")).toHaveCount(1);
+  await page.clock.fastForward(2000);
+  await expect(page.getByText(viewer==="buyer"?"Both traders agreed. No further approval is needed.":"Keep Arket open and unlocked. No further approval is needed.")).toBeVisible();
+  await page.clock.fastForward(6000);
+  await expect(page.getByText(/Your wallet will keep checking/)).toBeVisible();
+  await page.clock.fastForward(12000);
+  await expect(page.getByText(/You can leave this trade/)).toBeVisible();
+  await expect(status).toContainText("Return agreed");
+  await expect(page.getByText("Trade cancelled.",{exact:true})).toHaveCount(0);
 });
 
 for(const width of [320,390,768,1100])test(`trade review keeps peer portraits on one row and the payment action in view at ${width}px`,async({browser,baseURL})=>{
@@ -459,7 +493,7 @@ test("seller can open a dispute before the buyer authorizes payout",async({page}
   await expect(page.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
 });
 
-for(const width of [320,390,768,1100])test(`trade conversation stays bounded, puts actions after chat and amounts last at ${width}px`,async({browser,baseURL})=>{
+for(const width of [320,390,768,1100])test(`trade conversation keeps payment above chat and amounts last at ${width}px`,async({browser,baseURL})=>{
   const context=await browser.newContext({baseURL,viewport:{width,height:844},reducedMotion:"reduce",timezoneId:"Asia/Tokyo"}),check=await isolate(context),page=await context.newPage();
   try{
     for(const state of ["draft","insufficient-funds","buyer-funded"]){
@@ -487,7 +521,8 @@ for(const width of [320,390,768,1100])test(`trade conversation stays bounded, pu
     const chat=page.getByRole("region",{name:"Chat",exact:true}),log=page.getByRole("log",{name:"Trade messages",exact:true});
     await expect(page.getByLabel("Message",{exact:true})).toBeVisible();
     await expect(page.getByRole("list",{name:"Trade progress"})).toHaveCount(0);
-    const positions=await Promise.all([chat,page.getByRole("region",{name:"Next trade action",exact:true}),page.getByRole("region",{name:"Trade amounts and platform fees",exact:true})].map(part=>part.boundingBox()));
+    const actions=page.getByRole("region",{name:"Next trade action",exact:true});
+    const positions=await Promise.all([actions,chat,terms].map(part=>part.boundingBox()));
     expect(positions[0]!.y+positions[0]!.height).toBeLessThanOrEqual(positions[1]!.y+1);
     expect(positions[1]!.y+positions[1]!.height).toBeLessThanOrEqual(positions[2]!.y+1);
     await expect(page.getByRole("button",{name:"Ask to cancel",exact:true})).not.toBeVisible();
@@ -500,9 +535,19 @@ for(const width of [320,390,768,1100])test(`trade conversation stays bounded, pu
       await page.getByRole("button",{name:"Send",exact:true}).click();
       await expect(page.getByText(`Preview message ${i}. The agreed amount is unchanged.`,{exact:true})).toBeVisible();
     }
+    await expect(page.getByLabel("Message",{exact:true})).toBeFocused();
+    await expect(page.getByLabel("Message",{exact:true})).toHaveValue("");
     const box=await log.evaluate(node=>({client:node.clientHeight,scroll:node.scrollHeight}));
     expect(box.client).toBeLessThanOrEqual(280);expect(box.scroll).toBeGreaterThan(box.client*2);
     expect(await page.evaluate(()=>document.documentElement.scrollHeight)).toBeLessThanOrEqual(before+120);
+    if(width===390){
+      await page.setViewportSize({width,height:410});
+      await expect(page.getByLabel("Message",{exact:true})).toBeInViewport({ratio:1});
+      await expect.poll(()=>log.evaluate(node=>node.scrollHeight-node.scrollTop-node.clientHeight)).toBeLessThan(2);
+      await log.evaluate(node=>{node.scrollTop=0;});
+      await page.setViewportSize({width,height:844});
+      await expect.poll(()=>log.evaluate(node=>node.scrollTop)).toBe(0);
+    }
     await page.getByLabel("Message",{exact:true}).fill("Keep this draft when the payment state changes.");
     await page.getByRole("button",{name:/^I've sent /}).click();
     await page.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
@@ -836,7 +881,7 @@ test("mixed lab offer starts the selected method’s clock only when escrow is r
   await expect(review).toContainText("Payment window · 72h");
   await review.getByRole("button",{name:/^Lock .* sats to escrow/}).click();
   const paid=page.getByRole("button",{name:/^I've sent /});
-  await expect(paid).toBeDisabled();
+  await expect(paid).toHaveCount(0);
   await expect(page.getByRole("region",{name:"Chat",exact:true})).toContainText("Do not send any payment yet");
   await page.getByRole("button",{name:"Simulate seller funding"}).click();
   await expect(paid).toBeEnabled();

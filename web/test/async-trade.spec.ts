@@ -135,7 +135,7 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
   // sender recovery explicitly and confirm delivery before switching peers.
   const status=()=>buyer.locator(".chat-message.is-own").filter({hasText:"Already agreed."}).locator("small");
   if(interruptChat){
-   await expect(status()).toHaveText("You · sending");
+   await expect(status()).toHaveText("You · queued");
    await close(buyerContext);
    stop();
    buyer=await reopen(buyerContext,id);

@@ -94,6 +94,7 @@ const TelegramSettings = lazy(() => import("./TelegramSettings"));
 
 export function WalletPanel({
   state,
+  online = true,
   hideAmounts,
   onToggleAmounts,
   view,
@@ -102,6 +103,7 @@ export function WalletPanel({
   settingsSection: settingsTab = "menu",
   onMarket,
   onCreateOffer,
+  draftPending,
   topUp, onTopUp,
   liveTrades = [],
   priorities,
@@ -113,6 +115,7 @@ export function WalletPanel({
   dismissRestore,
 }: {
   state: WalletState;
+  online?: boolean;
   hideAmounts: boolean;
   onToggleAmounts: () => void;
   view: "wallet" | "settings" | undefined;
@@ -121,6 +124,7 @@ export function WalletPanel({
   settingsSection?: SettingsSection;
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
+  draftPending?: boolean;
   topUp?: FundingRequest;
   onTopUp?: (value?:FundingRequest)=>void;
   liveTrades?: Trade[];
@@ -252,12 +256,6 @@ export function WalletPanel({
   const selectedRelays=relayAddresses.map(url=>url.trim()).filter(Boolean);
   const revealRequest = useRef<symbol | undefined>(undefined);
   useLayoutEffect(()=>()=>{revealRequest.current=undefined;},[]);
-  useEffect(() => {
-    const prepare=()=>{void wallet.prepare();};
-    prepare();
-    window.addEventListener("online",prepare);
-    return ()=>window.removeEventListener("online",prepare);
-  },[state.sessionActor]);
   const uiMarks = useRef(new Set<string>());
   useLayoutEffect(() => {
     setRelayAddresses(state.relays??["",""]);
@@ -312,13 +310,14 @@ export function WalletPanel({
   const conversionActive=!!state.conversion&&(state.conversion.phase!=="completed"||!!state.conversion.pending?.length);
   const recoveryNeedsRecords=state.marketRecoveryRequired&&["incomplete","invalid","unresolved"].includes(state.preparation?.issue?.kind??"");
   const canSend =
-    state.connected && !state.ordinaryCheckNeeded && !state.marketRecoveryRequired &&
+    online && state.connected && !state.ordinaryCheckNeeded && !state.marketRecoveryRequired &&
     state.renewal?.phase !== "running" &&
     state.withdrawal?.phase !== "running" &&
     BigInt(state.availableSats ?? "0") > 0n;
   const walletTotal=state.totalSats??state.availableSats;
   const canPreviewLightning=newLightning&&state.connected&&walletTotal==="0"&&!state.ordinaryCheckNeeded&&!state.marketRecoveryRequired;
   const canOpenSend=canSend||canPreviewLightning||state.connected&&state.marketRecoveryRequired&&BigInt(walletTotal??"0")>0n;
+  const openingPaused=state.preparation?.phase==="paused"&&(online||state.discoveryRequired);
   const hasTrades = liveTrades.length > 0 || publicOffers.length > 0;
   function accountRecovery(){
     const paused=state.preparation?.phase==="paused";
@@ -478,7 +477,7 @@ export function WalletPanel({
     <>
       <div hidden={view !== "wallet"} className="wallet-overview" data-has-trades={hasTrades}>
         <div className="home-wallet">
-        <HomeBalance state={state} hideAmounts={hideAmounts} onToggle={onToggleAmounts}
+        <HomeBalance state={state} online={online} hideAmounts={hideAmounts} onToggle={onToggleAmounts}
           tradePending={tradePending}>
           <div className="action-row">
             <Button
@@ -512,18 +511,18 @@ export function WalletPanel({
         </section>}
         {!(state.ordinaryCheckNeeded&&errors.wallet instanceof FinancialPending)&&feedback("wallet")}
         {!send&&!(state.ordinaryCheckNeeded&&errors.send instanceof FinancialPending)&&feedback("send")}
-        {!state.marketRecoveryRequired&&(state.preparation?.phase==="paused"||conversionActive||!tradePending&&(state.renewal?.phase==="running"||state.renewal?.phase==="paused"))&&<div className="wallet-security-line" role="status">
+        {!state.marketRecoveryRequired&&(openingPaused||conversionActive||!tradePending&&(state.renewal?.phase==="running"||state.renewal?.phase==="paused"))&&<div className="wallet-security-line" role="status">
           <div>
-          {state.preparation?.phase==="paused" ? state.preparation.message : state.conversion&&state.conversion.phase!=="completed"?"Bitcoin conversion · "+(state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Your fee approval is needed":state.conversion.phase==="running"?"In progress":"Paused"):state.renewal?.stage}
+          {openingPaused ? state.preparation?.message : state.conversion&&state.conversion.phase!=="completed"?"Bitcoin conversion · "+(state.conversion.phase==="needs_review"||state.conversion.phase==="review"?"Your fee approval is needed":state.conversion.phase==="running"?"In progress":"Paused"):state.renewal?.stage}
           {state.preparation?.issue?.service&&<Disclosure title="Service details"><p>Service: {state.preparation.issue.service}</p></Disclosure>}
           </div>
-          {state.preparation?.phase==="paused"&&<Button variant="quiet" onClick={()=>void wallet.prepare(true)}>
+          {openingPaused&&<Button variant="quiet" onClick={()=>void wallet.prepare(true)}>
             {state.discoveryRequired?"Retry discovery":"Retry connection"}
           </Button>}
-          {state.preparation?.phase!=="paused"&&conversionActive&&<Button variant="quiet" onClick={()=>state.conversion!.phase==="completed"?openSavedConversion(state.conversion!.pending![0].id):openConversion()}>
+          {!openingPaused&&conversionActive&&<Button variant="quiet" onClick={()=>state.conversion!.phase==="completed"?openSavedConversion(state.conversion!.pending![0].id):openConversion()}>
             {state.conversion!.phase==="completed"?"View saved conversions":state.conversion!.phase==="needs_review"||state.conversion!.phase==="review"?"Review conversion":"View conversion details"}
           </Button>}
-          {state.preparation?.phase!=="paused"&&!conversionActive&&state.renewal?.phase==="paused"&&!tradePending&&
+          {!openingPaused&&!conversionActive&&state.renewal?.phase==="paused"&&!tradePending&&
             (state.renewal.reason==="outcome"?<Button variant="quiet" onClick={()=>onSettings("advanced")}>View details</Button>:
               <Button variant="quiet" disabled={!!pending.wallet} onClick={()=>void run("wallet","Checking renewal…",()=>wallet.renew())}>Retry renewal</Button>)}
         </div>}
@@ -574,7 +573,7 @@ export function WalletPanel({
         ))}
         </div>
         {view === "wallet" && (
-          <HomeMarket onMarket={onMarket} onCreateOffer={onCreateOffer} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
+          <HomeMarket onMarket={onMarket} onCreateOffer={onCreateOffer} draftPending={draftPending} onOpenTrade={onOpenTrade} onAllTrades={onAllTrades}
             liveTrades={liveTrades} publicOffers={publicOffers} actorFor={actorFor} priorities={priorities} hideAmounts={hideAmounts}
             showGuide={walletTotal === "0" && state.connected && !state.marketRecoveryRequired && !state.discoveryRequired &&
               !tradePending && !conversionActive && !BigInt(state.receiving?.pendingSats ?? "0")} />

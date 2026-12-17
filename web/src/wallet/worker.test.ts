@@ -219,10 +219,13 @@ test(`discovery joins a failed ${kind} read and connect retries with a fresh SDK
   assert.deepEqual(pending.calls,{opens:2,ordinary:2,maintenance:maintenance+1,discoveries:0,subscriptions:1,disposed:[1]});
 });
 
-test("concurrent discovery waits for connect and uses its initialized wallet",async t=>{
+test("market settings are ready while discovery waits for the shared wallet connection",async t=>{
   const pending=await opening(t,"maintenance");
   const connecting=stateAfter({method:"connect"});
   await pending.entered;
+  const settings=await send({method:"offerPolicy"});
+  assert.equal(settings.error,undefined);
+  assert.deepEqual(settings.result?.offerPolicy?.offerLimits,labOfferPolicy.offerLimits);
   const discovery=stateAfter({method:"discover",force:true});
   assert.equal(pending.calls.discoveries,0);
   pending.release();

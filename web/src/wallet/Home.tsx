@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BookOpen, ChevronRight, Eye, EyeOff, Plus } from "lucide-react";
+import { BookOpen, ChevronRight, Eye, EyeOff, Plus, RefreshCw } from "lucide-react";
 import { MarketArrow, marketArrowPress } from "../ui/MarketArrow";
 import { sats, type Trade } from "../protocol";
 import type { Attention } from "../trade/attention";
@@ -8,9 +8,10 @@ import { Button, HelpTip } from "../ui/controls";
 import type { WalletState } from "./types";
 
 export function HomeBalance({
-  state, hideAmounts, onToggle, tradePending, children,
+  state, online, hideAmounts, onToggle, tradePending, children,
 }: {
   state: WalletState;
+  online: boolean;
   hideAmounts: boolean;
   onToggle: () => void;
   tradePending: boolean;
@@ -18,7 +19,8 @@ export function HomeBalance({
 }) {
   const { belowMinimum, receiving, conversion, availableSats } = state;
   const total = state.totalSats ?? availableSats;
-  const checking = total === undefined && state.preparation?.phase !== "paused";
+  const unverified = !state.connected || !online;
+  const checking = online && (!state.connected || total === undefined) && state.preparation?.phase !== "paused";
   const recovering = state.discoveryRequired || state.marketRecoveryRequired;
   const showTotal = recovering || state.ordinaryCheckNeeded || availableSats === undefined;
   const balance = showTotal ? total : availableSats;
@@ -27,19 +29,23 @@ export function HomeBalance({
   const savedConversion = conversion?.phase === "paused" && conversion.id && !incoming;
   const note = state.discoveryRequired
     ? "This balance may be incomplete until discovery finishes."
-    : !state.connected ? total === undefined ? undefined : "Last checked balance. Reconnecting for an update."
+    : unverified ? undefined
     : state.ordinaryCheckNeeded ? "Your previous payment still needs confirming."
     : total === "0" && tradePending ? "All funds are reserved for unfinished payments or trades."
     : total === "0" && !recovering && !incoming && !savedConversion ? "Your wallet is empty. Receive Bitcoin to fund it." : undefined;
   const display = (value: string) => hideAmounts ? "•••••" : sats(value);
   const long = balance !== undefined && !hideAmounts && sats(balance).length > 9;
-  const plain = recovering || state.ordinaryCheckNeeded || !state.connected || balance === undefined || long;
-  const heading = state.discoveryRequired ? "Funds found so far" : showTotal ? "Wallet balance" : "Available balance";
+  const plain = recovering || state.ordinaryCheckNeeded || long;
+  const heading = state.discoveryRequired ? "Funds found so far"
+    : unverified && balance !== undefined ? "Last known balance" : showTotal ? "Wallet balance" : "Available balance";
   return (
     <section className="balance-overview" aria-label="Ark wallet">
       <div className="home-balance" data-illustrated={!plain} data-long={long}>
         <div className="balance-heading">
           <h1>{heading}</h1>
+          {checking && balance !== undefined && <span className="balance-sync" role="status" aria-label="Updating balance">
+            <RefreshCw className="pending-icon" aria-hidden="true" />
+          </span>}
           <Button variant="quiet" className="icon-button" aria-label={hideAmounts ? "Show amounts on Home" : "Hide amounts on Home"} onClick={onToggle}>
             {hideAmounts ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
           </Button>
@@ -53,7 +59,7 @@ export function HomeBalance({
         </div>
       </div>
       {children}
-      {(checking || note) && <p className="balance-note" aria-hidden={!note}>{note}</p>}
+      {(checking && (total === undefined || total === "0") || note) && <p className="balance-note" aria-hidden={!note}>{note}</p>}
       <dl className="balance-details">
         {BigInt(state.reservedSats ?? "0") > 0n && !state.marketRecoveryRequired &&
           <div><dt>Reserved</dt><dd>{display(state.reservedSats!)} sats</dd></div>}
@@ -80,10 +86,11 @@ export function HomeBalance({
 }
 
 export function HomeMarket({
-  onMarket, onCreateOffer, liveTrades, publicOffers, actorFor, priorities, onOpenTrade, onAllTrades, hideAmounts, showGuide,
+  onMarket, onCreateOffer, draftPending, liveTrades, publicOffers, actorFor, priorities, onOpenTrade, onAllTrades, hideAmounts, showGuide,
 }: {
   onMarket: (direction: "buy" | "sell") => void;
   onCreateOffer?: () => void;
+  draftPending?: boolean;
   liveTrades: Trade[];
   publicOffers: Trade[];
   actorFor?: (trade: Trade) => string | undefined;
@@ -115,7 +122,7 @@ export function HomeMarket({
     <section className="wallet-market-entry" aria-labelledby="home-market-title">
       <header className="home-market-heading">
         <h2 id="home-market-title">Marketplace</h2>
-        {onCreateOffer && <Button onClick={onCreateOffer}><Plus aria-hidden="true" />Create offer</Button>}
+        {onCreateOffer && <Button onClick={onCreateOffer}>{draftPending?"Open pending offer":<><Plus aria-hidden="true" />Create offer</>}</Button>}
       </header>
       <div className="wallet-market-actions">
         <Button variant="quiet" className="home-market-action" data-side="buy" {...marketArrowPress} onClick={() => onMarket("buy")}

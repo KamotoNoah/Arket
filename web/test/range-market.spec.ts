@@ -101,6 +101,12 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(seller.getByRole("button",{name:/^Receive [\d,]+ sats$/})).toHaveCount(0);
       const action=seller.getByRole("region",{name:"Next trade action"});
       await expect(action.getByRole("status")).toHaveText("Locking your funds…");
+      await expect(action.getByRole("button")).toHaveCount(0);
+      await expect(action.getByRole("textbox")).toHaveCount(0);
+      await expect(terms.locator(".trade-principal")).toContainText("$123.46");
+      await expect(terms.locator(".trade-principal")).toContainText("123,460 sats");
+      await expect(terms).not.toContainText("≈");
+      await expect(terms).toContainText("Wise");
       await expect(action.getByRole("progressbar")).toBeVisible();
       heldFunding!.release();
     }

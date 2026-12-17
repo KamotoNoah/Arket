@@ -82,6 +82,21 @@ async function mount(page:Page,shell:"desktop"|"android"|"ios"|{browser:BrowserP
   return probe;
 }
 
+test("open chat keeps incoming messages in the inbox without prompting to open the same trade",async({page})=>{
+  const probe=await mount(page,"android");
+  const notice=page.getByRole("complementary",{name:"New trade update"});
+  await probe.evaluate(p=>p.emit(11,"chat"));
+  await expect(notice).toContainText("New message");
+  await probe.evaluate(p=>p.openRoom());
+  await expect(notice).toHaveCount(0);
+  await probe.evaluate(p=>{p.emit(12,"chat");p.emit(13,"chat");});
+  await expect.poll(()=>probe.evaluate(p=>p.latest())).toBe("13");
+  await expect(notice).toHaveCount(0);
+  expect(await probe.evaluate(p=>p.alerts())).toEqual([]);
+  await probe.evaluate(p=>{p.view("hidden");p.emit(14,"chat");});
+  await expect.poll(()=>probe.evaluate(p=>p.alerts().map(call=>call.kind))).toEqual(["message"]);
+});
+
 for(const shell of ["desktop","android"] as const)test(`${shell} trade alerts respect focus, replay and the wallet lock`,async({page})=>{
   const probe=await mount(page,shell);
   // The portrait check covers a cached peer. A slow first load has its own

@@ -156,7 +156,7 @@ for(const interrupted of [false,true])test(`standing: first and repeat trades ac
         expect(accepted.taker).toBe(winner);
         await first.page.reload();await unlockWallet(first.page);
         await openSavedTrade(first.page,id);
-        await expect(first.page.getByRole("button",{name:/^I've sent /})).toBeDisabled();
+        await expect(first.page.getByRole("button",{name:/^I've sent /})).toHaveCount(0);
         expect(JSON.parse((await f.trade(id)).details!).pairingConsent).toBeUndefined();
         await maker.page.goto(f.url);await unlockWallet(maker.page);await openSavedTrade(maker.page,id);
         await confirmTradeAction(maker.page,/^Lock [\d,]+ sats$/);

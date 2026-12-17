@@ -196,6 +196,29 @@ test("a fresh request leaves expiry headroom for a fast client clock",async t=>{
  }finally{await f.close();}
 });
 
+test("a silent live gap recovers a stored command reply without resending the command",async()=>{
+ const f=await fixture();
+ try{
+  // Establish the live subscription before simulating a missed wrapper.
+  const warm=f.channel.call("configuration");
+  await until(()=>f.requests.length===1);f.reply(f.requests[0]!,{});await warm;
+  const attempt=f.channel.prepare("command",{}),request=attempt.request;
+  const result=f.channel.send(attempt,AbortSignal.timeout(8500));
+  await until(()=>f.requests.length===2);
+  const response:ServiceResponse={protocol:"arket.service.v1",network:NETWORK,service:request.service,
+    id:request.id,operation:request.operation,digest:serviceRequestDigest(request),status:200,payload:JSON.stringify("x".repeat(50000))};
+  const events=wrapService(response,f.key,request.reply);
+  assert.ok(events.length>1);
+  for(const [i,event] of events.entries()){
+   if(i===1)f.relay.records.set(event.id,event);
+   else f.relay.publish(event);
+  }
+  assert.equal((await result).payload,response.payload);
+  assert.equal(f.requests.length,2);
+  assert.equal(f.relay.reads.filter(filter=>filter["#X"]?.includes(replyToken(request.id,1))).length,1);
+ }finally{await f.close();}
+});
+
 test("an exact or restored retry reads the retained reply when native-style duplicates are not broadcast",async()=>{
  const f=await fixture(),attempt=f.channel.prepare("configuration",{});
  try{

@@ -111,7 +111,12 @@ export const walletNetwork = {
 };
 let indexer = new RestIndexerProvider(walletNetwork.url);
 let configured:Promise<void>|undefined;
-export function applyWalletNetwork(config:import("../api.gen").components["schemas"]["WalletNetwork"]){
+type NetworkConfig=import("../api.gen").components["schemas"]["WalletNetwork"];
+let configRead:Promise<NetworkConfig>|undefined;
+function readNetworkConfig(){
+  return configRead??=coordinator().then(c=>c.call<NetworkConfig>("configuration")).finally(()=>{configRead=undefined;});
+}
+export function applyWalletNetwork(config:NetworkConfig){
   if(config.network!==NETWORK || config.coordinator!==COORDINATOR)
     throw new Error("Financial wallet configuration belongs to another deployment.");
   const fixture=NETWORK==="mutinynet" && config.fixture===true && ["127.0.0.1","localhost","[::1]"].includes(self.location.hostname) &&
@@ -139,11 +144,11 @@ export function applyWalletNetwork(config:import("../api.gen").components["schem
 // The last validated configuration opens the wallet at once. Its live
 // verification follows when the route is ready and replaces the cached flags.
 let refreshNetwork:(()=>Promise<void>)|undefined;
-export function useCachedWalletNetwork(config:import("../api.gen").components["schemas"]["WalletNetwork"],current:()=>boolean,onRefresh?:()=>void){
+export function useCachedWalletNetwork(config:NetworkConfig,current:()=>boolean,onRefresh?:()=>void){
   try{applyWalletNetwork(config);}catch{return;}
   configured=Promise.resolve();
   let inflight:Promise<void>|undefined;
-  const refresh=()=>inflight??=coordinator().then(c=>c.call<import("../api.gen").components["schemas"]["WalletNetwork"]>("configuration")).then(fresh=>{
+  const refresh=()=>inflight??=readNetworkConfig().then(fresh=>{
     if(refreshNetwork!==refresh||!current())return;
     applyWalletNetwork(fresh);
     if(typeof indexedDB!=="undefined")void saveNetworkConfig(self.location.origin,fresh).catch(()=>{});
@@ -152,13 +157,28 @@ export function useCachedWalletNetwork(config:import("../api.gen").components["s
   refreshNetwork=refresh;
   void refresh();
 }
-export function configureWalletNetwork(load?:()=>Promise<import("../api.gen").components["schemas"]["WalletNetwork"]>){
+export function configureWalletNetwork(load?:()=>Promise<NetworkConfig>){
   if(refreshNetwork&&!load){void refreshNetwork();return configured!;}
   return configured ??= (async()=>{
-    const config=await (load?load():(await coordinator()).call<import("../api.gen").components["schemas"]["WalletNetwork"]>("configuration"));
+    const config=await (load??readNetworkConfig)();
     applyWalletNetwork(config);
     if(!load&&typeof indexedDB!=="undefined")void saveNetworkConfig(self.location.origin,config).catch(()=>{});
   })().catch(error=>{configured=undefined;throw error;});
+}
+// A wizard retry can update terms, never provider bindings or SDK state.
+export async function readOfferPolicy(refresh:boolean,guard:()=>void){
+  if(!refresh||!configured)await configureWalletNetwork();
+  else{
+    const config=await readNetworkConfig();
+    guard();
+    if(config.network!==NETWORK||config.coordinator!==COORDINATOR||config.signer!==walletNetwork.signer||
+      config.arkURL!==walletNetwork.url||config.bitcoinURL!==walletNetwork.bitcoinURL||
+      (config.arbiter??"")!==walletNetwork.arbiter||(config.feeAddress??"")!==walletNetwork.feeAddress)
+      throw new Error("The market configuration has changed. Reopen the wallet.");
+    walletNetwork.offerPolicy=offerPolicy(config);
+  }
+  if(!walletNetwork.offerPolicy)throw new Error("Trade policy is unavailable.");
+  return walletNetwork.offerPolicy;
 }
 export const observeArkFinalization: FinancialObserver = (request,response,saved) =>
   finalizationObserved(indexer,request,response,recordedOperator(saved,walletNetwork.signer.slice(2)));
