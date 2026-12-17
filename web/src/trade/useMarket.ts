@@ -263,7 +263,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
           else if(change.kind==="chat_changed"){
             if((!change.update||tradeUpdateTarget(change.update.action)==="chat")&&change.trade_id===visibleChat())chatHint=change.trade_id;
           }
-          else void privateReads.changed(change.trade_id,BigInt(change.revision));
+          else void privateReads.changed(change.trade_id,BigInt(change.revision),change.detail);
         },error=>{
           if(disposed||accountScope.current!==scope)return;
           if(updateBatch.length){

@@ -164,7 +164,11 @@ export function tradeFollowUp(options:{
     const follow=followUpFor(trade,role);
     trackRenewal(trade,follow.watch);
     if(old){
-      if(!old.failures||old.retryAt===Infinity||old.trade.state!==trade.state){
+      // Both sides still say "matched" when the paired output arrives.
+      // Backoff for an absent output must not delay the buyer's next approval.
+      if(!old.failures||old.retryAt===Infinity||old.trade.state!==trade.state||
+        trade.state==="matched"&&old.trade.details&&details(old.trade).outcome==="pairing"&&
+        trade.details&&details(trade).makerBondPaired){
         old.retryAt=follow.retryAt;
         old.failures=0;
       }
@@ -188,6 +192,7 @@ export function tradeFollowUp(options:{
 
   return {
     observe,
+    pendingTrade:(id:string)=>pending.get(id)?.trade,
     acceptProgress,
     // Act on an approval receipt without waiting for a projection round trip.
     update:(trade:Trade,action?:TradeActionRequest["action"])=>observe(trade,action!=="release"&&action!=="refund"),

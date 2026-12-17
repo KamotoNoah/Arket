@@ -431,6 +431,48 @@ test("current escrow renewal matches ordered lock fields across serialization", 
   } finally { f.close(); }
 });
 
+test("a delayed buyer approval reuses its signed renewal and the exact journal payout",async()=>{
+ const f=await tradeCryptoFixture("buyer"),d=details(f.trade),prior=walletNetwork.arbiter;
+ const trade={...f.trade,state:"matched" as const};
+ walletNetwork.arbiter=d.arbiter;
+ const sent:string[]=[];
+ let receipt:Response|undefined,lookups=0;
+ const channel=serviceUnit(async(operation,options)=>{
+  if(operation==="challenge")return Response.json({nonce:"02".repeat(32)});
+  if(operation==="authorize")return new Response(null,{status:204});
+  if(operation==="receipt"){
+   lookups++;
+   return receipt?.clone()??Response.json({code:"receipt_pending"},{status:404});
+  }
+  assert.equal(operation,"command");
+  sent.push(options.body as string);
+  if(sent.length===1)throw new Error("Approval delayed.");
+  const signed=JSON.parse(sent[1]) as SignedTradeCommand;
+  const signature=hex(await f.arbiter.signMessage(sha256(coordinatorRecoveryBytes(signed.recovery!))));
+  receipt=Response.json({command_id:signed.command.command_id,trade:{...trade,state:"funded",revision:String(BigInt(trade.revision)+1n)}},
+    {headers:{"Arket-Recovery-Receipt":signature}});
+  throw new Error("Reply lost.");
+ });
+ try{
+  await writeMember(f.buyerMember);
+  const open=()=>tradeCommands(f.buyer,"01".repeat(32),undefined,async()=>channel);
+  const payload={generation:d.generation,locks:d.locks,payout:f.early,refresh:await signDisputeRefresh(f.buyer,f.buyerMember,f.trade)};
+  await assert.rejects(open().post(trade,"payout",payload),/Approval delayed/);
+  for(const change of [{signedArkTx:"other"},{pendingProof:"other"},{checkpointTxs:[...f.early.checkpointTxs,"other"]}]){
+   await assert.rejects(open().resumeBatchApproval(trade,"payout",{...f.early,...change}),/differs/);
+  }
+  assert.equal(sent.length,1);
+  const retry=()=>open().resumeBatchApproval(trade,"payout",structuredClone(f.early));
+  await assert.rejects(retry(),/Reply lost/);
+  assert.equal(lookups,1);
+  assert.equal(sent[1],sent[0]);
+  assert.equal((await retry())?.state,"funded");
+  assert.equal((await retry())?.state,"funded");
+  assert.equal(lookups,2);
+  assert.equal(sent.length,2);
+ }finally{walletNetwork.arbiter=prior;f.close();}
+});
+
 for(const action of ["renew_escrow","withdraw","accept_ruling"] as const)
 test(`${action} retries a refusal and recovers a lost approval receipt with the same command`,async()=>{
  const f=action==="withdraw"?await withdrawalCryptoFixture("buyer"):await disputeCryptoFixture();
@@ -827,11 +869,11 @@ test(`${exit?"Unilateral exit":"Ark"} ruling consent revision recovery retains e
  }finally{serviceReply=original;walletNetwork.arbiter=previousAuthority;f.close();}
 });
 
-for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","changed paired completion","unobserved pairing"] as const)
+for(const mode of ["current","revision","lost reply","changed trade","changed generation","changed outcome","missing transaction","altered bundle","second conflict","paired completion","queued pairing","unrelated pairing","changed paired completion","unobserved pairing"] as const)
 test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
  const f=await tradeCryptoFixture(),original=serviceReply,bodies:string[]=[];
  const payout=f.early,operation=f.template.arkTx.id;
- const pairing=mode==="paired completion"||mode==="changed paired completion"||mode==="unobserved pairing";
+ const pairing=mode==="paired completion"||mode==="changed paired completion"||mode==="unobserved pairing"||mode==="queued pairing"||mode==="unrelated pairing";
  const consent=f.data.releaseConsent;
  const trade={...f.trade,state:pairing?"matched" as const:"releasing" as const,details:JSON.stringify({...f.data,released:payout,...(pairing?{outcome:"pairing",pairingConsent:consent}:{})})};
  let current={...trade,revision:"6"},reads=0;
@@ -857,7 +899,12 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
  try{
   if(mode==="lost reply")for(let i=0;i<101;i++)await writeCommand({id:`noise:${i}`,status:"pending",signed:{command:{network:"mutinynet",coordinator:"arket-local-v1",trade_id:"another-trade",actor:"another-account",action:"chat"}}},()=>{});
   const commands=tradeCommands(f.seller,"01".repeat(32),undefined,access);
-  if(mode==="current"||mode==="revision"||mode==="paired completion")await commands.completeArk(trade,operation);
+  if(mode==="queued pairing"||mode==="unrelated pairing"){
+   current.revision=String(BigInt(trade.revision)+1n);
+   const queued=mode==="queued pairing"?current:{...current,details:JSON.stringify({...details(current),generation:crypto.randomUUID()})};
+   assert.deepEqual(await commands.completeArk(trade,operation,id=>{assert.equal(id,trade.id);return queued;}),current);
+  }
+  else if(mode==="current"||mode==="revision"||mode==="paired completion")await commands.completeArk(trade,operation);
   else if(mode==="unobserved pairing")await assert.rejects(commands.completeArk(trade,operation),PairingObservationPending);
   else await assert.rejects(commands.completeArk(trade,operation));
   if(mode==="lost reply"){
@@ -873,8 +920,8 @@ test(`Ark completion uses exact command before refreshing: ${mode}`,async()=>{
    await commands.completeArk(trade,operation);
    assert.equal(bodies[0],bodies[1]);
   }
-  assert.equal(reads,mode==="current"||mode==="lost reply"||mode==="unobserved pairing"?0:1);
-  assert.equal(bodies.length,["current","changed trade","changed generation","changed outcome","missing transaction","altered bundle","paired completion","changed paired completion"].includes(mode)?1:2);
+  assert.equal(reads,mode==="current"||mode==="lost reply"||mode==="unobserved pairing"||mode==="queued pairing"?0:1);
+  assert.equal(bodies.length,["current","changed trade","changed generation","changed outcome","missing transaction","altered bundle","paired completion","queued pairing","unrelated pairing","changed paired completion"].includes(mode)?1:2);
   const pending=[];for await(const value of pendingCommands<{signed:SignedTradeCommand}>({trade:trade.id,actor:tradeIdentity(f.seller,trade.id).actor}))pending.push(value);
   assert.equal(pending.filter(x=>x.signed.command.trade_id===trade.id).length,0);
  }finally{serviceReply=original;f.close();}
@@ -1191,7 +1238,8 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   access:async()=>channel,
   connection:{
    wallet,
-   async pairSale(_member:unknown,_plan:unknown,_maker:unknown,execution:{automaticSale?:boolean}){
+   async pairSale(_member:unknown,_plan:unknown,_maker:unknown,execution:{automaticSale?:boolean;authorize:()=>Promise<void>}){
+    await execution.authorize();
     preparations++;
     assert.equal(execution.automaticSale,mode==="seller authorized reserve");
     assert.ok(Date.parse(expiresAt)>Date.now()+60_000,"renew the near-expiry writer lease before preparing wallet inputs");
@@ -1252,7 +1300,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
      assert.equal(preparations,0,"a manual sale needs a fresh approval");
     }
     const secured=mode==="seller fresh"?await lock():await session.action({trade:currentTrade,action:"sync"});
-    assert.deepEqual(stages,["Checking escrow…","Preparing your Bitcoin for escrow…","Locking your Bitcoin in escrow…","Confirming the escrow lock…"]);
+    assert.deepEqual(stages,["Preparing your Bitcoin for escrow…","Locking your Bitcoin in escrow…","Confirming the escrow lock…"]);
     assert.deepEqual(details(secured).locks,pairedLocks);
     assert.equal(details(secured).makerBondPaired,true);
     await assert.rejects(session.action({trade:secured,action:"lock"}),/does not need seller funding/);
@@ -1265,7 +1313,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     assert.equal(tradePayoutCalls,1);
    }else{
     await assert.rejects(lock(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
-    assert.deepEqual(stages,["Checking escrow…","Preparing your Bitcoin for escrow…"]);
+    assert.deepEqual(stages,["Preparing your Bitcoin for escrow…"]);
     assert.equal(tradePayoutCalls,0);
     assert.equal(completeCalls,0);
     assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));

@@ -94,7 +94,8 @@ export function tradeChats(){
     let rows=restored?.rows??[],cursor=restored?.cursor,loaded=!!restored;
     let admission=restored?.admission,error="";
     let current:ChatRead|undefined,last:ChatRead|undefined;
-    let running:{admissionOnly:boolean}|undefined;
+    type Refresh={admissionOnly:boolean;reply?:Promise<WalletReply>};
+    let running:Refresh|undefined;
     let again=false,attempt=0,timer:ReturnType<typeof setTimeout>|undefined;
     let listener:(()=>void)|undefined;
 
@@ -157,11 +158,12 @@ export function tradeChats(){
       clearTimeout(timer);
       // The same view can reopen with identical inputs while an earlier
       // read is still outstanding. Each request must own its own reply.
-      const request={admissionOnly};
+      const request:Refresh={admissionOnly};
       running=request;
       again=false;
       try{
-        const reply=await read.wallet.tradeChat(read.trade,frozen?undefined:cursor,admissionOnly);
+        request.reply=read.wallet.tradeChat(read.trade,frozen?undefined:cursor,admissionOnly);
+        const reply=await request.reply;
         if(running!==request)return;
         attempt=0;
         admission=read.admission;
@@ -212,7 +214,7 @@ export function tradeChats(){
     async function send(retryID?:string){
       const read=current;
       const draft=drafts.get(key);
-      if(!read||frozen||admission!==read.admission||!draft||draft.saving)return;
+      if(!read||frozen||!loaded||!draft||draft.saving)return;
       const retry=retryID?draft.refused?.find(message=>message.id===retryID):undefined;
       const value=retryID?retry?.text:draft.text;
       if(!value?.trim())return;
@@ -223,6 +225,13 @@ export function tradeChats(){
         ...(retry?{refused:old.refused?.filter(message=>message!==retry)}:{text:""})}));
       const delivery=watchDelivery(key,read.trade.id,read.wallet);
       try{
+        // Funding can change between pressing and releasing Send. Keep the
+        // tap in the same conversation, but never sign under the old check.
+        if(admission!==read.admission){
+          await running?.reply;
+          if(admission!==read.admission||current?.admission!==admission)
+            throw new Error("Chat changed while saving.");
+        }
         const {id}=await read.wallet.sendTradeChat(read.trade,value);
         const confirmed=rows.some(row=>row.id===id)||history.get(key)?.rows.some(row=>row.id===id);
         const message={...local,id};

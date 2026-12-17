@@ -25,7 +25,7 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		r := signed.Recovery
 		p, err := market.DecodeTradePayload(c.Payload)
 		if c.Action != "match" || err != nil || p.Take == nil || r == nil ||
-			market.ValidateRecovery(*r, a.TradeAuthority.PublicKey) != nil || r.Actor != c.Actor || r.TradeId != c.TradeId ||
+			market.ValidateRecoveryReference(*r, a.TradeAuthority.PublicKey) != nil || r.Actor != c.Actor || r.TradeId != c.TradeId ||
 			r.Generation != p.Generation || r.OperationId != c.CommandId || r.Phase != "match" || r.RequestDigest != market.TradeDigest(c) ||
 			p.Take.AccountBinding != market.TakeAccountBinding(r.Account, c.TradeId, r.Generation) {
 			return nil, &applicationError{400, "recovery_invalid", "The exact signed Take and its recovery binding are required."}
@@ -87,7 +87,9 @@ func (a *API) directTakeCall(ctx context.Context, session authSession, request w
 		if err != nil {
 			return nil, internalError(err)
 		}
-		return receipt, nil
+		// The wallet verifies this signature over its own exact recovery
+		// binding. Only the archive needs the encrypted payload.
+		return map[string]string{"signature": receipt.Signature}, nil
 	case "return":
 		retained, err := a.Store.HasCoordinatorRecovery(ctx, *recovery)
 		if err != nil {

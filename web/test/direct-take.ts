@@ -43,7 +43,7 @@ import {deriveKeys,newPhrase,signTrade,tradeChatPublicKey,type WalletKeys} from 
 import {escrowSigner,installTradeMember,newTradeMember,signTakeReturn} from "../src/wallet/trade";
 import {escrowContract} from "../src/wallet/contracts";
 import {coordinatorRecovery,openCoordinatorRecovery,readTradeWithMatchReceipt,restoreCoordinatorHistory,
-  type StoredCoordinatorRecovery} from "../src/wallet/coordinator-recovery";
+  takeStatusRequest,verifyCoordinatorReceipt} from "../src/wallet/coordinator-recovery";
 import {queueRecovery} from "../src/wallet/recovery-store";
 import {FinancialJournal, finalizationObserved, finalRecord} from "../src/wallet/financial";
 import {WriterSession} from "../src/wallet/writer";
@@ -158,7 +158,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       await f.fundVirtual(ArkAddress.decode(await p.wallet.getAddress()).pkScript,amount);
       await (await p.wallet.getContractManager()).refreshVtxos({after:0,includeInactive:true});
       const journal=new FinancialJournal(p.keys.accountID,p.keys.recovery);
-      const takeCall=<T>(phase:"prepare"|"return"|"status",signed:SignedTradeCommand)=>p.channel.call<T>("take",{phase,signed});
+      const takeCall=<T>(phase:"prepare"|"return"|"status",signed:SignedTradeCommand)=>p.channel.call<T>("take",phase==="status"?takeStatusRequest(signed):{phase,signed});
       let attempt:OffchainTxAttempt|undefined, signed:SignedTradeCommand|undefined, locks:LockedOutput[]|undefined;
       async function fund(){
         return p.wallet.send({recipients:[fundingRecipient(target)],maxChangeFee:0,attempt:{
@@ -179,7 +179,9 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
               await assert.rejects(takeCall("prepare",missing),/recovery is missing/);
               await assert.rejects(p.channel.call("command",signed),/recovery record was not retained/);
               assert.deepEqual(await takeCall("status",signed),{state:"unknown",otherWinner:false});
-              const saved=await takeCall<StoredCoordinatorRecovery>("prepare",signed);
+              const saved=await takeCall<{signature:string}>("prepare",signed);
+              assert.deepEqual(Object.keys(saved),["signature"]);
+              verifyCoordinatorReceipt(signed.recovery!,saved.signature);
               assert.deepEqual(await takeCall("status",signed),{state:"prepared",otherWinner:false,awaitingMatch:true});
               assert.deepEqual(await takeCall("prepare",signed),saved);
               if(i===0){
@@ -267,7 +269,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
     verifyTradeConsent(checkpointTrade(current));
     const committed=details(current);
     verifyTakeObservation(committed.takerConsent!,arbiter,directFunding.fundingWindow,offerTerms.paymentOptions[0].seconds,committed.matchedAt!,offerTerms.reserve);
-    await assert.rejects(attempts.find(entry=>entry!==win)!.p.channel.call("take",{phase:"status",signed:win.signed}),{code:"trade_signature"});
+    await assert.rejects(attempts.find(entry=>entry!==win)!.p.channel.call("take",takeStatusRequest(win.signed)),{code:"trade_signature"});
     const wrongProof={...committed.takerConsent!,command:attempts.find(entry=>entry!==win)!.signed.command};
     assert.throws(()=>verifyTakeObservation(wrongProof,arbiter,directFunding.fundingWindow,offerTerms.paymentOptions[0].seconds,committed.matchedAt!,offerTerms.reserve));
     const tampered=details(current);
@@ -462,7 +464,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
           assert.equal((await read<SavedCommand>("commands",tradeCommandSlot(recovered.command)))?.status,"rejected");
         }finally{session.close();}
         const receipt=await returnCall<{returned:string;commitment:string}>(exact);
-        assert.deepEqual(await restored.channel.call("take",{phase:"status",signed:exact}),{state:"return_authorized",otherWinner:true,batch:receipt});
+        assert.deepEqual(await restored.channel.call("take",takeStatusRequest(exact)),{state:"return_authorized",otherWinner:true,batch:receipt});
         assert.equal(f.calls.register,before+1);
         assert.equal(f.calls.submitArk,2);
         assert.equal(f.calls.finalizeArk,2);
@@ -513,7 +515,7 @@ for (const [makerRole,swept] of [["seller",false],["buyer",false],["buyer",true]
       assert.equal(f.calls.finalizeArk,3);
       for(const lock of loser.locks)assert.ok(f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)?.isSpent);
       for(const lock of [...win.locks,makerBond])assert.equal(f.coins.find(c=>c.outpoint.txid===lock.txid&&c.outpoint.vout===lock.vout)?.isSpent,false);
-      assert.deepEqual(await restored.channel.call("take",{phase:"status",signed:exact}),{state:"return_authorized",otherWinner:true,payout});
+      assert.deepEqual(await restored.channel.call("take",takeStatusRequest(exact)),{state:"return_authorized",otherWinner:true,payout});
       assert.deepEqual(await returnCall(exact),payout);
       assert.equal(f.calls.submitArk,3);
       assert.equal(f.calls.finalizeArk,3);

@@ -123,7 +123,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='pair_bond')).toBe(true);
   await expect(chat).toBeVisible();
   await expect(paid).toHaveCount(0);
-  await expect(chat).toContainText("Wait for Arket to confirm the trade is ready before paying.");
+  await expect(chat).toContainText("Wait until escrow is ready before paying.");
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
   releaseChat();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();
@@ -134,11 +134,21 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='payout')).toBe(true);
   await expect(paid).toHaveCount(0);
   await expect(maker.locator('#trade-next-action')).toContainText('Deposits locked');
-  await expect(maker.locator('#trade-next-action')).toContainText('preparing the payout approval');
+  await expect(maker.locator('#trade-next-action')).toContainText('Approving your payout');
+  // Release the pointer at the same screen position after the payment action
+  // replaces the progress panel. The tap must still reach Send exactly once.
+  await maker.setViewportSize({width:390,height:844});
+  const message="Let’s confirm the payment details here.";
+  await chat.getByLabel("Message",{exact:true}).fill(message);
+  const send=chat.getByRole("button",{name:"Send",exact:true});
+  await expect(send).toBeEnabled();
+  await send.hover();
+  await maker.mouse.down();
   releasePayout();
   await expect(actions).toHaveAttribute('data-trade-state','funded');
   await expect(paid).toBeEnabled();
-  await maker.setViewportSize({width:390,height:844});
+  await maker.mouse.up();
+  await expect(taker.locator(".chat-message > p")).toHaveText([message]);
   await maker.emulateMedia({reducedMotion:'reduce'});
   expect(await maker.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await uiCapture(maker,'buyer-maker-secure','funded',true);

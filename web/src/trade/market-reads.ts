@@ -170,12 +170,18 @@ export function privateTradeReads({pass,projection,previous,load,checkRecipient,
     }});
   }
 
-  function changed(id:string,revision:bigint){
+  function changed(id:string,revision:bigint,detail?:Trade){
     if(!pass.current())return Promise.resolve();
     const hint=projection.hint(id);
     const discovering=projection.recipientTarget(id)!==undefined||hint&&closedTrade(hint);
     if(discovering&&!toVerify.has(id)&&projection.ids.has(id)&&!projection.hasRevision("detail",id))
       return recipient(id,revision);
+    // A participant detail carried by this authenticated event has the same
+    // owner as a direct read. Keep discovery, retries and newer rows intact.
+    if(detail?.id===id&&detail.revision===String(revision)&&detail.details&&!covered(id,revision)){
+      publish(detail);
+      if(covered(id,revision))return Promise.resolve();
+    }
     if(projection.hasRevision("detail",id,revision))projection.retry(id);
     return observe(id,revision);
   }

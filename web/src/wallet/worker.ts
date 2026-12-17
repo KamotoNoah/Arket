@@ -379,6 +379,7 @@ function trades(){
       return admitted;
     },
     reservationsKnown:()=>current()&&!state.marketRecoveryRequired,
+    pendingTrade:id=>current()?tradeQueue?.pendingTrade(id):undefined,
     currentProgress:id=>current()?state.tradeFeedback?.[id]:undefined,
     progress:(id,stage,pending,funding,trade,takeRecovery)=>{
       if(!current())return;

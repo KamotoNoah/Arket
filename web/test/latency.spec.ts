@@ -60,7 +60,30 @@ test("fresh publication and verified conversation reuse across trade switches",a
     await navigate(seller,"Market");
     await seller.locator(`[data-offer-id="${id}"]`).click();
     await reviewFundedTake(seller);
-    await confirmFundedTake(seller);
+    // Hold only the taker's writer reply. Its independent, read-only Match
+    // lookup should already be in flight, using the same signed reference.
+    let unblock!:()=>void,payer="",held=false,reference:unknown,lookup:unknown;
+    const writerReply=new Promise<void>(resolve=>{unblock=resolve;});
+    const stop=fixture.serviceHook(async(request,phase)=>{
+      const input=JSON.parse(request.payload);
+      if(request.operation==="take"&&phase==="request"&&input.signed.command.trade_id===id){
+        if(input.phase==="prepare"){
+          payer=request.reply;
+          reference={...input.signed.recovery,payload:""};
+        }
+        if(input.phase==="status")lookup=input.signed.recovery;
+      }
+      if(request.operation==="writer"&&request.reply===payer&&phase==="reply"&&
+        input.command.scope?.trade_id===id&&input.command.action==="reconcile"){
+        held=true;
+        await writerReply;
+      }
+    });
+    try{
+      await confirmFundedTake(seller);
+      await expect.poll(()=>held&&!!lookup,{timeout:15000}).toBe(true);
+      expect(lookup).toEqual(reference);
+    }finally{unblock();stop();}
     await expect(maker.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await expect(seller.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","funded",{timeout:30000});
     await expect(maker.getByLabel("Message",{exact:true})).toBeEnabled();

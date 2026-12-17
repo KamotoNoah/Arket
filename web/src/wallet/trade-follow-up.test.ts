@@ -381,6 +381,32 @@ test("the taker lets the maker finish pairing but takes over promptly on silence
   }finally{session.close();}
 });
 
+test("a confirmed pairing immediately wakes buyer approval during a long observation backoff",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
+  const queue:(()=>Promise<void>)[]=[],checks:string[]=[];
+  const pairing:Trade={...trade("pair","5"),maker_role:"seller",details:JSON.stringify({outcome:"pairing",pairingConsent:{},fundingDeadline:600})};
+  const session=tradeFollowUp({role:()=>"buyer",busy:()=>false,enqueue:work=>queue.push(work),failed:()=>{},
+    sync:async value=>{
+      checks.push(value.revision);
+      if(value.revision!=="7")throw new PairingObservationPending(value);
+      return value;
+    }});
+  try{
+    session.observe(pairing);
+    for(const delay of [2000,500,1000,2000,4000,8000,16000,32000]){
+      t.mock.timers.tick(delay);await queue.shift()!();
+    }
+    session.observe({...pairing,revision:"6"});
+    assert.equal(queue.length,0,"a newer revision alone cannot bypass backoff");
+    session.observe({...pairing,revision:"7",details:JSON.stringify({makerBondPaired:true})});
+    assert.equal(queue.length,1);
+    await queue.shift()!();
+    assert.equal(checks.at(-1),"7");
+    t.mock.timers.tick(60000);
+    assert.equal(queue.length,0);
+  }finally{session.close();}
+});
+
 test("a pending pairing wakes at the funding deadline once, then backs off again",async t=>{
   t.mock.timers.enable({apis:["Date","setTimeout"],now:0});
   const queue:(()=>Promise<void>)[]=[],checks:number[]=[];

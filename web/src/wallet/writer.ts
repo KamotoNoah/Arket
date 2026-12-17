@@ -194,6 +194,19 @@ export class WriterSession {
     await this.waitReconcile();
     if(!this.current(journal))return false;
     if(mode!=="take"&&this.fence(operation,mode==="paired"?0:leaseMarginMs))return true;
+    // A short or released idle lease already identifies the fence to claim.
+    // Ownership is decided under the coordinator lock. A stale fence or an
+    // intervening operation stops this pass, including after a local release.
+    const view=this.view;
+    if(mode!=="take"&&view&&!view.operationID&&(view.owned||Date.parse(view.expiresAt)<=Date.now())){
+      try{
+        const renewed=await this.command("claim",view.fence);
+        return this.current(journal)&&this.matches(renewed)&&!!this.dispatchFence(operation);
+      }catch(error){
+        if(this.view===view)this.unavailable();
+        throw error;
+      }
+    }
     // A new contribution normally has no writer yet. Only this speculative
     // claim can fall back to reading an existing fence.
     if(mode==="fresh"){

@@ -346,6 +346,12 @@
   text-align: center;
 }
 .trade-actions:empty { padding: 0; border: 0; }
+/* Keep the chat in place as payout preparation gives way to the clock and payment action. */
+.trade-actions.is-conversation > .trade-action-feedback {
+  min-block-size: 48px;
+  align-content: center;
+}
+.trade-actions[data-trade-state="matched"] > .trade-action-feedback { min-block-size: calc(48px + 1.5rem); }
 .trade-next-action {
   color: var(--text);
   scroll-margin-block: calc(var(--topbar, 56px) + var(--s3)) calc(84px + env(safe-area-inset-bottom));

@@ -515,12 +515,23 @@ test("exit material over 512 KiB keeps exact two-replica checkpoints and indepen
  }finally{client.close();await a.close();await b.close();key.fill(0);}
 });
 
+test("a small trade backup compacts repeated signed material and preserves the complete record",()=>{
+ const key=generateSecretKey();
+ try{
+  const payload={protocol:"arket.market.v1",signed:{terms:"交易".repeat(1000)}};
+  const record={...base,entity:"command:"+crypto.randomUUID(),payload};
+  const {event,parts}=recoveryBundle(key,record);
+  assert.ok(event.content.length<2048);
+  assert.deepEqual(decodeRecovery(key,event,parts),record);
+ }finally{key.fill(0);}
+});
+
 test("compressed recovery rejects forged lengths before installing any record",()=>{
  const key=generateSecretKey(),packed=gzipSync(new TextEncoder().encode(JSON.stringify(base))),pub=getPublicKey(key);
  const eventFor=(bytes:Uint8Array)=>finalizeEvent({kind:78,created_at:1,tags:[["d",RECOVERY_TAG]],
   content:encrypt("gzip:"+Buffer.from(bytes).toString("base64"),getConversationKey(key,pub))},key);
  new DataView(packed.buffer).setUint32(packed.length-4,1,true);
- assert.throws(()=>decodeRecovery(key,eventFor(packed)),/compressed recovery size/);
+ assert.throws(()=>decodeRecovery(key,eventFor(packed)),/compressed message size/);
  new DataView(packed.buffer).setUint32(packed.length-4,MAX_RECOVERY_BYTES+1,true);
  assert.throws(()=>decodeRecovery(key,eventFor(packed)),/too large/);
  key.fill(0);packed.fill(0);

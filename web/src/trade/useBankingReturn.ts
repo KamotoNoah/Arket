@@ -4,7 +4,7 @@ import type {Trade} from "../protocol";
 import {feedbackCue} from "../ui/feedback";
 import {savePlace,savedPlace,samePlace} from "./mobile-return";
 
-export function useBankingReturn(account:string|undefined,trade:Trade,list:RefObject<HTMLElement|null>,atBottom:RefObject<boolean>,chatReady:boolean){
+export function useBankingReturn(account:string|undefined,trade:Trade,list:RefObject<HTMLElement|null>,atBottom:RefObject<boolean>,loadingChat:boolean){
   const [copied,setCopied]=useState("");
   const restored=useRef(false);
   function remember(){
@@ -28,7 +28,9 @@ export function useBankingReturn(account:string|undefined,trade:Trade,list:RefOb
     if(!mobileShell||restored.current||!account)return;
     const place=savedPlace();
     if(!place||!samePlace(account,trade,place)){restored.current=true;return;}
-    if(place.chat!==undefined&&!chatReady)return;
+    // The browser clamps the page offset while the transcript is still short,
+    // even when the conversation itself should reopen at the bottom.
+    if(loadingChat)return;
     const frame=requestAnimationFrame(()=>{
       restored.current=true;
       if(list.current&&place.chat!==undefined){
@@ -38,7 +40,7 @@ export function useBankingReturn(account:string|undefined,trade:Trade,list:RefOb
       window.scrollTo({top:place.y,behavior:"instant"});
     });
     return ()=>cancelAnimationFrame(frame);
-  },[account,trade,chatReady]);
+  },[account,trade,loadingChat]);
   useEffect(()=>{
     if(!copied)return;
     const timer=setTimeout(()=>setCopied(""),2000);

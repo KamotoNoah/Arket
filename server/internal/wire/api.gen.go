@@ -300,6 +300,7 @@ type Challenge struct {
 
 // Change defines model for Change.
 type Change struct {
+	Detail   *Trade       `json:"detail,omitempty"`
 	Kind     ChangeKind   `json:"kind"`
 	Listing  *Trade       `json:"listing,omitempty"`
 	Revision Decimal      `json:"revision"`

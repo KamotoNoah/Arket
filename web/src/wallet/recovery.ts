@@ -13,7 +13,8 @@ import {
   type VerifiedEvent,
 } from "nostr-tools/pure";
 import { decrypt, encrypt, getConversationKey } from "nostr-tools/nip44";
-import {gzipSync,gunzipSync} from "fflate";
+import {gzipSync} from "fflate";
+import {decodeGzipText} from "../gzip";
 import {sha256} from "@noble/hashes/sha2.js";
 import {COORDINATOR,NETWORK,hex,toBase64,fromBase64} from "../protocol";
 import {backupAuthTags} from "../release";
@@ -139,9 +140,14 @@ function encodeRecord(record: RecoveryRecord) {
   const bytes=new TextEncoder().encode(plaintext);
   try {
     checkRecordSize(bytes.length);
-    if(bytes.length<=16*1024)return plaintext;
+    // Signed trade records are also nested in recovery envelopes. Compact
+    // their repeated terms before encryption, while leaving small records alone.
+    if(bytes.length<=16*1024&&(bytes.length<2048||record.payload.protocol!=="arket.market.v1"))return plaintext;
     const compressed=gzipSync(bytes,{mtime:0});
-    try{return "gzip:"+toBase64(compressed);}
+    try{
+      if(bytes.length<=16*1024&&5+4*Math.ceil(compressed.length/3)>=bytes.length)return plaintext;
+      return "gzip:"+toBase64(compressed);
+    }
     finally{compressed.fill(0);}
   } finally {bytes.fill(0);}
 }
@@ -212,16 +218,8 @@ function decodeRecord(author:string,conversation:Uint8Array,value:Event,parts:Ma
   }
   if(plaintext.startsWith("gzip:")) {
     const data=fromBase64(plaintext.slice(5));
-    // Check the gzip length before allocation, then cap the actual inflater's
-    // output too. A forged trailer cannot turn an audit into an unbounded unzip.
-    if(data.length<18)throw new Error("Invalid compressed recovery record.");
-    const size=new DataView(data.buffer).getUint32(data.length-4,true);
-    checkRecordSize(size);
-    const output=new Uint8Array(size+1); // One overflow byte detects a forged short trailer without allocating the full cap.
-    try{const decoded=gunzipSync(data,{out:output});
-      if(decoded.length!==size)throw new Error("Invalid compressed recovery size.");
-      plaintext=new TextDecoder("utf-8",{fatal:true}).decode(decoded);}
-    finally{data.fill(0);output.fill(0);}
+    try{plaintext=decodeGzipText(data,MAX_RECOVERY_BYTES);}
+    finally{data.fill(0);}
   } else checkRecordSize(new TextEncoder().encode(plaintext).length);
   const record: RecoveryRecord = JSON.parse(plaintext);
   validateRecord(record);

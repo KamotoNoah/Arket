@@ -8,7 +8,7 @@ import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {chromium,expect,type Page,type BrowserContext} from "@playwright/test";
 import {details,participant,binding,lockValue,rulingSigner,approverRoles,payouts,validateTradePolicy,verifyDispute,verifyRuling,verifyTradeConsent} from "../web/src/trade/model";
-import type {Trade} from "../web/src/protocol";
+import {sats,type Trade} from "../web/src/protocol";
 import {normalizePhrase,deriveKeys} from "../web/src/wallet/keys";
 import {walletNetwork} from "../web/src/wallet/ark";
 import {canSpendOffchain,RestIndexerProvider} from "@arkade-os/sdk";
@@ -260,8 +260,13 @@ export async function runTradeJourney(buyer:Page,seller:Page,options:{url:string
   }
   if(outcome==='release'&&(await snapshot()).state==="payment_sent")await step(unfinished.length?"saved release recovery":"seller release",seller,"Release Bitcoin",()=>expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-state","completed",{timeout:180000}));
   await expect(room.locator("[data-trade-id]")).toHaveAttribute("data-trade-state",terminal,{timeout:180000});
-  if(outcome==='release')await expect(buyer.locator(".trade-actions .receipt").getByText("Your Bitcoin is ready to spend. Your fee came out of the deposit.",{exact:true})).toBeVisible();
   const completed=await snapshot(),d=details(completed);
+  if(outcome==='release'){
+    const receipt=buyer.locator(".trade-actions .receipt");
+    const fee=makerRole==="buyer"?completed.maker_fee_sats:completed.taker_fee_sats;
+    await expect(receipt.getByText("Your Bitcoin is ready to spend.",{exact:true})).toBeVisible();
+    await expect(receipt.locator("dl > div").filter({hasText:"Platform fee"}).locator("dd")).toHaveText(`${sats(fee)} sats`);
+  }
   if(!d.preparation||!d.released)fail("Missing exact payout preparation.");
   const operation=financialPSBT(d.released.signedArkTx).id;
   if(d.preparation.response.arkTxid!==operation)fail("Payout preparation covers another operation.");

@@ -472,6 +472,57 @@ test("account claim uses one status read and stops on a competing fence",async()
  finally{serviceReply=original;writer.close();}
 });
 
+for(const outcome of ["renewed","writer_stale","writer_uncertain","journal replaced"]){
+test(`a short owned idle lease renews by exact fence and stops on conflict: ${outcome}`,async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
+  let journal=savedTrade(scope);
+  const writer=session(keys,{scope,journal:()=>journal});
+  const actions:string[]=[];
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action);
+    if(command.action==="claim"){
+      assert.equal(command.expected_fence,"7");
+      if(outcome.startsWith("writer_"))return Response.json({code:outcome,message:"Lease changed."},{status:409});
+      if(outcome==="journal replaced")journal=savedTrade(scope);
+    }
+    return Response.json({device:command.device,fence:"7",active_operation:"",
+      expires_at:new Date(Date.now()+(command.action==="claim"?120_000:40_000)).toISOString()});
+  };
+  try{
+    await writer.status();
+    assert.equal(await writer.acquire("payment","paired"),true);
+    if(outcome.startsWith("writer_")){
+      await assert.rejects(writer.acquire("payment"),{code:outcome});
+      assert.equal(writer.dispatchFence(),undefined);
+    }else{
+      assert.equal(await writer.acquire("payment"),outcome==="renewed");
+      if(outcome==="renewed")assert.equal(await writer.acquire("payment"),true);
+    }
+    assert.deepEqual(actions,["status","claim"]);
+  }finally{serviceReply=original;writer.close();}
+});
+}
+
+test("a seller can reclaim its released take lease only at the exact idle fence",async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal}),calls:string[]=[];
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    calls.push(command.action+":"+command.expected_fence);
+    const released=command.action==="release";
+    return Response.json({device:command.device,fence:released?"7":"8",active_operation:"",
+      expires_at:new Date(released?0:Date.now()+120_000).toISOString()});
+  };
+  try{
+    await writer.command("release","7");
+    assert.equal(writer.dispatchFence(),undefined);
+    assert.equal(await writer.acquire("payout"),true);
+    assert.equal(writer.dispatchFence(),"8");
+    assert.deepEqual(calls,["release:7","claim:7"]);
+  }finally{serviceReply=original;writer.close();}
+});
+
 test("an expired writer can only resume the exact saved operation in its own generation",async()=>{
   const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
   let journal=savedTrade({...scope,generation:crypto.randomUUID()},false);

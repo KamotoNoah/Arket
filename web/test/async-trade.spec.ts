@@ -166,7 +166,9 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
     await close(sellerContext);buyer=await reopen(buyerContext,id);
     await confirmTradeAction(buyer,"Agree to cancel and return funds");
     await expect.poll(async()=>(await f.trade(id)).state).toBe("refunding");
-    await close(buyerContext);seller=await reopen(sellerContext,id);
+    // The seller's worker can finish the return during unlock, before the
+    // active trade list opens. Let it settle without opening the room.
+    await close(buyerContext);seller=await unlock(sellerContext);
    }
   }else{
    // Drop an accepted preparation receipt or finalized payout reply. Restart
@@ -210,6 +212,10 @@ test(`alternating closed peers: ${makerRole} maker ${outcome}, exact recipient f
    expect(f.calls.submitArk).toBe(submitted+1);
   }
   await expect.poll(async()=>(await f.trade(id)).state,{timeout:45000}).toBe(outcome==="refund"?"refunded":"completed");
+  if(outcome==="refund"&&makerRole==="seller"){
+   await openSavedTrade(seller,id,true);
+   await expect(seller.locator(".trade-actions .receipt")).toBeVisible();
+  }
   const final=await f.trade(id),d=details(final),operation=financialPSBT(d.released!.signedArkTx).id;
   expect(d.preparation!.response.arkTxid).toBe(operation);
   await uiCapture(seller,`async-trades/${makerRole}-${outcome}`,"executor-completed",true);

@@ -20,6 +20,13 @@ type CoordinatorRecovery = components["schemas"]["CoordinatorRecovery"];
 export type StoredCoordinatorRecovery = components["schemas"]["StoredCoordinatorRecovery"];
 type TradeDetailRequest = components["schemas"]["TradeDetailRequest"];
 
+// A read needs both signatures over the exact digest, without re-uploading
+// the ciphertext. Keep the saved command intact for admission and returns.
+export function takeStatusRequest(signed:SignedTradeCommand):components["schemas"]["TakeRequest"] {
+  const recovery=signed.recovery;
+  return {phase:"status",signed:{...signed,recovery:recovery&&{...recovery,payload:""}}};
+}
+
 export async function readTradeWithMatchReceipt(
   id:string,actor:string,read:(payload:TradeDetailRequest)=>Promise<ServiceResponse>,current:()=>void,
 ){

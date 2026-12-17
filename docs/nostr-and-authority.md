@@ -121,6 +121,12 @@ The rumor is an unsigned inner event. Its authenticated seal carries the
 sender identity. Arket uses the pinned library constructors and verifies the
 seal author explicitly.
 
+The coordinator can gzip successful market replies of at least 4 KiB before
+framing when it reduces their size. Requests, session credentials, chat reads
+and archive pages stay outside this encoding. The wallet authenticates every
+part and checks the assembled digest before decoding. The same 9 MiB limit
+applies to JSON before compression and to the actual decompressed output.
+
 Large messages are split into bounded parts. The receiver groups authenticated
 parts, checks their indexes and digest, and only admits a complete message.
 Conflicting parts, excessive sizes and expired requests are refused. Partial
@@ -172,6 +178,13 @@ effect twice. Reusing an identity with conflicting bytes is not an exact retry.
 
 If a saved financial phase must reach the Ark provider, scoped writer
 validation and the exact encrypted recovery receipt apply before dispatch.
+Take preparation returns the storage signature over the wallet's signed
+recovery binding. A status read carries the exact command, the digest and
+both signatures with an empty recovery payload. Admission and returns still
+require the full encrypted record. Once the wallet observes its contribution
+it can check for a winning receipt while the writer reconciles. Any other
+decision requires a new read after reconciliation.
+
 The service forwards the approved SDK transaction bytes; it never obtains
 the trader's wallet seed.
 
@@ -196,6 +209,12 @@ After a committed change, the service can send an encrypted hint to an
 authorized session. The client uses the existing cursor/read owner to fetch
 committed changes when needed. A complete action reply can update the view
 directly; it need not trigger a redundant detail read.
+
+For a single live change from a peer, the authenticated cursor page may
+include the participant's normal trade view, even when the same page also
+removes its listing. The view must match the trade ID, revision and event
+sequence. The wallet keeps the usual detail read for gaps or missing views.
+Only the original signed command receipt can settle a pending command.
 
 Hints can arrive late, repeat or disappear. They are wake-ups, not another
 state store. Reconnect and cursor reads recover missed changes. A newer hint

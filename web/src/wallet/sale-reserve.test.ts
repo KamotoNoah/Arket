@@ -77,7 +77,7 @@ async function fixture(observed=true){
   } as unknown as Wallet;
   return {seller,trade,plan,journal,provider,txid,request,funding,coin,member,restored,repo,swaps,draft,selected:()=>selected,
     reload:()=>localFinancialReservations(seller.accountID,seller.recovery),
-    pair:(automaticSale=true,current=plan)=>provider.pairSale(member,current,actor.signer,{automaticSale}),
+    pair:(automaticSale=true,current=plan,authorize:()=>Promise<void>=async()=>{})=>provider.pairSale(member,current,actor.signer,{automaticSale,authorize}),
     close(){actor.raw.fill(0);f.close();}};
 }
 
@@ -96,7 +96,7 @@ test("publication selects enough for both recipients and sends the sale to the s
         throw stop;
       },
     });
-    const publish=()=>f.provider.fundTrade(f.member,f.draft,f.funding.standing);
+    const publish=()=>f.provider.fundTrade(f.member,f.draft,f.funding.standing,{authorize:async()=>{}});
     await assert.rejects(publish,PublishRefusal);
     available=105000;
     await assert.rejects(publish,error=>error===stop);
@@ -135,15 +135,37 @@ test("publication reserves the precise wallet output across reload and pairs onl
   }finally{f.close();}
 });
 
+for(const change of ["spent","retired"] as const)
+test(`the exact sale reserve is checked again if ${change} during escrow admission`,async t=>{
+  const f=await fixture();
+  t.after(()=>f.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  let reads=0;
+  t.mock.method(f.provider.wallet!.indexerProvider,"getVtxos",async()=>{
+    reads++;
+    return {vtxos:reads===1?[f.coin]:[]};
+  });
+  const attempt=f.pair(true,f.plan,async()=>{
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(reads,1);
+    if(change==="spent")t.mock.timers.tick(31_000);
+    else f.restored.operations.get(f.txid)!.saleUntil=0;
+  });
+  await assert.rejects(attempt,/sale reserve/);
+  assert.equal(reads,change==="spent"?2:1);
+  assert.equal(f.selected(),0);
+  assert.equal(f.provider.preparing,false);
+});
+
 for(const owner of ["SDK intent","swap"] as const)
 test(`pairing exempts only the publication when a late ${owner} claims its sale reserve`,async t=>{
   const f=await fixture();
   t.after(()=>f.close());
   const point={txid:f.txid,vout:1},other={txid:"fe".repeat(32),vout:0};
   assert.deepEqual(await f.repo.financialLocks(f.txid),[]);
-  // Inject a claim after the reserve is chosen, during the operator read.
-  const wallet=f.provider.wallet!,info=wallet.getOperatorInfo.bind(wallet);
-  t.mock.method(wallet,"getOperatorInfo",async()=>{
+  // Inject a claim after the reserve is read, before escrow admission returns.
+  const attempt=f.pair(true,f.plan,async()=>{
+    await new Promise<void>(resolve=>setImmediate(resolve));
     if(owner==="SDK intent"){
       await f.repo.saveBatchRegistration({proofTxId:f.txid,proofInputs:[point],state:"waiting_for_batch",
         registerProof:"proof",registerProofMessage:"register",deleteProof:"delete",deleteProofMessage:"delete",
@@ -153,9 +175,8 @@ test(`pairing exempts only the publication when a late ${owner} claims its sale 
         attempts:[{kind:"fund",inputs:[point],transaction:{id:f.txid,phase:"submit_attempted"}}] as CorridorSwapRecord["attempts"],
       }));
     }
-    return info();
   });
-  await assert.rejects(f.pair(),owner==="SDK intent"?/saved SDK settlement/:/saved Lightning attempt/);
+  await assert.rejects(attempt,owner==="SDK intent"?/saved SDK settlement/:/saved Lightning attempt/);
   assert.deepEqual(await f.repo.financialLocks(f.txid),[point]);
   assert.equal((await f.repo.getLockedVtxoOutpoints()).some(p=>p.txid===other.txid&&p.vout===other.vout),false);
   assert.deepEqual(f.restored.reservations.inputs,[]);

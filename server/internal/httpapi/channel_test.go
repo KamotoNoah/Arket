@@ -106,6 +106,39 @@ func TestServiceEnvelopeInteropWithPinnedNostrTools(t *testing.T) {
 	if _, _, err := openService(wraps[0], nostr.Generate(), "request"); err == nil {
 		t.Fatal("wrong recipient accepted")
 	}
+	// Check the actual Go wire bytes against the wallet decoder, including
+	// non-ASCII text and the duplicate details found in signed match receipts.
+	reply := wire.ServiceResponse{Operation: "trade", Status: 200, Id: "00000001-0000-4000-8000-000000000001",
+		Payload: strings.Repeat(string(raw), 2)}
+	wraps, err = wrapService(reply, sender, recipient.Public())
+	if err != nil || len(wraps) != 1 {
+		t.Fatalf("compact trade reply: got %d parts, %v", len(wraps), err)
+	}
+	input, _ = json.Marshal(map[string]any{"events": wraps, "author": sender.Public().Hex()})
+	cmd = exec.Command("node", "--import", "tsx", "--input-type=module", "-e", script, recipient.Hex(), sender.Public().Hex())
+	cmd.Dir = "../../.."
+	cmd.Stdin = strings.NewReader(string(input))
+	result, err = cmd.Output()
+	var received wire.ServiceResponse
+	if err != nil || json.Unmarshal(result, &received) != nil || received != reply {
+		t.Fatal("compact reply changed in transit", err)
+	}
+}
+
+func TestTradeReplyCompressionScope(t *testing.T) {
+	reply := wire.ServiceResponse{Status: 200, Id: "test", Payload: strings.Repeat("x", 32000)}
+	for _, operation := range []string{"authenticate", "authorize", "snapshot", "chat", "case_chat", "writer", "telegram", "admin", "arbiter"} {
+		reply.Operation = operation
+		message, err := newServiceMessage(reply, time.Now().Unix()+60)
+		if err != nil || message.count() < 2 {
+			t.Fatalf("unexpected compression for %s: %v", operation, err)
+		}
+	}
+	reply.Operation = "trade"
+	reply.Payload = strings.Repeat("x", serviceMessageChars*3/4)
+	if _, err := newServiceMessage(reply, time.Now().Unix()+60); err == nil {
+		t.Fatal("compressed reply bypassed the uncompressed size limit")
+	}
 }
 func TestServiceSessionBindsActorToReplyKey(t *testing.T) {
 	db, _ := setup(t)

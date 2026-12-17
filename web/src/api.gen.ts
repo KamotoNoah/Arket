@@ -529,6 +529,7 @@ export interface components {
             trade_id: string;
             revision: components["schemas"]["Decimal"];
             listing?: components["schemas"]["Trade"];
+            detail?: components["schemas"]["Trade"];
             update?: components["schemas"]["TradeUpdate"];
         };
         TradeUpdate: {

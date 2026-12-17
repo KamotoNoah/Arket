@@ -36,19 +36,37 @@ func RecoveryDigest(r wire.CoordinatorRecovery) string {
 }
 
 func ValidateRecovery(r wire.CoordinatorRecovery, authority string) error {
+	if len(r.Payload) == 0 || len(r.Payload) > MaxCoordinatorRecoveryBytes {
+		return errors.New("invalid recovery size")
+	}
+	payload := []byte(r.Payload)
+	h := sha256.Sum256(payload)
+	if hex.EncodeToString(h[:]) != r.Digest || !json.Valid(payload) {
+		return errors.New("invalid recovery payload")
+	}
+	return validateRecoveryBinding(r, authority)
+}
+
+// A status read identifies an existing record by its signed digest. Never use
+// the reference to admit a command, store a backup or authorize a return.
+func ValidateRecoveryReference(r wire.CoordinatorRecovery, authority string) error {
+	if r.Payload != "" {
+		return errors.New("unexpected payload on recovery reference")
+	}
+	return validateRecoveryBinding(r, authority)
+}
+
+func validateRecoveryBinding(r wire.CoordinatorRecovery, authority string) error {
 	if r.Network != Network || r.Coordinator != Coordinator || r.Authority != authority ||
 		!ValidKey(r.Account) || !ValidKey(r.Actor) || !ValidKey(r.Recipient) ||
 		!ValidID(r.TradeId) || !ValidID(r.Generation) ||
 		(!ValidID(r.OperationId) && !ValidKey(r.OperationId)) || len(r.Phase) == 0 || len(r.Phase) > 32 ||
-		!ValidKey(r.RequestDigest) || !ValidKey(r.Digest) || len(r.Payload) == 0 || len(r.Payload) > MaxCoordinatorRecoveryBytes {
-		return errors.New("invalid recovery binding or size")
+		!ValidKey(r.RequestDigest) || !ValidKey(r.Digest) {
+		return errors.New("invalid recovery binding")
 	}
-	payload := []byte(r.Payload)
-	h := sha256.Sum256(payload)
 	message := RecoveryBytes(r)
-	if hex.EncodeToString(h[:]) != r.Digest || !json.Valid(payload) ||
-		!Verify(r.Account, r.Signature, message) || !Verify(r.Actor, r.ActorSignature, message) {
-		return errors.New("invalid recovery digest or authorization")
+	if !Verify(r.Account, r.Signature, message) || !Verify(r.Actor, r.ActorSignature, message) {
+		return errors.New("invalid recovery authorization")
 	}
 	return nil
 }

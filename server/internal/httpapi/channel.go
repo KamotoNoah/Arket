@@ -427,6 +427,7 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 			if len(events) == 100 {
 				cursor = events[len(events)-1].Seq
 			}
+			a.includePeerTrade(ctx, session, events)
 			respond(struct {
 				Events any    `json:"events"`
 				Cursor string `json:"cursor"`
@@ -442,6 +443,25 @@ func (a *API) serviceCall(ctx context.Context, in wire.ServiceRequest, author no
 		out.Payload = string(raw)
 	}
 	return
+}
+
+// The common live page is one private change, sometimes followed by the
+// removal of its public listing. The author already receives a command receipt.
+// Use the same participant projection as a detail read. An intervening commit
+// must never move the event past its captured cursor.
+func (a *API) includePeerTrade(ctx context.Context, session authSession, events []store.Event) {
+	if len(events) != 1 && !(len(events) == 2 && events[1].Change.Kind == wire.ListingRemoved && events[1].Change.TradeId == events[0].Change.TradeId) {
+		return
+	}
+	change := &events[0].Change
+	if change.Kind != wire.TradeChanged || change.Update == nil || change.Update.Source != "peer" {
+		return
+	}
+	trade, failure := a.tradeCall(ctx, session, change.TradeId, false)
+	if failure == nil && trade.Revision == change.Revision && trade.EventSeq != nil && *trade.EventSeq == events[0].Seq &&
+		trade.Details != nil && len(*trade.Details) <= 256<<10 {
+		change.Detail = &trade
+	}
 }
 
 // The service channel shares the session table. Its token hash also binds the

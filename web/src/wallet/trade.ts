@@ -15,8 +15,7 @@ import {
   type Wallet,
 } from "@arkade-os/sdk";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
-import {gunzipSync} from "fflate";
-import {hex,fromBase64,NETWORK,type Trade} from "../protocol";
+import {hex,NETWORK,type Trade} from "../protocol";
 import {CHAIN,signerSuccessor} from "../deployment";
 import {
   checkpointTrade,
@@ -57,7 +56,6 @@ import {MAX_ARK_INPUTS, MAX_ARK_PSBT_CHARS, psbtString, withholdCheckpoints, fin
 import {escrowKey,tradeKeys,tradeActor,type WalletKeys} from "./keys";
 import {rotationTarget,hasPayoutPreparation,sameEscrowLocks} from "../trade/lifecycle";
 import {finalRecord,type FinancialJournal} from "./financial";
-import {MAX_RECOVERY_BYTES} from "./recovery";
 import {timings} from "./timings";
 
 const installedContracts = new WeakMap<Wallet, Set<string>>();
@@ -143,13 +141,7 @@ export function encryptTradeMessage(keys:WalletKeys,trade:Trade,value:{text:stri
 }
 
 export function decryptTradeMessage(cipher:string,conversation:Uint8Array){
-  const packed=decrypt(cipher,conversation);
-  if(packed.startsWith("gz:")){
-    const compressed=fromBase64(packed.slice(3));
-    const out=new Uint8Array(MAX_RECOVERY_BYTES);
-    return JSON.parse(new TextDecoder().decode(gunzipSync(compressed,{out})));
-  }
-  return JSON.parse(packed);
+  return JSON.parse(decrypt(cipher,conversation));
 }
 
 export async function signSellerPairing(wallet:Wallet,plan:SettlementPlan,maker:Identity,coins:ExtendedVirtualCoin[]):Promise<Payout>{

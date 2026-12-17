@@ -12,6 +12,7 @@ import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";
 import {diagnosticStage,diagnosticTap} from "./diagnostics/tap";
+import {decodeGzipText} from "./gzip";
 import type { components } from "./api.gen";
 export type ServiceConnection = components["schemas"]["ServiceConnection"];
 export type ServiceRequest = components["schemas"]["ServiceRequest"];
@@ -245,7 +246,12 @@ export class ServiceAssembly {
     this.reserved -= g.n * PART_CHARS;
     if (text.length > MAX_MESSAGE_CHARS || digest(text) !== p.g)
       throw new Error("Service response failed verification.");
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64(text)));
+    const data=fromBase64(text);
+    // The gzip magic cannot prefix a JSON document. Only authenticated
+    // coordinator replies use it, with the same uncompressed message limit.
+    return JSON.parse(p.r&&data[0]===0x1f&&data[1]===0x8b
+      ?decodeGzipText(data,MAX_MESSAGE_CHARS*3/4)
+      :new TextDecoder("utf-8",{fatal:true}).decode(data));
   }
   missing(author: string, reply: string) {
     for (const [id, g] of this.groups)
@@ -526,6 +532,9 @@ export class CoordinatorChannel{
      if(!/^[0-9]+$/.test(page.cursor)||BigInt(page.cursor)<BigInt(cursor))throw new ServiceError(400,"invalid_cursor","Invalid market cursor.");
      for(const event of page.events){
       if(BigInt(event.seq)<=BigInt(cursor))continue;
+      const {detail,update}=event.change;
+      if(detail&&(event.change.kind!=="trade_changed"||update?.source!=="peer"||update.seq!==event.seq||detail.event_seq!==event.seq))
+        delete event.change.detail;
       onChange(event.change);
       cursor=event.seq;
      }

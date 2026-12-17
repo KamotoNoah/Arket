@@ -204,6 +204,40 @@ test("only two recently read rooms can reopen a verified live cursor, with at mo
   }
 });
 
+for(const outcome of ["ready","failed","superseded","closed"] as const)
+test(`Send during a funding update waits for the same conversation: ${outcome}`,async()=>{
+  const check=deferred<WalletReply>(),sent:Trade[]=[];
+  const room=open(tradeChats(),{...quiet,
+    tradeChat:async t=>{
+      if(t.state!=="funded")return {messages:[]};
+      const reply=await check.promise;
+      if(outcome==="failed")throw new Error("admission refused");
+      return reply;
+    },
+    sendTradeChat:async(t,text)=>{assert.equal(text,"First");sent.push(t);return {id:"sent"};},
+  },{...trade,state:"matched"});
+  room.observe(room.read);room.edit("First");
+  await room.send();
+  assert.equal(room.snapshot().draft.text,"First","the initial read is still required");
+  await setImmediate();
+  room.observe({...room.read,trade,admission:"funded"});
+  const saving=room.send();
+  await room.send();
+  assert.equal(room.snapshot().draft.saving?.text,"First");
+  assert.deepEqual(sent,[]);
+  room.edit("Second");
+  if(outcome==="superseded")room.observe({...room.read,admission:"newer"});
+  if(outcome==="closed")room.observe();
+  check.resolve({messages:[]});
+  await saving;
+  assert.deepEqual(sent,outcome==="ready"?[trade]:[]);
+  const draft=room.snapshot().draft;
+  assert.equal(draft.saving,undefined);
+  assert.equal(draft.text,"Second");
+  assert.equal(draft.refused?.[0]?.text,outcome==="ready"?undefined:"First");
+  room.close();
+});
+
 test("only current admission advances the cursor, and frozen chat reads the complete transcript",async()=>{
   const chats=tradeChats();
   const reads:[string|undefined,boolean|undefined][]=[];

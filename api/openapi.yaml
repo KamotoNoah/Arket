@@ -563,6 +563,9 @@ components:
       additionalProperties: false
       required: [phase, signed]
       properties:
+        # prepare and return require the complete signed recovery bundle.
+        # prepare replies with its storage signature. For a status read keep
+        # both signatures and the digest but set signed.recovery.payload to "".
         phase: { type: string, enum: [prepare, return, status] }
         refresh: { $ref: "#/components/schemas/TakeBatchApproval" }
         signed: { $ref: "#/components/schemas/SignedTradeCommand" }
@@ -653,6 +656,7 @@ components:
         trade_id: { type: string }
         revision: { $ref: "#/components/schemas/Decimal" }
         listing: { $ref: "#/components/schemas/Trade" }
+        detail: { $ref: "#/components/schemas/Trade" }
         update: { $ref: "#/components/schemas/TradeUpdate" }
     TradeUpdate:
       type: object

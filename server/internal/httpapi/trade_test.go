@@ -391,6 +391,92 @@ func fundedBuyerListing(t *testing.T, network *wire.WalletNetwork) (*API, *brows
 	return api, maker, a, b, listed, reader
 }
 
+func takeStatusRequest(signed wire.SignedTradeCommand) wire.TakeRequest {
+	reference := *signed.Recovery
+	reference.Payload = ""
+	signed.Recovery = &reference
+	return wire.TakeRequest{Phase: "status", Signed: signed}
+}
+
+func TestTakeStatusOnlyAcceptsSignedReferences(t *testing.T) {
+	_, _, a, _, listed, reader := fundedBuyerListing(t, nil)
+	signed := signFixtureTrade(a, listed, "match", a.fundFixtureTake(t, listed, reader, "12346", nil))
+	var status wire.TakeStatus
+	a.call(t, "take", takeStatusRequest(signed), 200, &status)
+	if status.State != "unknown" {
+		t.Fatal(status.State)
+	}
+	for _, phase := range []wire.TakeRequestPhase{"prepare", "return"} {
+		reference := takeStatusRequest(signed)
+		reference.Phase = phase
+		a.call(t, "take", reference, 400, nil)
+	}
+	var stored map[string]string
+	a.call(t, "take", wire.TakeRequest{Phase: "prepare", Signed: signed}, 200, &stored)
+	if len(stored) != 1 || stored["signature"] == "" {
+		t.Fatal("preparation must return only the storage signature")
+	}
+	a.call(t, "take", wire.TakeRequest{Phase: "status", Signed: signed}, 400, nil)
+	for _, corrupt := range []func(*wire.CoordinatorRecovery){
+		func(r *wire.CoordinatorRecovery) { r.Digest = strings.Repeat("01", 32) },
+		func(r *wire.CoordinatorRecovery) { r.ActorSignature = strings.Repeat("00", 64) },
+		func(r *wire.CoordinatorRecovery) { r.Signature = strings.Repeat("00", 64) },
+	} {
+		bad := takeStatusRequest(signed)
+		corrupt(bad.Signed.Recovery)
+		a.call(t, "take", bad, 400, nil)
+	}
+	a.call(t, "take", takeStatusRequest(signed), 200, &status)
+	if status.State != "prepared" {
+		t.Fatal(status.State)
+	}
+}
+
+func TestPeerChangeIncludesOnlyExactParticipantView(t *testing.T) {
+	api, maker, taker, other, listed, reader := fundedBuyerListing(t, nil)
+	signed := taker.prepareFixtureTake(t, listed, taker.fundFixtureTake(t, listed, reader, "12346", nil))
+	var before wire.Snapshot
+	maker.call(t, "snapshot", map[string]bool{"listed": true}, 200, &before)
+	taker.call(t, "command", signed, 200, nil)
+	var expected wire.Trade
+	maker.call(t, "trade", map[string]string{"id": listed.Id}, 200, &expected)
+	changes := func(b *browser) []store.Event {
+		var page struct{ Events []store.Event }
+		b.call(t, "changes", map[string]string{"after": before.Cursor}, 200, &page)
+		return page.Events
+	}
+	peer := changes(maker)
+	if len(peer) != 2 || !reflect.DeepEqual(peer[0].Change.Detail, &expected) || peer[1].Change.Detail != nil {
+		t.Fatal("the live update must carry exactly the maker's participant view")
+	}
+	for _, actor := range []*browser{taker, other} {
+		for _, event := range changes(actor) {
+			if event.Change.Detail != nil {
+				t.Fatal("a private view was repeated to the sender or disclosed to a bystander")
+			}
+		}
+	}
+	peer[0].Change.Detail = nil
+	for _, mode := range []string{"unrelated", "revision", "sequence", "backlog"} {
+		test := slices.Clone(peer)
+		session := authSession{Actors: []string{maker.actor}}
+		switch mode {
+		case "unrelated":
+			session.Actors = []string{other.actor}
+		case "revision":
+			test[0].Change.Revision = listed.Revision
+		case "sequence":
+			test[0].Seq = before.Cursor
+		case "backlog":
+			test = append(test, test[0])
+		}
+		api.includePeerTrade(t.Context(), session, test)
+		if test[0].Change.Detail != nil {
+			t.Fatal("unexpected trade detail", mode)
+		}
+	}
+}
+
 func TestFundedListingExactRetryAndAtomicMatch(t *testing.T) {
 	api, maker, a, b, listed, reader := fundedBuyerListing(t, nil)
 	db, authority := api.Store, api.TradeAuthority
@@ -569,7 +655,7 @@ func TestFundedTakeAfterSignerRetirement(t *testing.T) {
 		t.Fatalf("new preparation with retired signer: %+v", failure)
 	}
 	var status wire.TakeStatus
-	b.call(t, "take", wire.TakeRequest{Phase: "status", Signed: other}, 200, &status)
+	b.call(t, "take", takeStatusRequest(other), 200, &status)
 	if status.State != "refused" {
 		t.Fatalf("new preparation refusal was not retained: %+v", status)
 	}

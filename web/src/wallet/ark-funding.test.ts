@@ -84,7 +84,7 @@ for(const type of ["default","delegate","executor"] as const)test(`${action} jou
         return provider.submitTx(tx,built.checkpoints.map(psbtString));
       },
     } as unknown as Wallet;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,fixtureStanding(trade.id,actor)),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor,generation:details(trade).generation} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
       index===0?error=>error===stop:/couldn’t verify where your change would return/);
   }
   assert.equal(writes,1);
@@ -166,7 +166,7 @@ for (const scenario of ["covered", "free renewal", "renewed too short", "missing
       if(scenario==="fee required")throw fee;
       if(scenario==="funding expired")t.mock.method(Date,"now",()=>now+60_000);
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
       error=>scenario==="missing expiry"?error instanceof TradeFundsUnavailable&&/verify when/.test(error.message):
         scenario==="renewed too short"?error instanceof TradeFundsUnavailable&&/need coverage through/.test(error.message):
         scenario==="funding expired"?error instanceof Error&&/window has ended/.test(error.message):scenario==="fee required"?error instanceof TradeFundsUnavailable&&/No fee was approved/.test(error.message):error===stop);
@@ -213,7 +213,7 @@ for(const scenario of ["listing", "chat", "SWIFT", "balance", "wallet", "renewal
       if(scenario==="renewal unavailable")throw new Error("provider-specific details");
       throw new RenewalPaused("fee","Renewal requires a fee.");
     }} as unknown as NonNullable<typeof provider.maintenance>;
-    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,fixtureStanding(trade.id,trade.maker)),error=>{
+    await assert.rejects(provider.fundTrade({id:trade.id,actor:trade.maker} as never,trade,fixtureStanding(trade.id,trade.maker),{authorize:async()=>{}}),error=>{
       if(scenario==="pending")return error===pending;
       assert.ok(error instanceof PublishRefusal);
       assert.deepEqual(error.issue,scenario==="balance"?{kind:"balance",shortfall:2000}:
@@ -246,7 +246,7 @@ test("a take that ages during input renewal never reaches wallet.send",async()=>
   const clock=Date.now;
   try{
     Date.now=()=>now+(renewed?2000:0);
-    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),/price needs updating/);
+    await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),/price needs updating/);
     assert.ok(renewed);
   }finally{Date.now=clock;}
 });

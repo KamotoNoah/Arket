@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import {COORDINATOR,NETWORK,sessionActorBytes,hex} from "../protocol";
 import {test} from "node:test";
 import assert from "node:assert/strict";
+import {gzipSync} from "fflate";
 import {generateSecretKey,getPublicKey} from "nostr-tools/pure";
 import {SimplePool,useWebSocketImplementation} from "nostr-tools/pool";
 import {relayFixture} from "../../test/relay-fixture";
@@ -535,8 +536,10 @@ for(const financial of [false,true])test(`partial Go ${financial?"original comma
   if(signed){
    f.trade.state="funded";
    delete f.data.paymentReport;
-   f.trade.details=JSON.stringify(f.data);
-  }else f.trade.details=JSON.stringify({...f.data,transportFixture:"café 日本語 ".repeat(6000)});
+  }
+  // A long list of distinct message IDs spans multiple frames even after gzip.
+  const ids=Array.from({length:1024},()=>crypto.randomUUID());
+  f.trade.details=JSON.stringify({...f.data,disputeTranscript:ids,...(!signed&&{transportFixture:"café 日本語"})});
   await network.installTrade(f.trade,{fundOutputs:false});
   const challenge=await channel.call<{nonce:string}>("challenge");
   channel.session=(await channel.call<{token:string}>("authenticate",{nonce:challenge.nonce,public_key:f.buyerMember.actor,signature:signTrade(channelSessionBytes(challenge.nonce,f.buyerMember.actor,channel.publicKey),f.buyer,f.trade.id)})).token;
@@ -573,6 +576,7 @@ for(const financial of [false,true])test(`partial Go ${financial?"original comma
    assert.ok(signed);
    const {command}=signed;
    const receipt=JSON.parse(result.payload);assert.equal(receipt.command_id,command.command_id);assert.equal(receipt.trade.state,"payment_sent");
+   assert.deepEqual(JSON.parse(receipt.trade.details).disputeTranscript,ids);
    assert.equal((await network.trade(f.trade.id)).revision,String(BigInt(f.trade.revision)+1n));
    assert.equal((await channel.call<{command_id:string}>("receipt",signed)).command_id,command.command_id);
    channel.close();
@@ -609,6 +613,23 @@ test("healthy route admits repeated reads and authentication while another hands
  }finally{channel.close();await f.close();await stalled.close();}
 });
 
+test("only complete, digest-checked replies can expand, within the original message limit",()=>{
+ const assembly=new ServiceAssembly(),value={scope:"trade",description:"入金".repeat(3000)};
+ const data=gzipSync(new TextEncoder().encode(JSON.stringify(value)));
+ const part=()=>{
+  const t=Buffer.from(data).toString("base64");
+  return {t,g:digest(t),e:Math.floor(Date.now()/1000)+60,r:"reply",n:1,i:0};
+ };
+ assert.deepEqual(assembly.add("author",part()),value);
+ assert.throws(()=>assembly.add("author",{...part(),r:undefined}));
+ const trailer=new DataView(data.buffer,data.byteOffset,data.byteLength);
+ trailer.setUint32(data.length-4,9*1024*1024+1,true);
+ assert.throws(()=>assembly.add("author",{...part(),g:"00".repeat(32)}),/verification/);
+ assert.throws(()=>assembly.add("author",part()),/too large/);
+ trailer.setUint32(data.length-4,2,true);
+ assert.throws(()=>assembly.add("author",part()),/compressed message size/);
+});
+
 test("expired signed chunks cannot enter an assembly in a new session",()=>{
  const key=generateSecretKey(),recipient=generateSecretKey();
  const events=wrapService({large:"x".repeat(80000)},key,getPublicKey(recipient),Math.floor(Date.now()/1000)-1);
@@ -624,6 +645,22 @@ test("expired signed chunks cannot enter an assembly in a new session",()=>{
 function serve(f:Awaited<ReturnType<typeof fixture>>,reply:(request:ServiceRequest)=>void){
  let consumed=0;f.relay.changes.on("event",()=>{while(consumed<f.requests.length)reply(f.requests[consumed++]!);});
 }
+
+test("only a peer event with matching private sequence can supply a trade detail",async()=>{
+ const f=await fixture(),accepted:string[]=[];
+ const events=["valid","sender","wrong detail","wrong update","public"].map((mode,index)=>{
+  const seq=String(index+1);
+  return {seq,change:{kind:mode==="public"?"listing_changed":"trade_changed",trade_id:mode,revision:"4",
+    update:{seq:mode==="wrong update"?"0":seq,source:mode==="sender"?"you":"peer"},
+    detail:{id:mode,event_seq:mode==="wrong detail"?"0":seq,revision:"4",details:"{}"}}};
+ });
+ serve(f,request=>f.reply(request,{events,cursor:"5",more:false}));
+ const stop=f.channel.observe("0",change=>accepted.push(change.detail?.id??"-"),()=>{});
+ try{
+  await until(()=>accepted.length===5);
+  assert.deepEqual(accepted,["valid","-","-","-","-"]);
+ }finally{stop();await f.close();}
+});
 
 test("resume catches the committed cursor over a healthy route while its secondary keeps failing",async()=>{
  const secondary=await relayFixture();secondary.disconnectOnRead=true;const f=await fixture([secondary.url]);

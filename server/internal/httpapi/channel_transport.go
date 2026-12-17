@@ -4,6 +4,8 @@ import (
 	"arket/server/internal/keyfile"
 	"arket/server/internal/market"
 	"arket/server/internal/wire"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -45,22 +47,49 @@ type serviceMessage struct {
 	expires                         int64
 }
 
+var replyWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
+// Only compact successful market replies with repeated signed terms and PSBTs.
+// Never compress client requests, session credentials, backups or chat messages.
+func encodeTradeReply(response wire.ServiceResponse, raw []byte) []byte {
+	if response.Status != 200 || len(raw) < 4096 {
+		return raw
+	}
+	switch response.Operation {
+	case "trade", "listing", "command", "receipt", "take", "execute", "changes":
+	default:
+		return raw
+	}
+	var buf bytes.Buffer
+	w := replyWriters.Get().(*gzip.Writer)
+	w.Reset(&buf)
+	_, err := w.Write(raw)
+	closed := w.Close()
+	w.Reset(io.Discard)
+	replyWriters.Put(w)
+	if err != nil || closed != nil || buf.Len() >= len(raw) {
+		return raw
+	}
+	return buf.Bytes()
+}
+
 func newServiceMessage(value any, expires int64) (*serviceMessage, error) {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}
-	text := base64.StdEncoding.EncodeToString(raw)
-	if len(text) > serviceMessageChars {
+	if base64.StdEncoding.EncodedLen(len(raw)) > serviceMessageChars {
 		return nil, errors.New("service message too large")
 	}
 	reply, messageType := "", "request"
 	if response, ok := value.(wire.ServiceResponse); ok {
 		reply, messageType = response.Id, "reply"
+		raw = encodeTradeReply(response, raw)
 		if response.Operation == "hint" {
 			messageType = "hint"
 		}
 	}
+	text := base64.StdEncoding.EncodeToString(raw)
 	return &serviceMessage{text: text, group: serviceDigest(text), reply: reply, messageType: messageType, expires: expires}, nil
 }
 func (m *serviceMessage) count() int { return (len(m.text) + servicePartChars - 1) / servicePartChars }

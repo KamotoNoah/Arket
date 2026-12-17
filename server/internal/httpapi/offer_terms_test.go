@@ -411,7 +411,7 @@ func TestFundedTakeExpiryDuringStandingWait(t *testing.T) {
 			assertTakeReturn(t, taker, signed, payload, terms.Operator)
 			taker.call(t, "command", signed, 409, nil)
 			var status wire.TakeStatus
-			taker.call(t, "take", wire.TakeRequest{Phase: "status", Signed: signed}, 200, &status)
+			taker.call(t, "take", takeStatusRequest(signed), 200, &status)
 			if status.State != "return_authorized" || status.Receipt != nil {
 				t.Fatalf("unexpected decision after the return: %s", status.State)
 			}

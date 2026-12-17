@@ -317,6 +317,24 @@ function observer(previous:Trade[],load:(id:string,kind:"detail"|"summary")=>Pro
   return {reads,projection,warnings,pass};
 }
 
+test("a peer event admits its exact detail once and falls back on a mismatched or missing row",async()=>{
+  let loads=0;
+  const {reads,projection,pass}=observer([],async id=>row(id,String(9+loads++)));
+  try{
+    await reads.changed("a",8n,row("a","8"));
+    await reads.changed("a",8n,row("a","8"));
+    assert.equal(loads,0);
+    assert.equal(projection.get("a")?.revision,"8");
+    await reads.changed("a",9n,row("other","9"));
+    await reads.changed("a",10n,row("a","11"));
+    await reads.changed("a",11n,summary("a","11"));
+    await reads.changed("a",10n,row("a","10"));
+    assert.equal(projection.get("other"),undefined);
+    assert.equal(projection.get("a")?.revision,"11");
+    assert.equal(loads,3);
+  }finally{pass.close();}
+});
+
 test("a partial page verifies only supplied rows and omitted details can stay unchanged",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   const previous=["first","next","recent","unchanged","finished","denied"].map(id=>row(id));

@@ -247,7 +247,7 @@ test("ordinary send owns preparation through SDK selection and releases it on fa
     await started;
     assert.equal(provider.preparing,true);
     await assert.rejects(provider.send(recipient,"1000"),/already being prepared/);
-    await assert.rejects(provider.fundTrade({} as never,{state:"draft"} as never,fixtureStanding("trade","maker")),/current device authority/);
+    await assert.rejects(provider.fundTrade({} as never,{state:"draft"} as never,fixtureStanding("trade","maker"),{authorize:async()=>{}}),/current device authority/);
     await assert.rejects(provider.resume("fixture"),/preparation is still running/);
     assert.equal(selections,1);assert.equal(sends,1);
   }finally{release();await failed;}
@@ -288,7 +288,7 @@ test("SDK work starting during exclusion reads cannot inherit a foreground prepa
     getSpendableVtxos:async()=>{effects++;return [];},send:async()=>{effects++;return "";},
   } as unknown as Wallet;
   await assert.rejects(provider.send("unused destination","1000"),/wallet operation is finishing/);
-  await assert.rejects(provider.fundTrade({} as never,{state:"draft"} as never,fixtureStanding("trade","maker")),/wallet operation is finishing/);
+  await assert.rejects(provider.fundTrade({} as never,{state:"draft"} as never,fixtureStanding("trade","maker"),{authorize:async()=>{}}),/wallet operation is finishing/);
   await assert.rejects(provider.recoverOrdinary(),/Wallet signing is active/);
   assert.equal(provider.preparing,false);
   assert.equal(effects,0);
@@ -300,9 +300,53 @@ test("an independent ordinary pending marker routes trade funding to wallet reco
     getSpendableVtxos:()=>assert.fail("must not select inputs with an unbound pending payment")} as unknown as Wallet;
   const {WalletPaymentPending}=await import("./types");
   const {trade,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"});
-  await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),WalletPaymentPending);
+  await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),WalletPaymentPending);
   assert.equal(provider.preparing,false);
 });
+
+for(const outcome of ["refused","lost lease","slow grant","session replaced"]){
+test(`publication overlaps the wallet read but gates all spending on admission: ${outcome}`,async t=>{
+  const {trade:sample,actor}=labFixture({scene:"draft",maker:"buyer",viewer:"buyer"},Date.now());
+  const trade={...sample,id:crypto.randomUUID(),details:JSON.stringify({...details(sample),generation:crypto.randomUUID()})};
+  let current=true,active=false,reads=0,sends=0;
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const provider=new PinnedArkProvider(walletNetwork,()=>undefined,"fixture",{
+    current:()=>current,tradeWriter:()=>({dispatchFence:()=>active}),
+  } as never);
+  let allow!:()=>void,read!:()=>void;
+  const gate=new Promise<void>(r=>{allow=r;}),started=new Promise<void>(r=>{read=r;});
+  provider.wallet={
+    isTransactionBusy:()=>false,walletRepository:{getWalletState:async()=>null},
+    getOperatorInfo:async()=>({vtxoMinAmount:330n}),
+    getSpendableVtxos:async()=>{
+      reads++;read();
+      return [{value:200000,expiresAt:new Date(Date.now()+7*86400000)}];
+    },
+    send:async()=>{sends++;throw new Error("stop before transport");},
+  } as unknown as Wallet;
+  const publish=provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{
+    async authorize(){
+      await gate;
+      if(outcome==="refused")throw new Error("lease refused");
+      if(outcome==="session replaced")current=false;
+      active=outcome!=="lost lease";
+    },
+  });
+  try{
+    await started;
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(provider.preparing,true);
+    assert.equal(sends,0);
+    assert.equal(reads,1);
+    if(outcome==="slow grant")t.mock.timers.tick(31_000);
+  }finally{allow();}
+  await assert.rejects(publish,outcome==="refused"?/lease refused/:outcome==="session replaced"?/Wallet session changed/:
+    outcome==="lost lease"?/active trade device has changed/:/couldn’t prepare the signed contribution/);
+  assert.equal(provider.preparing,false);
+  assert.equal(sends,outcome==="slow grant"?1:0);
+  assert.equal(reads,outcome==="slow grant"?2:1);
+});
+}
 
 test("trade funding distinguishes a failed provider refresh from insufficient eligible Bitcoin",async()=>{
   const provider=new PinnedArkProvider(walletNetwork,()=>undefined,"fixture",{
@@ -317,7 +361,7 @@ test("trade funding distinguishes a failed provider refresh from insufficient el
   const {TradeFundsUnavailable,WalletRefusal}=await import("./types");
   const {trade:sample,actor}=labFixture({scene:"buyer-funded",maker:"seller",viewer:"buyer"},Date.now());
   const trade={...sample,state:"listed" as const,details:JSON.stringify({...details(sample),locks:details(sample).locks.filter(l=>l.role==="maker_bond")})};
-  const attempt=()=>provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor));
+  const attempt=()=>provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}});
   await assert.rejects(attempt,error=>error instanceof WalletRefusal&&/refresh available Bitcoin/.test(error.message));
   offline=false;
   await assert.rejects(attempt,error=>error instanceof TradeFundsUnavailable&&/enough available Bitcoin/.test(error.message));
@@ -336,7 +380,7 @@ test("trade funding reports a local signing failure without exposing the SDK's i
     send:async()=>{throw new Error("Cannot sign input for delegate contract private-identifier: metadata.signingDescriptor is missing.");},
   } as unknown as Wallet;
   const {WalletRefusal}=await import("./types");
-  await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor)),
+  await assert.rejects(provider.fundTrade({id:trade.id,actor} as never,trade,fixtureStanding(trade.id,actor),{authorize:async()=>{}}),
     error=>error instanceof WalletRefusal&&/signing details are missing/.test(error.message)&&!error.message.includes("private-identifier"));
   assert.equal(provider.preparing,false);
 });

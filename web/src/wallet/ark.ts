@@ -74,11 +74,14 @@ import {walletErrorMessage} from "./command-admission";
 // Invocation-local market hooks; unscoped recovery uses the same checks
 // resolved from the worker's current Trade session.
 export type TradeExecution = {
-  automaticSale?:boolean;
   renewing?:()=>void;
   finalizingFunding?:()=>void;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
   payout?: (id:string,trade:Trade)=>Promise<Trade|undefined|void>;
+};
+type ContributionExecution = TradeExecution & {
+  authorize:()=>Promise<void>;
+  automaticSale?:boolean;
 };
 
 type SpendingSession={maintenanceAllowed?:(reviewedWithdrawal?:boolean)=>boolean;receiving?:()=>boolean;delegating?:()=>boolean;
@@ -608,7 +611,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
       throw error;
     }finally { this.finishPreparation(); }
   }
-  private async selectTradeCoins(wallet:Wallet,member:TradeMember,snapshot:Trade,action:"publish"|"take"|"lock",amount:number,execution:TradeExecution,reservedSale?:Awaited<ReturnType<typeof readReservedSale>>){
+  private async selectTradeCoins(wallet:Wallet,member:TradeMember,snapshot:Trade,action:"publish"|"take"|"lock",amount:number,execution:ContributionExecution,reserve?:ReturnType<typeof salePublication>){
       if(await this.ordinaryPending())throw new WalletPaymentPending("Open your wallet to check the earlier payment before locking more funds.");
       const walletUnavailable=()=>new PublishRefusal({kind:"wallet"},"Couldn’t check your deposit. Try again.");
       const readFunding=()=>measured(this.account,member.id,"SDK funding input eligibility",()=>wallet.getSpendableVtxos({genericallySpendableOnly:true,requireSynced:true,maxSyncAgeMs:0,withRecoverable:false}).then(coins=>coins.filter(coin=>!coin.assets?.length))).catch(()=>{
@@ -616,26 +619,43 @@ export class PinnedArkProvider extends RestOperatorProvider {
         if(action==="publish")throw walletUnavailable();
         throw new WalletRefusal("Arket couldn’t refresh available Bitcoin from the wallet provider. Check the wallet connection and try again.");
       });
-      const [info,inputs]=await Promise.all([wallet.getOperatorInfo().catch(()=>{throw walletUnavailable();}),execution.automaticSale?[]:readFunding()]);
+      // Only the read-only wallet refresh can overlap admission. Keep this
+      // preparation exclusive until all work settles, even on a refusal.
+      const read=async()=>{
+        const held=reserve&&await readReservedSale(wallet,reserve);
+        if(execution.automaticSale&&(!held||held.value<amount))
+          throw new TradeFundsUnavailable("The sale reserve can’t cover this match. Review funding.");
+        const observed=held&&Date.now();
+        // Only an explicit approval can supplement the original wallet output.
+        const inputs=execution.automaticSale?[]:await readFunding();
+        const coins=held?[held,...inputs.filter(c=>c.txid!==held.txid||c.vout!==held.vout)]:inputs;
+        return {held,coins,until:(observed??Date.now())+30_000};
+      };
+      const [admission,operator,balance]=await Promise.allSettled([
+        execution.authorize(),wallet.getOperatorInfo(),read(),
+      ]);
+      this.checkSession();
+      if(admission.status==="rejected")throw admission.reason;
+      if(operator.status==="rejected")throw walletUnavailable();
+      if(balance.status==="rejected")throw balance.reason;
+      const info=operator.value;
+      // A slow grant cannot give an old snapshot a new eligibility window.
+      let selection=Date.now()>balance.value.until?await read():balance.value;
       const minimumChange=Math.max(action==="lock"?330:0,Number(info.vtxoMinAmount));
       const max=Number(info.vtxoMaxAmount);
       if(max>=0&&(action==="lock"?amount+Number(snapshot.maker_bond_sats):amount)>max)
         throw new TradeFundsUnavailable("The escrow amount exceeds the provider’s maximum output.");
-      // Only an explicit approval can supplement the original wallet output.
       // A held coin must never be sent to maintenance for automatic renewal.
-      let fresh=reservedSale?[reservedSale,...inputs.filter(c=>c.txid!==reservedSale.txid||c.vout!==reservedSale.vout)]:inputs;
-      this.checkSession();
-
       const terms=details(snapshot);
       const assess=contributionCoverage(terms,snapshot.trade_window??0,action,amount,walletNetwork.offerPolicy);
-      let allowRenewal=!!this.maintenance&&!reservedSale&&!execution.automaticSale;
-      let coins:typeof fresh;
+      let allowRenewal=!!this.maintenance&&!selection.held&&!execution.automaticSale;
       for(;;){
-        const decision=assess(fresh,Date.now(),allowRenewal,minimumChange);
-        if("coins" in decision){
-          coins=decision.coins;
-          break;
-        }
+        this.checkSession();
+        if(action!=="take"&&!this.spending?.tradeWriter?.(snapshot).dispatchFence())
+          throw new FinancialPending("The active trade device has changed.");
+        if(Date.now()>selection.until)throw new WalletRefusal("The funding check expired. Review the trade again.");
+        const decision=assess(selection.coins,Date.now(),allowRenewal,minimumChange);
+        if("coins" in decision)return {...selection,coins:decision.coins};
         allowRenewal=false;
         const scope=[member.id,terms.generation,action,snapshot.revision].join(":");
         try{
@@ -661,28 +681,25 @@ export class PinnedArkProvider extends RestOperatorProvider {
           // exact limit below before asking the maker to review new terms.
         }
         this.checkSession();
-        fresh=await readFunding();
-        this.checkSession();
+        selection=await read();
       }
-      return coins;
   }
 
-  async pairSale(member:TradeMember,plan:ReturnType<typeof settlementPlan>,maker:Identity,execution:TradeExecution) {
+  async pairSale(member:TradeMember,plan:ReturnType<typeof settlementPlan>,maker:Identity,execution:ContributionExecution) {
     const wallet=this.wallet,journal=this.journal(),trade=plan.trade;
-    if(!wallet||!journal||!this.spending?.tradeWriter?.(trade).dispatchFence()||this.preparation||wallet.isTransactionBusy()||
+    if(!wallet||!journal||!this.spending?.tradeWriter||this.preparation||wallet.isTransactionBusy()||
       this.spending.reservationsKnown?.()===false||trade.maker!==member.actor)
       throw new FinancialPending("Wait for the wallet to finish checking your trade funds.");
     this.preparation={kind:"loading"};
     try{
       const bond=plan.details.locks.find(l=>l.role==="maker_bond");
-      const reserve=bond&&salePublication(plan,member,journal.operations.get(bond.txid));
-      const held=reserve&&await readReservedSale(wallet,reserve);
-      if(execution.automaticSale&&(!held||held.value<Number(trade.principal_sats)))
-        throw new TradeFundsUnavailable("The sale reserve can’t cover this match. Review funding.");
-      const coins=await this.selectTradeCoins(wallet,member,trade,"lock",Number(trade.principal_sats),execution,held);
+      const reserve=()=>bond&&salePublication(plan,member,journal.operations.get(bond.txid));
+      const {coins,held}=await this.selectTradeCoins(wallet,member,trade,"lock",Number(trade.principal_sats),execution,reserve());
+      if(held&&!reserve())throw new TradeFundsUnavailable("The sale reserve is no longer active. Review funding.");
       if(execution.automaticSale&&(coins.length!==1||coins[0]!==held))
         throw new Error("The selected inputs differ from the approved sale reserve.");
       this.checkSession();
+      if(!this.spending.tradeWriter(trade).dispatchFence())throw new FinancialPending("The active trade device has changed.");
       const payout=await signSellerPairing(wallet,plan,maker,coins);
       const parsed=verifyMixedPayment(plan,payout,member,false);
       await this.exclusions.checkSubmission(parsed,wallet.intentRepository,{publication:held?.txid});
@@ -692,17 +709,20 @@ export class PinnedArkProvider extends RestOperatorProvider {
       return payout;
     }finally{this.finishPreparation();}
   }
-  async fundTrade(member:TradeMember,snapshot:Trade,standing:FundingApproval["standing"],execution:TradeExecution={}) {
+  async fundTrade(member:TradeMember,snapshot:Trade,standing:FundingApproval["standing"],execution:ContributionExecution) {
     const wallet=this.wallet,action=snapshot.state==="draft"?"publish":"take";
     if(!wallet||!this.spending?.tradeWriter||this.preparation||!validStandingEnvelope(standing)||
-      (action==="take"?snapshot.state!=="listed"||!details(snapshot).directFunding||snapshot.taker!==member.actor:!this.spending.tradeWriter(snapshot).dispatchFence()))
+      this.spending.reservationsKnown?.()===false||
+      (action==="take"&&(snapshot.state!=="listed"||!details(snapshot).directFunding||snapshot.taker!==member.actor)))
       throw new Error("Writer coordination: this trade needs current device authority.");
     if(wallet.isTransactionBusy())throw new FinancialPending("A wallet operation is finishing. No new payment has started; retry once it completes.");
     this.preparation={kind:"loading"};
     try{
       const terms=details(snapshot),target=fundingTarget(snapshot,member.actor,terms);
       const sale=action==="publish"?Number(terms.directFunding?.autoPairSellerMaxSats??0):0;
-      const coins=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,execution);
+      const selection=await this.selectTradeCoins(wallet,member,snapshot,action,target.value+sale,execution);
+      if(action==="publish"&&!this.spending.tradeWriter(snapshot).dispatchFence())
+        throw new FinancialPending("The active trade device has changed.");
       // Renewal and wallet sync can outlast the review. Only a new take gets a
       // deadline; saved funding and its exact return must still reconcile.
       const rate=terms.acceptedRate;
@@ -725,12 +745,12 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservedTrade;
       });
       const trade={member,snapshot:checkpointTrade(snapshot),standing,...(retryTag?{retryTag}:{})};
-      this.preparation={kind:"funding",trade,selection:{coins,until:Date.now()+30000},execution:{funding,finalizingFunding:execution.finalizingFunding}};
+      this.preparation={kind:"funding",trade,selection,execution:{funding,finalizingFunding:execution.finalizingFunding}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];
       if(sale)recipients.push({address:member.address,amount:sale,tapTree:DefaultContractHandler.createScript(member.params).encode()});
-      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:coins,maxChangeFee:0,validUntil})).catch(error=>{
+      return await measured(this.account,member.id,"SDK funding send (includes journal)",()=>wallet.send({recipients,selectedVtxos:selection.coins,maxChangeFee:0,validUntil})).catch(error=>{
         if(walletErrorMessage(error)||error instanceof FundingAdmissionRefused)throw error;
         if(reserved)throw new FinancialPending("The trade service reserved this contribution. Arket needs to check the exact transaction with the wallet provider.");
         if(reservationRequested)throw new FinancialPending("Arket couldn’t confirm the trade service’s reservation. Check the exact saved contribution.");
