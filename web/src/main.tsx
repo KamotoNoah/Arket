@@ -30,13 +30,14 @@ import { Button, Tabs, Empty } from "./ui/controls";
 import {feedbackCue} from "./ui/feedback";
 import {tradeChats} from "./trade/trade-chat";
 import {type OfferTerms} from "./trade/catalog";
+import type {OfferReviewRequest} from "./trade/TradeRoom";
 import type {DraftStep} from "./trade/OfferWizard";
 const OfferWizard=lazy(()=>import("./trade/OfferWizard").then(module=>({default:module.OfferWizard})));
 const BitcoinDispute=lazy(()=>import("./wallet/BitcoinDispute").then(module=>({default:module.BitcoinDispute})));
 import {BackupIndicator} from "./wallet/BackupStatus";
 const loadTradeRoom=()=>import("./trade/TradeRoom");
 const TradeRoom=lazy(()=>loadTradeRoom().then(module=>({default:module.TradeRoom})));
-import { TradeNavigation } from "./trade/TradeNavigation";
+import { TradeNavigation, TradeOpening } from "./trade/TradeNavigation";
 import {MarketOffers,OwnedOffers,TradeList,isOffer,ownOffer,wasPublished,useOfferAvailability,defaultMarketFilter,type MarketFilter} from "./trade/TradeLists";
 import { timings } from "./wallet/timings";
 import { closedTrade, tradeStatus } from "./trade/view";
@@ -134,7 +135,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
   }
   const [funding,setFunding]=useState<FundingRequest>();
   const [preferredMethod,setPreferredMethod]=useState<string>();
-  const [closeReview,setCloseReview]=useState<string>();
+  const [offerReview,setOfferReview]=useState<OfferReviewRequest>();
   const availability=useOfferAvailability(wallet,market.upsert,identity.sessionActor,market.pendingAvailability);
   const [activityView, setActivityView] = useState<"history" | "wallet">("history");
   const [offerDialog, setOfferDialog] = useState(false),[offerDraft,setOfferDraft]=useState(0);
@@ -176,7 +177,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     if(refresh)setCreateError("");
     return wallet.offerPolicy(refresh);
   },[]);
-  async function createOffer(terms:OfferTerms) {
+  async function createOffer(terms:OfferTerms,reviewDeposit:boolean) {
     if(creatingOffer.current)return;
     creatingOffer.current=true;
     feedbackCue("commit");
@@ -208,7 +209,10 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
         setOfferDialog(false);
         setOfferRevision(undefined);
         setOfferDraft(n=>n+1);
-        if(navigationVersion.current===navigation)openTrade(reply.trade);
+        if(navigationVersion.current===navigation){
+          openTrade(reply.trade);
+          if(reviewDeposit)setOfferReview({trade:reply.trade,action:"publish"});
+        }
       }
     }catch(e){
       if(sessionRef.current===session){
@@ -231,7 +235,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     setPreferredMethod(method);
     market.select(value);
     setPage("Trades",value.id,fromMarket);
-    setCloseReview(undefined);
+    setOfferReview(undefined);
     focusTrade();
   }
   async function openTradeUpdate(event:import("./trade/update-view").TradeDestination,current:()=>boolean){
@@ -287,6 +291,9 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
     if (marketReview) returnOffer.current = trade.id;
     setPage(marketReview ? "Market" : "Trades", null);
   }
+  const roomNavigation=showTrade?{onBack:closeTrade,backLabel:marketReview?"Back to Market":"Back to your trades"}:undefined;
+  const openingHeader=roomNavigation&&trade&&<TradeNavigation {...roomNavigation} trade={trade} actor={market.ownActor(trade)}
+    take={marketReview&&preferredMethod&&trade.maker!==market.ownActor(trade)?{method:preferredMethod}:undefined}/>;
   const fundingHere=funding&&showTrade&&trade?currentFunding(funding,trade,market.ownActor(trade),identity.sessionActor):undefined;
   useLayoutEffect(()=>{if(funding&&!fundingHere)setFunding(undefined);},[funding,fundingHere]);
   const receivingForTrade=fundingHere?.phase==="receiving"?fundingHere:undefined;
@@ -506,7 +513,7 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
                     <TradeList trades={tradesInProgress} priorities={market.priorities} actorFor={market.ownActor} onOpen={openTrade}
                       page={activePage} onMore={()=>void market.more("active")} showContinuation={false}/>}
                   <OwnedOffers trades={restoringTrades?[]:market.trades} actorFor={market.ownActor} onOpen={openTrade}
-                    onClose={(trade,action)=>{openTrade(trade);setCloseReview(`${trade.id}:${trade.revision}:${action??"withdraw"}:${crypto.randomUUID()}`);}} availability={availability}
+                    onClose={(trade,action)=>{openTrade(trade);setOfferReview({trade,action:action??"withdraw"});}} availability={availability}
                     page={activePage} onMore={()=>void market.more("active")} showEmpty={!tradesInProgress.length}/>
                 </div>:
                 route==="Activity"&&<TradeList trades={restoringTrades?[]:market.history}
@@ -521,19 +528,18 @@ export default function Session({identity,online,hideHomeAmounts,onToggleAmounts
               aria-label="Trade room"
               hidden={!showTrade}
             >
-              {showTrade && trade && <TradeNavigation trade={trade} actor={market.ownActor(trade)} onBack={closeTrade} backLabel={marketReview?"Back to Market":"Back to your trades"}/>}
+              {(!trade?.details||market.openingTrade===trade.id)&&openingHeader}
               {!trade || !showTrade && closedTrade(trade,market.ownActor(trade)) ? null : market.openingTrade === trade.id ? (
-                <p className="loading-status" role="status">
-                  Opening the saved trade record…
-                </p>
+                <TradeOpening offer={!!trade.listing_display}/>
               ) : trade.details ? (
-                <Suspense fallback={<p className="loading-status" role="status">Opening trade…</p>}><TradeRoom
+                <Suspense fallback={<>{openingHeader}<TradeOpening offer={!!marketReview}/></>}><TradeRoom
+                  navigation={roomNavigation}
                   key={`${identity.sessionActor}:${trade.id}`}
                   wallet={wallet}
                   availability={availability}
                   available={!!market.ownActor(trade)&&trade.maker===market.ownActor(trade)||market.listingAvailable(trade.id)}
                   preferredMethod={preferredMethod}
-                  closeReview={closeReview}
+                  offerReview={offerReview}
                   renderBitcoinDispute={props=><Suspense fallback={null}><BitcoinDispute key={readTradeDetails(trade).ruling?.command.command_id} {...props}/></Suspense>}
                   readRate={readMarketRate}
                   trade={trade}

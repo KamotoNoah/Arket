@@ -1164,6 +1164,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
  channel.prepare=(op,payload)=>{const attempt=prepare(op,payload);attempt.request.digest=digest(JSON.stringify(payload));return attempt;};
 
  const journal=new FinancialJournal(maker.accountID,maker.recovery);
+ const stages:string[]=[];
  const wallet={
   ...f.wallet,
   identity:maker.bitcoin,
@@ -1234,7 +1235,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
   journal,
   standing:{async admit(){return undefined;}} as unknown as import("./standing-store").StandingOwner,
   outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
-  progress(){},
+  progress(_id:string,stage:string,pending:boolean){if(pending)stages.push(stage);},
   chatResult(){},
   capture(){},
   beforeFunding(){},
@@ -1251,6 +1252,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
      assert.equal(preparations,0,"a manual sale needs a fresh approval");
     }
     const secured=mode==="seller fresh"?await lock():await session.action({trade:currentTrade,action:"sync"});
+    assert.deepEqual(stages,["Checking escrow…","Preparing your Bitcoin for escrow…","Locking your Bitcoin in escrow…","Confirming the escrow lock…"]);
     assert.deepEqual(details(secured).locks,pairedLocks);
     assert.equal(details(secured).makerBondPaired,true);
     await assert.rejects(session.action({trade:secured,action:"lock"}),/does not need seller funding/);
@@ -1263,6 +1265,7 @@ test(`single-pass sync survives mid-flow disconnects without duplicate Ark effec
     assert.equal(tradePayoutCalls,1);
    }else{
     await assert.rejects(lock(),mode==="seller lost reservation reply"?/Uncertain reservation/:mode==="seller stale revision"?/Concurrent update/:/authorized output/);
+    assert.deepEqual(stages,["Checking escrow…","Preparing your Bitcoin for escrow…"]);
     assert.equal(tradePayoutCalls,0);
     assert.equal(completeCalls,0);
     assert.deepEqual(journal.reservations.inputs,mode==="seller stale revision"?[]:mixed!.coins.map(({txid,vout})=>({txid,vout})));
@@ -1406,6 +1409,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
 
  const journal=new FinancialJournal(f.seller.accountID,f.seller.recovery);
  let lockReads=0,missingLock=false;
+ const stages:string[]=[];
  const wallet={
   ...f.wallet,
   indexerProvider:{async getVtxos(){lockReads++;return {vtxos:f.data.locks.slice(missingLock?1:0).map(lock=>({...lock,createdAt:new Date(),expiresAt:new Date(Date.now()+3600000),status:{confirmed:true}}))};}},
@@ -1447,7 +1451,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   journal,
   standing:{async admit(){return undefined;}} as unknown as import("./standing-store").StandingOwner,
   outbox:{wake(){}} as unknown as import("./recovery-outbox").RecoveryOutbox,
-  progress(){},
+  progress(_id:string,stage:string,pending:boolean){if(pending)stages.push(stage);},
   chatResult(){},
   capture(){},
   beforeFunding(){},
@@ -1481,6 +1485,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
   }
   assert.equal(result.state,"completed");
   assert.equal(result.revision,"17");
+  assert.deepEqual(stages,["Preparing the Bitcoin transfer…","Sending Bitcoin to the buyer…","Updating the trade receipt…"]);
   assert.equal(preparedCommands,1);
   assert.equal(completeCommands,1);
   assert.equal(releaseCommands,mode==="restored"?0:1);
@@ -1523,12 +1528,13 @@ for(const competing of [false,true])test(`an attempted take claims the idle writ
   return Response.json({device:hex(ed25519.getPublicKey(device)),fence:"2",active_operation:"",expires_at:new Date(Date.now()+120000).toISOString()});
  });
  channel.grant=async()=>{};
- const resumed:string[]=[];
+ const resumed:string[]=[],stages:string[]=[];
  const session=tradeSession({keys,device,standing:{},connection:{wallet:{},resume:async(id:string)=>{resumed.push(id);}},
   journal:{invalidateFinalize(){},operations:new Map(),saved:async()=>submit,phase:async()=>({record:{dispatch:{state:"attempted"}}}),observe:async()=>false},
-  reservationsKnown:()=>true,progress(){},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
+  reservationsKnown:()=>true,progress(_id:string,stage:string){stages.push(stage);},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
  try{
   await assert.rejects(session.action({trade,action:"match"}),competing?{code:"writer_stale"}:/Checking your saved contribution/);
+  assert.deepEqual(stages,["Checking the offer…","Checking your saved contribution…"]);
   assert.deepEqual(actions,["status","claim"]);
   assert.deepEqual(resumed,competing?[]:[operation]);
   assert.deepEqual(await read<SavedCommand>("commands",saved.id),saved);

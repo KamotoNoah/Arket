@@ -18,7 +18,7 @@ import {depositSats,makerFeeSats,takerFeeSats} from "../trade/terms";
 export function labDraft(terms:OfferTerms,at:number):Trade{
   const {trade}=labFixture({scene:"draft",maker:terms.role,viewer:terms.role},at,terms.rate);
   const d=details(trade),amount=BigInt(terms.principal),bond=depositSats(amount,terms.economics).toString();
-  const id="lab-"+crypto.randomUUID(),first=terms.paymentOptions[0];
+  const id="lab-only-"+crypto.randomUUID(),first=terms.paymentOptions[0];
   return {...trade,id,principal_sats:terms.principal,minimum_sats:terms.minimum,maximum_sats:terms.principal,
     fiat_minor:terms.fiat,maximum_fiat_minor:terms.fiat,fiat_currency:terms.currency,trade_window:first.seconds,
     economics:terms.economics,maker_bond_sats:bond,taker_bond_sats:bond,maker_fee_sats:String(makerFeeSats(amount,terms.economics)),taker_fee_sats:String(takerFeeSats(amount,terms.economics)),
@@ -100,8 +100,16 @@ export function marketDataset(selection:LabSelection){
   return {trades,actors,payments,activity};
 }
 export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
-  if(scene==="paused"||scene==="listed"&&trade.state==="paused")return {...trade,state:scene,revision:String(BigInt(trade.revision)+1n)};
-  const previous=details(trade),projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role},at).trade,d=details(projected);
+  const next={...trade,revision:String(BigInt(trade.revision)+1n),event_at:new Date(at).toISOString()};
+  if(scene==="paused"||scene==="listed"&&trade.state==="paused")return {...next,state:scene};
+  const previous=details(trade);
+  // The standalone settled scene has a different award. A reviewed ruling
+  // keeps its selected trader and exact allocation through settlement.
+  if((scene==="adjudicating"||scene==="resolved")&&previous.ruling){
+    const executor=previous.executor??(previous.approvers==="either"?undefined:previous.approvers);
+    return {...next,state:scene,details:JSON.stringify({...previous,executor})};
+  }
+  const projected=labFixture({scene,maker:trade.maker_role,viewer:trade.maker_role},at).trade,d=details(projected);
   const unmatched=["draft","listed","paused","withdrawing","withdrawn"].includes(projected.state);
   Object.assign(d,{maker:previous.maker,contractDescription:previous.contractDescription,reserve:previous.reserve,generation:previous.generation,rate:previous.rate,premiumBps:previous.premiumBps,paymentOptions:previous.paymentOptions,swift:previous.swift,directFunding:previous.directFunding,latestMatchAt:previous.latestMatchAt,publicDuration:previous.publicDuration,publicUntil:scene==="listed"&&trade.state==="draft"?Math.floor(at/1000)+previous.publicDuration:previous.publicUntil,draftExpiresAt:previous.draftExpiresAt,discardedAt:previous.discardedAt,paymentMethod:previous.paymentMethod,minimumFiat:previous.minimumFiat,
     ...(!unmatched?{taker:previous.taker??person(trade.id+":matched-peer",d.taker!.key),...(previous.matchedAt?{matchedAt:previous.matchedAt}:{}),...(previous.deadline?{deadline:previous.deadline}:{})}:{}),
@@ -124,7 +132,7 @@ export function labMove(trade:Trade,scene:SceneID,at=LAB_TIME){
     early.penalty!.at=d.latestMatchAt!+d.directFunding!.fundingWindow;
   }
   d.locks=d.locks.map(lock=>({...lock,value:lockValue(trade,d,lock.role)}));
-  return {...trade,state:projected.state,revision:String(BigInt(trade.revision)+1n),taker:unmatched?undefined:d.taker?.actor,details:JSON.stringify(d)};
+  return {...next,state:projected.state,taker:unmatched?undefined:d.taker?.actor,details:JSON.stringify(d)};
 }
 export function labTrades(trades:Trade[],surface:LabSelection["surface"],actors:Record<string,string>){
   return trades.filter(trade=>surface==="market"?trade.state==="listed":surface==="offers"?trade.maker===actors[trade.id]&&["draft","listed","paused","withdrawing"].includes(trade.state):surface==="history"?closedTrade(trade,actors[trade.id]):!["draft","listed","paused","withdrawing"].includes(trade.state)&&!closedTrade(trade,actors[trade.id]));

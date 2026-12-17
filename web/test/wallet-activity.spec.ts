@@ -209,6 +209,7 @@ async function pagedWallet(browser:Browser,count:number,rows = pending(count)){
 
 test("wallet activity groups local dates and keeps the full receipt row operable",async({browser})=>{
   const rows=pending(4).map((row,i):Entry=>({...row,status:i===3?"cancelled":"completed",direction:i?"out":"in"}));
+  rows[2]={...rows[2],kind:"Trade",tradeID:"trade-123456",direction:"in",amount:0,net:0,tradeStatus:"Funds returned"};
   const f=await pagedWallet(browser,rows.length,rows);
   try {
     const [today,yesterday]=await f.page.evaluate(()=>{
@@ -222,6 +223,8 @@ test("wallet activity groups local dates and keeps the full receipt row operable
     await expect(f.row("entry-0").locator("time")).toHaveAttribute("datetime",new Date(today).toISOString());
     await expect(f.row("entry-0")).toHaveAttribute("data-sign","+");
     await expect(f.row("entry-1")).toHaveAttribute("data-sign","−");
+    await expect(f.row("entry-2").locator(".payment-value")).toHaveText("No net change");
+    await expect(f.row("entry-2")).toHaveAttribute("data-sign","");
     await expect(f.row("entry-3")).toHaveAttribute("data-sign","");
     await expect(f.row("entry-3").locator("time")).toHaveCount(0);
     for(const width of [320,390,1440]){

@@ -37,11 +37,11 @@ Choosing **Open dispute** freezes the trade chat. The Bitcoin stays locked. Tap 
 
 If trade alerts are enabled, Arket can remind you in the last two hours if you still owe a statement. Check the deadline in the trade even if you haven’t received an alert.
 
-The arbiter can rule as soon as both statements arrive. Otherwise, the arbiter must wait for the deadline and review the available records. Missing the deadline doesn’t automatically decide who gets the Bitcoin.
+The arbiter can rule as soon as both statements arrive or the 24-hour window ends. Manual review can take several days, depending on the case. Missing the deadline doesn’t automatically decide who gets the Bitcoin.
 
 ## Who can see my messages?
 
-Open **Arbiter chat** to ask a question or answer a follow-up. The buyer and seller each have a private conversation with the arbiter. Neither trader can read the other’s conversation. You can keep talking until the arbiter issues a ruling. After that, the messages are read-only.
+Open **Arbiter chat** to ask a question or answer a follow-up. Each trader has a private conversation with the arbiter. Keep messages concise and to the point. Once the arbiter issues a ruling, you can still read your conversation during approval and in trade history.
 
 **Chat messages don’t count as your statement or extend the deadline.** Choose **Send my statement** and check for **Statement received**.
 

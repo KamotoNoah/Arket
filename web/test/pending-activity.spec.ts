@@ -124,7 +124,7 @@ test("a refused template edit reloads the collection without replacing the offer
   await page.evaluate(()=>(window as any).review.show());
   await dialog.getByLabel("Offer template").selectOption("A");
   for(let i=0;i<4;i++)await dialog.getByRole("button",{name:"Continue",exact:true}).click();
-  const review=dialog.getByRole("button",{name:"Create offer draft",exact:true});
+  const review=dialog.getByRole("button",{name:"Save draft",exact:true});
   await expect(review).toBeEnabled();
   const manager=await openPresetManager(page);
   await manager.getByLabel("Template name").fill("Refused rename");
@@ -152,7 +152,7 @@ for(const failed of [false,true])test(`template settings retain ordering across 
   await manager.getByRole("button",{name:"Rename",exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>(window as any).heldWrite.entered)).toBe(true);
   await manager.getByRole("button",{name:"Close Offer presets",exact:true}).click();
-  await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();await expect(dialog).toHaveCount(0);
+  await dialog.getByRole("button",{name:"Save draft",exact:true}).click();await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(()=>(window as any).review.stats.offers)).toBe(1);
   await page.evaluate(()=>(window as any).review.show());await expect(dialog.getByLabel("Offer template")).toHaveCount(0);
   await page.evaluate(()=>(window as any).heldWrite.resolve());

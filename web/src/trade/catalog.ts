@@ -64,11 +64,12 @@ export function premiumPercent(premiumBps=0):string {
  return `${premiumBps>0?"+":""}${premiumBps/100}%`;
 }
 // Presentation only. Financial conversion below uses the unrounded rational.
-export function adjustedRate(quote:ExchangeRate,premiumBps=0):string {
+export function exchangeRateLabel(quote:ExchangeRate,premiumBps=0):string {
  const [whole,fraction=""]=quote.rate.split("."),factor=premiumFactor(premiumBps);
  const raw=BigInt(whole+fraction)*factor,scale=10n**BigInt(fraction.length+4);
- const tail=(raw%scale).toString().padStart(fraction.length+4,"0").replace(/0+$/,"");
- return `${raw/scale}${tail?"."+tail:""}`;
+ const rounded=(raw+scale/2n)/scale;
+ const price=rounded===0n?"< 1":`${raw%scale?"≈":"="} ${rounded.toLocaleString("en-US")}`;
+ return `1 BTC ${price} ${quote.currency}`;
 }
 export function fiatForSats(sats:string,quote:Pick<ExchangeRate,"currency"|"rate">,premiumBps=0):string {
  const decimals=currencyInfo(quote.currency)?.decimals;

@@ -288,7 +288,7 @@ for(const executor of ["seller","buyer"] as const)test(`Ark ruling progresses wi
   await expect.poll(async()=>(await f.trade(id)).state).toBe("disputed");
   await taker.getByLabel("Statement for the platform").fill("Please review the agreed payment and return each exact award.");
   await taker.getByRole("button",{name:"Send my statement",exact:true}).click();
-  await expect(taker.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();
+  await expect(taker.getByRole("heading",{name:"Statement received",exact:true})).toBeVisible();
   await submitStatementWithoutChat(maker,"Please review the agreed payment before allocating the deposits.");
   await (executor==="seller"?taker:maker).close();
   await arbiter.goto(f.url+"/#arbiter");await loginFixtureAdmin(arbiter,f.arbiterKey);

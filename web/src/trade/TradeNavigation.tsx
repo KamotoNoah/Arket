@@ -1,5 +1,5 @@
 import {chatDeadline} from "./payment-timing";
-import {formatWindow} from "../ui/time";
+import {formatWindow,useProgressDelay} from "../ui/time";
 import {ArrowLeft,Check,Clock3,Copy} from "lucide-react";
 import {useEffect, useState} from "react";
 import {copyPrivate} from "../installed";
@@ -12,6 +12,17 @@ import {fiat,paymentMethod,premiumPercent} from "./catalog";
 
 export function TradeWorking({label="Trade action in progress"}:{label?:string}){
   return <div className="trade-working" role="progressbar" aria-label={label}/>;
+}
+
+export function TradeOpening({offer}:{offer:boolean}){
+  const delay=useProgressDelay(true);
+  const label=offer?"Checking offer terms":"Opening trade";
+  return <div className="trade-introduction">
+    <div className="trade-action-feedback">
+      <p className="loading-status" role="status">{label}…</p>
+      {delay>=300&&<TradeWorking label={label}/>}
+    </div>
+  </div>;
 }
 
 export function ListingClock({end,now,label="Listed",compact=false}:{end?:number;now:number;label?:string;compact?:boolean}){
@@ -68,28 +79,36 @@ function TradeNumber({id}:{id:string}) {
   </>;
 }
 
-export function TradeNavigation({trade,actor,onBack,backLabel}:{trade?:Trade;actor?:string;onBack:()=>void;backLabel:string}) {
+export type RoomNavigation={onBack:()=>void;backLabel:string};
+export function TradeNavigation({trade,actor,onBack,backLabel,take}:RoomNavigation&{
+  trade?:Trade;actor?:string;
+  // A restored take can be pending without a local quote. Never present the listing maximum as its amount.
+  take?:{fiat?:string;method?:string}|null;
+}) {
   const terms=trade?.details?readTradeDetails(trade):undefined;
+  const display=terms??trade?.listing_display;
   // A matched trade keeps the advertised range in its signed terms. Only the
   // agreed payment belongs on the room heading and on the eventual receipt.
-  const minimum = !trade?.taker && terms?.minimumFiat;
-  const methods = terms?.taker ? [terms.paymentMethod] : terms?.paymentOptions.map(o=>o.method) ?? [];
+  const minimum = !take?.fiat && !trade?.taker && display?.minimumFiat;
+  const methods = terms?.taker ? [terms.paymentMethod] :
+    terms?.paymentOptions.map(o=>o.method) ?? trade?.listing_display?.methods ?? [];
+  const method=take?.method&&methods.includes(take.method)?take.method:methods.length===1?methods[0]:undefined;
   return <header className="detail-navigation">
     <div className="detail-heading">
       <Button variant="quiet" onClick={onBack} aria-label={backLabel} title={backLabel}><ArrowLeft aria-hidden="true"/></Button>
       <div className="detail-title">
-        <h2>{tradeTitle(trade,actor).replace("Bitcoin","BTC")}{trade&&<span className="detail-amount">
+        <h2>{tradeTitle(trade,actor).replace("Bitcoin","BTC")}{trade&&take!==null&&<span className="detail-amount">
           {minimum && minimum!==trade.maximum_fiat_minor ? `${fiat(minimum,trade.fiat_currency)}–` : ""}
-          {fiat(trade.taker ? trade.fiat_minor : trade.maximum_fiat_minor ?? trade.fiat_minor, trade.fiat_currency)} {trade.fiat_currency}
+          {fiat(take?.fiat ?? (trade.taker ? trade.fiat_minor : trade.maximum_fiat_minor ?? trade.fiat_minor), trade.fiat_currency)} {trade.fiat_currency}
         </span>}</h2>
-        {terms&&<p className="detail-payment-context">
-          {methods.length>1 ? `${methods.length} payment methods` : paymentMethod(methods[0])?.name} · {premiumPercent(terms.premiumBps)}
+        {display&&take!==null&&<p className="detail-payment-context">
+          {method ? paymentMethod(method)?.name : `${methods.length} payment methods`} · {premiumPercent(display.premiumBps)}
         </p>}
       </div>
     </div>
     <div className="detail-context">
       {trade&&<TradeNumber key={trade.id} id={trade.id}/>}
-      {!trade?.details&&(!trade||!closedTrade(trade))&&<span className="status-label">{trade?tradeStatus(trade):"Review first"}</span>}
+      {!display&&(!trade||!closedTrade(trade))&&<span className="status-label">{trade?tradeStatus(trade):"Review first"}</span>}
     </div>
   </header>;
 }

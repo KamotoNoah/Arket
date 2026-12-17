@@ -7,7 +7,7 @@ import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
   fiat,expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,
-  parsePremium,premiumLabel,adjustedRate,type ExchangeRate,paymentMethods,paymentMethodAsset,
+  parsePremium,premiumLabel,exchangeRateLabel,type ExchangeRate,paymentMethods,paymentMethodAsset,
   inactiveDraft,validPaymentMethods,
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
@@ -48,8 +48,16 @@ test("premium displays and validates exact basis-point input",()=>{
  for(const value of ["","-","1e2","2.501","-100","999.01","Infinity"])assert.throws(()=>parsePremium(value));
  for(const value of [1.5,NaN,Infinity])assert.throws(()=>satsForFiat("10000",rate(),value));
  assert.equal(fiatForSats("100000",rate(),500),"105.00");
- assert.equal(adjustedRate(rate("USD","123.456789"),-1),"123.4444433211");
  assert.equal(premiumLabel(-250),"2.5% below market");assert.equal(premiumLabel(0),"Market price");
+});
+test("BTC prices round once for display after the premium, never for the quote",()=>{
+ const usd=rate("USD","45463.62333333");
+ assert.equal(exchangeRateLabel(usd),"1 BTC ≈ 45,464 USD");
+ assert.equal(satsForFiat("1700",usd),"37393");
+ assert.equal(exchangeRateLabel(rate("EUR","1200"),250),"1 BTC = 1,230 EUR");
+ assert.equal(exchangeRateLabel(rate("USD","123.5"),-1),"1 BTC ≈ 123 USD");
+ assert.equal(exchangeRateLabel(rate("JPY","999999999999999999.5")),"1 BTC ≈ 1,000,000,000,000,000,000 JPY");
+ assert.equal(exchangeRateLabel(rate("USD","1"),-9999),"1 BTC < 1 USD");
 });
 test("both parties bind the premium and checkpoint recovery keeps it without repricing the maker bond",async()=>{
  for(const role of ["buyer","seller"] as const)for(const premiumBps of [500,-500]){

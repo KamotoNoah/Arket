@@ -97,7 +97,9 @@ export function CaseThread(props:ThreadProps){
     }
   }
   useEffect(()=>{
-    if(!active)return;
+    // The server's closed page includes the final messages. A ruling in
+    // the trade view alone still needs one last read of the private thread.
+    if(!active||ended)return;
     const wake=()=>{setOffline(!navigator.onLine);void refresh();};
     wake();
     const timer=trader&&!locked?setInterval(()=>void refresh(),6000):undefined;
@@ -107,7 +109,7 @@ export function CaseThread(props:ThreadProps){
       clearInterval(timer);
       for(const event of events)window.removeEventListener(event,wake);
     };
-  },[active,locked,trader,head,props.reply]);
+  },[active,locked,ended,trader,head,props.reply]);
 
   async function send(){
     if(!canSend||writing.current)return;
@@ -162,16 +164,16 @@ export function CaseThread(props:ThreadProps){
       </div>)}
     </div>}
     {newBelow&&<Button variant="quiet" onClick={latest}><ArrowDown size={16} aria-hidden="true"/>New messages</Button>}
-    {offline?<p role="status">You’re offline. Messages will refresh when you reconnect.</p>:
+    {offline&&!ended?<p role="status">You’re offline. Messages will refresh when you reconnect.</p>:
       readError?<div className="case-retry" role="status">{readError}<Button variant="quiet" onClick={()=>void refresh()}>Retry</Button></div>:
       !loaded?<p role="status">Loading messages…</p>:
-      !rows.length&&<p>{locked?"No messages in this thread.":trader?"Ask a question or add a detail.":`No messages with the ${recipient} yet.`}</p>}
+      !rows.length&&(locked||!trader)&&<p>{locked?"No messages in this thread.":`No messages with the ${recipient} yet.`}</p>}
     {locked?<p className="caption">Read-only · The arbiter has issued a ruling.</p>:
       full?<p role="status">You’ve sent the maximum of 100 messages in this thread.</p>:
       <form className="case-compose" onSubmit={event=>{event.preventDefault();void send();}}>
         <textarea aria-label={`Message the ${recipient}`} placeholder={`Message the ${recipient}…`}
           aria-describedby={hintText?hint:undefined} aria-invalid={invalid||length>2000||undefined}
-          rows={2} dir="auto" value={draft} readOnly={sending} autoComplete="off"
+          rows={1} dir="auto" value={draft} readOnly={sending} autoComplete="off"
           onChange={e=>{setDraft(e.target.value);pending.current=undefined;setSendError("");}}
           onKeyDown={event=>{
             if(event.key==="Enter"&&(event.ctrlKey||event.metaKey)&&!event.nativeEvent.isComposing){
@@ -187,8 +189,9 @@ export function CaseThread(props:ThreadProps){
   </div>;
 }
 
-export function ArbiterChat({active,closed,exchange,reply}:Pick<ThreadProps,"active"|"closed"|"exchange"|"reply">){
-  const [expanded,setExpanded]=useState(!closed);
+export function ArbiterChat({active,closed,exchange,reply,statementDue,canWait}:
+  Pick<ThreadProps,"active"|"closed"|"exchange"|"reply">&{statementDue:boolean;canWait:boolean}){
+  const [expanded,setExpanded]=useState(true);
   const [seen,setSeen]=useState(reply);
   useEffect(()=>{if(active&&expanded&&reply)setSeen(reply);},[active,expanded,reply]);
   return <section className="case-chat" aria-label="Arbiter chat">
@@ -196,7 +199,11 @@ export function ArbiterChat({active,closed,exchange,reply}:Pick<ThreadProps,"act
       <summary><LockKeyhole size={16} aria-hidden="true"/>Arbiter chat
         {!expanded&&reply&&reply!==seen&&<small role="status">New reply</small>}
         <ChevronDown size={17} aria-hidden="true"/></summary>
-      <p className="case-privacy">The other trader can’t see this conversation.{!closed&&" Messages here don’t count as your statement."}</p>
+      <p className="case-privacy">{closed?"The other trader can’t see this conversation.":<>
+        You can chat privately with the arbiter. Keep your messages concise and to the point.
+        {statementDue&&" Messages here don’t count as your statement."}
+        {canWait&&" Replies may take time. You can close the app while you wait."}
+      </>}</p>
       <CaseThread recipient="arbiter" reply={reply} active={active&&expanded} closed={closed} exchange={exchange}/>
     </details>
   </section>;

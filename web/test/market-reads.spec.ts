@@ -5,7 +5,11 @@ test("trade retries retain the original review and wallet failure at phone width
   await page.setViewportSize({width:390,height:844});
   await page.goto(moduleURL);
   const result=await page.evaluate(async()=>{const {tradeFailureProbe}=await import(/* @vite-ignore */ "/test/"+"market-read-browser.tsx");return tradeFailureProbe();});
-  expect(result).toEqual({cancellationRetry:true,wrongRetry:false,reviewOpen:true,calls:["cancel_early","lock"],
+  expect(result).toEqual({
+   offline:{lockDisabled:true,topUp:false,checking:false,walletAction:false},
+   paused:{lockDisabled:true,topUp:false,checking:false,walletAction:true},
+   opening:true,
+   freshShortfall:true,cancellationRetry:true,wrongRetry:false,singleFundingRetry:true,reviewOpen:true,staleApproval:true,calls:["cancel_early","lock"],
    duplicateFunding:false,busyStatus:"Securing trade funds…",blockedStatus:"Securing this trade is paused.",walletAction:true,exactError:true,genericError:false});
 });
 

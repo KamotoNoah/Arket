@@ -167,6 +167,12 @@ test('quiet indicator keeps focus and details across completion, supports keyboa
  await page.getByRole('button',{name:'Backup sync pending',exact:true}).click();await expect(page.getByRole('dialog',{name:'Backup sync details'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  await uiCapture(page,'backup-status','pending-phone',true);
+ await page.setViewportSize({width:320,height:740});
+ await expect(panel.getByText("Tor relay · aaaaaa…")).toBeVisible();
+ expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+ await panel.getByText("Service addresses",{exact:true}).click();
+ await expect(panel.getByText(/\.onion\/relay/)).toBeVisible();
+ expect(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
  expect(await page.evaluate(()=>(window as any).labIO)).toEqual({workers:0,opens:0});
  for(const scenario of ['empty','unknown','stale']){await page.goto(`/__dev/trade-lab?frame=1&surface=backups&scenario=${scenario}`);await expect(page.locator('.backup-indicator')).toHaveAttribute('data-visible','false');}
 });

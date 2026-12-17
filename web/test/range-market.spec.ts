@@ -47,6 +47,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     const id = (await room.getAttribute("data-trade-id"))!;
     await confirmTradeAction(maker, "Lock 10,000 sats and publish offer");
     const offer = taker.locator(`[data-offer-id="${id}"]`);
+    const heading=taker.locator(".detail-navigation");
     await expect(offer).toContainText("$100.00–$200.00");
     if(outcome==="release"){
       const filters=taker.getByRole("button",{name:"Filters",exact:true});
@@ -61,8 +62,21 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await open.focus();
       const top=await taker.evaluate(()=>window.scrollY);
       if(width===390)expect(top).toBeGreaterThan(0);
-      await open.press("Enter");
-      await taker.getByRole("button",{name:"Back to Market",exact:true}).click();
+      // A public row can render its range immediately, but cannot authorize
+      // a take until the signed terms arrive. Back stays usable throughout.
+      let releaseListing!:()=>void;
+      const listingGate=new Promise<void>(resolve=>{releaseListing=resolve;});
+      const stop=f.serviceHook(async(request,phase)=>{
+        if(phase==="request"&&request.operation==="listing"&&JSON.parse(request.payload).id===id)await listingGate;
+      });
+      try{
+        await open.press("Enter");
+        await expect(taker.getByRole("progressbar",{name:"Checking offer terms"})).toBeVisible();
+        await expect(heading.locator(".detail-amount")).toHaveText("$100.00–$200.00 USD");
+        await expect(heading.locator(".detail-payment-context")).toContainText("2 payment methods");
+        await expect(taker.getByRole("button",{name:/accept offer/i})).toHaveCount(0);
+        await taker.getByRole("button",{name:"Back to Market",exact:true}).click();
+      }finally{stop();releaseListing();}
       await expect(open).toBeFocused();
       await expect(taker.getByLabel("Filter currency",{exact:true})).toHaveValue("USD");
       await expect.poll(()=>taker.evaluate(()=>window.scrollY)).toBe(top);
@@ -73,16 +87,22 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
     // render integer sats, never an uninterpolated expression.
     const terms = taker.getByRole("region", { name: "Trade amounts and platform fees" });
     await expect(terms).toContainText(/Platform fee\s*≈ \d[\d,]* sats/);
+    await expect(heading.locator(".detail-amount")).toHaveText("$100.00–$200.00 USD");
     // The fee row carries the money the taker approves; the deposit return
     // stays off the pre-consent panel.
     await expect(terms).not.toContainText("Deposit return on completion");
     await expect(terms).not.toContainText("{sats(String");
-    await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("99.99");
+    const amount=taker.getByLabel("Trade amount (USD)",{exact:true});
+    await amount.click();
+    await amount.pressSequentially("99.99");
+    await expect(amount).toHaveValue("99.99");
     await expect(taker.getByRole("button", { name: "Accept offer",exact:true })).toBeDisabled();
     await expect(terms.locator(".trade-principal")).toContainText("$99.99");
     await expect(terms.locator(".trade-principal")).not.toContainText("200,000");
     await taker.getByLabel("Trade amount (USD)",{exact:true}).fill("123.46");
+    await expect(heading.locator(".detail-amount")).toHaveText("$123.46 USD");
     await taker.getByRole("radio",{name:/^Wise/}).check();
+    await expect(heading.locator(".detail-payment-context")).toContainText("Wise");
     await reviewFundedTake(taker);
     await expect(taker.getByRole("dialog")).toContainText("$123.46 USD");
     await expect(taker.getByRole("dialog").getByRole("button",{name:/^Lock [\d,]+ sats to escrow$/})).toBeEnabled();
@@ -103,6 +123,8 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await expect(action.getByRole("status")).toHaveText("Locking your funds…");
       await expect(action.getByRole("button")).toHaveCount(0);
       await expect(action.getByRole("textbox")).toHaveCount(0);
+      await expect(heading.locator(".detail-amount")).toHaveText("$123.46 USD");
+      await expect(heading.locator(".detail-payment-context")).toContainText("Wise");
       await expect(terms.locator(".trade-principal")).toContainText("$123.46");
       await expect(terms.locator(".trade-principal")).toContainText("123,460 sats");
       await expect(terms).not.toContainText("≈");
@@ -140,7 +162,7 @@ test(`range market: ${makerRole} maker, ${outcome}, maximum maker bond and selec
       await confirmTradeAction(buyer, "Open dispute");
       await buyer.getByLabel("Statement for the platform").fill("Please review the complete locked pool and the selected range amount.");
       await buyer.getByRole("button", { name: "Send my statement", exact: true }).click();
-      await expect(buyer.getByRole("heading", { name: "The platform is reviewing the case", exact: true })).toBeVisible();
+      await expect(buyer.getByRole("heading", { name: "Statement received", exact: true })).toBeVisible();
       await submitStatementWithoutChat(seller,"Please review the amount I locked for this sale.");
       // The losing maker supplies neither a ruling signature nor a recovery
       // acknowledgement. Locking terminates its SDK worker before the ruling.

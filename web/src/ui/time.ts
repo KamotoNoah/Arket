@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 // Wake only when the guidance changes. A late timer (e.g. after suspension)
 // jumps straight to the current threshold instead of replaying stale hints.
 const progressDelays=[300,2000,8000,20000] as const;
-export function useProgressDelay(active:boolean){
+export function useProgressDelay(active:boolean,stage?:string){
   const [delay,setDelay]=useState<0|typeof progressDelays[number]>(0);
   useEffect(()=>{
     if(!active){setDelay(0);return;}
@@ -12,12 +12,14 @@ export function useProgressDelay(active:boolean){
     const update=()=>{
       const elapsed=performance.now()-start;
       const next=progressDelays.find(ms=>ms>elapsed);
-      setDelay(progressDelays.findLast(ms=>ms<=elapsed)??0);
+      const delay=progressDelays.findLast(ms=>ms<=elapsed);
+      // A new stage resets its guidance, keeping an already visible bar in place.
+      setDelay(previous=>delay??(previous?300:0));
       if(next)timer=setTimeout(update,Math.ceil(next-elapsed));
     };
     update();
     return ()=>clearTimeout(timer);
-  },[active]);
+  },[active,stage]);
   return active?delay:0;
 }
 

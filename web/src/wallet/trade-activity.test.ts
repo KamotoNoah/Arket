@@ -209,8 +209,10 @@ for(const maker of ["buyer","seller"] as const)test(`trade activity uses exact n
    const pending=tradeActivity([f.trade],actor,[]).rows;
    assert.equal(pending.find(row=>row.kind==="Trade lock")!.amount,role==="buyer"?5000:105000);
    assert.equal(pending.find(row=>row.kind==="Trade")!.status,"submitted","coordinator state alone is insufficient");
+   assert.equal(pending.find(row=>row.kind==="Trade")!.tradeStatus,"Trade outcome unverified");
    const rows=tradeActivity([JSON.parse(JSON.stringify(f.trade))],actor,[{id:txid}]).rows;
    assert.equal(rows.length,1);assert.equal(rows[0].net,role==="buyer"?100000-(maker==="buyer"?500:1000):-100000-(maker==="seller"?500:1000));
+   assert.equal(rows[0].tradeStatus,role==="buyer"?"Bought Bitcoin · after fee":"Sold Bitcoin · after fee");
    assert.equal(rows[0].breakdown!.returned,5000-Number(role===maker?f.trade.maker_fee_sats:f.trade.taker_fee_sats));
    assert.equal(rows[0].createdAt,Date.parse(f.trade.event_at));
   }
@@ -232,6 +234,7 @@ for(const maker of ["buyer","seller"] as const)test(`dispute returns unequal con
   for(const role of ["buyer","seller"] as const){
    const rows=tradeActivity([f.trade],()=>f[`${role}Member`].actor,[{id:financialPSBT(txid).id}]).rows;
    assert.equal(rows.length,1);assert.equal(rows[0].net,0);assert.equal(rows[0].breakdown!.returned,role===maker?10000:5000);
+   assert.equal(rows[0].tradeStatus,"Dispute settled");
   }
   await ruleFixture(f,contributionRoles.map(role=>({role,buyerBps:0,sellerBps:10000,arbiterBps:0})),"either","seller");
   f.data.released=JSON.parse(f.data.ruling!.command.payload).bundles.seller;f.trade.details=JSON.stringify(f.data);
@@ -248,16 +251,19 @@ for(const maker of ["buyer","seller"] as const)test(`partial cancellation retain
   const d=JSON.parse(f.cancelled.details!),sellerID=financialPSBT(d.earlyCancellation.returns[f.sellerMember.actor].payout.signedArkTx).id;
   const seller=tradeActivity([f.cancelled],()=>f.sellerMember.actor,[{id:sellerID}]).rows;
   assert.equal(seller.some(row=>row.kind==="Trade lock"),false);assert.equal(seller[0].net,-5000);assert.equal(seller[0].breakdown!.returned,0);assert.equal(seller[0].breakdown!.penalty,5000);
+  assert.equal(seller[0].tradeStatus,"Penalty paid");
   const buyer=tradeActivity([f.cancelled],()=>f.buyerMember.actor,[{id:sellerID}]).rows;
   assert.equal(buyer.find(row=>row.kind==="Trade lock")!.amount,5000);
   assert.equal(buyer.find(row=>row.kind==="Trade")!.net,2500,"observed compensation is not held behind the other return");
   const proposal=f.proposal(f.cancelled,"buyer"),returned=await f.approve(f.cancelled,"buyer",proposal),buyerID=financialPSBT(proposal.signedArkTx).id;
   const pending=tradeActivity([returned],()=>f.buyerMember.actor,[{id:buyerID}]).rows;
   assert.equal(pending.length,1);assert.equal(pending[0].net,0);assert.equal(pending[0].status,"submitted");
+  assert.equal(pending[0].tradeStatus,"Return observed. Waiting for compensation.");
   assert.equal(pending[0].breakdown!.payout,5000);
   assert.deepEqual(pending[0].breakdown!.compensation,{amount:2500,received:false});
   const final=tradeActivity([returned],()=>f.buyerMember.actor,[{id:sellerID},{id:buyerID}]).rows;
   assert.deepEqual(final[0].breakdown!.compensation,{amount:2500,received:true});
+  assert.equal(final[0].tradeStatus,"Compensation received");
   assert.equal(final.length,1);assert.equal(final[0].net,2500);assert.equal(final[0].breakdown!.returned,5000);assert.equal(final[0].breakdown!.penalty,0);
  }finally{f.close();}
 });

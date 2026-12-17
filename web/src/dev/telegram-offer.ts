@@ -40,5 +40,5 @@ export function telegramOffer(trade:Trade,rules:TelegramRule[],now:number):strin
   const premium=bps===0?copy.market:copy.premium.replace("{percent}",(bps>0?"+":"")+(bps/100).toFixed(2));
   return copy.offer.replace("{side}",side==="buy"?"Buy":"Sell").replace("{amount}",amount)
     .replace("{currency}",currency).replace("{premium}",premium)
-    .replace("{methods}",view.methods.map(id=>paymentMethod(id)!.name).join(", ")).replace("{id}",trade.id.slice(0,8));
+    .replace("{methods}",view.methods.map(id=>paymentMethod(id)!.name).join(", ")).replace("{id}",trade.id.slice(-6));
 }

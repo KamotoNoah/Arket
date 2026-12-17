@@ -295,6 +295,7 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 	if !market.ValidID(e.TradeID) {
 		return "", nil
 	}
+	shortID := e.TradeID[len(e.TradeID)-6:] // Same visible reference as the trade room.
 	recipients := telegramTradeRecipients
 	key := "trade:" + strconv.FormatInt(e.Seq, 10)
 	var message string
@@ -307,9 +308,9 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 		}
 		recipients = telegramOfferRecipients
 		key = "listing:" + e.TradeID + ":" + e.Revision
-		message = offer.message(e.TradeID[:8])
+		message = offer.message(shortID)
 	} else {
-		message = telegramTradeMessage(e.TradeID[:8], e.Action, e.State)
+		message = telegramTradeMessage(shortID, e.Action, e.State)
 		if message == "" {
 			return "", nil
 		}

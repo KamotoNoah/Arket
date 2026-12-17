@@ -6,7 +6,7 @@ import {details,lockValue,type Participant,type SignedTradeCommand,type TradeDet
 import {labOfferPolicy} from "./offer-policy";
 import {contributionRoles} from "../trade/terms";
 import {rateBytes} from "../trade/rates";
-import type {ExchangeRate} from "../trade/catalog";
+import {fiat,type ExchangeRate} from "../trade/catalog";
 import type {WalletState} from "../wallet/types";
 
 // Non-payable display records. Invalid protocol IDs/signatures deliberately keep
@@ -106,7 +106,7 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   const noShow=["maker-absent","bond-pending","bond-settled"].includes(selection.scene);
   const matchedAt=Math.floor(now/1000)-(noShow?fundingWindow+600:600);
   const d:TradeDetails={reserve:labOfferPolicy.escrowReserve,minimumFiat:"10000",paymentOptions,...(mixed?{swift:{currency:"EUR",route:"EUR wire",hours:72}}:{}),publicDuration:86400,draftExpiresAt:Math.floor(now/1000)+1800,...(scene.state!=="draft"?{publicUntil:Math.floor(now/1000)+86400}:{}),paymentMethod:paymentOptions[0].method,latestMatchAt:unmatched?Math.floor(now/1000)+86400+1800:matchedAt+(selection.scene==="bond-settled"?300:86400),directFunding:{fundingWindow,...(selection.maker==="buyer"?{autoPairBuyer:true}:{})},rate,generation:"lab-not-a-funding-generation",maker,...(!unmatched?{taker,acceptedRate:rate,matchedAt,deadline:matchedAt+window,fundingDeadline:matchedAt+fundingWindow,takerConsent:labCommand("match",taker.actor),...(!noShow&&selection.scene!=="partial-refund"&&(scene.state!=="matched"||selection.scene==="seller-funded")?{makerBondPaired:true as const}:{})}:{}),arbiter:hex(schnorr.getPublicKey(rateKey)),operator:publicKey(10),feeAddress:"lab-not-a-fee-address",delay:4096,locks:[],makerConsent:labCommand("draft",maker.actor)};
-  if(selection.scene==="funding-pending")d.funding={[actor]:{operation:"lab-saved-deposit",locks:[]}};
+  if(selection.scene==="funding-pending"||selection.scene==="outcome-unknown")d.funding={[actor]:{operation:"lab-saved-deposit",locks:[]}};
   if(scene.state==="withdrawing"||scene.state==="withdrawn")d.outcome="withdrawal";
   if(scene.state==="cancelling"){
     const requester=selection.scene==="cancel-requested"?actor:(actor===maker.actor?taker:maker).actor;
@@ -157,7 +157,9 @@ export function labFixture(selection:Pick<LabSelection,"scene"|"maker"|"viewer">
   if(retired)d.operator=CHAIN.retiredSigners[0].slice(2);
   trade.details=JSON.stringify(d);
   const state:WalletState={status:"unlocked",connected:true,sessionActor:actor,accountID:"lab-account",availableSats:retired||selection.scene==="insufficient-funds"?"1000":"500000"};
-  if(selection.scene==="funding-pending")state.tradeProgress={id:trade.id,stage:`Offer accepted. ${selection.viewer==="seller"?"Locking your Bitcoin and deposit":"Locking your deposit"}`,pending:true,funding:true,trade};
+  if(d.funding)state.tradeProgress={id:trade.id,pending:true,funding:true,trade,stage:selection.scene==="outcome-unknown"
+    ?"Waiting for confirmation. Your funds are still reserved."
+    :selection.viewer==="seller"?"Locking your Bitcoin and deposit…":"Locking your deposit…"};
   if(selection.scene==="matched"&&selection.scenario==="failed")state.tradeProgress={id:trade.id,stage:"Offer accepted",pending:false,funding:true,trade,error:"Your offer was accepted. Continue the saved contribution when the wallet reconnects."};
   return {trade,state,actor};
 }
@@ -167,7 +169,7 @@ export function labMessages(trade:Trade) {
   const seller=trade.maker_role==="seller"?d.maker:d.taker,buyer=trade.maker_role==="buyer"?d.maker:d.taker;
   if(trade.state==="matched")return [];
   return [
-    {id:"lab-instructions",actor:seller?.actor??d.maker.actor,text:"The agreed amount is $100.00 USD. Please use the reference from our trade.",pending:false},
+    {id:"lab-instructions",actor:seller?.actor??d.maker.actor,text:`The agreed amount is ${fiat(trade.fiat_minor,trade.fiat_currency)} ${trade.fiat_currency}. Please use the reference from our trade.`,pending:false},
     {id:"lab-reply",actor:buyer?.actor??d.maker.actor,text:"I’ll use that reference and let you know when I’ve sent the payment.",pending:false},
   ].filter(message=>d.taker||message.actor===trade.maker);
 }

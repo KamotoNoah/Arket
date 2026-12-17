@@ -78,13 +78,31 @@ export async function tradeFailureProbe(){
    onTrade={()=>{}} onActor={()=>{}} onWallet={()=>{}} onRecovery={()=>{}} chatRevision={0} receivedAt={0} at={LAB_TIME}
    availability={availability} connectionProblem={connectionProblem}/>));
  try{
-  wallet.lock();await show(trade);
+  wallet.lock();
+  const stalled=()=>({
+    lockDisabled:button("Lock 100,000 sats")?.disabled,
+    topUp:!!button("Receive 100,000 sats")||host.textContent?.includes("more sats"),
+    checking:host.textContent?.includes("Checking your available funds"),
+    walletAction:!!button("Open wallet"),
+  });
+  await show(trade,{...state,availableSats:"0"},true);
+  const offline=stalled();
+  await show(trade,{...state,connected:false,availableSats:"0",preparation:{phase:"paused"}});
+  const paused=stalled();
+  await show(trade,{...state,connected:false,availableSats:"0",preparation:{phase:"connecting"}});
+  const opening=host.textContent?.includes("Opening your wallet")&&!stalled().checking;
+  await show(trade,{...state,availableSats:"0"});
+  const freshShortfall=!!button("Receive 100,000 sats");
+  await show(trade);
   await click("Cancel trade");await click("Cancel and pay 5,000 sats");
-  const cancellationRetry=!!button("Review cancellation again");
+  const cancellationRetry=!!button("Review cancellation again")&&!button("Cancel trade");
   const wrongRetry=!!button("Review funding again")||!!button("Retry funding");
   await click("Lock 100,000 sats");await click("Confirm and secure trade");
+  const singleFundingRetry=!button("Lock 100,000 sats")&&!button("Check progress");
   await click("Review funding again");
   const reviewOpen=document.querySelector("dialog[open]")?.textContent?.includes("Secure trade?");
+  await show(trade,state,true);
+  const staleApproval=button("Confirm and secure trade")?.disabled;
   const approval=labCommand("pair_bond",actor,{securePrincipal:trade.principal_sats});
   const approved={...trade,details:JSON.stringify({...terms,outcome:"pairing",pairingConsent:approval})};
   await act(async()=>root.render(null));
@@ -94,7 +112,7 @@ export async function tradeFailureProbe(){
   await show(approved,{...state,tradeProgress:{id:trade.id,stage:"Securing trade funds…",funding:true,pending:false,
    blocked:"wallet-payment",error:"Check the earlier wallet payment before locking more funds."}},true);
   const blockedStatus=host.querySelector("#trade-next-action")?.textContent;
-  return {cancellationRetry,wrongRetry,reviewOpen,calls,duplicateFunding,busyStatus,blockedStatus,
+  return {offline,paused,opening,freshShortfall,cancellationRetry,wrongRetry,singleFundingRetry,reviewOpen,staleApproval,calls,duplicateFunding,busyStatus,blockedStatus,
    walletAction:!!button("Check wallet payment"),
    exactError:host.textContent?.includes("Check the earlier wallet payment before locking more funds."),
    genericError:host.textContent?.includes("Arket couldn’t check this trade’s progress.")};

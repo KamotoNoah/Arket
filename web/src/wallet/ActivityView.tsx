@@ -72,8 +72,7 @@ export const ActivityRow = memo(function ActivityRow({
     : row.kind === "Trade" ? `Trade ${row.tradeID!.slice(-6)}` : row.kind;
   const direction = pendingTrade ? "pending" : row.kind === "Trade lock" ? "locked"
     : row.kind === "Ark renewal" ? "renewal" : row.direction;
-  const label = direction === "locked" ? "Locked" : row.net === 0 ? "No net change"
-    : direction === "renewal" ? "Renewal" : direction === "in" ? "Incoming" : "Outgoing";
+  const label = direction === "locked" ? "Locked" : direction === "renewal" ? "Renewal" : direction === "in" ? "Incoming" : "Outgoing";
   const sign = activitySign(row);
   const Direction = row.status === "refunded" ? Undo2 : direction === "locked" ? LockKeyhole
     : direction === "renewal" ? RefreshCw : pendingTrade ? Clock3 : row.kind === "Trade" ? Handshake
@@ -104,7 +103,7 @@ export const ActivityRow = memo(function ActivityRow({
             <span>{title}</span>
             <span className="sr-only"> · </span>
             <span className="payment-value">
-              {pendingTrade ? "Pending" : <>
+              {pendingTrade ? "Pending" : row.net===0 ? row.status==="completed"?"No net change":"No change yet" : <>
                 <span aria-hidden="true" data-sign={sign}/>{sats(String(row.amount))} sats
               </>}
             </span>
@@ -113,7 +112,7 @@ export const ActivityRow = memo(function ActivityRow({
             <span>{statusText}</span>
             <ActivityTime at={row.createdAt}/>
           </span>
-          {!pendingTrade && <span className="status-label sr-only">{label}</span>}
+          {!pendingTrade && row.net!==0 && <span className="status-label sr-only">{label}</span>}
           {row.fee !== undefined && (row.fee !== 0 || row.kind === "Bitcoin withdrawal") && (
             <small>{row.kind==="Bitcoin withdrawal"?"Fee":"Quoted fee"}: {sats(String(row.fee))} sats{row.kind==="Bitcoin withdrawal" ? ` · Total ${sats(String(row.amount+row.fee))} sats` : ""}</small>
           )}
@@ -157,19 +156,17 @@ export function ActivityReceipt({row,onClose}:{row:Entry;onClose:()=>void}) {
         <p className="caption">{row.tradeID?row.kind==="Trade lock"?"Locked for this trade":"Net wallet movement":!observed?"Planned amount":row.kind==="Ark renewal"?"Renewed amount":
           (row.kind==="Lightning send"||row.nativeIntent)&&row.direction==="out"?"Recipient amount":
           row.direction==="in"?"Amount added to your wallet":"Amount leaving your wallet"}</p>
-        <p className="amount-medium">{sats(String(row.amount))} <small>sats</small></p>
+        <p className="amount-medium">{row.tradeID&&activitySign(row)}{sats(String(row.amount))} <small>sats</small></p>
       </div>
       <p role="status">{activityStatus(row)}</p>
       {row.breakdown&&<dl className="value-list" aria-label="Trade movement breakdown">
-        <div><dt>Trade amount</dt><dd>{sats(String(row.breakdown.tradeAmount))} sats</dd></div>
-        <div><dt>Sale principal contributed</dt><dd>{sats(String(row.breakdown.principal))} sats</dd></div>
+        <div><dt>{row.breakdown.principal?"Sale amount contributed":"Trade amount"}</dt><dd>{sats(String(row.breakdown.tradeAmount))} sats</dd></div>
         <div><dt>Deposit contributed</dt><dd>{sats(String(row.breakdown.deposit))} sats</dd></div>
         <div><dt>Deposit returned</dt><dd>{sats(String(row.breakdown.returned))} sats</dd></div>
         {row.breakdown.compensation&&<div><dt>Compensation {row.breakdown.compensation.received?"received":"pending"}</dt><dd>{sats(String(row.breakdown.compensation.amount))} sats</dd></div>}
-        <div><dt>Deposit withheld or forfeited</dt><dd>{sats(String(row.breakdown.penalty))} sats</dd></div>
-        <div><dt>{row.kind==="Trade"?"Fees from your contribution":"Fee"}</dt><dd>{sats(String(row.breakdown.fee))} sats</dd></div>
+        {row.breakdown.penalty>0&&<div><dt>Deposit withheld or forfeited</dt><dd>{sats(String(row.breakdown.penalty))} sats</dd></div>}
+        <div><dt>Fees from your contribution</dt><dd>{sats(String(row.breakdown.fee))} sats</dd></div>
         <div><dt>Total received</dt><dd>{sats(String(row.breakdown.payout))} sats</dd></div>
-        <div><dt>Net wallet movement</dt><dd>{row.net!>0?"+":""}{sats(String(row.net))} sats</dd></div>
       </dl>}
       <dl className="value-list">
         <div><dt>Operation</dt><dd>{row.kind}</dd></div>

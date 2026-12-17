@@ -1,8 +1,27 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {marketDataset,labMove,labTrades} from "./market-scenes";
-import {readSelection,selectionQuery,LAB_TIME,labFixture} from "./trade-scenes";
+import {readSelection,selectionQuery,LAB_TIME,labFixture,labMessages} from "./trade-scenes";
 import {details,lockValue,validateTradePolicy} from "../trade/model";
+
+test("a settled lab trade keeps the award that the selected trader approved",()=>{
+ for(const viewer of ["buyer","seller"] as const){
+  const {trade}=labFixture({scene:`ruling-${viewer}`,maker:"buyer",viewer});
+  const ruling=details(trade);
+  for(const next of [labMove(trade,"resolved"),labMove(labMove(trade,"adjudicating"),"resolved")]){
+   const result=details(next);
+   assert.equal(result.executor,viewer);
+   assert.deepEqual(result.ruling,ruling.ruling);
+   assert.deepEqual(result.allocation,ruling.allocation);
+  }
+ }
+});
+
+test("sample payment instructions follow the accepted amount and currency",()=>{
+ const {trade}=labFixture({scene:"funded",maker:"seller",viewer:"buyer"});
+ const [instructions]=labMessages({...trade,fiat_minor:"4215",fiat_currency:"EUR"});
+ assert.match(instructions.text,/€42\.15 EUR/);
+});
 
 test("expanded lab links carry bounded presets, seed, surface and scenario",()=>{
  const selection=readSelection("?surface=offers&scenario=paused&seed=test-seed&count=250&viewport=desktop&state=paused");
@@ -26,7 +45,8 @@ test("one seeded lab dataset has stable identities, exact money and bounded view
 });
 test("simulated pause, resume and withdrawal move the original offer across the same projections",()=>{
  const selection=readSelection("?surface=offers&count=5"),data=marketDataset(selection),original=labTrades(data.trades,"offers",data.actors).find(trade=>trade.state==="listed")!;
- const paused=labMove(original,"paused"),resumed=labMove(paused,"listed"),withdrawn=labMove(paused,"withdrawn");
+ const paused=labMove(original,"paused"),resumed=labMove(paused,"listed"),withdrawn=labMove(paused,"withdrawn",LAB_TIME+60000);
+ assert.equal(withdrawn.event_at,new Date(LAB_TIME+60000).toISOString());
  assert.equal(paused.id,original.id);assert.equal(paused.maker_bond_sats,original.maker_bond_sats);
  assert.equal(details(paused).generation,details(original).generation);
  assert.ok(!labTrades([paused],"market",data.actors).length);

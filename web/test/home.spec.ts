@@ -117,9 +117,12 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
     await draft.getByRole("button",{name:"Continue",exact:true}).click();
     if(width===390){
       const submit=f.holdArkSubmit();
-      let finishPublish!:()=>void;
+      let finishPublish!:()=>void,finishDeposit!:()=>void;
       const held=new Promise<void>(resolve=>{finishPublish=resolve;});
+      const finalizing=new Promise<void>(resolve=>{finishDeposit=resolve;});
       const stop=f.serviceHook(async(request,phase)=>{
+        if(phase==="request"&&request.operation==="execute"&&JSON.parse(request.payload).authorization.command.phase==="finalize")
+          await finalizing;
         if(phase==="request"&&request.operation==="command"&&JSON.parse(request.payload).command?.action==="publish")
           await held;
       });
@@ -128,11 +131,14 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
       try {
         await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
         await submit.entered;
-        await expect(status).toHaveText("Preparing your deposit…");
+        await expect(status).toHaveText("Locking your deposit…");
         await expect(bar).toHaveCSS("height","3px");
         await bar.scrollIntoViewIfNeeded();
         await uiCapture(page,"home/390","locking-status",true);
         submit.release();
+        await expect(status).toHaveText("Confirming your deposit…");
+        await expect(status.locator(".trade-status-milestone")).toHaveCount(0);
+        finishDeposit();
         await expect(status).toContainText("Offer deposit locked");
         const current=status.getByText("Publishing the offer…",{exact:true});
         await expect(current).toBeVisible();
@@ -140,7 +146,7 @@ for (const width of [1689, 768, 390]) test(`Home keeps wallet history in Activit
         expect(Math.abs(labelBounds.x-barBounds.x)).toBeLessThanOrEqual(1);
         expect(labelBounds.y+labelBounds.height).toBeLessThanOrEqual(barBounds.y);
         await uiCapture(page,"home/390","publishing-status",true);
-      } finally {submit.release();finishPublish();stop();}
+      } finally {submit.release();finishDeposit();finishPublish();stop();}
     } else {
       await confirmTradeAction(page,"Lock 5,000 sats and publish offer");
     }

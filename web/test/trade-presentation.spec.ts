@@ -38,7 +38,11 @@ for(const width of [1440,390])test(`offer progress and returned deposit remain c
   expect(size.width).toBeGreaterThanOrEqual(size.required);
   await expect(page.getByRole("button",{name:"Change persona",exact:true})).toBeInViewport({ratio:1});
   await uiCapture(page,`annotations/${width}`,"offer-review",true);
-  await page.getByRole("button",{name:"Create offer draft",exact:true}).click();
+  await page.getByRole("button",{name:"Review deposit",exact:true}).click();
+  const approval=page.getByRole("dialog",{name:"Lock 5,000 sats",exact:true});
+  await expect(approval.getByLabel("Offer to publish",{exact:true})).toBeVisible();
+  await approval.getByRole("button",{name:"Back to trade",exact:true}).click();
+  await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","draft");
   const room=page.locator("[data-trade-panel]"),progress=room.getByRole("list",{name:"Trade progress"});
   await expect(progress.locator('[aria-current="step"]')).toContainText("Offer");
   await expect(room.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true})).toBeInViewport({ratio:1});

@@ -56,7 +56,7 @@ export function deliver(boxes:Inboxes,{action,trade,now}:LabEvent,at:number):Inb
     for(const role of [maker,peer] as const){
       const chat=boxes[role];
       if(chat.linked&&chat.preferences.trades&&(role===maker||trade.taker))
-        send(role,text.replace("{id}",trade.id.slice(0,8)));
+        send(role,text.replace("{id}",trade.id.slice(-6)));
     }
   }
   status(action);

@@ -4,7 +4,7 @@ import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow,useProgressDelay} from "../ui/time";
-import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,exchangeRateLabel,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -31,9 +31,9 @@ import { Persona } from "../ui/Persona";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
 import { closedTrade,agreedTimePassed,emptyTradeChat,fundingWaiting,estimatedTrade,tradePeople,tradeRoomStatus } from "./view";
 import {chatDeadline} from "./payment-timing";
-import {DeadlineChip,TradeWorking} from "./TradeNavigation";
+import {DeadlineChip,TradeNavigation,TradeWorking,type RoomNavigation} from "./TradeNavigation";
 import { Button, Dialog, Disclosure, Empty, Field, HelpTip, Notice } from "../ui/controls";
-import { ArrowDown, Check, Copy, MessageSquare } from "lucide-react";
+import { Check, Copy, Maximize2, Minimize2 } from "lucide-react";
 import {appVisible,mobileShell} from "../installed";
 import {TradeExchange} from "./TradeExchange";
 import {ArbiterChat} from "./CaseChat";
@@ -68,9 +68,9 @@ function TradeProgress({message,milestone,id,label,working,detail,background=fal
   detail?:string;
   background?:boolean;
 }){
-  const delay=useProgressDelay(working);
+  const delay=useProgressDelay(working,message);
   const hint=delay>=20000
-    ? background?"You can leave this trade. Keep Arket open and unlocked for updates.":"Still waiting after 20 seconds. Keep Arket open. You don’t need to submit again."
+    ? background?"You can leave this trade. Keep Arket open and unlocked for updates.":"Keep Arket open. You don’t need to submit again."
     : delay>=8000
       ? background?"Your wallet will keep checking while Arket is open and unlocked.":"This is taking longer. Keep Arket open while your wallet checks."
       : delay>=2000?detail:undefined;
@@ -86,6 +86,26 @@ function TradeProgress({message,milestone,id,label,working,detail,background=fal
   );
 }
 
+function StatementReceipt({payload,both,expired}:{payload:string;both:boolean;expired:boolean}){
+  let disclosure:unknown;
+  try { disclosure=JSON.parse(payload).chatDisclosure; }
+  catch { /* Only describe the sharing choice if the saved statement identifies it. */ }
+  const timing=both
+    ? "Both statements have arrived. The arbiter can now rule."
+    : expired
+      ? "The arbiter can now rule on the available evidence."
+      : "The arbiter can rule once both statements arrive or the 24-hour window ends.";
+  return <div className="statement-receipt" role="status">
+    <h3><Check size={18} aria-hidden="true"/>Statement received</h3>
+    <p>{timing} Manual review can take several days, depending on the case.</p>
+    <p className="caption">
+      {disclosure==="all"?"Full trade chat shared. ":disclosure==="none"?"No trade chat shared. ":""}
+      Your funds stay in escrow.
+    </p>
+  </div>;
+}
+
+export type OfferReviewRequest={trade:Trade;action:"publish"|"withdraw"|"renew"};
 export function TradeRoom(props: Omit<ComponentProps<typeof ReadyTradeRoom>,"terms">) {
   const {trade,ownActor}=props;
   const terms=useMemo(()=>{
@@ -95,9 +115,9 @@ export function TradeRoom(props: Omit<ComponentProps<typeof ReadyTradeRoom>,"ter
       return parsed;
     } catch { return undefined; }
   },[trade,ownActor]);
-  if(!terms)return <Empty title="Saved trade needs review">
+  if(!terms)return <>{props.navigation&&<TradeNavigation {...props.navigation}/>}<Empty title="Saved trade needs review">
     Its terms don’t meet the current trade rules. Any reserved funds stay reserved while the outcome is unknown.
-  </Empty>;
+  </Empty></>;
   return <ReadyTradeRoom {...props} terms={terms}/>;
 }
 
@@ -106,6 +126,7 @@ function ReadyTradeRoom({
   readRate,
   trade,
   terms:d,
+  navigation,
   preferredMethod,
   state,
   ownActor,
@@ -124,7 +145,7 @@ function ReadyTradeRoom({
   confirmed=false,
   availability,
   available=true,
-  closeReview,
+  offerReview,
   at,
   renderBitcoinDispute,
 }: {
@@ -132,6 +153,7 @@ function ReadyTradeRoom({
   readRate: ReturnType<typeof marketRates>;
   trade: Trade;
   terms: TradeDetails;
+  navigation?:RoomNavigation;
   preferredMethod?:string;
   state: WalletState;
   ownActor?: string;
@@ -151,7 +173,7 @@ function ReadyTradeRoom({
   confirmed?:boolean;
   availability:OfferAvailability;
   available?:boolean;
-  closeReview?:string;
+  offerReview?:OfferReviewRequest;
   at?:number;
   renderBitcoinDispute?:(props:ComponentProps<typeof import("../wallet/BitcoinDispute").BitcoinDispute>)=>ReactNode;
 }) {
@@ -166,9 +188,8 @@ function ReadyTradeRoom({
   const agreedTimeElapsed=["funded","payment_sent"].includes(trade.state)&&agreedTimePassed(trade,now,d);
   const actor = ownActor ?? "";
   const isParticipant=!!ownActor&&(ownActor===trade.maker||ownActor===trade.taker);
-  const evidenceSubmitted = !!d.evidence?.[actor];
+  const submittedStatement = d.evidence?.[actor];
   const statementExpired = !d.statementDeadline || now>=d.statementDeadline*1000;
-  const statementField = useRef<HTMLTextAreaElement>(null);
   const [renewalFeeReview,setRenewalFeeReview]=useState<{id:string;fee:number;change:number;trade:Trade;actor:string;session?:string}>();
   const currentRenewal=renewalFeeReview&&renewalFeeReview.actor===actor&&renewalFeeReview.session===state.sessionActor&&
     sameReviewTerms(renewalFeeReview.trade,trade);
@@ -288,9 +309,13 @@ function ReadyTradeRoom({
   const composer = useRef<HTMLTextAreaElement>(null);
   const messageList = useRef<HTMLDivElement>(null),
     atBottom = useRef(true);
+  const [chatExpanded,setChatExpanded]=useState(false);
+  const [chatOverflows,setChatOverflows]=useState(false);
   useLayoutEffect(() => {
-    if (atBottom.current && messageList.current)
-      messageList.current.scrollTop = messageList.current.scrollHeight;
+    const log=messageList.current;
+    if(!log)return;
+    if(atBottom.current)log.scrollTop=log.scrollHeight;
+    setChatOverflows(log.scrollHeight>log.clientHeight+1);
   }, [messages, chatReady]);
   useLayoutEffect(() => {
     if (receivedAt && actionArea.current)
@@ -328,7 +353,7 @@ function ReadyTradeRoom({
     if (clickStart.current && draft.saving)
       setFeedbackMs(performance.now() - clickStart.current);
   }, [draft.saving]);
-  const {role,closed,sellerSecured,canChat,chatView,stage,securing}=tradeRoomStatus(trade,d,actor,visible,chatReady,evidenceSubmitted);
+  const {role,closed,sellerSecured,canChat,chatView,stage,securing}=tradeRoomStatus(trade,d,actor,visible,chatReady,!!submittedStatement);
   const current = useRef(trade);
   current.current = trade;
   const previouslyClosed = useRef(closed);
@@ -390,8 +415,8 @@ function ReadyTradeRoom({
     }
     if(action==="release"||action==="cancel"||action==="refund")journey.current[action]=clickStart.current;
     setWorking({
-      publish:"Preparing your deposit…",match:"Locking your funds…",lock:"Locking your trade funds...",
-      paid:"Reporting your payment...",release:"Releasing Bitcoin...",withdraw:"Returning your deposit...",
+      publish:"Preparing your deposit…",match:"Checking the offer…",lock:"Checking escrow…",
+      paid:"Reporting your payment...",release:"Approving Bitcoin release…",withdraw:"Returning your deposit...",
       cancel_early:review?.earlyReturn?.kind==="closure"?"Returning your funds...":"Cancelling the trade...",return_cancelled:"Returning your funds...",
       cancel:"Sending your cancellation request...",decline:"Declining cancellation...",retract:"Withdrawing your request...",
       refund:"Sending your approval to cancel…",dispute:"Opening the dispute...",accept_ruling:"Approving the dispute payment...",sync:"Checking this trade...",
@@ -520,6 +545,7 @@ function ReadyTradeRoom({
   const reserve=BigInt(saleReserve??0);
   const reserveIssue=saleReserve&&sellerSecureReview?saleReserveIssue(reserve,lockAmount):undefined;
   const needsFunding = fundingAction==="publish"||fundingAction==="lock";
+  const fundingReady = !connectionProblem && state.connected && state.preparation?.phase!=="paused";
   const missingReport=trade.state==="payment_sent"&&!d.paymentReport;
   const rotating=!!rotationTarget(d);
   const sellerCanRelease=trade.state==="payment_sent"&&role==="seller"&&!missingReport;
@@ -535,7 +561,7 @@ function ReadyTradeRoom({
     ? error || (progress?.error?new Error(progress.error):undefined) : undefined);
   const checking = failure instanceof FinancialPending;
   const continueTake = offerAvailable&&!role&&checking;
-  const retryFunding = needsFunding&&actionError?.fundingAction===fundingAction?fundingAction:undefined;
+  const retryFunding = actionError?.fundingAction===fundingAction?fundingAction:undefined;
   const publishIssue=retryFunding==="publish"&&failure instanceof PublishRefusal?failure.issue:undefined;
   const editTiming=publishIssue?.kind==="timing"&&onEditOfferTiming&&
     actionError?.publication?.revision===trade.revision;
@@ -548,12 +574,9 @@ function ReadyTradeRoom({
     notice.focus({preventScroll:true});
     notice.scrollIntoView({block:"center",behavior:"instant"});
   },[publishIssue,publishWaiting,visible]);
-  const retryAcceptance = fundingAction==="match" && actionError?.fundingAction==="match";
-  const needsRulingConsent =
-    !!role &&
-    !!d.ruling &&
-    rulingSigner(trade, role, d) &&
-    !rulingConsent(trade, actor, d);
+  const canSignRuling=trade.state==="disputed"&&!!role&&!!d.ruling&&rulingSigner(trade,role,d);
+  const signedRuling=canSignRuling&&rulingConsent(trade,actor,d);
+  const needsRulingConsent=canSignRuling&&!signedRuling;
   const {own:ownPerson,peer:peerPerson}=tradePeople(trade,actor,d);
   const shownPeer = role ? peerPerson : d.maker;
   // The public row can disappear before our private match arrives. Freeze
@@ -588,17 +611,6 @@ function ReadyTradeRoom({
   const disputeOpenerRole = disputeOpener
     ? roleOf(trade, disputeOpener)
     : undefined;
-  let submittedDisclosure: "all" | "none" | undefined;
-  try {
-    const value = JSON.parse(
-      d.evidence?.[actor]?.command.payload ?? "{}",
-    ) as { chatDisclosure?: "all" | "none" };
-    if (value.chatDisclosure === "all" || value.chatDisclosure === "none")
-      submittedDisclosure = value.chatDisclosure;
-  } catch {
-    // The authenticated runtime remains the source of truth. Malformed
-    // evidence is rejected there; this merely avoids inventing display state.
-  }
   const ownRole = role ?? (trade.maker_role === "buyer" ? "seller" : "buyer");
   const terminalOutcome=d.outcome&&d.outcome!=="pairing";
   const myFee = BigInt(
@@ -621,13 +633,15 @@ function ReadyTradeRoom({
   const peerCompensation=earlyReturn?.compensation??0n,penaltyFee=earlyReturn?.platformFee??0n;
   const cancelBond=peerCompensation+penaltyFee;
   const paysPenalty=makerTimeout?actor===trade.maker:cancelledByMe;
-  const depositReturn=paysPenalty?lockedDeposit-cancelBond:terminalOutcome?lockedDeposit:deposit-myFee;
+  const depositReturn=paysPenalty?lockedDeposit-cancelBond:lockedDeposit;
+  const returnLabel=early&&!earlyLeg&&earlyReturn?.ownReturn?"Deposit to collect":
+    early?"Deposit return pending":"Pending return";
   const refundToMe = BigInt(d.locks.find(lock=>lock.role===bondRole)?.value??0);
   const estimatedAmount = estimatedTrade(trade)&&!takePending;
   const waitingForMatch = trade.state === "listed" && actor === trade.maker && !expiredOffer(trade, now, d);
-  const exceptional = !!(terminalOutcome || d.dispute || d.cancellation);
   const fundingLabel = sellerSecureReview?`Lock ${sats(String(lockAmount))} sats`:`Lock ${sats(String(lockAmount))} sats${trade.state==="draft"?" and publish offer":""}`;
-  const {required,shortfall,covered}=fundingNeed(fundingAction,takeAmount??lockAmount,state.availableSats,reserve);
+  // A cached balance can describe the wallet, but cannot size a new top-up.
+  const {required,shortfall,covered}=fundingNeed(fundingAction,takeAmount??lockAmount,fundingReady?state.availableSats:undefined,reserve);
   const needsFunds=shortfall>0n&&!busy&&!checking&&!!fundingAction&&!!quote;
   function addFunds(){
     if(!fundingAction||fundingReviewState(trade,actor,fundingContext).action!==fundingAction)return;
@@ -638,7 +652,7 @@ function ReadyTradeRoom({
     onFunding({source:trade,actor,session:state.sessionActor,amount:shortfall,required,action:fundingAction,phase:"receiving",
       choice:taking&&selectedFiat?{fiat:selectedFiat,method:selectedMethod}:undefined});
   }
-  const fundButton=<Button variant="primary" disabled={!state.connected||taking&&(!selectedMethod||!actor||rateLoading||!!selectionError)}
+  const fundButton=<Button variant="primary" disabled={!fundingReady||taking&&(!selectedMethod||!actor||rateLoading||!!selectionError)}
     onClick={addFunds}>Receive {sats(String(shortfall))} sats</Button>;
   const ask=(action:TradeReview["action"])=>{
     if(isFundingAction(action)&&fundingReviewState(trade,actor,fundingContext).action!==action)return;
@@ -654,7 +668,7 @@ function ReadyTradeRoom({
   const step=funding&&(currentFunding(funding,visible?trade:undefined,actor,state.sessionActor)
     ? fundingStep(funding,{
       action:fundingAction,fiat:selectedFiat,method:selectedMethod,
-      ready:state.connected&&!checking&&!busy&&!confirmation,
+      ready:fundingReady&&!checking&&!busy&&!confirmation,
       waitingForRate:!rateError&&(rateLoading||!marketRate),
       covered:covered&&!!quote&&(!taking||!rateError),
     }) : "dismiss");
@@ -672,13 +686,18 @@ function ReadyTradeRoom({
     if(expiredOffer(trade,now,d))void run(captureTradeReview(trade,actor,state.sessionActor,{action:"withdraw"}));
     else ask("withdraw");
   }
-  const handledClose=useRef<string|undefined>(undefined);
+  const handledReview=useRef<OfferReviewRequest|undefined>(undefined);
   useEffect(()=>{
-    if(!closeReview||handledClose.current===closeReview||!closeReview.startsWith(`${trade.id}:${trade.revision}:`)||actor!==trade.maker||!["listed","paused"].includes(trade.state))return;
-    handledClose.current=closeReview;
-    if(closeReview.split(":")[2]==="renew")void reviewReturnedOffer();
-    else withdrawOffer();
-  },[closeReview,actor,trade.id,trade.revision,trade.state]);
+    if(!visible||!offerReview||handledReview.current===offerReview||actor!==trade.maker||
+      offerReview.trade.id!==trade.id||offerReview.trade.revision!==trade.revision)return;
+    handledReview.current=offerReview;
+    if(offerReview.action==="publish"){
+      if(fundingAction==="publish"&&fundingReady&&covered&&!checking&&!busy)ask("publish");
+    }else if(trade.state==="listed"||trade.state==="paused"){
+      if(offerReview.action==="renew")void reviewReturnedOffer();
+      else withdrawOffer();
+    }
+  },[offerReview,visible,actor,trade.id,trade.revision,trade.state]);
   useEffect(()=>{
     if(confirmation?.funding&&confirmation.action!==fundingAction)setConfirmation(undefined);
   },[fundingAction,confirmation]);
@@ -723,7 +742,7 @@ function ReadyTradeRoom({
                   ? reserveIssue==="overLimit"?"The new quote exceeds the amount set aside. Review the sale before funding."
                     :reserveIssue==="smallChange"?"The new quote would leave less than 330 sats in change. Review funding to continue."
                     :"Your unlocked wallet will try to fund this sale. You can also review it now."
-                  : "Lock your funds to send payment instructions in chat."
+                  : "Your offer was accepted."
               : buyerAutoPair ? waitingOnMaker?"The buyer’s wallet secures the deposit automatically.":"Your wallet is securing your deposit automatically…"
               : waitingForMakerPairing ? waitingOnMaker?`Waiting for the ${trade.maker_role} to secure the trade.`:"Your offer was accepted. Secure the trade to continue."
               : needsFunding
@@ -732,7 +751,7 @@ function ReadyTradeRoom({
                 ? role==="buyer"?"Your wallet is preparing the payout approval…":"Waiting for the buyer’s wallet to approve the payout automatically."
                 : fundingWaiting(trade, d.locks,!!d.makerBondPaired)
           : trade.state === "funded" && !chatReady
-            ? "Opening secure chat…"
+            ? loaded?"Updating secure chat…":"Opening secure chat…"
             : trade.state === "funded"
               ? rotating?"Escrow is updating. Wait before sending payment.":undefined
               : trade.state === "payment_sent"
@@ -746,7 +765,8 @@ function ReadyTradeRoom({
                     : trade.state === "cancelling"
                       ? cancellationWaiting
                       : trade.state === "refunding"
-                        ? makerTimeout?undefined:early?earlyLeg?.observed?cancelledByMe?"Your cancellation payment is confirmed.":"Your funds have returned.":earlyLeg?"Completing your saved payment.":"The trade was cancelled. Collect your locked funds below."
+                        ? early
+                          ? !makerTimeout&&earlyLeg&&!earlyLeg.observed?"Completing your saved payment.":undefined
                           :d.preparation?"Waiting for confirmation of both returns…"
                           :role==="seller"?"Your wallet is preparing both returns…":"The seller’s wallet starts both returns automatically when online and unlocked."
                         : trade.state === "refunded"
@@ -763,8 +783,10 @@ function ReadyTradeRoom({
                                   ? d.preparation?"Waiting for confirmation of the Bitcoin transfer…":"Preparing the Bitcoin transfer…"
                                   : "Your trade is complete.";
   const reconcilePairing=trade.state==="matched"&&actor===trade.taker&&d.outcome==="pairing"&&!!d.pairingConsent;
-  const actionStatus = savedTake?progress.stage:settling?waiting:
-    busy ? trade.state==="draft"&&progress?.funding&&progress.pending ? "Preparing your deposit…" : progress?.pending ? progress.stage : working : waiting;
+  const actionStatus = savedTake?progress.stage
+    : settling?trade.state==="releasing"&&feedback?.phase==="releasing"&&feedback.pending?feedback.stage:waiting
+    : approvingPayment&&progress?.funding?waiting
+    : progress?.pending?progress.stage:working||waiting;
   const milestone=approvingPayment?"Deposits locked"
     : waitingOnMaker?"Offer accepted"
     : takePending&&actionStatus==="Confirming the match…"?"Funds locked"
@@ -829,7 +851,7 @@ function ReadyTradeRoom({
         </div>
         {(d.dispute||terminalOutcome)&&<div>
           <dt>
-            {d.dispute ? "You receive" : agreedReturn?"Pending return":"Deposit returned"}
+            {d.dispute ? "You receive" : returnLabel}
           </dt>
           <dd>{d.dispute?(awarded&&role?`${awarded[role].toLocaleString()} sats`:"Not decided"):`${sats(String(agreedReturn?refundToMe:depositReturn))} sats`}</dd>
         </div>}
@@ -854,9 +876,11 @@ function ReadyTradeRoom({
         log.scrollTop=log.scrollHeight;
       }
       previousHeight=height;
+      setChatOverflows(log.scrollHeight>height+1);
       revealComposer();
     });
     resize.observe(log);
+    if(composer.current)resize.observe(composer.current);
     const viewport=window.visualViewport;
     function revealComposer(){
       const field=composer.current;
@@ -874,7 +898,7 @@ function ReadyTradeRoom({
       chat.removeEventListener("focusin",revealComposer);
       viewport?.removeEventListener("resize",revealComposer);
     };
-  },[visible,conversation,trade.state]);
+  },[visible,conversation,trade.state,canChat,chatReadOnly]);
   const takerChatVisible=visible&&conversation&&actor===trade.taker;
   useLayoutEffect(()=>{
     if(takerChatVisible)diagnosticStage("trade.takerChatRendered",performance.now());
@@ -906,7 +930,20 @@ function ReadyTradeRoom({
       record("releaseToReceipt",sample.release);delete sample.release;
     }
   },[trade,actor,chatReady,canChat]);
-  const awaitingPrincipal=trade.state==="matched"&&!sellerFunded(trade,d);
+  let chatHint;
+  if(trade.state==="matched"){
+    if(makerTimeoutAvailable){
+      chatHint=role==="buyer"?"No payment is due.":undefined;
+    }else if(role==="buyer"){
+      chatHint=sellerFunded(trade,d)
+        ?"Wait for Arket to confirm the trade is ready before paying."
+        :"The seller can reply once they lock their Bitcoin.";
+    }else if(!canChat){
+      chatHint=needsFunding&&fundingReady&&!busy&&!saleReserve
+        ?"You can read messages now. Lock your Bitcoin to reply."
+        :"You can read messages now and reply once your Bitcoin is locked.";
+    }
+  }
   const showAmounts = !conversation && !d.dispute && !closed;
   const makerInstructions = d.contractDescription && (
     <section className="contract-description trade-room-instructions" aria-label="Maker’s instructions">
@@ -922,19 +959,26 @@ function ReadyTradeRoom({
   const buying = ownRole==="buyer";
   const bitcoinLabel = taking ? (buying ? "You receive" : "You give") : (buying ? "You buy" : "You sell");
   const fiatLabel = buying ? (taking ? "You give" : "You pay") : "You receive";
+  const upperBound = rangeOffer && estimatedAmount && role ? " up to" : "";
+  const reviewFee=financialReview&&<div>
+    <dt>{financialReview.trade.state==="draft"&&financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor
+      ? `Platform fee at maximum · ${percentText(reviewedEconomics.makerFeeBps)}%`
+      : financialReview.trade.economics?`Platform fee · ${percentText(financialReview.actor===financialReview.trade.maker?reviewedEconomics.makerFeeBps:reviewedEconomics.takerFeeBps)}%`:"Platform fee"}</dt>
+    <dd>{financialReview.estimatedFee?"≈ ":""}{sats(String(financialReview.fee))} sats</dd>
+  </div>;
   const bitcoinAmount = (
     <div>
-      <span>{terminalOutcome ? "Trade amount" : bitcoinLabel}</span>
+      <span>{terminalOutcome ? "Trade amount" : bitcoinLabel+upperBound}</span>
       <strong>
         {taking&&!quote?"—":`${estimatedAmount?"≈ ":""}${sats(taking?quote!.principal_sats:trade.principal_sats)}`}
         <small> sats</small>
       </strong>
-      {estimatedAmount && <span className="trade-estimate-note">Fixed when someone accepts.</span>}
+      {estimatedAmount && <span className="trade-estimate-note">{taking?"Fixed when you accept.":"Fixed when someone accepts."}</span>}
     </div>
   );
   const fiatAmount = (
     <div>
-      <span>{terminalOutcome ? "Agreed payment" : fiatLabel}</span>
+      <span>{terminalOutcome ? "Agreed payment" : fiatLabel+upperBound}</span>
       <strong>
         {taking?selectedFiat?fiat(selectedFiat,trade.fiat_currency):"—":fiat(trade.fiat_minor,trade.fiat_currency)}
         <small> {trade.fiat_currency}</small>
@@ -978,11 +1022,13 @@ function ReadyTradeRoom({
   );
   const helpActions = role && trade.state==="matched" ? (
     <div className="trade-action-help">
-      <Button variant="quiet" disabled={busy||!state.connected||!canCancelEarly(trade,actor,d)} onClick={()=>ask("cancel_early")}>
-        {makerTimeoutAvailable?"Recover locked funds":"Cancel trade"}
-      </Button>
+      <div className="help-label">
+        <Button variant="quiet" disabled={busy||!state.connected||!canCancelEarly(trade,actor,d)} onClick={()=>ask("cancel_early")}>
+          {retryEarly==="cancel_early"?(makerTimeoutAvailable?"Review return again":"Review cancellation again"):makerTimeoutAvailable?"Recover locked funds":"Cancel trade"}
+        </Button>
+        {!makerTimeoutAvailable&&<HelpTip label="early cancellation">Before payment is ready, you can cancel once your deposit is confirmed. The penalty is {percentText(economics.slashBps)}% of the matched deposit. The other trader receives {percentText(10000-economics.slashPlatformBps)}% of that penalty and the platform receives {percentText(economics.slashPlatformBps)}%. Review the exact amounts before confirming. Any sale amount you locked is returned. A pending deposit or move must finish first.</HelpTip>}
+      </div>
       {disputeAction}
-      {!makerTimeoutAvailable&&<HelpTip label="early cancellation">Before payment is ready, you can cancel once your deposit is confirmed. The penalty is {percentText(economics.slashBps)}% of the matched deposit. The other trader receives {percentText(10000-economics.slashPlatformBps)}% of that penalty and the platform receives {percentText(economics.slashPlatformBps)}%. Review the exact amounts before confirming. Any sale amount you locked is returned. A pending deposit or move must finish first.</HelpTip>}
     </div>
   ) : role && ["funded","payment_sent","cancelling"].includes(trade.state) &&
     (trade.state !== "cancelling" || d.makerBondPaired && d.locks.length === 2) && (
@@ -1004,24 +1050,25 @@ function ReadyTradeRoom({
   const chat = conversation && (
         <section key="chat" className="trade-chat-area" aria-label="Chat">
           <header>
-            <div>
-              <div className="help-label"><h3>Chat</h3><HelpTip label="trade chat">Only you and the other trader can read this chat. In a dispute, you can share the full saved chat with the arbiter or keep it private.</HelpTip></div>
-            </div>
-            {banking?<Button variant="quiet" aria-label="Copy payment amount" onClick={()=>void copyDetail("amount",minorText(trade.fiat_minor,trade.fiat_currency))}>
+            <div className="help-label"><h3>Chat</h3><HelpTip label="trade chat">Only you and the other trader can read this chat. In a dispute, you can share the full saved chat with the arbiter or keep it private.</HelpTip></div>
+            {banking&&<Button variant="quiet" aria-label="Copy payment amount" onClick={()=>void copyDetail("amount",minorText(trade.fiat_minor,trade.fiat_currency))}>
               {fiat(trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}
               {copied==="amount"?<Check size={16} aria-hidden="true"/>:<Copy size={16} aria-hidden="true"/>}
-            </Button>:<MessageSquare aria-hidden="true" size={18} />}
+            </Button>}
+            {(chatOverflows||chatExpanded)&&<Button className="icon-button" variant="quiet"
+              aria-label={chatExpanded?"Collapse chat":"Expand chat"} aria-expanded={chatExpanded}
+              onClick={()=>setChatExpanded(!chatExpanded)}>
+              {chatExpanded?<Minimize2 aria-hidden="true"/>:<Maximize2 aria-hidden="true"/>}
+            </Button>}
           </header>
           {copied&&<p className={copied==="failed"?"caption":"sr-only"} role="status">{copied==="failed"?"Couldn’t copy. Try again.":"Copied"}</p>}
-          {trade.state==="matched"&&role==="buyer"&&<p className="trade-payment-hold" role="status">
-            Do not send any payment yet. {awaitingPrincipal?"The seller’s Bitcoin isn’t locked yet.":"Wait for your wallet to finish securing this trade."}
-          </p>}
+          {chatHint&&<p className="chat-hint caption" role="status">{chatHint}</p>}
           <div
             ref={messageList}
-            className={`chat-transcript ${messages.length ? "" : "is-empty"}`}
+            className={chatExpanded?"chat-transcript is-expanded":"chat-transcript"}
             role="log"
             aria-label="Trade messages"
-            tabIndex={0}
+            tabIndex={chatOverflows?0:-1}
             aria-relevant="additions text"
             onScroll={(event) => {
               const list = event.currentTarget;
@@ -1036,23 +1083,20 @@ function ReadyTradeRoom({
                 className={`chat-message ${message.actor === actor ? "is-own" : ""}`}
                 key={message.id}
               >
-                <div className="chat-message-author">
+                {message.actor===actor
+                  ? <small className={message===draft.saving||message.pending?"caption":"sr-only"}>You{message===draft.saving?" · saving…":message.pending?" · queued":""}</small>
+                  : <div className="chat-message-author">
                   <Persona
                     publicKey={message.actor}
-                    appearance={
-                      message.actor === d.maker.actor
-                        ? d.maker.appearance
-                        : d.taker?.appearance
-                    }
-                    name={message.actor === actor ? false : "short"}
+                    appearance={message.actor===d.maker.actor?d.maker.appearance:d.taker?.appearance}
+                    name="short"
                     tint
                   />
-                  {message.actor === actor && <small>You{message===draft.saving?" · saving…":message.pending?" · queued":""}</small>}
-                  {banking&&message.actor!==actor&&<Button variant="quiet" className="copy-detail" aria-label="Copy payment details from message"
+                  {banking&&<Button variant="quiet" className="copy-detail" aria-label="Copy payment details from message"
                     onClick={()=>void copyDetail(message.id,message.text)}>
                     {copied===message.id?<Check size={15} aria-hidden="true"/>:<Copy size={15} aria-hidden="true"/>}
                   </Button>}
-                </div>
+                </div>}
                 <p onCopy={banking?event=>{
                   const selection=window.getSelection();
                   if(!selection||selection.isCollapsed||!event.currentTarget.contains(selection.anchorNode)||!event.currentTarget.contains(selection.focusNode))return;
@@ -1082,16 +1126,9 @@ function ReadyTradeRoom({
                     composer.current?.focus({preventScroll:true});
                   }}>Edit unsent message</Button>}
               </div>)}
-              <Field label="Message">
-                <textarea
-                  ref={composer}
-                  rows={2}
-                  disabled={!chatReady&&!loaded}
-                  value={draft.text}
-                  maxLength={2000}
-                  onChange={event=>thread.edit(event.target.value)}
-                />
-              </Field>
+              <textarea ref={composer} aria-label="Message" placeholder="Message" rows={1}
+                disabled={!chatReady&&!loaded} value={draft.text} maxLength={2000}
+                onChange={event=>thread.edit(event.target.value)}/>
               <Button
                 type="submit"
                 onMouseDown={event=>event.preventDefault()}
@@ -1103,18 +1140,23 @@ function ReadyTradeRoom({
 
         </section>
       );
+  const heading=navigation&&<TradeNavigation {...navigation} trade={trade} actor={actor}
+    take={takePending&&!pendingQuote?null:taking?{
+      fiat:takePending||selectedAmount!==undefined?quote?.fiat_minor:undefined,
+      method:pendingQuote?.choice.method??selectedMethod,
+    }:undefined}/>;
   if(actor===trade.maker && (makerTimeout || fundingWindowClosed && trade.taker && canCloseMakerTimeout(trade,trade.taker,now,d))){
     const settled=early?.penalty?.observed || trade.state==="refunded";
-    return <section className="trade-actions"><div className="receipt">
+    return <>{heading}<section className="trade-actions"><div className="receipt">
       <h3>The funding window ended</h3>
       <p>You missed the deadline to secure the trade.</p>
       <dl className="value-list"><div><dt>{settled?"Deposit forfeited":"Deposit subject to penalty"}</dt><dd>{sats(String(makerPenalty(trade)))} sats</dd></div></dl>
       <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
-    </div></section>;
+    </div></section></>;
   }
-  if(d.rollover)return <section role="status"><h2>Renewing offer…</h2></section>;
+  if(d.rollover)return <>{heading}<section role="status"><h2>Renewing offer…</h2></section></>;
   if (!role && trade.state==="completed") {
-    return <Empty title="This offer is no longer available">Return to Market to choose another offer.</Empty>;
+    return <>{heading}<Empty title="This offer is no longer available">Return to Market to choose another offer.</Empty></>;
   }
   const selfPortrait = (
     <div className="trade-persona is-own">
@@ -1130,13 +1172,15 @@ function ReadyTradeRoom({
     </div>
   );
   const completedAt = trade.state==="completed" && trade.event_at ? new Date(trade.event_at) : undefined;
+  const principalSign = role==="buyer"?"+":"−";
   return (
     <>
+      {heading}
       {!!helpActions && !d.dispute && !closed && !!d.followUpAt && now>=d.followUpAt*1000 && <Notice tone="caution">If payment is still unresolved, use the trade options to get help.</Notice>}
       <header className={`trade-introduction ${conversation ? "is-conversation" : ""}`}>
-        {!conversation && !exceptional && !expiredOffer(trade,now,d) && !closed && !taking && (
+        {stage!==undefined && !taking && !draftInactive && !retiredDraft && !expiredOffer(trade,now,d) && (
           <ol className="progress-rail" aria-label="Trade progress">
-            {["Offer", "Public", "Match", "Pay", "Finish"].map((label, i) => (
+            {["Offer", trade.state==="paused"?"Paused":"Public", "Match", "Pay", "Finish"].map((label, i) => (
               <li
                 key={label}
                 className={
@@ -1202,16 +1246,21 @@ function ReadyTradeRoom({
           <>
           {!fixedMethod && <MethodChoices receiving={ownRole==="seller"} methods={methods} selected={selectedMethod}
             onSelect={setSelectedMethod} disabled={busy} timing={paymentWindow}/>}
-          {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`} help="The person who accepts this offer chooses one amount within this range." hint={`Choose ${fiat(liveRange?.minimum??d.minimumFiat,trade.fiat_currency)}–${fiat(liveRange?.maximum??trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}><input inputMode="decimal" value={enteredAmount} onChange={event=>setSelectedAmount(event.target.value)} disabled={busy} /></Field>}
-          <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>1 BTC = {Number(adjustedRate(marketRate,d.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {trade.fiat_currency}</strong><small>{premiumLabel(d.premiumBps)} · rate set when you accept</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
-          {taking&&rangeOffer&&quote&&<p className="caption">Maker deposit at risk: {sats(String(makerPenalty(quote)))} sats</p>}
-          {selectionError&&!rateLoading&&<Notice tone="caution">{selectionError}</Notice>}
+          {rangeOffer&&<Field label={`Trade amount (${trade.fiat_currency})`}
+            hint={`Choose ${fiat(liveRange?.minimum??d.minimumFiat,trade.fiat_currency)}–${fiat(liveRange?.maximum??trade.maximum_fiat_minor!,trade.fiat_currency)} ${trade.fiat_currency}.`}>
+            <input inputMode="decimal" enterKeyHint="done" autoComplete="off" value={enteredAmount}
+              onFocus={event=>{if(selectedAmount===undefined)event.currentTarget.select();}}
+              onChange={event=>setSelectedAmount(event.target.value)} disabled={busy}/>
+          </Field>}
+          <div className="offer-rate"><div>{rateLoading?<span role="status">Getting the current rate…</span>:rateError?<span>{rateError}</span>:marketRate?<><strong>{exchangeRateLabel(marketRate,d.premiumBps)}</strong><small>{premiumLabel(d.premiumBps)}</small></>:null}</div><Button variant="quiet" disabled={rateLoading||busy} onClick={()=>setRateTick(n=>n+1)}>{rateError?"Try rate again":"Update rate"}</Button></div>
+          {rangeOffer&&quote&&<p className="caption">Maker deposit at risk: {sats(String(makerPenalty(quote)))} sats</p>}
+          {selectionError&&!rateLoading&&!rateError&&<Notice tone="caution">{selectionError}</Notice>}
           {!needsFunds&&<Button
             variant="primary"
-            disabled={busy || rateLoading || !!rateError || fundingAction!=="match" || !selectedMethod || !!selectionError}
+            disabled={!fundingReady || busy || rateLoading || !!rateError || fundingAction!=="match" || !selectedMethod || !!selectionError}
             onClick={() => ask("match")}
           >
-            {takeAmount===undefined?"Accept offer":`Lock ${sats(String(takeAmount))} sats and accept offer`}
+            {retryFunding==="match"?"Try accepting again":takeAmount===undefined?"Accept offer":`Lock ${sats(String(takeAmount))} sats and accept offer`}
           </Button>}
           </>
         )}
@@ -1236,15 +1285,18 @@ function ReadyTradeRoom({
           <p role="status">You need {sats(String(shortfall))} more sats {taking?"to accept this offer":trade.state==="draft"?"to publish this offer":"to secure this trade"}.</p>
           {fundButton}
         </div>}
-        {needsFunding && !state.connected &&
-          <TradeProgress message="Checking your available funds…" label="Checking available funds" working={!busy}/>}
-        {needsFunding && !needsFunds && !publishIssue && (
+        {fundingAction && !fundingReady && !connectionProblem && !busy && !failure && !(securing && openingWallet) && (
+          state.preparation?.phase==="paused"
+            ? <Notice tone="caution" role="status">Wallet checks are paused. <Button onClick={onWallet}>Open wallet</Button></Notice>
+            : <TradeProgress message="Checking your available funds…" label="Checking available funds" working/>
+        )}
+        {needsFunding && !busy && !needsFunds && !publishIssue && (
           <Button
             variant="primary"
-            disabled={busy || checking || verifyingSecurity || !state.connected}
+            disabled={checking || verifyingSecurity || !fundingReady}
             onClick={() => ask(fundingAction)}
           >
-            {fundingLabel}
+            {retryFunding==="publish"?"Review publishing again":retryFunding==="lock"?"Review funding again":fundingLabel}
           </Button>
         )}
         {sentAmount && !busy && (
@@ -1279,14 +1331,15 @@ function ReadyTradeRoom({
         {trade.state === "completed" && (
           <div className="receipt exchange-receipt" role="status">
             <h3>{statusText(role==="buyer"?"Bitcoin received.":"Trade complete.")}</h3>
-            <strong className="receipt-principal">{role==="buyer"?"+":"−"}{sats(trade.principal_sats)} <small>sats</small></strong>
-            <p>{role==="buyer" ? "Your Bitcoin is ready to spend." : "The buyer received the Bitcoin."} Your fee came out of the deposit.</p>
+            <strong className="receipt-principal">{principalSign}{sats(trade.principal_sats)} <small>sats</small></strong>
+            <p>{role==="buyer" ? "Your Bitcoin is ready to spend." : "The buyer received the Bitcoin."}</p>
             <dl className="value-list">
               <div><dt>Agreed payment</dt><dd>{fiat(trade.fiat_minor,trade.fiat_currency)} {trade.fiat_currency}</dd></div>
               <div><dt>Payment method</dt><dd>{paymentMethod(d.paymentMethod)?.name ?? d.paymentMethod}</dd></div>
               <div><dt>Premium</dt><dd>{premiumPercent(d.premiumBps??0)}</dd></div>
               <div><dt>Platform fee</dt><dd>{sats(String(myFee))} sats</dd></div>
-              <div><dt>Deposit returned after fee</dt><dd>{sats(String(deposit - myFee))} sats</dd></div>
+              <div><dt>{myFee?"Deposit returned after fee":"Deposit returned"}</dt><dd>{sats(String(deposit - myFee))} sats</dd></div>
+              {myFee>0n&&<div><dt>Net after fee</dt><dd>{principalSign}{sats(String(BigInt(trade.principal_sats)+(role==="buyer"?-myFee:myFee)))} sats</dd></div>}
               {completedAt && Number.isFinite(completedAt.getTime()) &&
                 <div><dt>Completed</dt><dd><time dateTime={completedAt.toISOString()}>{completedAt.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})}</time></dd></div>}
             </dl>
@@ -1326,8 +1379,11 @@ function ReadyTradeRoom({
           <p>{cancelledByMe?`Your ${sats(String(cancelBond))}-sat penalty pays ${sats(String(peerCompensation))} sats to the other trader and ${sats(String(penaltyFee))} sats to the platform.`:earlyReturn?.openingObserved?`The other trader cancelled. Your ${sats(String(peerCompensation))}-sat compensation is confirmed.`:`The other trader cancelled. Your compensation is ${sats(String(peerCompensation))} sats, once their cancellation payment completes.`}</p>
           {earlyLeg?.observed?<p className="trade-status-line" role="status">
             {verifiedMilestone(cancelledByMe?"Your cancellation payment is confirmed.":"Your funds have returned.")}
-            {statusText("The other trader can collect their own funds independently.")}
-          </p>:!earlyLeg&&earlyReturn&&earlyReturn.ownReturn>0n?<Button variant="primary" disabled={busy||!state.connected} onClick={()=>ask("return_cancelled")}>Return my {sats(String(earlyReturn.ownReturn))} sats</Button>:!earlyLeg?<p>You have no locked contribution to return.</p>:null}
+            {cancelledByMe&&statusText("The other trader can collect their own funds independently.")}
+          </p>:!earlyLeg&&earlyReturn&&earlyReturn.ownReturn>0n?<Button variant="primary" disabled={busy||!state.connected} onClick={()=>ask("return_cancelled")}>{retryEarly==="return_cancelled"?"Review return again":`Return my ${sats(String(earlyReturn.ownReturn))} sats`}</Button>:!earlyLeg?<p>You have no locked contribution to return.</p>:null}
+          {earlyLeg?.observed&&!!earlyReturn?.ownReturn&&<dl className="value-list">
+            <div><dt>Returned to you</dt><dd>{sats(String(earlyReturn.ownReturn))} sats</dd></div>
+          </dl>}
           <Button variant="quiet" onClick={onWallet}>Open wallet</Button>
         </div>}
         {!makerTimeout&&trade.state === "refunded" && (
@@ -1341,7 +1397,7 @@ function ReadyTradeRoom({
                 <dd>{sats(String(earlyReturn?.observedAmount??refundToMe))} sats</dd>
               </div>
             </dl>
-            {early&&<p>{cancelledByMe?`Deposit paid as penalty: ${sats(String(cancelBond))} sats.`:`Compensation received: ${sats(String(peerCompensation))} sats.`}</p>}
+            {early&&<p>{cancelledByMe?`You paid a ${sats(String(cancelBond))}-sat penalty.`:`Your total includes ${sats(String(peerCompensation))} sats in compensation.`}</p>}
             <Button variant="primary" onClick={onWallet}>Open wallet</Button>
           </div>
         )}
@@ -1349,9 +1405,7 @@ function ReadyTradeRoom({
           <div className="receipt" role="status">
             <Check aria-hidden="true" />
             <h3>{statusText(d.bitcoin?.observed?"Unilateral exit complete.":"Dispute settled.")}</h3>
-            <p>
-              {awarded?`Buyer received ${awarded.buyer.toLocaleString()} sats; seller received ${awarded.seller.toLocaleString()} sats; platform dispute fee ${awarded.arbiter.toLocaleString()} sats.`:"The agreed dispute payment is complete."}
-            </p>
+            {awarded?<DisputePayouts totals={awarded} settledFor={role}/>:<p>The agreed dispute payment is complete.</p>}
             {d.bitcoin?.observed && (
               <>
                 <p>
@@ -1396,19 +1450,11 @@ function ReadyTradeRoom({
               {!suggestion&&<Button onClick={onWallet}>Open wallet</Button>}
             </>:publishIssue?.kind==="balance"?<>
               {needsFunds?fundButton:<Button onClick={onWallet}>Open wallet</Button>}
-              {!needsFunds&&<Button disabled={busy||!state.connected} onClick={()=>ask("publish")}>Try again</Button>}
+              {!needsFunds&&<Button disabled={busy||!fundingReady} onClick={()=>ask("publish")}>Try again</Button>}
             </>:
-            publishIssue?.kind==="wallet"?<Button disabled={busy||!state.connected} onClick={()=>ask("publish")}>Try again</Button>:
-            failure instanceof WalletPaymentPending || progress?.blocked==="wallet-payment" ? <Button onClick={onWallet}>Check wallet payment</Button> : !continueTake && (actionError||checking||reconcilePairing) && !needsRulingConsent && (
-              <Button
-                disabled={busy}
-                onClick={() => retryEarly?ask(retryEarly):retryAcceptance?ask("match"):
-                  retryFunding?ask(retryFunding):void run("sync")
-                }
-              >
-                {retryEarly?retryEarly==="cancel_early"&&!makerTimeoutAvailable?"Review cancellation again":"Review return again":retryAcceptance ? "Try accepting again"
-                  : retryFunding==="publish" ? "Review publishing again" : retryFunding ? "Review funding again" : "Check progress"}
-              </Button>
+            publishIssue?.kind==="wallet"?<Button disabled={busy||!fundingReady} onClick={()=>ask("publish")}>Try again</Button>:
+            failure instanceof WalletPaymentPending || progress?.blocked==="wallet-payment" ? <Button onClick={onWallet}>Check wallet payment</Button> : !retryFunding && !retryEarly && !continueTake && (actionError||checking||reconcilePairing) && !needsRulingConsent && (
+              <Button disabled={busy} onClick={() => void run("sync")}>Check progress</Button>
             )}
           </Notice>
           </div>
@@ -1418,126 +1464,106 @@ function ReadyTradeRoom({
       {chat}
       {!busy&&trade.state!=="matched"&&helpActions}
       {conversation&&makerInstructions}
-      {["disputed", "adjudicating"].includes(trade.state) && role && (
+      {role && d.dispute && ["disputed", "adjudicating", "resolved"].includes(trade.state) && (
         <section className="dispute-evidence" aria-label="Dispute">
-          {!d.ruling&&!evidenceSubmitted&&!d.priorRuling&&<div className="dispute-opener">
-            <h3>{disputeOpener === actor ? "You opened this dispute" : `The ${disputeOpenerRole ?? "other trader"} asked for arbitration`}</h3>
-            <p>The chat with the other trader is frozen. Funds stay in escrow during review.</p>
-            {d.statementDeadline&&<StatementDeadline end={d.statementDeadline} now={now} urgent>
-              {statementExpired?<p>The 24-hour window has closed. The arbiter can rule without your statement. You risk losing the settlement.</p>:
-                <><p>Each trader has 24 hours from the start of the dispute. Submit your statement by the deadline or you risk losing the settlement.</p>
-                <Button variant="quiet" onClick={()=>statementField.current?.focus()}>Write your statement <ArrowDown aria-hidden="true" size={16}/></Button></>}
-            </StatementDeadline>}
-          </div>}
-          {currentRenewal&&!showRenewalReview&&!needsRulingConsent&&
-            <Button disabled={busy} onClick={()=>setShowRenewalReview(true)}>Review required escrow renewal</Button>}
-          {renewalNotice}
-          {d.dispute&&<ArbiterChat key={`${state.sessionActor}:${actor}:${trade.id}:${d.dispute.command.command_id}`}
-            active={visible} reply={caseReply} closed={trade.state!=="disputed"||!!d.ruling||!!d.priorRuling}
-            exchange={(after,message)=>wallet.caseChat(trade,after,message)}/>}
-          {!d.ruling ? (
-            d.priorRuling ? <p>The ruling is saved. Arket is preparing the payout.</p> : evidenceSubmitted ? (
-              <div className="dispute-review-gate" role="status">
-                <Check aria-hidden="true" />
-                <p className="context-label">Statement received</p>
-                <h3>The platform is reviewing the case</h3>
-                <p>
-                  Your funds stay in escrow. The ruling will appear here.
-                </p>
-                <p className="caption">
-                  {submittedDisclosure === "all"
-                    ? "You shared the full chat saved when the dispute opened."
-                    : "You shared no chat messages."}
-                  {Object.keys(d.evidence ?? {}).length > 1
-                    ? " Both statements have arrived."
-                    : statementExpired?" The other trader’s time to submit has ended.":" Waiting for their statement."}
-                </p>
-                {d.statementDeadline&&!statementExpired&&Object.keys(d.evidence??{}).length<2&&
-                  <StatementDeadline end={d.statementDeadline} now={now}><p>The arbiter can rule once both statements arrive or the 24 hours end.</p></StatementDeadline>}
-              </div>
-            ) : statementExpired ? (
-              statement&&<Disclosure title="Your unsent statement"><p dir="auto">{statement}</p></Disclosure>
-            ) : (
-              <div className="dispute-statement">
-                <Field label="Statement for the platform" hint="Include the amount, timing and what went wrong. You can send this only once.">
-                  <textarea
-                    ref={statementField}
-                    maxLength={4000}
-                    rows={4}
-                    value={statement}
-                    onChange={(event) => setStatement(event.target.value)}
-                  />
-                </Field>
-                <fieldset className="evidence-choice">
-                  <legend>Include the frozen trade chat in your statement?</legend>
-                  <label>
-                    <input
-                      type="radio"
-                      name="chat-disclosure"
-                      checked={chatDisclosure === "all"}
-                      onChange={() => setChatDisclosure("all")}
+          {trade.state!=="resolved"&&<>
+            {!d.ruling&&!submittedStatement&&!d.priorRuling&&<div className="dispute-opener">
+              <h3>{disputeOpener === actor ? "You opened this dispute" : `The ${disputeOpenerRole ?? "other trader"} asked for arbitration`}</h3>
+              <p>The chat with the other trader is frozen. Funds stay in escrow during review.</p>
+              {d.statementDeadline&&<StatementDeadline end={d.statementDeadline} now={now} urgent>
+                {statementExpired?<p>The 24-hour window has closed. The arbiter can rule without your statement. You risk losing the settlement.</p>:
+                  <p>Each trader has 24 hours. Submit your statement by the deadline or you risk losing the settlement.</p>}
+              </StatementDeadline>}
+            </div>}
+            {currentRenewal&&!showRenewalReview&&!needsRulingConsent&&
+              <Button disabled={busy} onClick={()=>setShowRenewalReview(true)}>Review required escrow renewal</Button>}
+            {renewalNotice}
+            {!d.ruling ? (
+              d.priorRuling ? <p>The ruling is saved. Arket is preparing the payout.</p> : submittedStatement ? (
+                <StatementReceipt payload={submittedStatement.command.payload} expired={statementExpired}
+                  both={!!(trade.taker&&d.evidence?.[trade.maker]&&d.evidence[trade.taker])}/>
+              ) : statementExpired ? (
+                statement&&<Disclosure title="Your unsent statement"><p dir="auto">{statement}</p></Disclosure>
+              ) : (
+                <div className="dispute-statement">
+                  <Field label="Statement for the platform" hint="Include the amount, timing and what went wrong. You can send this only once.">
+                    <textarea
+                      maxLength={4000}
+                      rows={4}
+                      value={statement}
+                      onChange={(event) => setStatement(event.target.value)}
                     />
-                    <span>
-                      <strong>Share the complete chat</strong>
-                      <small>
-                        Include every message saved when the dispute opened.
-                      </small>
-                    </span>
-                  </label>
-                  <label>
-                    <input
-                      type="radio"
-                      name="chat-disclosure"
-                      checked={chatDisclosure === "none"}
-                      onChange={() => setChatDisclosure("none")}
-                    />
-                    <span>
-                      <strong>Share no chat</strong>
-                      <small>Send only your statement and trade records.</small>
-                    </span>
-                  </label>
-                </fieldset>
-                <Button
-                  variant="primary"
-                  disabled={busy || !statement.trim()}
-                  onClick={() => void shareEvidence()}
-                >
-                  Send my statement
-                </Button>
-                {evidenceError && (
-                  <Notice tone="danger">{evidenceError}</Notice>
-                )}
-              </div>
-            )
-          ) : (
-            <>
-              <h3>Review the ruling</h3>
-              {awarded?<DisputePayouts totals={awarded}/>:<strong>The signed ruling is saved.</strong>}
-              {!rulingUsesBitcoin(trade,d)&&!rulingConsent(trade,actor,d)&&<p>
-                {rulingSigner(trade,role,d)?"You can approve this payment with the platform. The other trader's signature is not required.":trade.state==="adjudicating"?"The other trader approved the ruling. No signature is needed from you.":`No signature is needed from you. The ${requiredRulingExecutor(trade,d)??d.approvers} can approve the payment with the platform.`}
-              </p>}
-              {rulingSigner(trade, role) ? (
-                !rulingConsent(trade, actor) ? (
+                  </Field>
+                  <fieldset className="evidence-choice">
+                    <legend>Include the frozen trade chat in your statement?</legend>
+                    <label>
+                      <input
+                        type="radio"
+                        name="chat-disclosure"
+                        checked={chatDisclosure === "all"}
+                        onChange={() => setChatDisclosure("all")}
+                      />
+                      <span>
+                        <strong>Share the complete chat</strong>
+                        <small>
+                          Include every message saved when the dispute opened.
+                        </small>
+                      </span>
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="chat-disclosure"
+                        checked={chatDisclosure === "none"}
+                        onChange={() => setChatDisclosure("none")}
+                      />
+                      <span>
+                        <strong>Share no chat</strong>
+                        <small>Send only your statement and trade records.</small>
+                      </span>
+                    </label>
+                  </fieldset>
                   <Button
                     variant="primary"
-                    disabled={busy}
-                    onClick={() => void paidRenewal(undefined,"ruling")}
+                    disabled={busy || !statement.trim()}
+                    onClick={() => void shareEvidence()}
                   >
-                    {d.bitcoinRecoveryRuling===d.ruling?.command.command_id&&d.bitcoinRecoveryRuling?"Approve payment via Ark":"Approve dispute payment"}
+                    Send my statement
                   </Button>
-                ) : (
-                  <p>{rulingUsesBitcoin(trade)?d.bitcoin?"Your approval for the unilateral exit is saved.":"You chose a unilateral exit. Review the fees to continue.":"Your approval for this ruling is saved."}</p>
-                )
-              ) : null}
-              {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review unilateral exit</Button> : renderBitcoinDispute?.({trade,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
-            </>
-          )}
+                  {evidenceError && (
+                    <Notice tone="danger">{evidenceError}</Notice>
+                  )}
+                </div>
+              )
+            ) : (
+              <>
+                <h3>{trade.state==="adjudicating"?"Approved ruling":"Review the ruling"}</h3>
+                {awarded?<DisputePayouts totals={awarded}/>:<strong>The signed ruling is saved.</strong>}
+                {trade.state==="disputed"&&!signedRuling&&!rulingUsesBitcoin(trade,d)&&<p>
+                  {needsRulingConsent?"You can approve this payment with the platform. The other trader's signature is not required.":`No signature is needed from you. The ${requiredRulingExecutor(trade,d)??d.approvers} can approve the payment with the platform.`}
+                </p>}
+                {needsRulingConsent&&(
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void paidRenewal(undefined,"ruling")}
+                    >
+                      {d.bitcoinRecoveryRuling===d.ruling?.command.command_id&&d.bitcoinRecoveryRuling?"Approve payment via Ark":"Approve dispute payment"}
+                    </Button>
+                )}
+                {signedRuling&&<p>{rulingUsesBitcoin(trade,d)?d.bitcoin?"Your approval for the unilateral exit is saved.":"You chose a unilateral exit. Review the fees to continue.":"Your approval for this ruling is saved."}</p>}
+                {((d.bitcoinRecoveryRuling && d.bitcoinRecoveryRuling===d.ruling?.command.command_id) || rulingUsesBitcoin(trade)) && (openedBitcoin!==trade.id+d.ruling?.command.command_id ? <Button onClick={()=>setOpenedBitcoin(trade.id+d.ruling?.command.command_id)}>Review unilateral exit</Button> : renderBitcoinDispute?.({trade,execution:rulingSigner(trade,role)&&(!d.rulingSelection||rulingUsesBitcoin(trade))?{state,action:wallet.bitcoinDispute,onTrade}:undefined}))}
+              </>
+            )}
+          </>}
+          <ArbiterChat key={`${state.sessionActor}:${actor}:${trade.id}:${d.dispute.command.command_id}`}
+            active={visible} reply={caseReply} closed={trade.state!=="disputed"||!!d.ruling||!!d.priorRuling}
+            statementDue={!submittedStatement&&!statementExpired}
+            canWait={!!submittedStatement&&!busy&&!failure&&!currentRenewal&&!renewalIssue}
+            exchange={(after,message)=>wallet.caseChat(trade,after,message)}/>
         </section>
       )}
-      {trade.state==="resolved"&&role&&d.dispute&&<div className="dispute-evidence">
-        <ArbiterChat key={`${actor}:${trade.id}`} active={visible} closed exchange={after=>wallet.caseChat(trade,after)}/>
-      </div>}
-      {(conversation || d.dispute) && amounts}
+      {(conversation || d.dispute&&trade.state!=="resolved") && amounts}
       {!conversation && chatView && !chatReady && chatError && !securing && !membershipBlocked && <Notice tone="caution" role="status">{chatError}</Notice>}
 
       {showRenewalReview&&currentRenewal&&renewalFeeReview&&
@@ -1559,7 +1585,7 @@ function ReadyTradeRoom({
           {priceChanged?<Button variant="primary" disabled={busy||rateLoading}
             onClick={()=>{if(!marketRate||rateError)refreshMatchPrice();else if(quote)ask("match");else setConfirmation(undefined);}}>
             {rateLoading?"Updating price…":rateError?"Retry price update":"Review current price"}
-          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!!financialReview&&(!state.connected||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
+          </Button>:financialReview&&!reviewChanged&&needsFunds?fundButton:<Button variant="primary" disabled={busy||reviewChanged||!instructionsAccepted||!!financialReview&&(!fundingReady||(confirmation?.action==="match"?reviewedAmount:required)>BigInt(state.availableSats??"0"))}
             onClick={()=>{
               if(!confirmation||!instructionsAccepted)return;
               const status=currentReview.current(confirmation);
@@ -1589,24 +1615,39 @@ function ReadyTradeRoom({
               }}/>
             )}
 
-            {financialReview.action==="match"&&<div className="help-label">
+            {financialReview.action==="publish"&&<dl className="value-list" aria-label="Offer to publish">
+              <div><dt>{financialReview.trade.maker_role==="buyer"?"Buy Bitcoin for":"Sell Bitcoin for"}</dt>
+                <dd>{fiat(financialReview.terms.minimumFiat,financialReview.trade.fiat_currency)}{financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`–${fiat(financialReview.trade.maximum_fiat_minor!,financialReview.trade.fiat_currency)}`:""} {financialReview.trade.fiat_currency}</dd>
+              </div>
+              {financialReview.terms.paymentOptions.map(option=><div key={option.method}>
+                <dt>{paymentMethod(option.method)?.name??option.method}</dt>
+                <dd>{formatWindow(option.seconds)}{option.chatSeconds&&option.chatSeconds!==option.seconds&&` · Chat ${formatWindow(option.chatSeconds)}`}</dd>
+              </div>)}
+            </dl>}
+            {financialReview.action==="match"&&<>
+              <dl className="value-list" aria-label="Offer to accept">
+                {financialReview.trade.maker_role==="seller"&&<div><dt>You buy</dt><dd>{sats(financialReview.trade.principal_sats)} sats</dd></div>}
+                <div><dt>{paymentMethod(financialReview.choice.method)?.name??financialReview.choice.method}</dt>
+                  <dd>{fiat(financialReview.trade.fiat_minor,financialReview.trade.fiat_currency)} {financialReview.trade.fiat_currency}</dd>
+                </div>
+                {reviewFee}
+              </dl>
+              <div className="help-label">
                 <span>Payment window · {formatWindow(reviewedOption?.seconds??0)}
                   {reviewedOption?.chatSeconds&&reviewedOption.chatSeconds!==reviewedOption.seconds&&` · Chat closes after ${formatWindow(reviewedOption.chatSeconds)}`}
                 </span>
                 <HelpTip label="payment window">The window starts when escrow is ready. The buyer must pay and the seller must confirm receipt before it ends.</HelpTip>
-            </div>}
+              </div>
+            </>}
             <Disclosure title="Trade terms">
               {financialReview.trade.economics&&<p>Deposit · {percentText(reviewedEconomics.depositBps)}%. If you cancel early{financialReview.action!=="match"?" or miss the funding deadline":""}, the penalty is {percentText(reviewedEconomics.slashBps)}% of your matched deposit. The other trader receives {percentText(10000-reviewedEconomics.slashPlatformBps)}% of the penalty and the platform receives {percentText(reviewedEconomics.slashPlatformBps)}%.</p>}
-              {financialReview.trade.state==="draft"&&<p>{fiat(financialReview.terms.minimumFiat,financialReview.trade.fiat_currency)}{financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`–${fiat(financialReview.trade.maximum_fiat_minor!,financialReview.trade.fiat_currency)}`:""} {financialReview.trade.fiat_currency} · {paymentMethod(financialReview.terms.paymentMethod)?.name}</p>}
-              {financialReview.action==="match"&&<PaymentTerms method={financialReview.choice.method} premiumBps={financialReview.terms.premiumBps}/>}
-              <dl className="value-list">
-                {financialReview.action==="match"&&<><div><dt>Trade amount</dt><dd>{sats(financialReview.trade.principal_sats)} sats</dd></div><div><dt>Payment</dt><dd>{fiat(financialReview.trade.fiat_minor,financialReview.trade.fiat_currency)} {financialReview.trade.fiat_currency}</dd></div></>}
-                {financialReview.action!=="match"&&<div><dt>Funding window after match</dt><dd>{formatWindow(financialReview.terms.directFunding.fundingWindow)}</dd></div>}
-                <div><dt>{financialReview.trade.state==="draft"&&financialReview.terms.minimumFiat!==financialReview.trade.maximum_fiat_minor?`Platform fee at maximum · ${percentText(reviewedEconomics.makerFeeBps)}%`:financialReview.trade.economics?`Platform fee · ${percentText(financialReview.actor===financialReview.trade.maker?reviewedEconomics.makerFeeBps:reviewedEconomics.takerFeeBps)}%`:"Platform fee"}</dt><dd>{financialReview.estimatedFee?"≈ ":""}{sats(String(financialReview.fee))} sats</dd></div>
-              </dl>
+              {financialReview.action!=="match"&&<dl className="value-list">
+                <div><dt>Funding window after match</dt><dd>{formatWindow(financialReview.terms.directFunding.fundingWindow)}</dd></div>
+                {reviewFee}
+              </dl>}
               {financialReview.action==="match"&&<>
 
-                {financialReview.terms.acceptedRate&&<p>Rate on acceptance: 1 BTC = {Number(adjustedRate(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)).toLocaleString("en-US",{maximumFractionDigits:8})} {financialReview.trade.fiat_currency} · {premiumLabel(financialReview.terms.premiumBps)} · {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
+                {financialReview.terms.acceptedRate&&<p>Rate on acceptance: {exchangeRateLabel(financialReview.terms.acceptedRate,financialReview.terms.premiumBps)} · {premiumLabel(financialReview.terms.premiumBps)} · {new Date(financialReview.terms.acceptedRate.as_of).toLocaleTimeString()}.</p>}
                 <p>Your wallet locks these funds before the match. You can recover them in full if someone else accepts first or the maker misses the funding deadline.</p>
               </>}
               {financialReview.trade.state==="draft"&&!saleReserve&&roleOf(financialReview.trade,financialReview.actor)==="seller"&&<p>Keep about {sats(financialReview.trade.principal_sats)} sats available to fund the sale when someone accepts.</p>}

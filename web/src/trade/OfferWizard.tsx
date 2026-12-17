@@ -11,7 +11,7 @@ import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,exchangeRateLabel,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
 import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
@@ -139,7 +139,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
  readPolicy:(refresh:boolean)=>Promise<OfferTimingPolicy>;
  revision?:{terms:OfferTerms;review:boolean};
  open:boolean;onClose:()=>void;account?:string;automaticSaleFunding?:boolean;
- onCreate:(terms:OfferTerms)=>Promise<void>;onPrepare?:()=>Promise<void>;
+ onCreate:(terms:OfferTerms,reviewDeposit:boolean)=>Promise<void>;onPrepare?:()=>Promise<void>;
  creating:DraftStep;error:string;presetStore?:(values?:OfferPreset[])=>Promise<OfferPreset[]>;
 }) {
  const formID=useId();
@@ -298,7 +298,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
     title={revision?"Review offer timing":"Create an offer"}
     description={
       step>=REVIEW&&terms
-        ? `Next, review your ${sats(String(depositSats(BigInt(terms.principal),economics)))}-sat deposit. Nothing is locked yet.`
+        ? `Your ${sats(String(depositSats(BigInt(terms.principal),economics)))}-sat deposit stays in your wallet until you confirm.`
         : undefined
     }
     footer={
@@ -308,10 +308,12 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
       </p>}
       <div className="offer-wizard-actions">
         {(revision?step===REVIEW:step>SIDE)&&(
-          <Button disabled={creating} onClick={()=>{goTo(step-1);}}>
-            <ArrowLeft aria-hidden="true"/>Back
+          <Button aria-label="Back" disabled={creating} onClick={()=>{goTo(step-1);}}>
+            <ArrowLeft aria-hidden="true"/>{(revision||step!==REVIEW)&&"Back"}
           </Button>
         )}
+        {!revision&&step===REVIEW&&<Button variant="quiet" disabled={disabled}
+          onClick={()=>{if(terms)void onCreate(terms,false);}}>Save draft</Button>}
         <Button
           variant="primary"
           type="submit"
@@ -319,7 +321,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
           disabled={disabled}
           aria-busy={creating}
         >
-          {creating&&delay>=300?saving:revision&&step===REVIEW?"Save revised draft":step===REVIEW?"Create offer draft":reviewEdit?"Review changes":"Continue"}
+          {creating&&delay>=300?saving:revision&&step===REVIEW?"Save revised draft":step===REVIEW?"Review deposit":reviewEdit?"Review changes":"Continue"}
           {step<REVIEW&&<ArrowRight aria-hidden="true"/>}
         </Button>
       </div>
@@ -334,7 +336,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
         event.preventDefault();
         if(disabled)return;
         if(step<REVIEW)next();
-        else if(terms)void onCreate(terms);
+        else if(terms)void onCreate(terms,!revision);
       }}
     >
       <section
@@ -393,7 +395,7 @@ export function OfferWizard({open,onClose,account,automaticSaleFunding,onCreate,
             <div className="offer-rate" aria-live="polite">
               <div>
                 {loading?<MarketRead key={currency} currency={currency}/>:rateError?<span>{rateError}</span>:rate?.currency===currency&&<>
-                  <strong>1 BTC = {Number(adjustedRate(rate,terms?premiumBps:0)).toLocaleString("en-US",{maximumFractionDigits:8})} {currency}</strong>
+                  <strong>{exchangeRateLabel(rate,terms?premiumBps:0)}</strong>
                   <small>{terms?premiumLabel(premiumBps):"Market price"}</small>
                 </>}
                 {terms&&<small className="offer-estimate">≈ {sats(terms.minimum)}{terms.minimum!==terms.principal?`–${sats(terms.principal)}`:""} sats</small>}

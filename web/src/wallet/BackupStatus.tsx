@@ -20,7 +20,7 @@ export function BackupDetails({
       <h3>{!onDetails&&view.complete&&<Check aria-hidden="true"/>}{onDetails ? "Recovery backups" : view.label}</h3>
       <p>
         {status?.pending
-          ? `${status.pending === 1 ? "1 record needs" : status.pending + " records need"} more copies. Saved work retries automatically.`
+          ? `${status.pending === 1 ? "1 record needs" : status.pending + " records need"} more copies. Arket retries in the background.`
           : status?.phase === "empty"
             ? admitted
               ? "No background recovery records are waiting."
@@ -85,6 +85,7 @@ export function BackupDetails({
 function destinationName(url: string) {
   try {
     const host = new URL(url).hostname;
+    if(host.endsWith(".onion"))return `Tor relay · ${host.slice(0,6)}…`;
     return host === "relay.primal.net"
       ? "Primal"
       : host === "relay.ditto.pub"

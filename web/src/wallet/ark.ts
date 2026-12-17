@@ -76,6 +76,7 @@ import {walletErrorMessage} from "./command-admission";
 export type TradeExecution = {
   automaticSale?:boolean;
   renewing?:()=>void;
+  finalizingFunding?:()=>void;
   funding?: (id:string,submit:SubmitRecord)=>Promise<Trade|undefined|void>;
   payout?: (id:string,trade:Trade)=>Promise<Trade|undefined|void>;
 };
@@ -299,6 +300,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
           const beforeSend=()=>{fence();journal.checkFinalize(arkTxid);};
           beforeSend();
           const recovery=await recoveryRecord(this.account,`financial:${arkTxid}:finalize`);
+          execution?.finalizingFunding?.();
           await writer.execute(fence(),arkTxid,"finalize",{arkTxid,finalCheckpointTxs},recovery,beforeSend);
         },
       };
@@ -723,7 +725,7 @@ export class PinnedArkProvider extends RestOperatorProvider {
         return reservedTrade;
       });
       const trade={member,snapshot:checkpointTrade(snapshot),standing,...(retryTag?{retryTag}:{})};
-      this.preparation={kind:"funding",trade,selection:{coins,until:Date.now()+30000},execution:{funding}};
+      this.preparation={kind:"funding",trade,selection:{coins,until:Date.now()+30000},execution:{funding,finalizingFunding:execution.finalizingFunding}};
       this.sdkSince=performance.now();
       const retry=fundingRetryPacket(trade);
       const recipients:[Recipient,...Recipient[]]=[{...fundingRecipient(target),...(retry?{extensions:[retry]}:{})}];

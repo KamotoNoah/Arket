@@ -137,8 +137,8 @@ test(`funded take with offline ${makerRole}-maker ${mode.startsWith("offline-")?
     const security=taker.locator("#trade-next-action");
     await expect(security).toContainText("Offer accepted");
     await expect(security).toContainText(makerRole==="buyer"?"The buyer’s wallet secures the deposit automatically.":"Waiting for the seller to secure the trade.");
-    if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("Do not send any payment yet");
-    else await expect(taker.getByText("Do not send any payment yet",{exact:false})).toHaveCount(0);
+    if(makerRole==="seller")await expect(taker.getByRole("region",{name:"Chat",exact:true})).toContainText("The seller can reply once they lock their Bitcoin.");
+    else await expect(taker.getByText("The seller can reply once they lock their Bitcoin.",{exact:false})).toHaveCount(0);
     await expect(taker.getByRole("progressbar",{name:"Trade action in progress"})).toHaveCount(0);
     expect(!!listed.directFunding?.autoPairBuyer).toBe(makerRole==="buyer");
     const submits=f.calls.submitArk;

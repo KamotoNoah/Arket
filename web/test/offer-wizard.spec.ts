@@ -98,7 +98,7 @@ test("automatic sale funding is off by default and follows the current fixed sal
   await page.keyboard.press("Escape");
   await setAutomaticSaleFunding(page,false);
   await navigate(page,"Home");await create.click();
-  await expect(dialog.getByRole("button",{name:"Create offer draft"})).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Review deposit"})).toBeVisible();
   await expect(reserve).toHaveCount(0);
   await page.reload();await unlockWallet(page,false);
   await openSettingsSection(page,"wallet");
@@ -132,7 +132,7 @@ for(const width of [1440,390])test(`multiple methods, timers and draft deletion 
   await expect(dialog.getByRole("listbox",{name:"Payment methods",exact:true})).toHaveCount(0);
   await expect(dialog.getByRole("button",{name:"Payment methods",exact:true})).toContainText("Wise, Zengin Furikomi");
   const amount=dialog.getByLabel("Amount (USD)",{exact:true});
-  await expect(dialog.getByText(/^1 BTC = /)).toBeVisible();
+  await expect(dialog.getByText(/^1 BTC [=≈] /)).toBeVisible();
   await expect(amount).toHaveValue("");
   await dialog.getByRole("button",{name:"Continue",exact:true}).click();
   await expect(dialog).toContainText("Enter an amount.");
@@ -256,7 +256,7 @@ test("review edits return to the summary and only the corrected terms reach the 
   await dialog.getByRole("radio",{name:"Buy Bitcoin",exact:false}).check();
   await dialog.getByRole("button",{name:"Review changes",exact:true}).click();
   await expect(dialog.getByRole("region",{name:"Offer review"})).toContainText("Buy Bitcoin for");
-  await expect(dialog).toContainText("5,500-sat deposit. Nothing is locked yet.");
+  await expect(dialog).toContainText("Your 5,500-sat deposit stays in your wallet until you confirm.");
   await uiCapture(page,"journey/review-edit","corrected-review",true);
   await page.evaluate(async()=>{await Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished));});
   await uiCapture(page,"journey/review-edit","corrected-review-settled",true);

@@ -1,4 +1,5 @@
 import {sellerFunded} from "./lifecycle";
+import {tradeEventTime} from "./view";
 import {makerPenalty,details,roleOf,validateTradePolicy,participant,rulingBundle,rulingUsesBitcoin} from "./model";
 import {hex,type Trade} from "../protocol";
 import {ArkAddress} from "@arkade-os/sdk";
@@ -129,10 +130,17 @@ export function tradeActivity(trades:readonly Trade[],actorFor:(trade:Trade)=>st
   }
   }catch{locked=contributed;complete=observedAny=false;spent=payout=returned=penalty=fee=0;txid=undefined;}
   const net=payout-spent;
-  const createdAt=trade.event_at?Date.parse(trade.event_at):undefined;
+  const createdAt=tradeEventTime(trade);
+  const tradeStatus=!complete
+   ? !observedAny?"Trade outcome unverified":locked?"Partial return observed. Remaining funds stay locked.":"Return observed. Waiting for compensation."
+   : d.outcome==="withdrawal"?"Deposit returned"
+   : d.outcome==="refund"?"Funds returned"
+   : d.outcome==="early_refund"?penalty?"Penalty paid":compensation?.received?"Compensation received":"Funds returned"
+   : d.outcome==="dispute"?"Dispute settled"
+   : (role==="buyer"?"Bought Bitcoin":"Sold Bitcoin")+(fee?" · after fee":"");
   if(locked)rows.push({id:`trade:${trade.id}:locked`,kind:"Trade lock",tradeID:trade.id,eventSequence:trade.event_seq,direction:"out",amount:locked,status:"waiting",tradeStatus:"Awaiting settlement or return",createdAt});
   if(complete||txid)rows.push({id:`trade:${trade.id}`,kind:"Trade",tradeID:trade.id,eventSequence:trade.event_seq,txid,direction:net<0?"out":"in",amount:Math.abs(observedAny?net:0),net:observedAny?net:undefined,
-    status:complete?"completed":"submitted",tradeStatus:complete?"Trade settled":observedAny?locked?"Partial return observed. Remaining funds stay locked.":"Return observed. Waiting for compensation.":"Trade outcome unverified",createdAt:evidence.get(txid??"")?.createdAt??createdAt,
+    status:complete?"completed":"submitted",tradeStatus,createdAt:evidence.get(txid??"")?.createdAt??createdAt,
     breakdown:observedAny?{tradeAmount:Number(trade.principal_sats),principal,deposit,returned,penalty,fee,payout,compensation}:undefined});
  }
  return {rows,covered:bindings.covered};

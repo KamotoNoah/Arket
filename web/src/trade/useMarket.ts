@@ -407,7 +407,7 @@ export function useMarket(actor?: string, recoveryRevision?: number, chatVisible
     pendingAvailability,
     listingAvailable:book.available,
     ownReady:currentSession&&ownReady,
-    openingTrade,
+    openingTrade:selectedListing&&currentSession&&!openingError&&book.available(selectedListing.id)?selectedListing.id:openingTrade,
     ownActor,
     rememberActor:(id:string,persona:string)=>{if(alive.current&&accountScope.current===scope&&actors.current.get(id)!==persona){actors.current.set(id,persona);showActors(n=>n+1);observeLoaded(id);}},
     more:(scope:Scope)=>pageReader.current?.(scope),

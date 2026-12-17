@@ -183,7 +183,7 @@ IDBObjectStore.prototype.put=function(value,...args){
     expect(f.calls.submitArk).toBe(1);expect(f.calls.finalizeArk).toBe(1);
     if(profile&&process.env.ARKET_PROFILE_REOPEN==="1"){await taker.reload();await unlockWallet(taker);await navigate(taker,"Market");}
     await taker.locator(`[data-offer-id="${id}"]`).click();
-    await expect(taker.locator(".trade-estimate-note")).toHaveText("Fixed when someone accepts.");
+    await expect(taker.locator(".trade-estimate-note")).toHaveText("Fixed when you accept.");
     let selectedName:string|undefined;
     if(outcome==="release"){
       await reviewFundedTake(taker);
@@ -447,7 +447,7 @@ IDBObjectStore.prototype.put=function(value,...args){
       await buyer.getByRole("button",{name:"Send my statement",exact:true}).click();
       // A later trade hint may already show the authenticated accepted statement;
       // otherwise the exact pending command is retried, never a new statement.
-      try{await expect.poll(async()=>await buyer.getByRole("heading",{name:"The platform is reviewing the case",exact:true}).isVisible()||await buyer.locator('button:has-text("Send my statement"):enabled').isVisible()).toBe(true);}
+      try{await expect.poll(async()=>await buyer.getByRole("heading",{name:"Statement received",exact:true}).isVisible()||await buyer.locator('button:has-text("Send my statement"):enabled').isVisible()).toBe(true);}
       catch(error){
         const saved=await f.trade(id),data=JSON.parse(saved.details!);
         console.info(JSON.stringify({fixture:"lost evidence reply",makerRole,state:saved.state,revision:saved.revision,evidenceCount:Object.keys(data.evidence??{}).length,
@@ -455,9 +455,9 @@ IDBObjectStore.prototype.put=function(value,...args){
           service:f.serviceCalls.slice(-12).map(row=>({operation:row.operation,action:row.action}))}));
         throw error;
       }
-      if(!await buyer.getByRole("heading",{name:"The platform is reviewing the case",exact:true}).isVisible())await buyer.getByRole("button",{name:"Send my statement",exact:true}).click();
+      if(!await buyer.getByRole("heading",{name:"Statement received",exact:true}).isVisible())await buyer.getByRole("button",{name:"Send my statement",exact:true}).click();
       if(attempts.length>1)expect(attempts[1]).toBe(attempts[0]);
-      await expect(buyer.getByRole("heading",{name:"The platform is reviewing the case",exact:true})).toBeVisible();
+      await expect(buyer.getByRole("heading",{name:"Statement received",exact:true})).toBeVisible();
       await expect(buyer.getByLabel("Statement for the platform")).toHaveCount(0);
       await expect(buyer.getByRole("region",{name:"Chat",exact:true})).toHaveCount(0);
       await snapshots("statement-reviewing");

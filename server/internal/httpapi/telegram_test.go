@@ -145,12 +145,12 @@ func TestTelegramPrivateSettingsAndDelivery(t *testing.T) {
 			break
 		}
 		if strings.Contains(d.Text, "New offer") {
-			if d.ChatID != 202 || !strings.Contains(d.Text, "125.00 USD") || !strings.Contains(d.Text, "Wise") {
+			if d.ChatID != 202 || !strings.Contains(d.Text, "Find offer 000001 in Arket.") || !strings.Contains(d.Text, "125.00 USD") || !strings.Contains(d.Text, "Wise") {
 				t.Fatal("offer misdirected")
 			}
 			offers++
 		} else {
-			if d.ChatID != 101 || strings.Contains(d.Text, "dispute") || strings.Contains(d.Text, "chat") {
+			if d.ChatID != 101 || !strings.HasPrefix(d.Text, "Trade 000001\n") || strings.Contains(d.Text, "dispute") || strings.Contains(d.Text, "chat") {
 				t.Fatal("private event misdirected")
 			}
 			if strings.Contains(d.Text, "reported") {

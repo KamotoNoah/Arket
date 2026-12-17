@@ -73,15 +73,24 @@ export function activityAction(trade:Trade,actor?:string){
  return role==="buyer"?"Buy Bitcoin":role==="seller"?"Sell Bitcoin":"Bitcoin trade";
 }
 
-// Presentation follows the existing trade states; clicks grant no progress.
-export function tradeStage(trade:Trade,chatReady=true):number{
- if(trade.state==="completed")return 5;
- if(trade.state==="releasing")return 4;
- if(trade.state==="funded")return chatReady?3:2;
- if(trade.state==="payment_sent")return 3;
- if(trade.state==="matched")return 2;
+export function tradeEventTime(trade:Trade){
+ const at=trade.event_at?Date.parse(trade.event_at):NaN;
+ return Number.isFinite(at)?at:undefined;
+}
+
+// History pages are fetched by ID. Order only the loaded receipts, leaving
+// the page cursor, active offers and attention queue untouched.
+export function historyOrder(a:Trade,b:Trade){
+ const first=tradeEventTime(a)??-Infinity,second=tradeEventTime(b)??-Infinity;
+ if(first!==second)return second-first;
+ const left=BigInt(a.event_seq??0),right=BigInt(b.event_seq??0);
+ return left===right?0:left>right?-1:1;
+}
+
+// After a match, the next action replaces the publication tracker.
+export function offerStage(trade:Trade){
+ if(trade.state==="draft")return 0;
  if(trade.state==="listed"||trade.state==="paused")return 1;
- return 0;
 }
 
 // Shared by the product room and its lab. A readable conversation is not
@@ -93,6 +102,6 @@ export function tradeRoomStatus(trade:Trade,d:TradeDetails,actor:string,visible:
  const active=chatReadable(trade)||matched;
  return {role,sellerSecured,active,closed:closedTrade(trade,actor,d),canChat:chatWritable(trade)||matched&&(role==="buyer"||sellerFunded(trade,d)),
   chatView:visible&&active&&role&&!evidenceSubmitted&&!d.ruling?d.disputeTranscriptDigest??d.dispute?.command.command_id??"live":undefined,
-  stage:sellerSecured&&chatReady?3:tradeStage(trade,chatReady),
+  stage:offerStage(trade),
   securing:!!role&&(trade.state==="matched"&&!sellerSecured||(trade.state==="funded"||sellerSecured)&&!chatReady)};
 }

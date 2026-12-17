@@ -57,8 +57,8 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
  const minimum=dialog.getByLabel(`${options.maximum?"Minimum amount":"Amount"} (${currency})`,{exact:true});
  if(options.minimum!==undefined)await minimum.fill(options.minimum);
  else if(!await minimum.inputValue()){
-  const quote=await dialog.getByText(/^1 BTC = [\d,.]+ /).textContent();
-  const rate=quote?.match(/^1 BTC = ([\d,.]+) /)?.[1].replaceAll(",","");
+  const quote=await dialog.getByText(/^1 BTC [=≈] [\d,.]+ /).textContent();
+  const rate=quote?.match(/^1 BTC [=≈] ([\d,.]+) /)?.[1].replaceAll(",","");
   if(!rate)throw new Error("Could not read the offer rate to enter the trade amount.");
   await minimum.fill(fiatForSats("100000",{currency,rate}));
  }
@@ -70,14 +70,14 @@ export async function prepareOfferReview(page:Page,options:{role?:"buyer"|"selle
   await dialog.getByLabel("Public instructions",{exact:true}).fill(options.contractDescription);
  }
  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
- await expect(dialog.getByRole("button",{name:"Create offer draft",exact:true})).toBeVisible();
+ await expect(dialog.getByRole("button",{name:"Save draft",exact:true})).toBeVisible();
 }
 
 // Persona confirmation creates only the unfunded draft. The separate exact
 // deposit approval remains confirmTradeAction's responsibility.
 export async function confirmOffer(page:Page){
  const dialog=page.getByRole("dialog",{name:"Create an offer",exact:true});
- await dialog.getByRole("button",{name:"Create offer draft",exact:true}).click();
+ await dialog.getByRole("button",{name:"Save draft",exact:true}).click();
 }
 
 export async function navigate(page:Page,name:"Home"|"Market"|"Trades"|"Activity"|"Settings"){

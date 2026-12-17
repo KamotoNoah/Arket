@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {activityAction,closedTrade,tradeStatus,tradeStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople} from "./view";
+import {activityAction,closedTrade,tradeStatus,offerStage,fundingWaiting,agreedTimePassed,emptyTradeChat,estimatedTrade,chatReadable,chatWritable,tradeTitle,tradePeople,historyOrder} from "./view";
 import {POLICY,type Trade} from "../protocol";
 
 const trade=(id:string,revision:string,state:Trade["state"]="matched",details?:string):Trade=>({
@@ -33,16 +33,19 @@ test("history classification and participant-facing actions preserve both maker 
  assert.equal(tradeStatus({...trade("a","1"),fixture:true}),"Deposits pending");
 });
 
-test("normal progress follows observed trade state; exceptional outcomes do not imply fiat payment",()=>{
- assert.equal(tradeStage(trade("a","1","draft")),0);
- assert.equal(tradeStage(trade("a","1","listed")),1);
- assert.equal(tradeStage(trade("a","1","paused")),1);
- assert.equal(tradeStage(trade("a","1","matched")),2);
- for(const state of ["funded","payment_sent"] as const)assert.equal(tradeStage(trade("a","1",state)),3);
- assert.equal(tradeStage(trade("a","1","releasing")),4);
- assert.equal(tradeStage(trade("a","1","completed")),5);
- for(const state of ["withdrawing","withdrawn","cancelling","refunding","refunded","disputed","adjudicating","resolved"] as const)
-  assert.equal(tradeStage(trade("a","1",state)),0);
+test("loaded receipts are newest first across pages with undated records last",()=>{
+ const row=(id:string,event_at?:string,event_seq?:string)=>({...trade(id,"1","completed"),event_at,event_seq});
+ const receipts=[row("a","2026-12-17T09:57:00Z"),row("b"),row("c","2026-12-17T10:03:00Z","9007199254740992"),
+  row("d","2026-12-16T23:59:59Z"),row("e","2026-12-17T10:03:00Z","9007199254740993"),row("f","invalid")];
+ assert.deepEqual(receipts.sort(historyOrder).map(t=>t.id),["e","c","a","d","b","f"]);
+});
+
+test("the publication tracker ends at match or withdrawal",()=>{
+ assert.equal(offerStage(trade("a","1","draft")),0);
+ assert.equal(offerStage(trade("a","1","listed")),1);
+ assert.equal(offerStage(trade("a","1","paused")),1);
+ for(const state of ["matched","funded","payment_sent","releasing","completed","withdrawing","withdrawn","cancelling","refunding","refunded","disputed","adjudicating","resolved"] as const)
+  assert.equal(offerStage(trade("a","1",state)),undefined);
 });
 
 test("a confirmed independent cancellation goes to that participant's history only",()=>{

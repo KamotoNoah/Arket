@@ -99,15 +99,20 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     const statement = "Please check the agreed payment.";
     await submitStatementWithoutChat(buyer, statement);
     const receipt = buyer.getByRole("region", {name: "Dispute", exact: true});
-    await expect(receipt).toContainText("Waiting for their statement.");
+    await expect(receipt).toContainText("both statements arrive or the 24-hour window ends");
+    await expect(receipt).toContainText("Manual review can take several days");
     await expect(receipt).not.toContainText("risk losing");
-    await expect(receipt.locator(".statement-time time")).toHaveAttribute("datetime", new Date(deadline * 1000).toISOString());
+    await expect(receipt.locator(".statement-time")).toHaveCount(0);
+    await expect(buyerRoom).toContainText("close the app while you wait");
+    await expect(sellerRoom).not.toContainText("close the app");
+    await expect(seller.locator(".statement-time time")).toHaveAttribute("datetime", new Date(deadline * 1000).toISOString());
     await uiCapture(buyer, "arbiter-chat", "waiting", true);
     // The case dashboard polls every five seconds and trader threads every six.
     await expect(admin.locator(".evidence-statement")).toHaveText(statement, {timeout: 15_000});
     await cannotRuleYet();
     await submitStatementWithoutChat(seller, "I am still waiting for this payment.");
     await expect(receipt).toContainText("Both statements have arrived.", {timeout: 15_000});
+    await expect(receipt).not.toContainText("24-hour");
     await expect(admin.locator(".evidence-statement")).toHaveCount(2, {timeout: 15_000});
     const saved = await f.trade(id), dispute = details(saved);
     expect(dispute.statementDeadline).toBe(deadline);
@@ -224,14 +229,26 @@ test("each trader has a separate arbiter conversation, independent of the frozen
     await expect(buyer.getByRole("button", {name: "Approve dispute payment", exact: true})).toBeEnabled();
     await navigate(buyer, "Home");
     await openSavedTrade(buyer, id);
-    await openDisclosure(buyer, "Arbiter chat");
     await expect(buyerRoom.getByText(buyerReply, {exact: true})).toBeVisible();
     await expect(buyerRoom).not.toContainText(sellerReply);
     await expect(buyerRoom).toContainText("Read-only");
     await expect(buyerRoom.getByRole("textbox")).toHaveCount(0);
+    await expect(sellerRoom.getByText(sellerReply, {exact: true})).toBeVisible();
+    await expect(sellerRoom.getByRole("textbox")).toHaveCount(0);
     await expect(inbox.getByRole("textbox")).toHaveCount(0);
     await admin.getByRole("button", {name: "Sign out of dashboard", exact: true}).click();
     await expect(admin.getByText(buyerReply)).toHaveCount(0);
+    await buyer.getByRole("button", {name: "Approve dispute payment", exact: true}).click();
+    await buyer.getByRole("dialog").getByRole("button", {name: "Confirm dispute payment", exact: true}).click();
+    for (const [page,room,reply,other] of [[buyer,buyerRoom,buyerReply,sellerReply],[seller,sellerRoom,sellerReply,buyerReply]] as const) {
+      await expect(page.locator("[data-trade-state]")).toHaveAttribute("data-trade-state","resolved",{timeout:30_000});
+      await expect(room.getByText(reply, {exact:true})).toBeVisible();
+      await navigate(page, "Home");
+      await openSavedTrade(page, id, true);
+      await expect(room.getByText(reply, {exact:true})).toBeVisible();
+      await expect(room).not.toContainText(other);
+      await expect(room.getByRole("textbox")).toHaveCount(0);
+    }
     expect(errors).toEqual([]);
   } finally {
     await Promise.all(contexts.map(context => context.close()));

@@ -38,7 +38,7 @@ If your funds won’t last through the trade and any dispute, choose **Edit timi
 
 Keep account details out of **Public instructions**. Share them in [trade chat](../how/nostr.md#where-should-i-share-payment-details) after a match.
 
-Check your terms on the review screen. Choose **Change persona** to get a new name and portrait for this offer. **Create offer draft** saves your terms privately until the draft expires. Find it in **Your trades → Unpublished offers**.
+Check your terms on the review screen. Choose **Change persona** to get a new name and portrait for this offer. **Review deposit** saves your draft and opens the deposit details when you have enough sats. To finish later, choose **Save draft**. Find the draft in **Your trades → Unpublished offers** until it expires.
 
 Lock your deposit to publish. If you need more sats, [add them from the draft](../wallet/receive.md#fund-a-trade) and review the deposit when they arrive.
 

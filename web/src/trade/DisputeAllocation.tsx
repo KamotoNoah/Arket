@@ -33,10 +33,11 @@ export function DisputeAllocation({trade,allocation,draft,onChange,disabled=fals
   {totalError&&<Notice tone="caution">{totalError}</Notice>}
  </div>;
 }
-export function DisputePayouts({totals}:{totals?:Pick<ReturnType<typeof allocateContributions>,"buyer"|"seller"|"arbiter">}){
+export function DisputePayouts({totals,settledFor}:{totals?:Pick<ReturnType<typeof allocateContributions>,"buyer"|"seller"|"arbiter">;settledFor?:Trade["maker_role"]}){
+ const first=settledFor??"buyer",second=first==="buyer"?"seller":"buyer";
  return <dl className="value-list" aria-label="Combined dispute payouts">
-   <div><dt>Buyer receives</dt><dd>{totals?sats(String(totals.buyer)):"—"} sats</dd></div>
-   <div><dt>Seller receives</dt><dd>{totals?sats(String(totals.seller)):"—"} sats</dd></div>
+   <div><dt>{settledFor?"You received":"Buyer receives"}</dt><dd>{totals?sats(String(totals[first])):"—"} sats</dd></div>
+   <div><dt>{settledFor?second==="buyer"?"Buyer received":"Seller received":"Seller receives"}</dt><dd>{totals?sats(String(totals[second])):"—"} sats</dd></div>
    <div><dt>Platform dispute fee</dt><dd>{totals?sats(String(totals.arbiter)):"—"} sats</dd></div>
   </dl>;
 }

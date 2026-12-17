@@ -123,7 +123,7 @@ test('buyer maker keeps trade terms in place while funds are secured',async({bro
   await expect.poll(()=>f.serviceCalls.slice(from).some(call=>call.action==='pair_bond')).toBe(true);
   await expect(chat).toBeVisible();
   await expect(paid).toHaveCount(0);
-  await expect(chat).toContainText("Do not send any payment yet.");
+  await expect(chat).toContainText("Wait for Arket to confirm the trade is ready before paying.");
   await uiCapture(maker,'buyer-maker-secure','pairing',true);
   releaseChat();
   await expect(maker.getByLabel('Message',{exact:true})).toBeEnabled();

@@ -14,7 +14,7 @@ import {ListingClock} from "./TradeNavigation";
 import {participantRole} from "./lifecycle";
 import {MethodAsset,premiumExplanation} from "./PaymentMethod";
 import {useNow} from "../ui/time";
-import {activityAction,closedTrade,estimatedTrade,statusTone,tradePeople,tradeStatus,tradeTitle} from "./view";
+import {activityAction,closedTrade,estimatedTrade,historyOrder,statusTone,tradeEventTime,tradePeople,tradeStatus,tradeTitle} from "./view";
 import type {Attention} from "./attention";
 import type {WalletReply} from "../wallet/types";
 
@@ -578,8 +578,6 @@ function TradeStatus({trade, actor, parsed, attention, offer, highlight}:{
   </span>;
 }
 
-const tradeEventTime = (trade: Trade) => trade.event_at ? Date.parse(trade.event_at) : undefined;
-
 export function TradeListRow({
   trade,
   actor,
@@ -667,6 +665,7 @@ export function TradeList({
   emptyAction?: ReactNode;
   showContinuation?: boolean;
 }) {
+  const entries=useMemo(()=>history?trades.slice().sort(historyOrder):trades,[history,trades]);
   const row = (trade: Trade) => <TradeListRow
     key={trade.id}
     trade={trade}
@@ -680,7 +679,7 @@ export function TradeList({
       {!history && <h2>In progress</h2>}
       {!page.loaded && page.loading && <p role="status">Loading trades...</p>}
       <div className="trade-history-list">
-        {history ? <ActivityDays items={trades} timestamp={tradeEventTime}>{row}</ActivityDays> : trades.map(row)}
+        {history ? <ActivityDays items={entries} timestamp={tradeEventTime}>{row}</ActivityDays> : entries.map(row)}
       </div>
       {!trades.length && page.loaded && !page.error && (
         <Empty

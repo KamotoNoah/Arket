@@ -33,12 +33,14 @@ test("the room can show the seller chat before fiat readiness, without advancing
   const seller=makerRole==="seller"?"maker":"taker",buyer=seller==="maker"?"taker":"maker";
   const project=(actor:string,visible=true,ready=true)=>tradeRoomStatus(trade,d,actor,visible,ready,false);
   assert.equal(project(seller).chatView,"live");
-  assert.equal(project(seller).stage,3);
+  assert.equal(project(seller).canChat,true);
+  assert.equal(project(seller).securing,false);
   assert.equal(project(seller,true,false).securing,true);
   assert.equal(project(seller,false).chatView,undefined);
   assert.equal(project(buyer).canChat,true);
-  assert.equal(project(buyer).stage,2);
+  assert.equal(project(buyer).securing,true);
   trade.state="funded";
+  assert.equal(project(buyer).securing,false);
   assert.equal(project(buyer).chatView,"live");
   trade.state="disputed";
   d.disputeTranscriptDigest="frozen";

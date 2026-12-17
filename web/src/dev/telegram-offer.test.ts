@@ -9,7 +9,7 @@ const any:TelegramRule={side:"either",currency:"",method:""};
 const {trade}=labFixture({scene:"mixed-offer",maker:"seller",viewer:"buyer"});
 
 test("lab offer alerts use the taker's side, ordered public terms and simulated expiry",()=>{
-  const expected="New offer · Buy BTC\n100.00 EUR · Market price\nSEPA Instant, SEPA transfer, SWIFT international transfer\nFind offer lab-only in Arket.";
+  const expected="New offer · Buy BTC\n100.00 EUR · Market price\nSEPA Instant, SEPA transfer, SWIFT international transfer\nFind offer 334772 in Arket.";
   assert.equal(telegramOffer(trade,[any,{...any,method:"swift"}],LAB_TIME),expected);
   assert.equal(telegramOffer(trade,[any],LAB_TIME+86400_000),undefined);
   assert.equal(telegramOffer({...trade,state:"paused"},[any],LAB_TIME),undefined);
@@ -20,7 +20,7 @@ test("lab filters match an inclusive intersection and preserve the full advertis
   const offer:Trade={...trade,id:"a1b2c3d4-sample",maximum_fiat_minor:"5000",
     listing_display:{minimumFiat:"1000",premiumBps:-125,methods:["wise","sepa"]}};
   const match:TelegramRule={side:"buy",currency:"EUR",method:"sepa",minBps:-125,maxBps:-125};
-  const expected="New offer · Buy BTC\n10.00–50.00 EUR · Premium -1.25%\nWise, SEPA transfer\nFind offer a1b2c3d4 in Arket.";
+  const expected="New offer · Buy BTC\n10.00–50.00 EUR · Premium -1.25%\nWise, SEPA transfer\nFind offer sample in Arket.";
   assert.equal(telegramOffer(offer,[{...match,minMinor:"5000"}],LAB_TIME),expected);
   assert.equal(telegramOffer(offer,[{...any,side:"sell"},{...match,maxMinor:"1000"}],LAB_TIME),expected);
   const misses:Partial<TelegramRule>[]=[{minMinor:"5001"},{maxMinor:"999"},{maxBps:-126},{minBps:-124},

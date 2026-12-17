@@ -995,14 +995,18 @@ export function tradeSession(s:Session){
       throw new Error("Ark changed its signing key. Create a new offer.");
     const standing=savedSubmit?.stage==="submit"&&savedSubmit.funding
       ?savedSubmit.funding.standing:await admitStanding(trade.id);
-    emitProgress(trade.id,savedOperation?"Continuing your saved contribution":"Locking your deposit…",true,true,trade);
+    emitProgress(trade.id,savedOperation?"Checking your saved deposit…":"Preparing your deposit…",true,true,trade);
     let id:string,reserved:Trade|undefined;
-    const execution={renewing:()=>emitProgress(trade.id,"Preparing your deposit…",true,true,trade),funding:async(id:string,saved:SubmitRecord)=>{
-      // The locked funding command verifies this revision and exact outputs
-      // before SDK submission. Restored operations still read current evidence.
-      const reviewed=!savedOperation&&trade.state==="draft"?trade:undefined;
-      reserved??=await fundingReady(id,saved,reviewed);
-    }};
+    const execution={
+      renewing:()=>emitProgress(trade.id,"Renewing funds for your deposit…",true,true),
+      finalizingFunding:()=>emitProgress(trade.id,"Confirming your deposit…",true,true),
+      funding:async(id:string,saved:SubmitRecord)=>{
+        // The locked funding command verifies this revision and exact outputs
+        // before SDK submission. Restored operations still read current evidence.
+        const reviewed=!savedOperation&&trade.state==="draft"?trade:undefined;
+        reserved??=await fundingReady(id,saved,reviewed);
+      },
+    };
     if(!savedOperation){
       requireIdle(trade);
       const freshDraft=trade.state==="draft"&&member.actor===trade.maker;
@@ -1127,7 +1131,7 @@ export function tradeSession(s:Session){
         }
       }
     }
-    emitProgress(current.id,"Locking your deposit",true,true,current);
+    emitProgress(current.id,"Locking your deposit…",true,true,current);
     // Durable reservation cannot be removed until these exact outputs have
     // been independently observed. Cancellation refuses every pending deposit.
     return current;
@@ -1276,7 +1280,7 @@ export function tradeSession(s:Session){
             // a writer. An attempted take resumes only its saved operation.
             if(local.record?.dispatch?.state!=="prepared"&&!await authority(snapshot,operation,"take"))
               throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
-            try{await connection.resume(operation,{funding:fundingReady});}catch(error){
+            try{await connection.resume(operation,takeExecution(trade.id));}catch(error){
               if(await retireRefusedTake(saved))return false;
               throw error;
             }
@@ -1403,10 +1407,11 @@ export function tradeSession(s:Session){
   function queueSavedTake(id:string){
     if(!delayedTakes.has(id)&&!pendingTakeRecovery.has(id))pendingTakeRecovery.set(id,2_000);
   }
-  function checkingTake(saved:SavedCommand){
+  function checkingTake(saved:SavedCommand,error:unknown){
     const id=saved.signed.command.trade_id;
     const refund=saved.takeRefresh||s.currentProgress?.(id)?.takeRecovery==="returning";
-    emitProgress(id,refund?"Checking your refund…":"Checking your saved contribution…",true,true,undefined,refund?"returning":"checking");
+    const stage=refund?"Checking your refund…":error instanceof AwaitingCoordinatorMatch?"Confirming the match…":"Checking your saved contribution…";
+    emitProgress(id,stage,true,true,undefined,refund?"returning":"checking");
   }
   function recoverTakes(local?:string[]){
     if(closed)return;
@@ -1442,7 +1447,7 @@ export function tradeSession(s:Session){
               const take=savedTake(saved);
               if(take)await finishTake(take);
             }catch(error){
-              if(!closed&&saved)checkingTake(saved);
+              if(!closed&&saved)checkingTake(saved,error);
               // A transient failure during restore should not add a minute
               // to a refund. Back off per saved command across repeated scans.
               const waiting=error instanceof AwaitingCoordinatorMatch;
@@ -1481,8 +1486,10 @@ export function tradeSession(s:Session){
       plan=details(current).outcome==="early_refund"?settlementPlan(current,{outcome:"early_refund",actor:tradeActor(keys,current.id)}):settlementPlan(current);
     }
     if(!sameRecoveryValue(details(plan).preparation,preparation))throw new Error("Financial stored payout preparation differs from the exact saved finalization.");
-    verifyTerms(current);
-    emitProgress(current.id,details(current).outcome==="early_refund"?"Returning your cancelled trade funds":details(current).outcome==="refund"?"Returning the trade amount and both deposits":`Completing the exact ${details(current).outcome==="dispute"?"ruling":"release"}`,true,false,current);
+    const {outcome}=verifyTerms(current);
+    const stage=outcome==="early_refund"?"Returning your cancelled trade funds":outcome==="refund"?"Returning the trade amount and both deposits":
+      outcome==="dispute"?"Completing the approved dispute payment…":"Sending Bitcoin to the buyer…";
+    emitProgress(current.id,stage,true,false,current);
     return current;
   }
   function recoverRecipient(trade:Trade){
@@ -1669,16 +1676,17 @@ export function tradeSession(s:Session){
       ((securePrincipal||automaticSale||d.directFunding?.autoPairBuyer&&role==="buyer")&&!!d.fundingDeadline&&Date.now()<d.fundingDeadline*1000)&&member.actor===trade.maker&&d.locks.some(lock=>lock.role==="taker_bond")&&Object.keys(d.funding??{}).length===0){
       if(automaticSale)verifyTerms(trade);
       requireIdle(activePlan);
+      emitProgress(trade.id,"Checking escrow…",true,true,trade);
       await checkEscrow(trade);
       const plan=settlementPlan(trade,{outcome:"pairing",parsed:d});
       const source={generation:d.generation,locks:plan.locks};
-      emitProgress(trade.id,"Securing trade funds…",true,false,trade);
+      emitProgress(trade.id,role==="seller"?"Preparing your Bitcoin for escrow…":"Preparing your deposit…",true,true,trade);
       if(trade.maker_role==="seller"){
         s.beforeFunding();
         const maker=escrowSigner(keys,member);
         let payout:Payout;
         try{
-          payout=await connection.pairSale(member,plan,maker.signer,{automaticSale,renewing:()=>emitProgress(trade.id,"Preparing trade funds…",true,true,trade)});
+          payout=await connection.pairSale(member,plan,maker.signer,{automaticSale,renewing:()=>emitProgress(trade.id,"Renewing your funds…",true,true,trade)});
         }finally{maker.raw.fill(0);}
         guard();
         const operation=financialPSBT(payout.signedArkTx).id,securePrincipal=trade.principal_sats;
@@ -1694,7 +1702,6 @@ export function tradeSession(s:Session){
       activePlan=settlementPlan(trade,{parsed:paired});
       d=activePlan.details;
       pairedInPass=true;
-      emitProgress(trade.id,"Securing trade funds…",true,false,trade);
     }
     if((trade.state==="releasing"||trade.state==="withdrawing"||trade.state==="refunding"||trade.state==="adjudicating"||d.outcome==="pairing")&&d.released){
       const released=d.released;
@@ -1707,8 +1714,13 @@ export function tradeSession(s:Session){
         // Reservation-only startup omits observed operations. The saved exact
         // payout still owns market completion, even while display history waits.
         const retained=!pairedInPass&&(journal.operations.has(id)||!!await journal.saved(id,"submit"));guard();
-        emitProgress(trade.id,pairing?"Securing trade funds…":withdrawal?"Returning your offer deposit":d.outcome==="refund"?"Returning the trade amount and both deposits":
-          d.preparation?`Completing the exact ${d.outcome==="dispute"?"ruling":"release"}`:"Preparing the exact payout",true,false,canonical);
+        const stage=pairing
+          ? retained?"Checking your saved escrow lock…":role==="seller"?"Locking your Bitcoin in escrow…":"Locking your deposit…"
+          : trade.state==="releasing"
+            ? retained||d.preparation?"Checking the saved Bitcoin transfer…":"Preparing the Bitcoin transfer…"
+          : withdrawal?"Returning your offer deposit":d.outcome==="refund"?"Returning the trade amount and both deposits":
+            d.outcome==="early_refund"?"Returning your cancelled trade funds":"Completing the approved dispute payment…";
+        emitProgress(trade.id,stage,true,pairing,canonical);
           let latestPrepared:Trade|undefined;
           const approval=pairedInPass&&pairing?canonical:
             !retained&&approvedPayout?.id===trade.id&&approvedPayout.revision===trade.revision&&approvedPayout.state===trade.state
@@ -1733,7 +1745,8 @@ export function tradeSession(s:Session){
           // Exact payout observation authorizes completion. Balance display and
           // fence cleanup proceed independently, including with a slow indexer.
           void s.refresh().catch(()=>{});
-          if(trade.state==="releasing"||d.outcome==="refund")emitProgress(trade.id,d.outcome==="refund"?"Confirming the refund…":"Confirming the release…",true,false,canonical);
+          if(pairing)emitProgress(trade.id,"Confirming the escrow lock…",true,true,canonical);
+          else if(trade.state==="releasing"||d.outcome==="refund")emitProgress(trade.id,d.outcome==="refund"?"Confirming the refund…":"Updating the trade receipt…",true,false,canonical);
           const canPreSign=pairing&&d.locks.length===2&&role==="buyer";
           let completed:Trade;
           if(canPreSign){
@@ -1751,7 +1764,7 @@ export function tradeSession(s:Session){
           }
           guard();verifyTerms(completed);s.capture(completed,member);
           if(!pairing){
-            emitProgress(trade.id,s.currentProgress?.(trade.id)?.stage??"Completing the exact release",false,false,completed);
+            emitProgress(trade.id,s.currentProgress?.(trade.id)?.stage??stage,false,false,completed);
             return completed;
           }
           trade=completed;
@@ -1760,21 +1773,21 @@ export function tradeSession(s:Session){
           canonical=completed;
           activePlan=settlementPlan(trade);
           d=activePlan.details;
-          emitProgress(trade.id,"Securing trade funds…",role==="buyer",false,completed);
+          if(role==="seller")emitProgress(trade.id,"Bitcoin locked",false,false,completed);
         }
       }
     }
     if(trade.state==="matched"&&d.outcome===undefined&&d.locks.length===2&&d.makerBondPaired&&role===payoutPeer(activePlan,d)){
       return measured(keys.accountID,trade.id,"buyer authorization",async()=>{
       const expiry=pairedInPass?undefined:escrowExpiry(await observedLocks(activePlan));
-      emitProgress(trade.id,"Securing trade funds…",true,false,trade);
+      emitProgress(trade.id,"Your wallet is preparing the payout approval…",true,false,trade);
       const preSigned=preSignedPayout?.locksDigest===recoveryDigest({locks:d.locks})?preSignedPayout.payout:undefined;
       const payout=await prepareBuyerApproval(wallet,keys,member,activePlan,journal,()=>onchainAddress(wallet.identity),guard,preSigned);
       guard();
       const refresh=await signBatch(member,activePlan,undefined,expiry);
       guard();
       const funded=await post(trade,"payout",{payout,locks:d.locks,generation:d.generation,refresh});
-      emitProgress(trade.id,"Securing trade funds…",false,false,funded);
+      emitProgress(trade.id,"Payout approved",false,false,funded);
       return funded;
       });
     }return canonical;
@@ -1808,14 +1821,27 @@ export function tradeSession(s:Session){
       if(reviewing===review)reviewing=undefined;return result;
     }finally{emitProgress(id,"Preparing your offer",false);}
   }
+  function takeExecution(tradeID:string,onSaved?:Parameters<typeof fundingReady>[3]){
+    // Only the match receipt can promote the proposed taker to a participant.
+    // Keep the selected quote in the room and report progress without a snapshot.
+    const progress=(stage:string)=>emitProgress(tradeID,stage,true,true,undefined,s.currentProgress?.(tradeID)?.takeRecovery);
+    return {
+      renewing:()=>progress("Renewing your funds…"),
+      finalizingFunding:()=>progress("Confirming the escrow lock…"),
+      async funding(id:string,record:SubmitRecord){
+        const candidate=await fundingReady(id,record,undefined,onSaved);
+        progress("Locking your funds…");
+        return candidate;
+      },
+    };
+  }
   async function fundTake(trade:Trade,prospect:Trade,member:TradeMember){
     const standing=await admitStanding(trade.id);
-    emitProgress(trade.id,"Locking your funds…",true,true,trade);
+    emitProgress(trade.id,"Preparing your funds…",true,true,trade);
     let attempt:SavedTake|undefined,created=false;
     try{
-      const id=await connection.fundTrade(member,prospect,standing,{
-        funding:(id,record)=>fundingReady(id,record,undefined,(take,fresh)=>{attempt=take;created=fresh;}),
-      });
+      const execution=takeExecution(trade.id,(take,fresh)=>{attempt=take;created=fresh;});
+      const id=await connection.fundTrade(member,prospect,standing,execution);
       if(!attempt||attempt.operation!==id)
         throw new Error("The exact take is saved. Continue it to verify the winning match.");
       return await finishTake(attempt,trade,created);
@@ -1828,17 +1854,20 @@ export function tradeSession(s:Session){
       }
       if(!attempt)throw error;
       queueSavedTake(attempt.saved.id);
-      checkingTake(attempt.saved);
+      checkingTake(attempt.saved,error);
       throw new FinancialPending("Checking your saved contribution in the background.",{cause:error});
     }
   }
   async function acceptOffer({trade,appearance,fiat,rate,paymentMethod:method,acceptedDescription}:TradeActionRequest):Promise<Trade>{
-    emitProgress(trade.id,"Locking your funds…",true);
+    emitProgress(trade.id,"Checking the offer…",true);
     const d=details(trade);
     if(!d.directFunding)throw new FinancialPending("This offer lacks signed funding terms. Its original records are retained.");
     const actor=tradeActor(keys,trade.id);
     const {take}=await pendingTakeFor(trade.id,actor,"match");
-    if(take)return finishTake(take,trade);
+    if(take){
+      emitProgress(trade.id,"Checking your saved contribution…",true,true);
+      return finishTake(take,trade);
+    }
     if(d.operator!==walletNetwork.signer.slice(2))throw new Error("Ark changed its signing key. Choose a new offer.");
     if(!appearance||!/^[0-9a-f]{64}$/.test(appearance))throw new Error("Choose a valid fresh trade persona.");
     if(!rate)throw new Error("Review the current exchange rate before accepting.");
