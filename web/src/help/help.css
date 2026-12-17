@@ -317,9 +317,6 @@
 .trade-example tbody tr:last-child td { color: var(--positive); font-weight: var(--type-weight-semibold); }
 .trade-example p strong { color: var(--text); }
 
-@media (min-width: 1001px) {
-  .help-feature img { max-height: 128px; object-fit: cover; }
-}
 @media (max-width: 1000px) {
   .help-directory { display: block; }
   .help-features h2 { font-size: var(--type-size-reading); }
@@ -329,7 +326,6 @@
 @media (min-width: 700px) and (max-width: 1000px) {
   .help-features { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3) var(--s6); margin-bottom: var(--s8); }
   .help-feature { display: contents; }
-  .help-feature img { max-height: 144px; object-fit: cover; }
   .help-inside { grid-column: 1 / -1; padding: 0; }
   .help-inside h2 { min-height: 44px; font-weight: var(--type-weight-medium); }
 }

@@ -1084,8 +1084,6 @@ img.method-asset{background:#f5f5f4;border-radius:4px;padding:2px}
 @keyframes backup-breathe { 0%,100%{opacity:.45} 50%{opacity:1} }
 @media(prefers-reduced-motion:reduce){ .backup-indicator[data-active="true"] > button svg { animation:none; } }
 
-.sr-only { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-
 .method-trigger-assets { display: flex; gap: var(--s1); flex-shrink: 0; }
 .method-trigger strong { white-space: normal; text-align: left; min-width: 0; }
 .trade-payment-method { flex-wrap: wrap; gap: var(--s3); }

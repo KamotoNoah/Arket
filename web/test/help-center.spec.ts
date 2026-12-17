@@ -62,6 +62,20 @@ test("Return to Arket works after earlier history entries have been dropped", as
   await expect(page.getByRole("button", { name: "Help", exact: true })).toBeFocused();
 });
 
+test("desktop Help shows full illustrations beside the topics before opening a wallet", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/#help");
+  const images = page.locator(".help-feature img");
+  await expect(images).toHaveCount(2);
+  const topics = await page.locator(".help-topics").boundingBox();
+  for (const image of await images.all()) {
+    await expectIllustration(image);
+    const box = await image.boundingBox();
+    expect(box!.x + box!.width).toBeLessThan(topics!.x);
+    expect(box!.width / box!.height).toBeCloseTo(2, 2);
+  }
+});
+
 test("shared guides and illustrations work on a phone before opening a wallet", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   let walletRequests = 0;
