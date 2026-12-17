@@ -35,7 +35,7 @@ function assertEscrowPairs(node:SigningNode,trade:Trade,role:EscrowBinding["role
 for(const maker of ["buyer","seller"] as const){
  test(`signing review retains exact release outputs and the offline buyer approval: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
-   const original=JSON.stringify(f.trade),view=tradeSigningDiagram(f.trade,"release",f.sellerMember.actor),tx=f.template.arkTx;
+   const original=JSON.stringify(f.trade),view=tradeSigningDiagram(captureTradeReview(f.trade,f.sellerMember.actor,"session",{action:"release"}))!,tx=f.template.arkTx;
    assert.deepEqual(view.outputs.map(o=>BigInt(o.amount!)),Array.from({length:tx.outputsLength},(_,i)=>tx.getOutput(i).amount).filter(amount=>amount!>0n));
    assert.equal(view.signers.find(s=>s.publicKey===f.buyerMember.actor)?.when,"saved");
    assert.equal(view.signers.find(s=>s.publicKey===f.sellerMember.actor)?.when,"now");
@@ -43,6 +43,7 @@ for(const maker of ["buyer","seller"] as const){
    assert.equal(view.signers.length,2);
    const paid=captureTradeReview({...f.trade,state:"funded"},f.buyerMember.actor,"session",{action:"paid"});
    assert.equal(paid.buyerPayout,tx.getOutput(0).amount);
+   assert.equal(tradeSigningDiagram(paid),undefined);
    assert.equal(paid.fee,BigInt(maker==="buyer"?f.trade.maker_fee_sats:f.trade.taker_fee_sats));
    assert.equal(view.inputs.reduce((n,i)=>n+BigInt(i.amount!),0n),view.outputs.reduce((n,i)=>n+BigInt(i.amount!),0n));
    assert.equal(JSON.stringify(f.trade),original);
@@ -51,18 +52,19 @@ for(const maker of ["buyer","seller"] as const){
  test(`funding diagrams match the publication and paired escrow script branches: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
    const d=details(f.trade),draft={...f.trade,state:"draft" as const,taker:undefined,details:JSON.stringify({...d,taker:undefined,makerBondPaired:undefined,latestMatchAt:1800000000,directFunding:{fundingWindow:9000},locks:[]})};
-   const publish=tradeSigningDiagram(draft,"publish",draft.maker);
+   const publish=tradeSigningDiagram(captureTradeReview(draft,draft.maker,"session",{action:"publish"}))!;
    assert.deepEqual(publish.outputs.map(o=>o.amount),[draft.maker_bond_sats]);assert.equal(publish.inputs[0].amount,draft.maker_bond_sats);
    assert.equal(publish.outputs[0].label,"Locked deposit");assert.equal(publish.inputs[0].outpoint,undefined);
    assertEscrowPairs(publish.outputs[0],draft,"maker_bond");
    assert.deepEqual(publish.signers.map(s=>s.publicKey),[draft.maker]);
    const taker=f[maker==="buyer"?"sellerMember":"buyerMember"].actor;
-   const match=tradeSigningDiagram({...draft,state:"listed"},"match",taker,{appearance:"ab".repeat(32)});
+   const offer={...draft,state:"listed" as const};
+   const match=tradeSigningDiagram(captureTradeReview(offer,taker,"session",{action:"match",offer,choice:{appearance:"ab".repeat(32),method:d.paymentMethod}}))!;
    assert.deepEqual(match.outputs.map(o=>o.amount),maker==="buyer"?["105000"]:[draft.taker_bond_sats]);
    assertEscrowPairs(match.outputs[0],f.trade,"taker_bond");
    if(maker==="seller"){
     const prefunded={...draft,details:JSON.stringify({...details(draft),directFunding:{fundingWindow:9000,autoPairSellerMaxSats:draft.principal_sats}})};
-    const reserve=tradeSigningDiagram(prefunded,"publish",draft.maker);
+    const reserve=tradeSigningDiagram(captureTradeReview(prefunded,draft.maker,"session",{action:"publish"}))!;
     assert.equal(reserve.inputs[0].amount,"105000");
     assert.deepEqual(reserve.outputs.map(o=>o.amount),["5000","100000"]);
     assertEscrowPairs(reserve.outputs[0],prefunded,"maker_bond");
@@ -70,7 +72,7 @@ for(const maker of ["buyer","seller"] as const){
     assert.equal(reserve.outputs[1].person?.publicKey,draft.maker);
     assert.equal(captureTradeReview(prefunded,draft.maker,"session",{action:"publish"}).amount,5000n);
     const matched={...f.trade,state:"matched" as const,details:JSON.stringify({...d,makerBondPaired:undefined,locks:[{...d.locks[0],value:5000},d.locks[1]]})};
-    const lock=tradeSigningDiagram(matched,"lock",matched.maker);
+    const lock=tradeSigningDiagram(captureTradeReview(matched,matched.maker,"session",{action:"lock"}))!;
     assertEscrowPairs(lock.outputs[0],f.trade,"maker_bond");
     assert.deepEqual(lock.inputs.map(i=>i.amount),["5000","100000"]);
     assert.deepEqual(lock.outputs.map(o=>o.amount),["105000"]);
@@ -85,7 +87,7 @@ for(const maker of ["buyer","seller"] as const){
   for(const outcome of ["withdraw","refund","unpaired refund"] as const){
    const kind=outcome==="withdraw"?"withdraw":"refund",unpaired=outcome==="unpaired refund";
    const f=kind==="withdraw"?await withdrawalCryptoFixture(maker):await refundCryptoFixture(maker,undefined,unpaired?["maker_bond","taker_bond"]:undefined);try{
-    const plan=tradeSigningDiagram(f.trade,kind,f[maker+"Member" as "buyerMember"|"sellerMember"].actor);
+    const plan=tradeSigningDiagram(captureTradeReview(f.trade,f[maker+"Member" as "buyerMember"|"sellerMember"].actor,"session",{action:kind}))!;
     assert.deepEqual(plan.outputs.map(o=>BigInt(o.amount!)),payouts(f.trade).map(o=>o.amount));
     assert.equal(plan.outputs.reduce((n,o)=>n+BigInt(o.amount!),0n),plan.inputs.reduce((n,o)=>n+BigInt(o.amount!),0n));
     assert.equal(plan.signers.filter(s=>s.platform).length,kind==="withdraw"||unpaired?1:0);
@@ -96,12 +98,12 @@ for(const maker of ["buyer","seller"] as const){
  test(`independent cancellation never includes the other trader's inputs: ${maker}`,async()=>{
   const f=await tradeCryptoFixture(maker);try{
    const d=details(f.trade),trade={...f.trade,state:"matched" as const,details:JSON.stringify({...d,paymentReadyAt:undefined,deadline:undefined,timingProof:undefined,payout:undefined,releaseConsent:undefined})};
-   const actor=trade.maker,own=earlyReturnTrade(trade,actor),review=tradeSigningDiagram(trade,"cancel_early",actor);
+   const actor=trade.maker,own=earlyReturnTrade(trade,actor),review=tradeSigningDiagram(captureTradeReview(trade,actor,"session",{action:"cancel_early"}))!;
    assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payouts(own).map(o=>o.amount));
    assert.equal(review.inputs.length,details(own).locks.length);
    assert.equal(review.signers.some(s=>s.publicKey===trade.taker),false);
    const cancelled={...trade,details:JSON.stringify({...details(trade),outcome:"early_refund",earlyCancellation:{consent:{command:{actor}},returns:{}}})};
-   const peer=trade.taker!,returned=tradeSigningDiagram(cancelled,"return_cancelled",peer),peerPlan=earlyReturnTrade(cancelled,peer);
+   const peer=trade.taker!,returned=tradeSigningDiagram(captureTradeReview(cancelled,peer,"session",{action:"return_cancelled"}))!,peerPlan=earlyReturnTrade(cancelled,peer);
    assert.deepEqual(returned.outputs.map(o=>BigInt(o.amount!)),payouts(peerPlan).map(o=>o.amount));
    assert.equal(returned.signers.some(s=>s.publicKey===actor),false);
   }finally{f.close();}
@@ -111,19 +113,19 @@ for(const maker of ["buyer","seller"] as const){
    const d=details(f.trade),allocation=returnContributions(maker).map(row=>({...row,buyerBps:3333,sellerBps:5667,arbiterBps:1000}));
    const trade={...f.trade,state:"disputed" as const,details:JSON.stringify({...d,outcome:"dispute",approvers:"either",allocation})};
    for(const actor of [f.buyerMember.actor,f.sellerMember.actor]){
-    const review=tradeSigningDiagram(trade,"accept_ruling",actor);
+    const review=tradeSigningDiagram(captureTradeReview(trade,actor,"session",{action:"accept_ruling"}))!;
     assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payouts(trade).map(o=>o.amount));
     assert.equal(review.signers.filter(s=>s.when==="now").length,1);assert.equal(review.signers[0].publicKey,actor);
     assert.equal(review.signers.some(s=>s.when==="saved"&&s.label==="Platform"&&s.platform),true);
    }
-   const review=tradeSigningDiagram(trade,"ruling",d.arbiter,{allocation,approvers:"either"});
+   const review=tradeSigningDiagram({trade,action:"ruling",actor:d.arbiter,allocation,approvers:"either"})!;
    assert.equal(review.signers.filter(s=>s.when==="either").length,2);assert.deepEqual(review.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
-   const bitcoin=tradeSigningDiagram(trade,"bitcoin_ruling",f.buyerMember.actor);
+   const bitcoin=tradeSigningDiagram({trade,action:"bitcoin_ruling",actor:f.buyerMember.actor})!;
    assert.ok(bitcoin.inputs.some(node=>node.label==="Sale and seller’s deposit"&&node.amount==="105000"));
    assert.deepEqual(bitcoin.inputs.map(node=>node.outpoint),d.locks.map(lock=>`${lock.txid}:${lock.vout}`));
    assert.deepEqual(bitcoin.outputs.map(o=>BigInt(o.amount!)),payoutAmounts(trade).map(o=>o.amount));
    assert.deepEqual(bitcoin.signers.map(s=>[s.signs,s.platform??false]),[["Exact payout",false],["Unilateral exit payout",true]]);
-   const request=tradeSigningDiagram(trade,"dispute",f.buyerMember.actor);
+   const request=tradeSigningDiagram(captureTradeReview(trade,f.buyerMember.actor,"session",{action:"dispute"}))!;
    assert.equal(request.outputs[0].amount,undefined);
    assert.deepEqual(request.signers.map(({signs,when})=>[signs,when]),[
     ["Dispute request and one free renewal","now"],
@@ -192,8 +194,14 @@ for(const maker of ["buyer","seller"] as const)test(`a taker's cancellation revi
  const d=details(trade),end=d.fundingDeadline!*1000,sale=viewer==="seller"?100000n:0n;
  const cancel=captureTradeReview(trade,actor,"session",{action:"cancel_early"},end-1);
  const recover=captureTradeReview(trade,actor,"session",{action:"cancel_early"},end);
- assert.deepEqual(cancel.earlyReturn,{kind:"voluntary",ownReturn:sale,penalty:5000n,platformFee:2500n,compensation:2500n});
- assert.deepEqual(recover.earlyReturn,{kind:"closure",ownReturn:sale+5000n,compensation:2500n,unlockAt:d.latestMatchAt!+d.directFunding!.fundingWindow});
+ assert.partialDeepStrictEqual(cancel.earlyReturn,{kind:"voluntary",ownReturn:sale,penalty:5000n,platformFee:2500n,compensation:2500n});
+ assert.partialDeepStrictEqual(recover.earlyReturn,{kind:"closure",ownReturn:sale+5000n,compensation:2500n,unlockAt:d.latestMatchAt!+d.directFunding!.fundingWindow});
+ const voluntary=tradeSigningDiagram(cancel)!,closure=tradeSigningDiagram(recover)!;
+ assert.equal(voluntary.outputs.find(node=>node.person?.platform)?.amount,"2500");
+ assert.deepEqual(closure.inputs.map(node=>node.outpoint),d.locks.filter(lock=>lock.role==="taker_bond").map(lock=>`${lock.txid}:${lock.vout}`));
+ assert.deepEqual(closure.outputs.map(node=>[node.person?.publicKey,node.amount]),[[actor,String(sale+5000n)]]);
+ assert.deepEqual(closure.signers.map(s=>s.publicKey??s.platform),[actor,true]);
+ assert.match(closure.note!,/separately/);
  for(const [now,closed] of [[end-1,false],[end,true],[end+1,true]] as const){
   assert.equal(tradeReviewIsCurrent(cancel,trade,actor,"session",{now}),!closed);
   assert.equal(tradeReviewIsCurrent(recover,trade,actor,"session",{now}),closed);
@@ -232,14 +240,14 @@ test("a verified free renewal from either trader keeps an unchanged release revi
   await reportPaymentFixture(f);
   await renewEscrowFixture(f);
   const actor=f.sellerMember.actor,review=captureTradeReview(f.trade,actor,"session",{action:"release"});
-  const diagram=tradeSigningDiagram(f.trade,"release",actor);
+  const diagram=tradeSigningDiagram(review)!;
   assert.deepEqual(diagram.inputs.map(row=>row.outpoint),f.data.locks.map(lock=>`${lock.txid}:${lock.vout}`));
   assert.equal(diagram.signers.find(s=>s.platform)?.when,"later");
   assert.match(diagram.signers.find(s=>s.publicKey===f.buyerMember.actor)!.signs,/signed payment report/);
   assert.match(diagram.note!,/arbitrator and the Ark provider/);
   const changed={...f.trade,details:JSON.stringify({...f.data,payout:f.early})};
   assert.equal(tradeReviewIsCurrent(review,changed,actor,"session"),false);
-  assert.equal(tradeSigningDiagram(changed,"release",actor).signers.some(s=>s.platform),false);
+  assert.equal(tradeSigningDiagram(captureTradeReview(changed,actor,"session",{action:"release"}))!.signers.some(s=>s.platform),false);
   const payload={generation:f.data.generation,locks:f.data.locks,refresh:await signDisputeRefresh(f.seller,f.sellerMember,f.trade)};
   const advance=renewalConsent(f,"seller","renew_escrow",payload);
   const next=(changes={})=>({...f.trade,revision:String(BigInt(f.trade.revision)+1n),event_seq:"99",event_at:"2026-07-04T14:59:00Z",

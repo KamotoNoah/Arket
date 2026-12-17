@@ -233,6 +233,11 @@ the requested revision clears only that read's warning. Opening a public offer
 also requires its signed details, so an opening error follows the selection.
 Replacing the observer drops the old warnings and cancels its retries.
 
+Room opens and notifications share an in-flight private read. Each caller
+checks its own revision or event sequence against authenticated details
+again when the reply arrives or fails. A snapshot or action that already
+covers the update can finish the open without another request.
+
 The active snapshot can stop at 50 trades or 4 MiB.
 After all grants arrive, the replacement page supersedes the provisional page.
 The client checks previously active or pending trades still missing from the
@@ -450,8 +455,12 @@ show the individual contributions and payouts using `fundingContributions` and
 
 Publish and accept wait only for connection, reservation admission, exact terms and the
 action's own funding checks. They can proceed while unrelated SDK discovery, historical
-receipt observation, backup replication or exit collection is pending. Claiming a trade writer reuses
-the fresh status/fence already read while SQL validates that fence atomically.
+receipt observation, backup replication or exit collection is pending.
+The [trade writer](web/src/wallet/writer.ts) owns lease reuse, claims and
+reconciliation. If a saved take still needs dispatch, one status read supplies
+the idle fence for the claim. Only the exact operation in the same trade
+generation can resume. The wallet rechecks authority before dispatch and
+SQL validates the fence atomically.
 
 In `tradeCommands.sendReceipt`, a newly prepared in-memory service attempt is retained
 through its durable save and sent directly without a historical-reply query; attempts
@@ -1041,13 +1050,13 @@ Once that time lock matures, the arbitrator and Ark provider can jointly spend
 the unpaired deposit without another maker signature. The coordinator checks
 the signed terms to distinguish an unmatched return from a timeout penalty.
 
-The [trade review](web/src/trade/signing.ts) captures the taker's choice
-and amounts together. When funding closure becomes available, a voluntary
+The [trade review](web/src/trade/signing.ts) captures the taker's return plan.
+Its summary and diagram use that same plan. Only the taker's contribution
+appears in the immediate payout. The maker's deposit settles separately
+after its timeout. When funding closure becomes available, a voluntary
 cancellation review expires even at the same trade revision. The room checks
 at confirmation and after wallet preparation. The wallet checks again before
-signing a new command. The taker reviews the full return and the separate
-share of the maker's deposit before confirming. Retries of a signed command
-keep its exact bytes.
+signing a new command. Retries of a signed command keep its exact bytes.
 
 The taker's signed claim races pairing under the trade lock. A successful claim
 reserves the original publication outpoint and commits the penalty transaction

@@ -8,7 +8,7 @@ import {sameReleaseAfterRenewalApproval,canCancelEarly,canCloseMakerTimeout,cont
 import {makerBondMaturity,sameReviewTerms} from "./lifecycle";
 import {contributionLabel,contributionOwner,type Allocation} from "./terms";
 
-export type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
+type SigningAction="publish"|"match"|"lock"|"release"|"withdraw"|"cancel_early"|"return_cancelled"|"cancel"|"refund"|"dispute"|"accept_ruling"|"ruling"|"bitcoin_ruling";
 type TraderReviewAction=Exclude<SigningAction,"ruling"|"bitcoin_ruling">|"paid";
 type MatchChoice={appearance:string;method:string};
 type ReviewAction={action:"match";choice:MatchChoice;offer:Trade}|{action:Exclude<TraderReviewAction,"match">};
@@ -50,24 +50,28 @@ function captureEarlyReturn(trade:Trade,actor:string,action:TraderReviewAction,d
  const plan=closure??settlementPlan(trade,{outcome:"early_refund",actor,parsed:d});
  const amounts=earlyReturnAmounts(plan),role=roleOf(trade,actor)!;
  const ownReturn=amounts[role];
- if(action==="return_cancelled")return {kind:"independent" as const,ownReturn};
+ if(action==="return_cancelled")return {kind:"independent" as const,plan,ownReturn};
  if(closure){
   // The taker's return and the later claim on the maker's deposit settle separately.
   const unlockAt=makerBondMaturity(d);
-  return {kind:"closure" as const,ownReturn,compensation:makerTimeoutSplit(trade).compensation,unlockAt};
+  return {kind:"closure" as const,plan,ownReturn,compensation:makerTimeoutSplit(trade).compensation,unlockAt};
  }
  const compensation=amounts[role==="buyer"?"seller":"buyer"],platformFee=amounts.coordinator;
- return {kind:"voluntary" as const,ownReturn,compensation,platformFee,penalty:compensation+platformFee};
+ return {kind:"voluntary" as const,plan,ownReturn,compensation,platformFee,penalty:compensation+platformFee};
 }
 
-export function captureTradeReview(trade:Trade, actor:string, session:string|undefined, requested:ReviewAction,now=Date.now()){
+function snapshot(trade:Trade){
+ return {...trade,economics:trade.economics&&{...trade.economics}};
+}
+
+export function captureTradeReview(current:Trade, actor:string, session:string|undefined, requested:ReviewAction,now=Date.now()){
+ const trade=snapshot(current);
  const terms=details(trade);
  const funding=isFundingAction(requested.action);
- // The taker's priced selection differs from the original public offer.
- const source=requested.action==="match"?requested.offer:trade;
  return {
-  ...requested,trade:{...trade},actor,session,terms,funding,
-  source:{...source,economics:source.economics&&{...source.economics}},
+  ...requested,trade,actor,session,terms,funding,
+  // The taker's priced selection differs from the original public offer.
+  source:requested.action==="match"?snapshot(requested.offer):trade,
   buyerPayout:requested.action==="paid"?payoutAmounts(trade,terms).find(output=>output.owner==="buyer")?.amount:undefined,
   amount:funding?contributionTotal(fundingContributions(trade,actor,terms,requested.action==="match")):0n,
   fee:BigInt(actor===trade.maker?trade.maker_fee_sats:trade.taker_fee_sats),
@@ -97,10 +101,18 @@ const face=(label:string,person?:Pick<Participant,"actor"|"appearance">):Signing
 
 // One display projection of the existing terms. Amounts come from the same
 // funding/allocation/payout functions as execution; no signing or selection.
-export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:string,options:{appearance?:string;allocation?:Allocation;approvers?:RulingApprovers;saved?:boolean}={}):SigningDiagram{
- const d=details(trade),taking=action==="match";
+export type SigningReview=TradeReview
+ | {trade:Trade;actor:string;action:"ruling";allocation:Allocation;approvers?:RulingApprovers;saved?:boolean}
+ | {trade:Trade;actor:string;action:"bitcoin_ruling"};
+
+export function tradeSigningDiagram(review:SigningReview):SigningDiagram|undefined{
+ const {trade,action,actor}=review;
+ if(action==="paid")return;
+ const d="terms" in review?review.terms:details(trade),taking=action==="match";
+ const early="earlyReturn" in review?review.earlyReturn:undefined;
+ const saved=action==="ruling"&&review.saved;
  const role=taking?(trade.maker_role==="buyer"?"seller":"buyer"):roleOf(trade,actor);
- const taker=taking?{actor,appearance:options.appearance}:d.taker;
+ const taker=taking?{actor,appearance:review.choice.appearance}:d.taker;
  const person=(owner:"buyer"|"seller")=>face(`${owner==="buyer"?"Buyer":"Seller"}${role===owner?" · You":""}`,trade.maker_role===owner?d.maker:taker);
  const own=role?person(role):actor===d.arbiter?platform:face("You");
  const pairedApproval={parties:[person("buyer"),person("seller"),platform],
@@ -112,8 +124,8 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
     owner===role?"Your deposit":contributionLabel(lock.role,trade.maker_role);
   return {label,amount:String(lock.value),outpoint:`${lock.txid}:${lock.vout}`,person:person(owner)};
  };
- if(isFundingAction(action)){
-  const total=contributionTotal(fundingContributions(trade,actor,d,taking));
+ if("funding" in review&&review.funding){
+  const total=review.amount;
   const publicationDeposit=action==="publish";
   const reserved=publicationDeposit?d.directFunding.autoPairSellerMaxSats:undefined;
   const source=action==="lock"&&role==="seller"&&!d.makerBondPaired?d.locks.find(l=>l.role==="maker_bond"):undefined;
@@ -131,16 +143,15 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
   outputs:[{label:"Same escrow",detail:"Funds stay locked"}],signers:[{...own,signs:"Dispute request and one free renewal",when:"now"},
     {...platform,signs:"Escrow renewal if needed",when:"later"}],effect:"Open a dispute · funds stay locked",transactionLabel:"Request",
   note:"Renewal keeps the amounts and signing rules unchanged."};
- const plan=action==="withdraw"?settlementPlan(trade,{outcome:"withdrawal",parsed:d})
+ const plan=early?.plan??(action==="withdraw"?settlementPlan(trade,{outcome:"withdrawal",parsed:d})
   :action==="cancel"||action==="refund"?settlementPlan(trade,{outcome:"refund",parsed:d})
-  :action==="cancel_early"||action==="return_cancelled"?settlementPlan(trade,{outcome:"early_refund",actor,parsed:d})
-  :action==="ruling"?settlementPlan(trade,{outcome:"dispute",allocation:options.allocation,parsed:d})
-  :settlementPlan(trade,{parsed:d});
+  :action==="ruling"?settlementPlan(trade,{outcome:"dispute",allocation:review.allocation,parsed:d})
+  :settlementPlan(trade,{parsed:d}));
  const terms=plan.details,amounts=payoutAmounts(plan,terms);
  const inputs=terms.locks.map(input);
  const outputs=amounts.map(output=>({label:output.owner==="buyer"?"To buyer":output.owner==="seller"?"To seller":output.owner==="arbiter"?"Platform dispute fee":output.owner==="coordinator"?action==="cancel_early"?"To platform":"Platform fees":"Paired escrow",
   amount:String(output.amount),...(output.owner==="escrow"?{spendApproval:pairedApproval}:{person:output.owner==="buyer"||output.owner==="seller"?person(output.owner):platform})}));
- const signers:SigningParty[]=[{...own,signs:action==="ruling"?"Ruling & payout authorization":action==="cancel"?"Cancellation request":action==="refund"?"Cancellation agreement":"Exact payout",when:options.saved?"saved":"now"}];
+ const signers:SigningParty[]=[{...own,signs:early?.kind==="closure"?"Funding closure":action==="ruling"?"Ruling & payout authorization":action==="cancel"?"Cancellation request":action==="refund"?"Cancellation agreement":"Exact payout",when:saved?"saved":"now"}];
  let note:string|undefined;
  if(action==="release"){
    if(d.readinessProof&&!d.payout&&d.paymentReport){
@@ -150,11 +161,15 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
    }else signers.push({...person("buyer"),signs:"Exact buyer payout",when:"saved"});
  }
  else if(action==="ruling"){
-  const approvers=options.approvers??d.approvers;
+  const approvers=review.approvers??d.approvers;
   for(const owner of ["buyer","seller"] as const)if(approvers==="either"||approvers===owner)signers.push({...person(owner),signs:"Approve signed ruling",when:approvers==="either"?"either":"later"});
  }else if(action==="accept_ruling")signers.push({...platform,signs:"Signed ruling",when:"saved"});
  else if(action==="bitcoin_ruling")signers.push({...platform,signs:"Unilateral exit payout",when:"later"});
- else if(action==="withdraw"||action==="cancel_early"||action==="return_cancelled")signers.push({...platform,signs:"Exact payout",when:"later"});
+ else if(early?.kind==="closure"){
+  signers.push({...platform,signs:"Return the taker’s contribution",when:"later"});
+  note="Your share of the maker’s deposit is paid separately after its timeout.";
+ }
+ else if(action==="withdraw"||early)signers.push({...platform,signs:"Exact payout",when:"later"});
  else if(action==="cancel"||action==="refund"){
   const peer=role==="buyer"?"seller":"buyer";
   signers.push({...person(peer),signs:request?"Cancellation agreement":"Saved cancellation request",when:request?"later":"saved"});
@@ -164,7 +179,7 @@ export function tradeSigningDiagram(trade:Trade,action:SigningAction,actor:strin
    ? `Both traders agree to cancel. The maker and Arket sign to return the original deposit.${terms.locks.length>1?" Both traders sign for the paired escrow inputs.":""}`
    : "Both traders sign to return the locked funds.";
  }
- if(action==="ruling"&&(options.approvers??d.approvers)==="either")note="The first trader to approve selects the payout.";
- return {inputs,outputs,signers,transactionLabel:action==="ruling"?"Ruling":request?"Proposal":"Sign",effect:action==="ruling"?options.saved?"Review saved ruling":"Sign the ruling · payment follows approval":request?"Propose this return · no funds move yet":"Approve the exact payout",
+ if(action==="ruling"&&(review.approvers??d.approvers)==="either")note="The first trader to approve selects the payout.";
+ return {inputs,outputs,signers,transactionLabel:action==="ruling"?"Ruling":request?"Proposal":"Sign",effect:action==="ruling"?saved?"Review saved ruling":"Sign the ruling · payment follows approval":request?"Propose this return · no funds move yet":"Approve the exact payout",
   note};
 }

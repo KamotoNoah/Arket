@@ -1487,7 +1487,7 @@ function ReadyTradeRoom({
         </div>}>
         <div className="form-stack trade-signing-review">
           {priceChanged&&<p role="status">{rateError||"This price has expired. Review the current amount before locking funds."}</p>}
-          {confirmation&&!closure&&confirmation.action!=="paid"&&<TradeSigningReview trade={confirmation.trade} action={confirmation.action} actor={confirmation.actor} appearance={confirmation.action==="match"?confirmation.choice.appearance:undefined}/>}
+          {confirmation&&<TradeSigningReview {...confirmation}/>}
           {financialReview?<>
             {financialReview.action==="publish"&&saleReserve&&<p>Your unlocked wallet can fund up to {sats(saleReserve)} sats for this listing only. You approve any increase and confirm payment before release.</p>}
             {reviewedSecure&&<p>Lock {sats(String(reviewedAmount))} sats from your wallet together with your existing {sats(String(financialReview.lockedDeposit))}-sat deposit in escrow.</p>}

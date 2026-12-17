@@ -91,7 +91,7 @@ import {serviceTiming} from "./timings";
 import {offerAvailability} from "./command-admission";
 import {FinancialPending,PairingObservationPending,PublishRefusal,WalletRefusal,type WalletReply,type WalletState} from "./types";
 import {encryptEvidence} from "./dispute";
-import {WriterSession} from "./writer";
+import {WriterSession,type TradeWriterMode} from "./writer";
 import {reservationEntity} from "./escrow-reservations";
 import {retireSale} from "./sale-reserve";
 import {recoveryDigest,decodeRecovery,recoveryBundle,type RecoveryBundle} from "./recovery";
@@ -632,51 +632,11 @@ export function tradeSession(s:Session){
     }
     return writer;
   }
-  async function authority(trade:Trade,operation?:string,freshContribution=false){
+  function authority(trade:Trade,operation?:string,mode?:TradeWriterMode){
     guard();
-    // SDK's pending flag can belong to this exact retained trade attempt.
-    // New ordinary-input funding checks it in fundTrade; it cannot prohibit
-    // resumption through the scoped writer and its fresh exact-input checks.
+    // Reservation admission precedes any writer claim, including resumption.
     if(!s.reservationsKnown())throw new Error("Financial restore this account's saved reservations before approving locked funds.");
-    const writer=writerFor(trade);
-    await writer.waitReconcile();guard();
-    // Reuse a live lease only when there is time to start the next phase.
-    if(writer.dispatchFence(operation,90_000))return true;
-    // A new draft or newly prepared take normally has no writer row yet. The coordinator
-    // atomically checks fence zero and claims it, or reports an existing fence.
-    if(freshContribution){
-      try{
-        await writer.command("claim","0");guard();
-        return !!writer.dispatchFence(operation);
-      }catch(error){
-        if((error as {code?:string}).code!=="writer_stale")throw error;
-      }
-      guard();
-    }
-    let status=await writer.status();guard();
-    if(status.active_operation){
-      const id=status.active_operation;
-      const [observed,submit]=await Promise.all([journal.saved(id,"observed"),journal.saved(id,"submit")]);
-      guard();
-      const terms=submit?.stage==="submit"?(submit.funding??submit.payment):undefined;
-      if(observed?.stage==="observed"&&observed.arkTxid===id&&submit?.stage==="submit"&&submit.protocol==="arket.market.v1"&&
-        terms?.member.id===trade.id&&terms.member.generation===details(trade).generation){
-        try{
-          status=await writer.command("reconcile",status.fence,id,"submit",recoveryDigest(submit.request));guard();
-        }catch(error){
-          if((error as {code?:string})?.code!=="writer_stale")throw error;
-          status=await writer.status();guard();
-        }
-      }else if(id===operation&&!writer.owns(status)&&Date.parse(status.expires_at)<=Date.now()&&submit?.stage==="submit"){
-        status=await writer.command("resume",status.fence,id,"submit",recoveryDigest(submit.request));guard();
-      }
-    }
-    if(status.active_operation&&status.active_operation!==operation)return false;
-    if(!status.active_operation&&(!writer.owns(status)||Date.parse(status.expires_at)<=Date.now()+90_000)){
-      if(status.device&&!writer.owns(status)&&Date.parse(status.expires_at)>Date.now())return false;
-      await writer.claim(status);guard();
-    }
-    return !!writer.dispatchFence(operation);
+    return writerFor(trade).acquire(operation,mode);
   }
   const members=new Map<string,TradeMember>();
   const verifiedPairings=new Set<string>();
@@ -1019,7 +979,7 @@ export function tradeSession(s:Session){
     if(!savedOperation){
       requireIdle(trade);
       const freshDraft=trade.state==="draft"&&member.actor===trade.maker;
-      if(!await authority(trade,undefined,freshDraft))throw new Error("This trade is active on another device. Its saved operation is retained.");
+      if(!await authority(trade,undefined,freshDraft?"fresh":undefined))throw new Error("This trade is active on another device. Its saved operation is retained.");
       id=await connection.fundTrade(member,trade,standing,execution);
     }else{
       id=savedOperation.id;
@@ -1116,7 +1076,7 @@ export function tradeSession(s:Session){
       try{receipt=await call("take",{phase:"prepare",signed:exact.saved.signed});}
       catch(error){throw fundingRefusal(error,"take_admission");}
       verifyCoordinatorReceipt(exact.saved.signed.recovery!,receipt.signature);
-      if(!await authority(candidate,id,created))throw new Error("Continue the exact take on its active device.");
+      if(!await authority(candidate,id,created?"fresh":undefined))throw new Error("Continue the exact take on its active device.");
       guard();return candidate;
     }
     const {id:tradeID,actor}=funding.member;
@@ -1283,15 +1243,11 @@ export function tradeSession(s:Session){
         // restored payer whose local finalize reply was lost.
         const returning=decision?.state==="return_authorized"||decision?.otherWinner||saved.takeRefresh||trade.taker&&trade.taker!==member.actor;
         const reconcileFunding=async()=>{
-          const writer=writerFor(snapshot);
-          await writer.waitReconcile();guard();
-          const local=fresh?undefined:await journal.phase(operation,"submit");guard();
-          // A rejected pre-dispatch attempt has no prospective writer grant.
-          // Repeat its exact admission before asking that writer for status.
-          let status=(fresh?writer.takeReconciled(operation):undefined)??
-            (local?.record?.dispatch?.state==="prepared"?undefined:await writer.status());guard();
           if(!fresh&&!await journal.observe(operation,observeArkFinalization,guard)){
-            if(status&&(status.active_operation&&status.active_operation!==operation||!await authority(snapshot,operation)))
+            const local=await journal.phase(operation,"submit");guard();
+            // A prepared take must repeat its exact admission before it has
+            // a writer. An attempted take resumes only its saved operation.
+            if(local.record?.dispatch?.state!=="prepared"&&!await authority(snapshot,operation,"take"))
               throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
             try{await connection.resume(operation,{funding:fundingReady});}catch(error){
               if(await retireRefusedTake(saved))return false;
@@ -1300,17 +1256,9 @@ export function tradeSession(s:Session){
             guard();
             if(!await journal.observe(operation,observeArkFinalization,guard))
               throw new FinancialPending("Checking your saved contribution. Your funds remain reserved.");
-            status=await writer.status();guard();
           }
-          status??=await writer.status();guard();
-          if(status.active_operation===operation){
-            try{status=await writer.command("reconcile",status.fence,operation,"submit",recoveryDigest(submit.request));}
-            catch(error){if((error as {code?:string}).code!=="writer_stale")throw error;status=await writer.status();}
-          }
-          if(!status.active_operation&&writer.owns(status)&&Date.parse(status.expires_at)>Date.now()){
-            const fence=status.fence;
-            releaseIdleWriter=()=>writer.command("release",fence);
-          }
+          releaseIdleWriter=await writerFor(snapshot).observedTake(operation,submit.request);
+          guard();
           if(!createdAndObserved)emitProgress(trade.id,"Confirming the match…",true);
           return true;
         };
@@ -1725,7 +1673,7 @@ export function tradeSession(s:Session){
       if(withdrawal?member.actor===trade.maker:role===payoutExecutor(activePlan,d)){
         if(d.outcome==="dispute"&&!rulingConsent(activePlan,member.actor,d))return trade;
         const id=financialPSBT(released.signedArkTx).id;
-        if(!(pairedInPass&&writerFor(trade).dispatchFence(id))&&!await authority(trade,id))throw new Error("Continue this trade's exact payout on its active device.");
+        if(!await authority(trade,id,pairedInPass?"paired":undefined))throw new Error("Continue this trade's exact payout on its active device.");
         // Reservation-only startup omits observed operations. The saved exact
         // payout still owns market completion, even while display history waits.
         const retained=!pairedInPass&&(journal.operations.has(id)||!!await journal.saved(id,"submit"));guard();

@@ -4,7 +4,7 @@ import {test} from "node:test";
 import type {Trade} from "../protocol";
 import type {TradeUpdate} from "./update-view";
 import {ownedTrades} from "./owned-trades";
-import {marketReads,privateTradeReads,tradeDetailReads} from "./market-reads";
+import {marketReads,privateTradeReads} from "./market-reads";
 
 const unexpectedRecipient=async()=>assert.fail("Unexpected recipient check.");
 
@@ -163,26 +163,103 @@ function update(action:string,state:string):TradeUpdate{
 test("chat, arbitrator replies and escrow follow-ups open without advancing the trade sequence",async()=>{
   for(const action of ["chat","case_reply","escrow_follow_up"]){
     const trade={id:"a",revision:"4",state:action==="case_reply"?"disputed":"funded",details:"{}",event_seq:"12"} as Trade;
-    const row=update(action,trade.state);
-    const applied:Trade[]=[];
-    let reads=0;
-    const reader=tradeDetailReads(async id=>{assert.equal(id,trade.id);reads++;return trade;},()=>true);
-    assert.equal(await reader.open(row,trade,()=>assert.fail("already loaded")),trade);
-    assert.equal(reads,0);
-    for(const known of [undefined,{...trade,details:undefined},{...trade,state:"matched" as const}]){
-      assert.equal(await reader.open(row,known,t=>applied.push(t)),trade);
+    const event=update(action,trade.state);
+    for(const known of [[],[{...trade,details:undefined}],[row("a","3")],[trade]]){
+      let calls=0;
+      const {reads,pass}=observer(known,async id=>{assert.equal(id,trade.id);calls++;return trade;});
+      assert.equal(await reads.open(event),trade);
+      assert.equal(calls,known[0]===trade?0:1);
+      pass.close();
     }
-    assert.equal(reads,3);
-    assert.deepEqual(applied,[trade,trade,trade]);
   }
 });
 
+test("a payment report opens on the first tap when authenticated details overtake the read",async()=>{
+  const before={...row("a","4","funded"),event_seq:"12"};
+  const paid={...row("a","5","payment_sent"),event_seq:"15"};
+  for(const attempt of [1,2])for(const failed of [false,true]){
+    const held=hold();
+    let calls=0;
+    const {reads,pass}=observer([before],async()=>{
+      if(++calls<attempt)return before;
+      await held.promise;
+      if(failed)throw Error("Offline");
+      return before;
+    });
+    const opening=reads.open(update("paid","payment_sent"));
+    await setImmediate();
+    reads.publish(paid);
+    held.release();
+    assert.equal(await opening,paid);
+    assert.equal(calls,attempt);
+    pass.close();
+  }
+});
+
+test("a payment report fills the active snapshot's missing sequence without repeating trade follow-up",async()=>{
+  const paid={...row("a","5","payment_sent"),details:JSON.stringify({
+    locks:[{},{}],paymentReadyAt:1,readinessRenewal:{},escrowExpiresAt:1000,
+  })};
+  const event=update("paid","payment_sent"),notified:string[]=[];
+  const pass=marketReads({current:()=>true,failed:error=>{throw error;}});
+  const projection=ownedTrades({publish:()=>{},notifyWorker:async trade=>{notified.push(trade.revision);}});
+  let calls=0;
+  const reads=privateTradeReads({pass,projection,previous:[],checkRecipient:unexpectedRecipient,load:async()=>{
+    calls++;
+    return {...paid,event_seq:event.seq,event_at:event.occurred_at};
+  }});
+  reads.page("active",[paid]);
+  const opened=await reads.open(event);
+  assert.equal(opened.event_seq,event.seq);
+  assert.equal(opened.event_at,event.occurred_at);
+  assert.equal(await reads.open(event),opened);
+  assert.equal(calls,1);
+  assert.deepEqual(notified,["5"]);
+  pass.close();
+});
+
+test("a sequence from conflicting details cannot certify the active snapshot",async()=>{
+  const active=row("a","5","funded");
+  for(const conflict of [{state:"payment_sent" as const},{details:'{"generation":"other"}'}]){
+    const {reads,projection,pass}=observer([active],async()=>({...active,...conflict,event_seq:"15"}));
+    await assert.rejects(reads.open(update("paid","payment_sent")),/still loading/);
+    assert.equal(projection.get("a"),active);
+    pass.close();
+  }
+});
+
+test("a cached row, summary or recipient check cannot open a payment report after a failed read",async()=>{
+  const paid={...row("a","5","payment_sent"),event_seq:"15"};
+  for(const source of ["cache","summary","recipient"]){
+    const held=hold();
+    const {reads,projection,pass}=observer([],async()=>{await held.promise;throw Error("Offline");});
+    const opening=reads.open(update("paid","payment_sent"));
+    if(source==="cache")projection.apply("cache",[paid]);
+    if(source==="summary")reads.page("history",[{...paid,details:undefined}]);
+    if(source==="recipient")projection.recipientChecked("a",5n);
+    held.release();
+    await assert.rejects(opening,/Offline/);
+    pass.close();
+  }
+});
+
+test("a replaced observer cannot open an update covered by its replacement",async()=>{
+  const held=hold(),paid={...row("a","5","payment_sent"),event_seq:"15"};
+  const {reads,projection,pass}=observer([],async()=>{await held.promise;return paid;});
+  const opening=reads.open(update("paid","payment_sent"));
+  pass.close();
+  projection.apply("active",[paid]);
+  held.release();
+  await assert.rejects(opening,/Wallet session changed/);
+});
+
 test("a payment report cannot open stale details even after retry",async()=>{
-  const known={id:"a",revision:"4",event_seq:"12",state:"funded",details:"{}"} as Trade;
-  let reads=0;
-  const reader=tradeDetailReads(async()=>{reads++;return known;},()=>true);
-  await assert.rejects(reader.open(update("paid","payment_sent"),known,()=>assert.fail("stale update applied")),/still loading/);
-  assert.equal(reads,2);
+  const known={...row("a","4","payment_sent"),event_seq:"12"};
+  let calls=0;
+  const {reads,pass}=observer([known],async()=>{calls++;return known;});
+  await assert.rejects(reads.open(update("paid","payment_sent")),/still loading/);
+  assert.equal(calls,2);
+  pass.close();
 });
 
 test("a case reply joins an older read but opens the dispute or a later trade state",async()=>{
@@ -190,14 +267,16 @@ test("a case reply joins an older read but opens the dispute or a later trade st
   const disputed={...before,revision:"5",state:"disputed" as const,event_seq:"14"};
   const resolved={...disputed,revision:"6",state:"resolved" as const,event_seq:"16"};
   const reply=update("case_reply","disputed");
-  let reads=0;
-  const reader=tradeDetailReads(async()=>++reads===1?before:disputed,()=>true);
-  const previous=reader.open({trade_id:"a"},undefined,()=>{});
-  const opening=reader.open(reply,undefined,trade=>assert.equal(trade,disputed));
+  let calls=0;
+  const {reads,pass}=observer([],async()=>++calls===1?before:disputed);
+  const previous=reads.open({trade_id:"a"});
+  const opening=reads.open(reply);
   assert.equal(await previous,before);
   assert.equal(await opening,disputed);
-  assert.equal(await reader.open(reply,resolved,()=>assert.fail("already loaded")),resolved);
-  assert.equal(reads,2);
+  reads.publish(resolved);
+  assert.equal(await reads.open(reply),resolved);
+  assert.equal(calls,2);
+  pass.close();
 });
 
 test("room and notification share reads while checking independent freshness targets",async()=>{

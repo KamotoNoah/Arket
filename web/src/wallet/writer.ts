@@ -6,7 +6,7 @@ import type { components } from "../api.gen";
 import { COORDINATOR, NETWORK, hex } from "../protocol";
 import type { WalletKeys } from "./keys";
 import { recoveryDigest } from "./recovery";
-import type {FinancialJournal} from "./financial";
+import type {FinancialJournal,SubmitRecord} from "./financial";
 import type {PendingTx, Submit} from "./psbt";
 import {serviceTiming} from "./timings";
 import {FinancialPending,ProviderConfirmationRequired,type WalletState} from "./types";
@@ -16,6 +16,8 @@ import type {RecoveryBundle} from "./recovery";
 
 type WriterCommand = components["schemas"]["WriterCommand"];
 type WriterState = components["schemas"]["WriterState"];
+export type TradeWriterMode="fresh"|"take"|"paired";
+const leaseMarginMs=90_000;
 type WriterRequest =
   | {operation:"writer"; body:components["schemas"]["SignedWriterCommand"]}
   | {operation:"execute"; body:components["schemas"]["WriterExecution"]; event:string};
@@ -63,7 +65,7 @@ export class WriterSession {
     this.device=options.device?.slice()??crypto.getRandomValues(new Uint8Array(32));
     this.publicKey=hex(ed25519.getPublicKey(this.device));
   }
-  owns(state: WriterState) {
+  private owns(state: WriterState) {
     return state.device === this.publicKey;
   }
   private signed(
@@ -155,10 +157,76 @@ export class WriterSession {
     }
     return result;
   }
-  dispatchFence(operation?:string,minRemainingMs=0){
+  dispatchFence(operation?:string){
+    return this.fence(operation,0);
+  }
+  private fence(operation:string|undefined,margin:number){
     const view=this.view;
-    if(this.closed||!view?.owned||(view.operationID?view.operationID!==operation:Date.parse(view.expiresAt)<=Date.now()+minRemainingMs))return;
+    if(this.closed||!view?.owned||(view.operationID?view.operationID!==operation:Date.parse(view.expiresAt)<=Date.now()+margin))return;
     return view.fence;
+  }
+  private current(journal:FinancialJournal){
+    return !this.closed&&this.options.journal?.()===journal;
+  }
+  private matches(status:Pick<WriterState,"fence"|"expires_at"|"active_operation">){
+    return this.view?.fence===status.fence&&this.view.expiresAt===status.expires_at&&
+      (this.view.operationID??"")===status.active_operation;
+  }
+  private inScope(submit:SubmitRecord){
+    const {member}=submit.funding??submit.payment,scope=this.options.scope;
+    return !!scope&&submit.protocol==="arket.market.v1"&&member.id===scope.trade_id&&member.generation===scope.generation;
+  }
+  // Reconciliation clears an observed operation. A concurrent completion can
+  // change its fence, in which case only a fresh status can describe the result.
+  private async clearObserved(journal:FinancialJournal,fence:string,id:string,request:Submit){
+    try{
+      return await this.command("reconcile",fence,id,"submit",recoveryDigest(request));
+    }catch(error){
+      if(!this.current(journal)||(error as {code?:string})?.code!=="writer_stale")throw error;
+      return this.status();
+    }
+  }
+  // The margin applies when starting work. A pairing already in progress
+  // and an active operation can continue under their exact dispatch fence.
+  async acquire(operation?:string,mode?:TradeWriterMode){
+    const journal=this.options.journal?.();
+    if(!journal||!this.options.scope)return false;
+    await this.waitReconcile();
+    if(!this.current(journal))return false;
+    if(mode!=="take"&&this.fence(operation,mode==="paired"?0:leaseMarginMs))return true;
+    // A new contribution normally has no writer yet. Only this speculative
+    // claim can fall back to reading an existing fence.
+    if(mode==="fresh"){
+      try{
+        await this.command("claim","0");
+        return this.current(journal)&&!!this.dispatchFence(operation);
+      }catch(error){
+        if(!this.current(journal)||(error as {code?:string}).code!=="writer_stale")throw error;
+      }
+    }
+    let status=await this.status();
+    if(!this.current(journal)||!this.matches(status))return false;
+    const id=status.active_operation;
+    if(id){
+      if(mode==="take"&&id!==operation)return false;
+      if(mode==="take"&&this.dispatchFence(operation))return true;
+      const [observed,submit]=await Promise.all([journal.saved(id,"observed"),journal.saved(id,"submit")]);
+      if(!this.current(journal)||!this.matches(status))return false;
+      if(submit?.stage==="submit"&&this.inScope(submit)){
+        if(observed?.stage==="observed"&&observed.arkTxid===id){
+          status=await this.clearObserved(journal,status.fence,id,submit.request);
+          if(!this.current(journal)||!this.matches(status))return false;
+        }else if(id===operation&&!this.owns(status)&&Date.parse(status.expires_at)<=Date.now()){
+          await this.command("resume",status.fence,id,"submit",recoveryDigest(submit.request));
+          return this.current(journal)&&!!this.dispatchFence(operation);
+        }
+      }
+    }
+    if(!status.active_operation&&!this.fence(operation,leaseMarginMs)){
+      if(status.device&&!this.owns(status)&&Date.parse(status.expires_at)>Date.now())return false;
+      await this.command("claim",status.fence);
+    }
+    return this.current(journal)&&!!this.dispatchFence(operation);
   }
   async command(action:"status"|"claim"|"release"|"resume"|"reconcile"|"cancel",expectedFence:string,operationID="",phase:WriterCommand["phase"]="",digest="") {
     const order=++this.requestOrder;
@@ -181,8 +249,8 @@ export class WriterSession {
   status() {
     return this.command("status", "0");
   }
-  async claim(state?:WriterState) {
-    state ??= await this.status();
+  async claim() {
+    const state=await this.status();
     return this.command("claim", state.fence);
   }
   async release() {
@@ -224,11 +292,25 @@ export class WriterSession {
   unavailable(){clearTimeout(this.timer);this.view=undefined;if(!this.closed)this.options.publish?.(undefined);}
   close(){this.closed=true;clearTimeout(this.timer);this.cleared.clear();this.device.fill(0);}
   async waitReconcile(){if(this.clearing)await this.clearing;}
-  takeReconciled(operation:string){
+  private takeReconciled(operation:string){
     const result=this.reconciled;
     if(this.closed||result?.operation!==operation||result.order!==this.requestOrder||this.view?.fence!==result.state.fence)return;
     this.reconciled=undefined;
     return result.state;
+  }
+  // A winning take may release its idle lease. A losing take can still use
+  // that lease for its return. Never release a later operation's fence.
+  async observedTake(operation:string,request:Submit){
+    const journal=this.options.journal?.();
+    if(!journal||!this.options.scope)return;
+    await this.waitReconcile();
+    if(!this.current(journal))return;
+    let status=this.takeReconciled(operation)??await this.status();
+    if(!this.current(journal)||!this.matches(status))return;
+    if(status.active_operation===operation)
+      status=await this.clearObserved(journal,status.fence,operation,request);
+    const idle=()=>this.current(journal)&&this.matches(status)&&this.dispatchFence()===status.fence;
+    if(idle())return async()=>{if(idle())await this.command("release",status.fence);};
   }
   // One bounded administrative pass, independent of the financial queue. A
   // journal replacement requests another pass rather than borrowing old results.
@@ -241,31 +323,23 @@ export class WriterSession {
     const completed=[...journal.operations.values()].filter(op=>{
       if(!op.stages.has("observed")||this.cleared.has(op.id))return false;
       const submit=op.stages.get("submit");
-      const terms=submit?.stage==="submit"?(submit.funding??submit.payment):undefined;
-      return terms?.member.id===scope.trade_id&&terms.member.generation===scope.generation;
+      return submit?.stage==="submit"&&this.inScope(submit);
     });
     if(!completed.length)return;
-    const current=()=>!this.closed&&this.options.journal?.()===journal;
+    const current=()=>this.current(journal);
     this.clearing=(async()=>{
-      const known=this.view?.owned&&this.view.operationID&&completed.some(op=>op.id===this.view!.operationID)
-        ? {fence:this.view.fence,active_operation:this.view.operationID}
-        : undefined;
-      const status=known??await this.status();if(!current())return;
+      const view=this.view;
+      const status=view?.owned&&view.operationID&&completed.some(op=>op.id===view.operationID)
+        ? {fence:view.fence,active_operation:view.operationID,expires_at:view.expiresAt}
+        : await this.status();
+      if(!current()||!this.matches(status))return;
       for(const operation of completed)if(operation.id!==status.active_operation)this.cleared.add(operation.id);
       if(!completed.some(op=>op.id===status.active_operation))return;
       const id=status.active_operation;
       const saved=await journal.saved(id,"submit");
-      if(!current()||saved?.stage!=="submit")return;
-      try{
-        await this.command("reconcile",status.fence,id,"submit",recoveryDigest(saved.request));
-        if(current())this.cleared.add(id);
-      }catch(error){
-        if(!current()||(error as {code?:string})?.code!=="writer_stale")throw error;
-        // Another device may have completed this same observed operation after
-        // our status read. Refresh display state once; issue no new authority.
-        const latest=await this.status();
-        if(current()&&latest.active_operation!==id)this.cleared.add(id);
-      }
+      if(!current()||!this.matches(status)||saved?.stage!=="submit"||!this.inScope(saved))return;
+      const latest=await this.clearObserved(journal,status.fence,id,saved.request);
+      if(current()&&latest.active_operation!==id)this.cleared.add(id);
     })().catch(()=>{ /* Exact observation remains visible; explicit checking can retry. */ })
       .finally(()=>{
         this.clearing=undefined;

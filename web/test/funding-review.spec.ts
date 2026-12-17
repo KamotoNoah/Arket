@@ -19,9 +19,9 @@ test("funding reviews recheck eligibility before and after wallet preparation",a
   await check("clock-entry",{calls:[],preparations:0,confirm:false});
   await check("clock",{calls:[],preparations:0});
   await check("clock-preparing",{calls:[],preparations:1});
-  for(const scenario of ["return-open","clock-return","return-preparing","clock-return-preparing","return-retry"] as const){
+  for(const scenario of ["return-open","return-seller","clock-return","return-preparing","clock-return-preparing","return-retry"] as const){
    const calls=scenario==="return-retry"?["cancel_early"]:[];
-   const preparations=scenario==="return-open"||scenario==="clock-return"?0:1;
+   const preparations=scenario==="return-open"||scenario==="return-seller"||scenario==="clock-return"?0:1;
    await check(scenario,{before:{calls,preparations},calls:[...calls,"closure"],preparations:preparations+1});
   }
   for(const changed of ["terms","session","actor","pending","removed"] as const)await check(changed,{calls:[],preparations:1});

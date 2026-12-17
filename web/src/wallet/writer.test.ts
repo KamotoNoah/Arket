@@ -25,10 +25,12 @@ function tradeScope(keys:WalletKeys) {
   const trade_id=crypto.randomUUID();
   return {trade_id,generation:crypto.randomUUID(),actor:tradeActor(keys,trade_id),authority:hex(schnorr.getPublicKey(signer))};
 }
-function observedTrade(scope:ReturnType<typeof tradeScope>){
+function savedTrade(scope:ReturnType<typeof tradeScope>,observed=true){
   const submit={stage:"submit",protocol:"arket.market.v1",request,payment:{member:{id:scope.trade_id,generation:scope.generation}}};
-  return {operations:new Map([["saved",{id:"saved",stages:new Map<string,unknown>([["submit",submit],["observed",{}]])}]]),
-    saved:async()=>submit,invalidateFinalize(){}} as unknown as import("./financial").FinancialJournal;
+  const stages=new Map<string,unknown>([["submit",submit]]);
+  if(observed)stages.set("observed",{stage:"observed",arkTxid:"saved"});
+  return {operations:new Map([["saved",{id:"saved",stages}]]),
+    saved:async(id:string,stage:string)=>id==="saved"?stages.get(stage):undefined,invalidateFinalize(){}} as unknown as import("./financial").FinancialJournal;
 }
 const finalRequest={arkTxid:"01".repeat(32),finalCheckpointTxs:["fixture"]};
 const savedPhase=(keys:WalletKeys,id="01".repeat(32),stage:"submit"|"finalize"="submit")=>
@@ -132,7 +134,7 @@ test("submit and finalize dispatch preparation each need one coordinator wait", 
 
 test("reloading an already-cleared exact effect does not issue another reconciliation",async()=>{
   const keys=deriveKeys(newPhrase()),original=serviceReply,scope=tradeScope(keys);
-  const journal=observedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
   const actions:string[]=[];
   serviceReply=async(_url,options)=>{
     const {command}=JSON.parse(options!.body as string);actions.push(command.action);
@@ -232,7 +234,7 @@ test("writer reconciliation coalesces hints and rejects a journal replaced durin
   const keys=deriveKeys(newPhrase()),original=serviceReply,actions:string[]=[];
   let enter!:()=>void,release!:()=>void;
   const entered=new Promise<void>(r=>{enter=r;}),held=new Promise<void>(r=>{release=r;});
-  const scope=tradeScope(keys),old=observedTrade(scope),saved=old.saved.bind(old);
+  const scope=tradeScope(keys),old=savedTrade(scope),saved=old.saved.bind(old);
   old.saved=async(...args)=>{enter();await held;return saved(...args);};
   let journal:typeof old|undefined=old;
   serviceReply=async(_url,options)=>{
@@ -263,7 +265,7 @@ test("closing a writer during a lost dispatch reply forbids its transport retry"
 test("another device completing during reconciliation refreshes the stale active-fence view without another effect",async()=>{
   const keys=deriveKeys(newPhrase()),original=serviceReply,actions:string[]=[];
   let view:import("./types").WalletState["writer"];
-  const scope=tradeScope(keys),journal=observedTrade(scope);
+  const scope=tradeScope(keys),journal=savedTrade(scope);
   serviceReply=async(_url,options)=>{
     const {command}=JSON.parse(options!.body as string);actions.push(command.action);
     if(command.action==="reconcile")return Response.json({code:"writer_stale",message:"The active operation or writer fence changed."},{status:409});
@@ -463,9 +465,62 @@ test("exact service bytes commit before dispatch and survive concurrent metadata
  }finally{IDBObjectStore.prototype.put=put;serviceReply=original;client.close();keys.coordination.fill(0);keys.recovery.fill(0);keys.lifecycles.fill(0);}
 });
 
-test("claim reuses the observed fence with one status read; stale CAS is not retried",async()=>{
+test("account claim uses one status read and stops on a competing fence",async()=>{
  const keys=deriveKeys(newPhrase()),writer=session(keys),calls:string[]=[],original=serviceReply;
  serviceReply=async(_op,options)=>{const {command}=JSON.parse(String(options?.body));calls.push(command.action);if(command.action==="claim"){assert.equal(command.expected_fence,"7");return Response.json({code:"writer_stale",message:"Another device claimed the fence."},{status:409});}return Response.json({fence:"7",active_operation:"",device:"",expires_at:new Date(0).toISOString()});};
- try{const status=await writer.status();await assert.rejects(writer.claim(status),/Another device/);assert.deepEqual(calls,["status","claim"]);}
+ try{await assert.rejects(writer.claim(),/Another device/);assert.deepEqual(calls,["status","claim"]);}
  finally{serviceReply=original;writer.close();}
 });
+
+test("an expired writer can only resume the exact saved operation in its own generation",async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
+  let journal=savedTrade({...scope,generation:crypto.randomUUID()},false);
+  const writer=session(keys,{scope,journal:()=>journal});
+  const actions:string[]=[];
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action);
+    const state={device:"other",fence:"7",expires_at:new Date(0).toISOString(),active_operation:"saved"};
+    if(command.action==="status")return Response.json(state);
+    assert.equal(command.action,"resume");
+    assert.equal(command.expected_fence,"7");
+    assert.equal(command.operation_id,"saved");
+    assert.equal(command.phase,"submit");
+    assert.equal(command.digest,hex(sha256(new TextEncoder().encode(JSON.stringify(request)))));
+    return Response.json({...state,device:command.device,fence:"8",expires_at:new Date(Date.now()+120_000).toISOString()});
+  };
+  try{
+    assert.equal(await writer.acquire("other","take"),false);
+    assert.equal(await writer.acquire("saved","take"),false);
+    journal=savedTrade(scope,false);
+    assert.equal(await writer.acquire("saved","take"),true);
+    assert.equal(writer.dispatchFence("saved"),"8");
+    assert.equal(writer.dispatchFence("other"),undefined);
+    assert.deepEqual(actions,["status","status","status","resume"]);
+  }finally{serviceReply=original;writer.close();}
+});
+
+for(const change of ["unchanged","renewed","reclaimed"]){
+test(`a take releases only its original idle lease after reconciliation: ${change}`,async()=>{
+  const keys=deriveKeys(newPhrase()),scope=tradeScope(keys),original=serviceReply;
+  const journal=savedTrade(scope),writer=session(keys,{scope,journal:()=>journal});
+  const actions:string[]=[],expiry=Date.now()+120_000;
+  serviceReply=async(_url,options)=>{
+    const {command}=JSON.parse(options!.body as string);
+    actions.push(command.action);
+    return Response.json({device:command.device,fence:actions.length===3&&change==="reclaimed"?"8":"7",
+      expires_at:new Date(expiry+(actions.length===3&&change==="renewed"?60_000:0)).toISOString(),
+      active_operation:actions.length===1?"saved":""});
+  };
+  try{
+    writer.reconcile();
+    const release=await writer.observedTake("saved",request);
+    assert.ok(release);
+    assert.equal(writer.dispatchFence(),"7");
+    await writer.status();
+    await release();
+    assert.equal(writer.dispatchFence(),change==="reclaimed"?"8":"7");
+    assert.deepEqual(actions,["status","reconcile","status",...change==="unchanged"?["release"]:[]]);
+  }finally{serviceReply=original;writer.close();}
+});
+}

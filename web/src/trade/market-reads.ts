@@ -24,57 +24,12 @@ export function tradeUpdateTarget(action:string){
   }
 }
 
-export function tradeDetailReads(load: (id: string) => Promise<Trade>, current: () => boolean) {
-  const pending = new Map<string, Promise<Trade>>();
-
-  function read(id: string) {
-    const active = pending.get(id);
-    if (active) return active;
-    const work = load(id).then(trade=>checkedTrade(trade,id,"detail")).finally(() => pending.delete(id));
-    pending.set(id, work);
-    return work;
-  }
-
-  function checkScope() {
-    if (!current()) throw new Error("Wallet session changed.");
-  }
-
-  function reached(trade: Trade, target?: DetailTarget) {
-    if (!target) return true;
-    return "revision" in target
-      ? BigInt(trade.revision) >= target.revision
-      : BigInt(trade.event_seq ?? 0) >= target.eventSequence ||
-        (target.unchangedState !== undefined && trade.state === target.unchangedState);
-  }
-
-  async function fresh(id: string, target?: DetailTarget) {
-    checkScope();
-    let trade = await read(id);
-    checkScope();
-    if (!reached(trade, target)) {
-      trade = await read(id);
-      checkScope();
-      if (!reached(trade, target)) throw new Error("Trade update is still loading.");
-    }
-    return trade;
-  }
-
-  async function open(event:TradeDestination, known:Trade|undefined, apply:(trade:Trade)=>void){
-    checkScope();
-    // A reply may join a read started before the dispute. Accept the state
-    // it refers to or a later trade change, even for a shared read.
-    const target="seq" in event?{
-      eventSequence:BigInt(event.seq),
-      unchangedState:tradeUpdateTarget(event.action)==="details"?undefined:event.state,
-    }:undefined;
-    if(known&&(!target||known.details&&reached(known,target)))return known;
-    const trade=await fresh(event.trade_id,target);
-    checkScope();
-    apply(trade);
-    return trade;
-  }
-
-  return {open,fresh};
+function reached(trade: Trade, target?: DetailTarget) {
+  if (!target) return true;
+  return "revision" in target
+    ? BigInt(trade.revision) >= target.revision
+    : BigInt(trade.event_seq ?? 0) >= target.eventSequence ||
+      (target.unchangedState !== undefined && trade.state === target.unchangedState);
 }
 
 // Coverage lasts for one authenticated pass. The projection survives a
@@ -88,7 +43,7 @@ export function privateTradeReads({pass,projection,previous,load,checkRecipient,
   discovered?:(trade:Trade)=>void;
   accepted?:(trade:Trade)=>void;
 }){
-  const details=tradeDetailReads(id=>load(id,"detail"),pass.current);
+  const pending=new Map<string,Promise<Trade>>();
   const active=new Set<string>(),verified=new Set<string>();
   const toVerify=new Set(previous.filter(row=>!closedTrade(row)).map(row=>row.id));
   let known:Record<string,string>|undefined;
@@ -136,18 +91,44 @@ export function privateTradeReads({pass,projection,previous,load,checkRecipient,
     return projection.hasRevision("detail",id,revision)&&(!toVerify.has(id)||active.has(id)||verified.has(id));
   }
 
-  function observe(id:string,revision:bigint,opened?:(trade:Trade)=>void){
-    const satisfied=()=>covered(id,revision);
-    return pass.refresh("detail:"+id,{revision,satisfied,load:async()=>{
+  function read(id:string){
+    const existing=pending.get(id);
+    if(existing)return existing;
+    const work=load(id,"detail").then(trade=>checkedTrade(trade,id,"detail")).finally(()=>pending.delete(id));
+    pending.set(id,work);
+    return work;
+  }
+
+  function admitted(id:string,target?:DetailTarget){
+    if(!pass.current())throw new Error("Wallet session changed.");
+    if(target&&"revision" in target)return covered(id,target.revision)?projection.get(id):undefined;
+    const trade=projection.get(id);
+    if(trade&&projection.hasRevision("detail",id)&&reached(trade,target))return trade;
+  }
+
+  // An action reply or snapshot can overtake a shared read. Check the admitted
+  // row against this caller's target before retrying or reporting a failure.
+  async function fresh(id:string,target?:DetailTarget){
+    for(let attempt=0;attempt<2;attempt++){
+      let trade:Trade;
       try{
-        const trade=await details.fresh(id,{revision});
-        if(!pass.current())return;
-        publish(trade);
-        if(!satisfied())throw new Error("Trade update is still loading.");
-        opened?.(trade);
+        trade=await read(id);
       }catch(error){
-        if(pass.current()&&!satisfied())throw error;
+        const current=admitted(id,target);
+        if(current)return current;
+        throw error;
       }
+      if(reached(trade,target))publish(trade);
+      const current=admitted(id,target);
+      if(current)return current;
+    }
+    throw new Error("Trade update is still loading.");
+  }
+
+  function observe(id:string,revision:bigint,opened?:(trade:Trade)=>void){
+    return pass.refresh("detail:"+id,{revision,satisfied:()=>covered(id,revision),load:async()=>{
+      const trade=await fresh(id,{revision});
+      if(pass.current())opened?.(trade);
     }});
   }
 
@@ -216,9 +197,21 @@ export function privateTradeReads({pass,projection,previous,load,checkRecipient,
       (!active.has(id)||projection.recipientTarget(id)!==undefined));
   }
 
-  function open(event:TradeDestination){
-    const known=!("seq" in event)||projection.hasRevision("detail",event.trade_id)?projection.get(event.trade_id):undefined;
-    return details.open(event,known,publish);
+  async function open(event:TradeDestination){
+    const id=event.trade_id;
+    // A saved room can open from the display cache. A trade update needs
+    // authenticated details at its sequence or the state of a non-trade change.
+    const target="seq" in event?{
+      eventSequence:BigInt(event.seq),
+      unchangedState:tradeUpdateTarget(event.action)==="details"?undefined:event.state,
+    }:undefined;
+    const current=admitted(id,target);
+    if(current)return current;
+    if(!target){
+      const saved=projection.get(id);
+      if(saved)return saved;
+    }
+    return fresh(id,target);
   }
   return {priority,page,known:()=>known,reconcile,recipient,changed,observe,open,publish};
 }

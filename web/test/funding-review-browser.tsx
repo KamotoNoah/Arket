@@ -8,7 +8,7 @@ import {wallet} from "../src/wallet/client";
 import {FinancialPending,PublishRefusal} from "../src/wallet/types";
 
 export type Scenario="live"|"expired"|"clock-entry"|"clock"|"preparing"|"clock-preparing"|"terms"|"session"|"actor"|
- "return-open"|"clock-return"|"return-preparing"|"clock-return-preparing"|"return-retry"|
+ "return-open"|"return-seller"|"clock-return"|"return-preparing"|"clock-return-preparing"|"return-retry"|
  "retry"|"receive"|"receive-expired"|"reserved"|"pending"|"match"|"reprice"|"removed"|
  "take-receive"|"take-revision"|"take-terms"|"take-session"|"take-actor"|"take-hidden"|"take-shortfall"|"take-repriced"|"take-unavailable"|"take-rate-error";
 
@@ -17,7 +17,8 @@ export async function fundingReviewProbe(scenario:Scenario){
  wallet.lock();
  const taking=scenario.startsWith("take-")||scenario==="match"||scenario==="reprice"||scenario==="removed";
  const returning=scenario.includes("return");
- const {trade,state,actor}=labFixture(returning?{scene:"matched",maker:"seller",viewer:"buyer"}:
+ const sellerReturn=scenario==="return-seller";
+ const {trade,state,actor}=labFixture(sellerReturn?{scene:"matched",maker:"buyer",viewer:"seller"}:returning?{scene:"matched",maker:"seller",viewer:"buyer"}:
   taking?{scene:"listed",maker:"seller",viewer:"buyer"}:{scene:"draft",maker:"buyer",viewer:"buyer"});
  const terms=details(trade),expiry=(returning?terms.fundingDeadline!:terms.draftExpiresAt!)*1000;
  const host=document.createElement("div");document.body.append(host);
@@ -76,7 +77,7 @@ export async function fundingReviewProbe(scenario:Scenario){
    await show();
    await click("Cancel trade");
    const penalty="Cancel and pay 5,000 sats";
-   if(scenario==="return-open"){
+   if(scenario==="return-open"||sellerReturn){
     now=expiry;
     await show();
     if(!button(penalty)?.disabled)throw Error("Stale cancellation still available.");
@@ -92,8 +93,11 @@ export async function fundingReviewProbe(scenario:Scenario){
    await show();
    const before={calls:[...calls],preparations};
    await click(preparations?"Review return again":"Recover locked funds");
-   const review=document.querySelector("dialog[open]")?.textContent;
-   if(button(penalty)||!review?.includes("Your contribution returned5,000 sats")||
+   const dialog=document.querySelector("dialog[open]"),review=dialog?.textContent;
+   const amount=sellerReturn?"105,000":"5,000";
+   const outputs=dialog?.querySelectorAll('[data-signing-node="output"]');
+   if(outputs?.length!==1||!outputs[0].textContent?.includes(`To ${sellerReturn?"seller":"buyer"}${amount} sats`))throw Error("Wrong return diagram: "+review);
+   if(button(penalty)||!review?.includes(`Your contribution returned${amount} sats`)||
       !review.includes("Your share of the maker’s deposit2,500 sats"))throw Error("Missing full return review: "+review);
    await click("Return my funds");
    return {before,calls,preparations};

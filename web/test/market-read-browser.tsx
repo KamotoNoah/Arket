@@ -759,7 +759,8 @@ export async function staleMakerProbe(){
    source:"peer",viewer_role:"buyer",occurred_at:new Date().toISOString()});
   await act(async()=>recent.resolve(matched));
   await until(()=>host.textContent==="matched").catch(()=>{throw Error("Room: "+host.textContent+" list="+market.activityTrades[0]?.state+" error="+market.error);});
-  await act(async()=>detail.resolve(matched));
+  // The shared retry started before the match and still returns the old offer.
+  await act(async()=>detail.resolve(listed));
   return {opened:(await open).revision,reads,room:host.textContent};
  }finally{await act(async()=>root.unmount());host.remove();}
 }

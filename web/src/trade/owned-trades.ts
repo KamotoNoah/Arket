@@ -1,6 +1,7 @@
 import type {Trade} from "../protocol";
 import type {TradeView} from "./storage";
 import {followUpFor} from "./follow-up";
+import {sameReviewTerms} from "./lifecycle";
 
 type Source = "cache" | "active" | "page" | "recent" | "detail";
 type Entry = {
@@ -113,17 +114,24 @@ export function ownedTrades(options:{
     // snapshot may omit details already supplied by the active page.
     const accepted=new Map<string,Entry>();
     const retries:Entry[]=[];
+    let sequences:[Entry,Trade][]|undefined;
     for(const trade of incoming){
       if(source==="recent"&&!trade.details&&!hasRevision("detail",trade.id,BigInt(trade.revision)))
         throw new Error("Missing recent trade details.");
       const prior=accepted.get(trade.id)??rows.get(trade.id);
       const next=admit(source,trade,prior);
       if(next)accepted.set(trade.id,next);
+      else if(source==="detail"&&prior?.confirmed&&!prior.trade.event_seq&&trade.event_seq&&sameReviewTerms(prior.trade,trade))
+        (sequences??=[]).push([prior,trade]);
       else if(source!=="cache"&&prior?.recoverable&&!prior.notified&&trade.revision===prior.trade.revision&&
         trade.state===prior.trade.state&&trade.details===prior.trade.details)retries.push(prior);
     }
     for(const entry of retries)if(!accepted.has(entry.trade.id))notify(entry);
-    if(!accepted.size)return false;
+    if(!accepted.size&&!sequences)return false;
+    // Active snapshots omit the event sequence. Keep the admitted terms and
+    // any in-flight worker notification when a detail read supplies it.
+    if(sequences)for(const [entry,trade] of sequences)
+      entry.trade={...entry.trade,event_seq:trade.event_seq,event_at:trade.event_at};
     for(const [id,entry] of accepted){
       rows.set(id,entry);
       if(source!=="cache")ids.add(id);
@@ -135,7 +143,7 @@ export function ownedTrades(options:{
     }
     if(source!=="cache")remember([...accepted.values()].map(entry=>entry.trade));
     options.publish([...rows.values()].map(entry=>entry.trade).sort((a,b)=>a.id.localeCompare(b.id)));
-    return true;
+    return accepted.size>0;
   }
 
   // The selected row can also be a public offer or a cached room locator.

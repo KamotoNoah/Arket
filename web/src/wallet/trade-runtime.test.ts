@@ -1485,7 +1485,7 @@ for(const mode of ["restored","fresh","lost reply","missing receipt","missing lo
  }
 });
 
-test("an attempted take with an idle writer resumes the saved operation",async()=>{
+for(const competing of [false,true])test(`an attempted take claims the idle writer once with its observed fence: competing device ${competing}`,async()=>{
  const keys=deriveKeys(newPhrase()),id=crypto.randomUUID(),{actor}=tradeIdentity(keys,id);
  const generation=crypto.randomUUID(),device=crypto.getRandomValues(new Uint8Array(32));
  const trade={id,revision:"1",state:"listed",details:JSON.stringify({generation,directFunding:{fundingWindow:7200}})} as Trade;
@@ -1495,14 +1495,21 @@ test("an attempted take with an idle writer resumes the saved operation",async()
  tx.addOutput({script:Uint8Array.of(0x6a),amount:0n});
  const operation=tx.id;
  const command:TradeCommand={command_id:crypto.randomUUID(),expected_revision:"1",actor,trade_id:id,action:"match",network:NETWORK,coordinator:COORDINATOR,payload:JSON.stringify({take:{},operation})};
- await writeCommand({id:command.command_id,status:"pending",signed:{command,signature:""}},()=>{});
- const submit={stage:"submit",request:{signedArkTx:psbtString(tx)},funding:{member:{id,actor},snapshot:trade}};
+ const saved:SavedCommand={id:command.command_id,status:"pending",signed:{command,signature:""}};
+ await writeCommand(saved,()=>{});
+ const submit={stage:"submit",protocol:"arket.market.v1",request:{signedArkTx:psbtString(tx)},funding:{member:{id,actor,generation},snapshot:trade}};
+ const actions:string[]=[];
  const channel=serviceUnit(async(op,options)=>{
   if(op==="take")return Response.json({state:"prepared",otherWinner:false});
   if(op==="receipt")return Response.json({}, {status:404});
   assert.equal(op,"writer");
-  const claimed=JSON.parse(options.body as string).command.action==="claim";
-  return Response.json({device:claimed?hex(ed25519.getPublicKey(device)):"",fence:claimed?"2":"1",active_operation:"",expires_at:new Date(claimed?Date.now()+120000:0).toISOString()});
+  const {command:writer}=JSON.parse(options.body as string);
+  actions.push(writer.action);
+  if(writer.action==="status")return Response.json({device:"",fence:"1",active_operation:"",expires_at:""});
+  assert.equal(writer.action,"claim");
+  assert.equal(writer.expected_fence,"1");
+  if(competing)return Response.json({code:"writer_stale",message:"Another device claimed this fence."},{status:409});
+  return Response.json({device:hex(ed25519.getPublicKey(device)),fence:"2",active_operation:"",expires_at:new Date(Date.now()+120000).toISOString()});
  });
  channel.grant=async()=>{};
  const resumed:string[]=[];
@@ -1510,8 +1517,10 @@ test("an attempted take with an idle writer resumes the saved operation",async()
   journal:{invalidateFinalize(){},operations:new Map(),saved:async()=>submit,phase:async()=>({record:{dispatch:{state:"attempted"}}}),observe:async()=>false},
   reservationsKnown:()=>true,progress(){},access:async()=>channel} as unknown as Parameters<typeof tradeSession>[0]);
  try{
-  await assert.rejects(session.action({trade:trade,action:"match"}),/Checking your saved contribution/);
-  assert.deepEqual(resumed,[operation]);
+  await assert.rejects(session.action({trade,action:"match"}),competing?{code:"writer_stale"}:/Checking your saved contribution/);
+  assert.deepEqual(actions,["status","claim"]);
+  assert.deepEqual(resumed,competing?[]:[operation]);
+  assert.deepEqual(await read<SavedCommand>("commands",saved.id),saved);
  }finally{session.close();}
 });
 
