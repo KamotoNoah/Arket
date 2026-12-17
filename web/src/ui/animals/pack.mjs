@@ -2,7 +2,7 @@ import { PORTRAIT_COUNT } from "./catalog.mjs";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 const PACK_SHA256 =
-  "12657fef5d49a376ab0aa2b25ca26f64228fdb0018274f8bcccf3184912f3968";
+  "ccc788695caf010dbabb86d560c83e4e43e732400a3b46156688e619abb3a149";
 
 function parsePack(buffer) {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 12)

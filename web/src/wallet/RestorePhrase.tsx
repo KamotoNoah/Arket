@@ -20,7 +20,7 @@ function problem(words: string[]): Problem | undefined {
     return { message: "The words are recognized, but the phrase doesn’t pass its checksum. Check the words and their order." };
 }
 
-export function RestorePhrase({ initial, shown, onShow, onContinue }: {
+export default function RestorePhrase({ initial, shown, onShow, onContinue }: {
   initial: string;
   shown: boolean;
   onShow: (shown: boolean) => void;
@@ -82,7 +82,7 @@ export function RestorePhrase({ initial, shown, onShow, onContinue }: {
     <div className="restore-grid" role="group" aria-label="Recovery phrase" aria-describedby={instructions} id={grid}>
       {words.map((word, index) => <label key={index} className="restore-word">
         <span aria-hidden="true">{index + 1}</span>
-        <input ref={node => {fields.current[index] = node;}} data-setup-focus={index === 0 ? "" : undefined}
+        <input ref={node => {fields.current[index] = node;}} autoFocus={index === 0}
           type={shown ? "text" : "password"} autoComplete="off" autoCapitalize="none" spellCheck={false} autoCorrect="off"
           aria-label={`Word ${index + 1}`} aria-invalid={error?.index === index}
           aria-describedby={error?.index === index ? message : undefined}

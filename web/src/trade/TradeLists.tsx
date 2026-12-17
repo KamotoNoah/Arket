@@ -3,12 +3,12 @@ import {ArrowUpDown,ChevronDown,ChevronRight,Clock3,Handshake,Settings2,SlidersH
 import {MarketArrow,marketArrowPress} from "../ui/MarketArrow";
 import {ActivityDays,ActivityTime} from "../ui/ActivityDates";
 import type {Trade} from "../protocol";
-import {fiat,sats} from "../protocol";
+import {sats} from "../protocol";
 import {activeSignerAfter} from "../deployment";
 import {Button,Dialog,Empty,HelpTip,Notice} from "../ui/controls";
 import {Persona} from "../ui/Persona";
 import {freshRate} from "./rates";
-import {quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
+import {fiat,quotedOfferRange,type ExchangeRate,currencies,paymentMethod,paymentMethods,inactiveDraft,expiredOffer,premiumPercent} from "./catalog";
 import type {TradeDetails} from "./model";
 import {ListingClock} from "./TradeNavigation";
 import {participantRole} from "./lifecycle";

@@ -76,10 +76,10 @@ export async function walletSession(){
       document.dispatchEvent(new Event("visibilitychange"));
     },
     async signOut(){
-      const {WalletPanel}=await import("../src/wallet/WalletPanel");
+      const {useWalletAccess}=await import("../src/wallet/WalletAccess");
       await prepareVault();
       await wallet.logout().catch(()=>{});
-      function Panel(){return <WalletPanel state={useWallet()} hideAmounts={false} onToggleAmounts={()=>{}} view="wallet" settingsSection="menu" onSettings={()=>{}} onMarket={()=>{}}/>;}
+      function Panel(){return useWalletAccess(useWallet(),true).setup;}
       createRoot(document.body.appendChild(document.createElement("main"))).render(<Panel/>);
       return !!(await loadVault());
     },
@@ -87,7 +87,7 @@ export async function walletSession(){
 }
 
 export async function walletScreen(mode:"phrase"|"lock"|"pay"|"unlock"|"settling",enrolled=true,holdStatus=false){
-  const [{WalletPanel},{wallet}]=await Promise.all([import("../src/wallet/WalletPanel"),import("../src/wallet/client")]);
+  const [{WalletPanel},{wallet},{useWalletAccess}]=await Promise.all([import("../src/wallet/WalletPanel"),import("../src/wallet/client"),import("../src/wallet/WalletAccess")]);
   const words=Array.from({length:12},(_,i)=>"fixture"+i).join(" ");
   let enabled=mode==="unlock",prompts=0,created=false;
   let releaseStatus!:()=>void;
@@ -117,7 +117,8 @@ export async function walletScreen(mode:"phrase"|"lock"|"pay"|"unlock"|"settling
       {status:"unlocked",connected:true,address:"tark1own",accountID:"fixture",sessionActor:"session",totalSats:"12000",availableSats:"12000",
         withdrawal:withdrawal?{id:"prior",phase:"paused",stage:"Waiting on a saved withdrawal"}:undefined};
     const [hidden, setHidden] = useState(false);
-    return <WalletPanel state={state} hideAmounts={hidden} onToggleAmounts={()=>setHidden(!hidden)} view={!locked&&mode==="lock"?"settings":"wallet"} settingsSection={mode==="lock"?"lock":"menu"} onSettings={()=>{}} onMarket={()=>{}}/>;
+    const access=useWalletAccess(state,true);
+    return access.setup??<WalletPanel state={state} hideAmounts={hidden} onToggleAmounts={()=>setHidden(!hidden)} view={!locked&&mode==="lock"?"settings":"wallet"} settingsSection={mode==="lock"?"lock":"menu"} onSettings={()=>{}} onMarket={()=>{}}/>;
   }
   createRoot(document.body.appendChild(document.createElement("main"))).render(<Wallet/>);
   return {words,trace,releaseStatus,settle:()=>settled(),stats:()=>({prompts,enabled,created})};

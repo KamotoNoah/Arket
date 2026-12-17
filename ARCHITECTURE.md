@@ -1280,4 +1280,7 @@ metadata counters and windows in memory with zero diagnostic storage transaction
 binary (`bin/arket`), verifier assets and notices. The relay and PostgreSQL run
 as separate prerequisites. Keys, accounts and databases stay outside the bundle. Entry HTML and the unhashed verifier revalidate; hashed
 assets are immutable across deployments and served with precompressed Brotli/gzip sidecars
-(`scripts/compress-web.mjs`).
+by the browser build (`web/compress.ts`). Native builds omit these sidecars.
+The page and its module workers share content-hashed chunks so the browser can
+reuse the SDK across isolated execution contexts. Wallet setup loads before
+the market, payment forms and recovery views.

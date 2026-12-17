@@ -14,6 +14,7 @@ func TestFrontendAssetCachePolicy(t *testing.T) {
 	for _, tc := range []struct{ path, cache, encoding string }{
 		{"/assets/app-A1bc_def.js", immutable, "br"},
 		{"/assets/animals-Ab1cdeF9.arkid", immutable, ""},
+		{"/assets/brand/wordmark.svg", "", "br"},
 		{"/assets/currencies/rs.svg", "", "br"},
 		{"/wasm_exec.js", "no-cache", "br"},
 		{"/exit-verify.wasm", "no-cache", "br"},

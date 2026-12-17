@@ -36,7 +36,7 @@ import {
   ArkAddress,
   resolveEventSource
 } from "@arkade-os/sdk";
-import { IndexedDbAssetSwapRepository,type AssetSwapRepository } from "@arkade-os/swap";
+import { IndexedDbAssetSwapRepository,type AssetSwapRepository } from "@arkade-os/swap/repositories/indexedDB";
 import {prepareWithdrawal,sdkWithdrawal} from "./withdrawal";
 import {
   validateFunding,

@@ -8,8 +8,7 @@ import {Button} from "../ui/controls";
 import {tradeTitle,closedTrade,tradeStatus} from "./view";
 import type {TradeDetails} from "./model";
 import {readTradeDetails} from "./lifecycle";
-import {paymentMethod,premiumPercent} from "./catalog";
-import {fiat} from "../protocol";
+import {fiat,paymentMethod,premiumPercent} from "./catalog";
 
 export function TradeWorking({label="Trade action in progress"}:{label?:string}){
   return <div className="trade-working" role="progressbar" aria-label={label}/>;

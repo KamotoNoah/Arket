@@ -17,6 +17,12 @@ test("welcome and locked views do not load the wallet worker before authorizatio
     await page.goto("/");
     await expect(page.getByRole("heading",{name:"A Market on the Ark"})).toBeVisible();
     expect(starts).toBe(0);
+    // Count uncompressed JS so this also catches regressions behind a proxy.
+    const scripts=await page.evaluate(()=>performance.getEntriesByType("resource")
+      .filter(entry=>entry.name.endsWith(".js"))
+      .reduce((total,entry)=>total+(entry as PerformanceResourceTiming).decodedBodySize,0));
+    expect(scripts).toBeGreaterThan(0);
+    expect(scripts).toBeLessThan(400*1024);
     await createWallet(page);
     expect(starts).toBe(1);
     await page.getByRole("button",{name:"Lock wallet",exact:true}).click();

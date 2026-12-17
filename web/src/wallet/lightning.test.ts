@@ -6,6 +6,7 @@ import {Wallet,SingleKey,MnemonicIdentity,InMemoryWalletRepository,InMemoryContr
   RestOperatorProvider,RestIndexerProvider,CSVMultisigTapscript,Transaction,OnchainWallet,serializeExitPackage,ChainTxType,
   ArkAddress,ArkadeContractHandler,type OnchainProvider,type VirtualCoin,type OperatorInfo} from "@arkade-os/sdk";
 import {createSwapClient,InMemoryAssetSwapRepository,restoreSwapRecord,type SwapClient,type CorridorSwapRecord} from "@arkade-os/swap";
+import {getSwapLockedOutpoints} from "@arkade-os/swap/repositories/indexedDB";
 import {
   lightningExitTerms,ReceivingSession,receiveKeys,type ReceivingOptions,lightningExitPolicy,
   prepareCombinedClaim,
@@ -22,6 +23,7 @@ import {relayFixture} from "../../test/relay-fixture";
 import {lightningClientOptions,lightningSolver,fixtureInvoice} from "../../test/lightning-fixture";
 import {sha256} from "@noble/hashes/sha2.js";
 import {arkFixtureInfo} from "../../test/ark-fixture";
+import {receivingSession} from "./receiving";
 
 await import(new URL("../../public/wasm_exec.js",import.meta.url).href);
 const runtime=globalThis as typeof globalThis & {Go:new()=>{importObject:WebAssembly.Imports;run(instance:WebAssembly.Instance):Promise<void>}};
@@ -400,7 +402,47 @@ test("saved outgoing Lightning refund uses its original unilateral CSV after phr
  }finally{await f.close();}
 });
 
-test("resuming a saved Lightning quote checks just the selected payment and honors the reviewed terms",async t=>{
+test("an empty wallet defers Lightning until the first command and concurrent opens share its drive",async t=>{
+ const f=await swapClientFixture(t);
+ await f.client[Symbol.asyncDispose]();
+ await f.store.removeSwapRecord(f.swap.id);
+ const connection={wallet:f.wallet,swaps:f.store,refundMaturity:f.wallet.onchainProvider} as unknown as ReturnType<ReceivingOptions["connection"]>;
+ let state:ReturnType<ReceivingOptions["view"]>={status:"unlocked",connected:true,lightningEnabled:true};
+ const owner=receivingSession({keys:deriveKeys(newPhrase()),connection:()=>connection,connect:async()=>{},view:()=>state,
+   publish:value=>{state=value;},busy:()=>false,refresh:()=>undefined,wakeOutbox:()=>{}});
+ t.after(()=>owner.close());
+ const pages=t.mock.method(f.store,"getSwapRecordsPage");
+ owner.receivingHint();owner.receivingHint();await owner.pending;
+ await owner.restore(new Map());
+ owner.receivingHint();await owner.pending;
+ assert.deepEqual(pages.mock.calls.map(call=>call.arguments[0]),[{limit:1}]);
+ const [first,second]=await Promise.all([owner.open(),owner.open()]);
+ assert.equal(first,second);
+ await first.send({method:"quoteLightning",invoice:"invalid"});
+ assert.equal(state.lightningSend?.phase,"paused");
+ assert.equal(f.sdk.calls.submit.length,0);
+ const reads=pages.mock.callCount();
+ assert.ok(reads>1,"the first command started the SDK");
+ owner.receivingHint();await owner.pending;
+ assert.equal(pages.mock.callCount(),reads);
+});
+
+test("a discarded wallet cannot start a drive after a slow Lightning history check",async t=>{
+ const store=new InMemoryAssetSwapRepository();
+ const connection={swaps:store} as unknown as ReturnType<ReceivingOptions["connection"]>;
+ const owner=receivingSession({keys:deriveKeys(newPhrase()),connection:()=>connection,connect:async()=>{},
+   view:()=>({status:"unlocked",connected:true}),publish:()=>assert.fail(),busy:()=>false,refresh:()=>undefined,wakeOutbox:()=>{}});
+ const started=t.mock.method(ReceivingSession.prototype,"receivingHint");
+ t.mock.method(store,"getSwapRecordsPage",async()=>({items:[{}]}));
+ owner.receivingHint();
+ const opening=owner.open();
+ owner.close();
+ await owner.pending;
+ await assert.rejects(opening,/session changed/);
+ assert.equal(started.mock.callCount(),0);
+});
+
+for(const source of ["local","backup","backup during unlock"])test(`Lightning quote funding authority survives recovery from ${source}`,async t=>{
  const f=await swapClientFixture(t);
  await f.fundWallet(50000);
  await f.start();
@@ -413,14 +455,35 @@ test("resuming a saved Lightning quote checks just the selected payment and hono
  await f.client[Symbol.asyncDispose]();
  const connection={wallet:f.wallet,swaps:f.store,refundMaturity:f.wallet.onchainProvider} as unknown as ReturnType<ReceivingOptions["connection"]>;
  let state:ReturnType<ReceivingOptions["view"]>={status:"unlocked",connected:true,lightningEnabled:true};
- const session=new ReceivingSession({keys:deriveKeys(newPhrase()),connection:()=>connection,connect:async()=>{},view:()=>state,
+ const keys=deriveKeys(newPhrase());
+ const owner=receivingSession({keys,connection:()=>connection,connect:async()=>{},view:()=>state,
    publish:value=>{state=value;},busy:()=>false,refresh:()=>undefined,wakeOutbox:()=>{}});
- t.after(()=>session.close());
- session.receivingHint();await session.pending;
+ t.after(()=>owner.close());
+ const starts=t.mock.method(ReceivingSession.prototype,"receivingHint");
+ if(source!=="backup during unlock")await f.store.removeSwapRecord(f.swap.id);
+ if(source==="local"){
+   owner.receivingHint();await owner.pending;
+ }else{
+   await f.store.removeSwapRecord(quote.id);
+   const saved=await queueRecovery(keys.accountID,keys.recovery,"rfq:"+record.id,{...record});
+   owner.receivingHint();
+   if(source==="backup")await owner.pending;
+   await owner.restore(recoveryHeads(keys.recovery,[saved.event,...saved.parts??[]]));
+ }
+ assert.equal(starts.mock.callCount(),1,"only one drive starts after recovery");
+ assert.equal(state.lightningSend?.id,quote.id,"the subscription resumed without a foreground command");
+ const session=await owner.open();
  const {lightningSend:approved}=await session.details(quote.id);
  assert.ok(approved);assert.equal(approved.fundAmount,1100);
- const pages=t.mock.method(f.store,"getSwapRecordsPage");
  const pay=()=>session.send({method:"payLightning",id:quote.id});
+ if(source!=="local"){
+   assert.equal(approved.recoveryIssue,"attempt_missing");
+   await assert.rejects(getSwapLockedOutpoints(f.store),/no exact attempt/);
+   await pay();
+   assert.equal(f.sdk.calls.submit.length,0);
+   return;
+ }
+ const pages=t.mock.method(f.store,"getSwapRecordsPage");
  state.lightningSend={...approved,fundAmount:1099};
  await assert.rejects(pay(),/payment terms changed/);
  assert.equal(f.sdk.calls.submit.length,0);

@@ -1,65 +1,77 @@
 {
   "purpose": "Original brand artwork identifies payment methods. All brand names and marks belong to their respective owners; their inclusion does not imply endorsement. Generic bank/cash icons do not represent a brand.",
+  "processing": "The original download is identified by sha256. For bitmap assets, processedSha256 identifies the packaged image. ImageMagick 7.1.2-18 reduced bitmaps to fit 64 × 64 pixels with Lanczos filtering. PNGs retain transparency and JPEGs use quality 100 with 4:4:4 sampling.",
   "sources": [
     {
       "id": "wechatpay",
       "asset": "wechatpay.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/wechatpay.png",
-      "sha256": "4ef4ce505e915528d1b739b851c914a54ee96d97d2de1ba02dc6d9110a1a59f1"
+      "sha256": "4ef4ce505e915528d1b739b851c914a54ee96d97d2de1ba02dc6d9110a1a59f1",
+      "processedSha256": "1d83cb2495664ede296e52b7eb2b8942d1496be7b9ba04ed61be0781464e22f0"
     },
     {
       "id": "mercadopago",
       "asset": "mercadopago.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/mercadopago.png",
-      "sha256": "cd03411778ea8198fd9191cc9a62910b43d02ea6fcbefc351946a2e01afa167a"
+      "sha256": "cd03411778ea8198fd9191cc9a62910b43d02ea6fcbefc351946a2e01afa167a",
+      "processedSha256": "825ce4ee53fa49d25a709d7a4de8c5de3d2b8213ea65f84fa26cad225b0321fc"
     },
     {
       "id": "linepay",
       "asset": "linepay.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/linepay.png",
-      "sha256": "fc680c248bf96bc37f909409ae996d634156d3454758e993d8824aa508bfa590"
+      "sha256": "fc680c248bf96bc37f909409ae996d634156d3454758e993d8824aa508bfa590",
+      "processedSha256": "2175dea5f1e15053b4eee4291896f4bbb30995f96803cb8194782b793e95df9d"
     },
     {
       "id": "pouch",
       "asset": "pouch.jpg",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/pouch.jpg",
-      "sha256": "fa899c6f4051fef68949561c781a5bd5ff447298fa54bba8b0dd4dccbca1ebf5"
+      "sha256": "fa899c6f4051fef68949561c781a5bd5ff447298fa54bba8b0dd4dccbca1ebf5",
+      "processedSha256": "f896c255f80c0cf1a67a3098d6cfbf99e2828233b50925f30c06fd587acaa0c6"
     },
     {
       "id": "tinkoff",
       "asset": "tinkoff.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/tinkoff.png",
-      "sha256": "87533060a1bab50db2174b73e500c9d072b88c00d69e32906f09c8e185aa7f69"
+      "sha256": "87533060a1bab50db2174b73e500c9d072b88c00d69e32906f09c8e185aa7f69",
+      "processedSha256": "cb29c7577b5d26fc8d49d945b423abf866bbaa6581f6004b711b2feabc50d1fd"
     },
     {
       "id": "sberbank",
       "asset": "sberbank.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sberbank.png",
-      "sha256": "ec4b5a3035665be15f5237b3439f7fb8c70756f0fddca6d982e7f5493e980943"
+      "sha256": "ec4b5a3035665be15f5237b3439f7fb8c70756f0fddca6d982e7f5493e980943",
+      "processedSha256": "0a17fa1185044e8a62eaa525963a8f19e9325adf4ad627269cda6f7212cf20ff"
     },
     {
       "id": "sbp",
       "asset": "sbp.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/sbp.png",
-      "sha256": "3ddd60dbf35075eb310f063acfe5cabd19ff43da42aae65eeb0c8a44a07677a2"
+      "sha256": "3ddd60dbf35075eb310f063acfe5cabd19ff43da42aae65eeb0c8a44a07677a2",
+      "processedSha256": "ca2e604be7640bae7365ab10bb4ddb8f10fc1158660d70fd087f86b92fd61f48"
     },
     {
       "id": "gopay",
       "asset": "gopay.jpg",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/gopay.jpg",
-      "sha256": "adda08bf30fe5414b8db8c96d830a2051629326b7f2b6d78eed5de6da33ee84e"
+      "sha256": "adda08bf30fe5414b8db8c96d830a2051629326b7f2b6d78eed5de6da33ee84e",
+      "processedSha256": "270e5584ab99228a7daf3d23fb868e2d1a31d662d7c2d5c2243ee49637fd6d4d"
     },
     {
       "id": "codi",
       "asset": "codi.png",
       "source": "https://raw.githubusercontent.com/RoboSats/robosats/ba2ab6883546418b4f331d6c2215022d8647465b/frontend/src/components/PaymentMethods/Icons/codi.png",
-      "sha256": "d744a23f40868a31c493ca65db850dd9011bc9141bd8af3b56605993a716ba8e"
+      "sha256": "d744a23f40868a31c493ca65db850dd9011bc9141bd8af3b56605993a716ba8e",
+      "processedSha256": "a8b30252e26afec0f17ed1b47c1688cf5361932f01b8275a54dbc46376a2a65e"
     },
     {
       "id": "swish",
       "asset": "swish.png",
       "source": "https://www.swish.nu/apple-touch-icon.png",
-      "sha256": "70b88d080e1930589e13e118be5e2c4fd554342754e555589b9ef2f38c033911"
+      "sha256": "70b88d080e1930589e13e118be5e2c4fd554342754e555589b9ef2f38c033911",
+      "processedSha256": "71bf3506cefdb5150864f8bb3f2cd32a43862e45fc17a9da2ab18a101d499d70",
+      "credit": "RFG"
     },
     {
       "id": "moneygram",
@@ -77,7 +89,8 @@
       "id": "perfectmoney",
       "asset": "perfectmoney.png",
       "source": "https://upload.wikimedia.org/wikipedia/commons/f/ff/Perfect_Money.png",
-      "sha256": "55da3e5af61df02937bbb804a766eab4d74f1b487f199a8f2c543ab5b186eaab"
+      "sha256": "55da3e5af61df02937bbb804a766eab4d74f1b487f199a8f2c543ab5b186eaab",
+      "processedSha256": "f06e754b5904881f2f6f9191085a106e4d0418b02e34f9b518b0aba014e965b6"
     }
   ]
 }

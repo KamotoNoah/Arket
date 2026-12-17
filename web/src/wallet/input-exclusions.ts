@@ -1,4 +1,4 @@
-import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap";
+import {getSwapLockedOutpoints,type AssetSwapRepository} from "@arkade-os/swap/repositories/indexedDB";
 import {hasPendingBatchInput,type BatchRegistration,type BatchRegistrationRepository,type Outpoint} from "@arkade-os/sdk";
 import {parseSubmit, type PendingTx} from "./psbt";
 import type {FinancialOperation,SubmitRecord} from "./financial";

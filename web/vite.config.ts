@@ -2,6 +2,8 @@ import {parseWebProxyPreview,parseWebRelease} from "./src/release.ts";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
+import { moduleWorkers } from "./module-workers.ts";
+import { compressWeb } from "./compress.ts";
 import { helpMarkdown } from "./help-markdown.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -15,7 +17,13 @@ export default defineConfig(({mode}) => {
     define:{__ARKET_NATIVE_IDENTITY__:mode==="native"?process.env.ARKET_NATIVE_IDENTITY??"null":"null",__ARKET_WEB_RELEASE__:JSON.stringify(release),__ARKET_WEB_PROXY_PREVIEW__:JSON.stringify(proxyPreview),
       __ARKET_NATIVE_BACKUP_AUTH_RELAYS__:JSON.stringify(nativeBackupAuthRelays)},
     root,
-    plugins: [react(), helpMarkdown(), {
+    plugins: [react(), helpMarkdown(), moduleWorkers(), {
+      name: "compressed-assets",
+      apply: "build",
+      async writeBundle({dir}) {
+        if (dir && mode !== "native") await compressWeb(dir);
+      },
+    }, {
       name: "trade-lab-entry",
       configureServer(server) {
         server.middlewares.use((request, _response, next) => {
@@ -25,25 +33,39 @@ export default defineConfig(({mode}) => {
         });
       },
     }],
-    worker: {
-      format: "es",
-      rolldownOptions: {output: {codeSplitting: {groups: [
-        // Keep the wallet's startup dependencies together for Brotli while
-        // leaving its dynamically imported recovery tools independently cached.
-        {name: "wallet-core", test: /[\\/]wallet[\\/]worker\.ts$/},
-      ]}}},
-    },
     preview: { host: "127.0.0.1", port: 8195, strictPort: true },
     server: { host: "127.0.0.1", port: 8195, strictPort: true, proxy: { "/service.json": "http://127.0.0.1:8086" } },
     build: {
+      // Preload page transitions in parallel. Worker imports must never try
+      // to insert preload links into a document.
+      modulePreload: {
+        polyfill: false,
+        resolveDependencies: (_, files, {hostId, hostType}) =>
+          hostType === "html" || /^assets\/(app|start|main)-/.test(hostId) ? files : [],
+      },
       license: {fileName:"licenses/browser-dependencies.md"},
       outDir: "dist", emptyOutDir: true,
-      rolldownOptions: { input: {
-        app: fileURLToPath(new URL("./index.html", import.meta.url)),
-        ...(mode === "native"
-          ? { connection: fileURLToPath(new URL("./connection.html", import.meta.url)) }
-          : release || proxyPreview ? {} : { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) }),
-      } },
+      rolldownOptions: {
+        // Each group includes its static dependencies by default. Keep the
+        // startup and shared worker roots ahead of settlement and swap code.
+        output: {codeSplitting: {groups: [
+          {name:"react",test:/[/\\]help[/\\]navigation\.ts$|[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/},
+          {name:"deploy",test:/vite\/preload-helper|[/\\](deployment|release|tor-capability)\.ts$/},
+          {name:"common",test:/[/\\](protocol|vault|reload-session|types|command-admission|timings|notice-target)\.ts$/},
+          {name:"controls",test:/[/\\]ui[/\\](controls|Brand|NetworkLabel)\.tsx$|[/\\]lucide-react[/\\]/},
+          {name:"seed",test:/[/\\]@scure[/\\]bip39[/\\]/},
+          {name:"lnurl",test:/[/\\]wallet[/\\]lnurl-payer\.ts$/},
+          {name:"market",test:/[/\\]trade[/\\](lifecycle|follow-up|offer-limits|rates|storage|view)\.ts$/},
+          {name:"settlement",test:/[/\\]trade[/\\]model\.ts$/},
+          {name:"actions",test:/[/\\]wallet[/\\](ark|trade-runtime)\.ts$/},
+        ]}},
+        input: {
+          app: fileURLToPath(new URL("./index.html", import.meta.url)),
+          ...(mode === "native"
+            ? { connection: fileURLToPath(new URL("./connection.html", import.meta.url)) }
+            : release || proxyPreview ? {} : { lab: fileURLToPath(new URL("./trade-lab.html", import.meta.url)) }),
+        },
+      },
     },
   };
 });

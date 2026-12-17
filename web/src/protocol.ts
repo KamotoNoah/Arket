@@ -1,5 +1,4 @@
 import {bytesToHex} from "@noble/hashes/utils.js";
-import {currencyInfo} from "./trade/catalog";
 import type { components } from "./api.gen";
 export type Trade = components["schemas"]["Trade"];
 export type Receipt = components["schemas"]["Receipt"];
@@ -47,11 +46,3 @@ export function paymentAmount(amount:string){
     throw new PaymentAmountError("Enter a whole number of at least 330 sats.");
   return Number(amount);
 }
-// Fiat rendering uses integer minor units; it never converts money through a float.
-export const fiat = (minor: string,currency="USD") => {
-  const digits=currencyInfo(currency)?.decimals;
-  if(digits===undefined)throw new Error("Unsupported currency.");
-  const n=BigInt(minor),unit=10n**BigInt(digits);
-  const symbol=({USD:"$",EUR:"€",GBP:"£",JPY:"¥",BTC:"₿"} as Record<string,string>)[currency]??"";
-  return `${symbol}${(n/unit).toLocaleString("en-US")}${digits?"."+(n%unit).toString().padStart(digits,"0"):""}`;
-};

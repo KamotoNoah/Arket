@@ -5,7 +5,7 @@ import { ArrowUpRight, RefreshCw, Search } from "lucide-react";
 import { Persona } from "../ui/Persona";
 import { PlatformMark } from "../ui/Brand";
 import { CopyOutpoint } from "../ui/CopyOutpoint";
-import {fiat} from "../protocol";
+import {fiat} from "./catalog";
 
 export type AdminSnapshot = components["schemas"]["AdminSnapshot"];
 type View = "disputes" | "trades" | "activity" | "logs";

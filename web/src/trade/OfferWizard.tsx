@@ -7,20 +7,20 @@ import {Button,Dialog,Field,HelpTip,Notice} from "../ui/controls";
 import {PersonaChoice} from "./PersonaChoice";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
 import {feedbackCue} from "../ui/feedback";
-import {fiat,sats} from "../protocol";
+import {sats} from "../protocol";
 import {depositSats,DEFAULT_ECONOMICS,percentText,tradeRange} from "./terms";
 import {allowed,type OfferTimingPolicy,listingPolicyIssue,premiumRange,type OfferLimits} from "./offer-limits";
 import {freshRate} from "./rates";
-import {currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,currencies,currencyInfo,minorText,currencyName,currencyMinor,paymentMethods,paymentMethod,satsForFiat,parsePremium,premiumLabel,premiumPercent,adjustedRate,CONTRACT_DESCRIPTION_LIMIT,validContractDescription,type ExchangeRate,type OfferTerms} from "./catalog";
 
-import {MethodAsset,premiumExplanation} from "./PaymentMethod";
+import {MethodAsset,PaymentImage,premiumExplanation} from "./PaymentMethod";
 
 import {OfferPresets} from "./OfferPresets";
 import type {OfferPreset} from "./presets";
 
-function CurrencyAsset({code}:{code:string}) {
+function CurrencyAsset({code,option}:{code:string;option?:boolean}) {
  const flag=currencyInfo(code)?.flag;
- return flag?<img className="currency-asset" src={`/assets/currencies/${flag}.svg`} alt=""/>:<Coins className="currency-asset" aria-hidden="true"/>;
+ return flag?<PaymentImage className="currency-asset" src={`/assets/currencies/${flag}.svg`} option={option}/>:<Coins className="currency-asset" aria-hidden="true"/>;
 }
 const timerHelp="The clock starts when the Bitcoin and both deposits are secured. After the deadline, funds stay locked and you can still report or confirm payment.";
 function DurationPicker({label,hint,min,max,step,value,onChange,presets}:{label:string;hint?:string;min:number;max:number;step:number;value:number;presets:number[];onChange:(n:number)=>void}){
@@ -68,7 +68,7 @@ function CurrencyPicker({value,onChange,limits}:{limits:OfferLimits;value:string
    {open&&<div className="currency-options" id={listID} role="listbox" aria-label="Currencies">
      {currencies.filter(item=>allowed(limits.currencies,item.code)).map(({code})=><button type="button" key={code} role="option" aria-selected={value===code}
        onClick={()=>{if(code!==value)onChange(code);close();}}>
-       <CurrencyAsset code={code}/><strong>{code}</strong><span>{currencyName(code)}</span>
+       <CurrencyAsset code={code} option/><strong>{code}</strong><span>{currencyName(code)}</span>
      </button>)}
    </div>}
  </div>;
@@ -114,7 +114,7 @@ function MethodPicker({value,onChange,currency,swiftProfiles,limits}:{limits:Off
        {filtered.map(item=>{const active=value.includes(item.id);return <li key={item.id}>
          <button type="button" role="option" aria-selected={active} disabled={!active&&value.length>=limits.maxMethods} className={active?"method-option is-active":"method-option"}
            onClick={()=>{onChange(active?value.filter(id=>id!==item.id):[...value,item.id]);close();feedbackCue("selection");}}>
-           <MethodAsset id={item.id}/><span className="method-name">{item.name}</span>{active&&<Check className="method-check" aria-hidden="true"/>}
+           <MethodAsset id={item.id} option/><span className="method-name">{item.name}</span>{active&&<Check className="method-check" aria-hidden="true"/>}
          </button>
        </li>})}
        {!filtered.length&&<li className="method-empty">No payment method matches “{query}”.</li>}

@@ -4,7 +4,7 @@ import {CHAIN} from "../deployment";
 import {diagnosticStage} from "../diagnostics/tap";
 import {captureTradeReview,fundingReviewState,isFundingAction,reviewAfterRenewalApproval,tradeReviewIsCurrent,type TradeReview} from "./signing";
 import {formatWindow,timeLeft,useNow} from "../ui/time";
-import {satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
+import {fiat,satsForFiat,quotedOfferRange,currencyMinor,minorText,paymentMethod,expiredOffer,premiumLabel,premiumPercent,adjustedRate,type ExchangeRate,type OfferTerms} from "./catalog";
 import type {marketRates} from "./client";
 import {takeRateUsable,verifyRate} from "./rates";
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,type ComponentProps,type ReactNode} from "react";
@@ -26,7 +26,7 @@ import {
   type TradeDetails,
 } from "./model";
 import {ESCROW_RENEWAL_WINDOW_MS,rotationTarget,sameReviewTerms,sellerFunded} from "./lifecycle";
-import { sats, fiat, type Trade } from "../protocol";
+import { sats, type Trade } from "../protocol";
 import { Persona } from "../ui/Persona";
 import { freshPersonaAppearance } from "../ui/animals/identity.mjs";
 import { closedTrade,agreedTimePassed,emptyTradeChat,fundingWaiting,estimatedTrade,tradePeople,tradeRoomStatus } from "./view";

@@ -43,7 +43,7 @@ function Feature({ feature }: { feature: typeof features[number] }) {
   const { guide, art, summary } = feature;
   return <div className="help-feature">
     <a href={`#help/${guide.id}`}>
-      <img src={`/assets/help/${art}.webp`} width="960" height="480" alt="" />
+      <img src={`/assets/help/${art}.webp`} width="800" height="400" loading="lazy" alt="" />
       <div><h2>{guide.title}<ArrowRight aria-hidden="true" /></h2><p>{summary}</p></div>
     </a>
   </div>;

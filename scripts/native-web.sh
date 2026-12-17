@@ -47,6 +47,11 @@ verify_coordinated_descriptor() {
   fi
 }
 
+# Drop private Rust symbols only for packaged Linux and Android builds.
+build_native_release() {
+  CARGO_PROFILE_RELEASE_STRIP=symbols "$@"
+}
+
 # Rust embeds paths from file!() in release binaries, including Cargo's registry.
 build_linux_desktop() {
   local flags
@@ -55,7 +60,7 @@ build_linux_desktop() {
     console.log(JSON.stringify(paths.map((path, i) =>
       "--remap-path-prefix=" + path + "=" + [".", "cargo", "target"][i])));
   ' "${CARGO_HOME:-$HOME/.cargo}" "${CARGO_TARGET_DIR:-$PWD/native/target}")
-  cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
+  build_native_release cargo --config "target.'cfg(target_os = \"linux\")'.rustflags=$flags" \
     build --locked --release --manifest-path native/Cargo.toml || return
   local dest="${CARGO_TARGET_DIR:-native/target}/release"
   install -m 755 native/install-links.sh "$dest/install-links.sh"

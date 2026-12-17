@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# npm pack records file permissions, including the build user's umask.
+umask 077
 cd "$(dirname "$0")/.."
 # Upstream commit 5547361 (sdk 0.5.24 / swap 0.1.26).
 # Apply the current wallet and swap contracts, storage schemas and recovery rules.

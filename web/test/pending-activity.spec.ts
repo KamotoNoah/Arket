@@ -5,7 +5,7 @@ import {uiCapture} from "./ui-review";
 
 async function expectArketTypeface(page:Page){
  const result=await page.evaluate(async()=>{
-  const faces=await document.fonts.load('500 16px "Source Sans 3"', "1234567890");
+  const faces=await document.fonts.load('500 16px "Arket Sans"', "1234567890");
   const number=document.createElement("span");
   number.style.cssText="position:absolute;visibility:hidden;font-size:32px;white-space:nowrap";
   document.body.append(number);
@@ -21,7 +21,7 @@ async function expectArketTypeface(page:Page){
   number.remove();
   return data;
  });
- expect(result).toMatchObject({loaded:true,family:"Source Sans 3",tabular:1});
+ expect(result).toMatchObject({loaded:true,family:"Arket Sans",tabular:1});
  expect(result.proportional).toBeGreaterThan(1);
 }
 
@@ -52,6 +52,28 @@ for(const width of [1440,390])test(`pending exact trade observation leaves ordin
   await page.evaluate(()=>(window as any).review.replace());await expect(page.getByText("Ark transfer · 4,321 sats",{exact:true})).toBeVisible();
   await expect(page.getByText("Ark transfer · 1,234 sats",{exact:true})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+ }finally{await close();}
+});
+
+test("offer menus load artwork as options appear on scroll or search",async({page,moduleURL})=>{
+ const close=await fixture(page,moduleURL,"templateFixture"),dialog=page.getByRole("dialog");
+ try{
+  await page.evaluate(()=>(window as any).review.show());
+  await dialog.getByRole("button",{name:"Continue",exact:true}).click();
+  await dialog.getByRole("button",{name:/Currency USD/}).click();
+  const flags=dialog.getByRole("listbox",{name:"Currencies"}).locator("img");
+  await expect.poll(()=>flags.first().evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await expect(flags.last()).not.toHaveAttribute("src");
+  await flags.last().scrollIntoViewIfNeeded();
+  await expect.poll(()=>flags.last().evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await dialog.getByRole("button",{name:"Payment methods",exact:true}).click();
+  const last=dialog.getByRole("option").filter({has:page.locator("img")}).last();
+  const method=(await last.innerText()).trim();
+  await expect(last.locator("img")).not.toHaveAttribute("src");
+  await dialog.getByLabel("Search payment methods").fill(method);
+  const result=dialog.getByRole("option",{name:method,exact:true}).locator("img");
+  await expect.poll(()=>result.evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
  }finally{await close();}
 });
 

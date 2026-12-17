@@ -6,15 +6,17 @@ import {readFileSync,existsSync} from "node:fs";
 import {SingleKey} from "@arkade-os/sdk";
 import {sha256} from "@noble/hashes/sha2.js";
 import {
-  expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,
+  fiat,expiredOffer,quotedOfferRange,currencies,currencyMinor,minorText,satsForFiat,fiatForSats,
   parsePremium,premiumLabel,adjustedRate,type ExchangeRate,paymentMethods,paymentMethodAsset,
   inactiveDraft,validPaymentMethods,
 } from "./catalog";
 import {freshRate,rateBytes,takeRateUsable,verifyRate} from "./rates";
-import {hex,fiat} from "../protocol";
+import {hex} from "../protocol";
 import {makerPenalty,selectTradeAmount,details,checkpointTrade,validateTradePolicy,verifyTradeConsent,matchProofBytes} from "./model";
 import {reportPaymentFixture,signDirectFixture,stampPaymentReady,tradeCryptoFixture} from "../../test/trade-fixture";
 
+test("fiat remains exact above Number.MAX_SAFE_INTEGER", () =>
+  assert.equal(fiat("900719925474099301"), "$9,007,199,254,740,993.01"));
 const rate=(currency="USD",value="100000"):ExchangeRate=>({currency,rate:value,as_of:new Date().toISOString(),source:"market",signature:""});
 test("the full 80-currency catalog round-trips exact minor units",()=>{
  assert.equal(currencies.length,80);assert.equal(new Set(currencies.map(c=>c.code)).size,80);
@@ -131,17 +133,19 @@ test("every catalog payment method has a class and a real packaged asset",async(
  }
 });
 
-test("replacement payment artwork matches its recorded original source",async()=>{
+test("payment artwork records source hashes and matches the packaged checksums",async()=>{
  const {readFile}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
  const assets=new URL("../../../web/public/assets/payment-methods/",import.meta.url);
- const {sources}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {sources:{id:string;asset:string;source:string;sha256:string}[]};
+ const {sources}=JSON.parse(await readFile(new URL("sources.json",assets),"utf8")) as {sources:{id:string;asset:string;source:string;sha256:string;processedSha256?:string}[]};
  assert.equal(sources.length,13);
  for(const original of sources){
   assert.equal(paymentMethods.find(method=>method.id===original.id)?.asset,original.asset);
   assert.equal(new URL(original.source).protocol,"https:");
+  assert.match(original.sha256,/^[0-9a-f]{64}$/);
   const bytes=await readFile(new URL(original.asset,assets));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"),original.sha256);
-  if(original.asset.endsWith(".svg"))assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
+  const svg=original.asset.endsWith(".svg");
+  assert.equal(createHash("sha256").update(bytes).digest("hex"),svg?original.sha256:original.processedSha256,original.asset);
+  if(svg)assert.doesNotMatch(bytes.toString(),/<script|<foreignObject|\bon\w+\s*=|(?:href|src)\s*=\s*["']https?:/i);
  }
 });
 

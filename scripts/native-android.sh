@@ -89,7 +89,7 @@ fi
 # JNI looks up the plugin by name and dispatches its annotated methods.
 printf '%s\n' '-keep class org.arket.wallet.ConnectionPlugin { *; }' '-keep class org.arket.wallet.ProxyEndpoint { *; }' '-keep class org.arket.wallet.DeviceVaultRequest { *; }' > "$app/proguard-arket-connection.pro"
 lock_before=$(sha256sum Cargo.lock)
-"$cli" android build --ci --apk --target aarch64
+build_native_release "$cli" android build --ci --apk --target aarch64
 verify_coordinated_descriptor "$bootstrap" "$source_dir"
 [[ $(sha256sum Cargo.lock) == "$lock_before" ]] || { echo 'Android build changed the pinned Cargo.lock.' >&2; exit 1; }
 unsigned=gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk

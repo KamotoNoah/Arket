@@ -1,7 +1,7 @@
 import {fromBase64,toBase64} from "../protocol";
 import {DEPLOYMENT} from "../deployment";
 import {installed as shell,mobileShell,appVisible as visible} from "../installed";
-import {nativeOnionWebSocket} from "../relay-route";
+import {nativeOnionWebSocket} from "../tor-capability";
 import { useSyncExternalStore } from "react";
 import {handoverAdmission} from "./command-admission";
 import {loadVault,removeVault,walletLockName,walletLockWaitMs,vaultDeviceBinding} from "./vault";

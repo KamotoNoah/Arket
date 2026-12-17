@@ -8513,6 +8513,36 @@ index d5db2d83..65fd93f9 100644
 +`./protocol` exposes the low-level requests, covenants and RFQ manager separately.
 +The app client reads its own records. This build requires fresh stores and current
 +transaction fields (`fundingTxid`, `refundTxid`, `lockupSpendTxids` and `profile.claimTxid`).
+diff --git a/packages/swap/package.json b/packages/swap/package.json
+index cfa9289e..638e71c4 100644
+--- a/packages/swap/package.json
++++ b/packages/swap/package.json
+@@ -71,6 +71,16 @@
+                 "default": "./dist/node/index.cjs"
+             }
+         },
++        "./repositories/indexedDB": {
++            "import": {
++                "types": "./dist/repositories/indexedDB/index.d.ts",
++                "default": "./dist/repositories/indexedDB/index.js"
++            },
++            "require": {
++                "types": "./dist/repositories/indexedDB/index.d.ts",
++                "default": "./dist/repositories/indexedDB/index.cjs"
++            }
++        },
+         "./repositories/sqlite": {
+             "import": {
+                 "types": "./dist/repositories/sqlite/index.d.ts",
+@@ -97,7 +107,7 @@
+     ],
+     "scripts": {
+         "build": "pnpm run build:web && pnpm run build:node",
+-        "build:web": "tsup src/index.ts src/advanced.ts src/nostr.ts src/protocol.ts src/rfq-contract.ts src/repositories/sqlite/index.ts src/repositories/realm/index.ts --format esm,cjs --dts --clean",
++        "build:web": "tsup src/index.ts src/advanced.ts src/nostr.ts src/protocol.ts src/rfq-contract.ts src/repositories/indexedDB/index.ts src/repositories/sqlite/index.ts src/repositories/realm/index.ts --format esm,cjs --dts --clean",
+         "build:node": "tsup --config tsup.node.config.ts",
+         "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+         "format": "biome format --write src test",
 diff --git a/packages/swap/scripts/dispositions.json b/packages/swap/scripts/dispositions.json
 index 02a07381..39b4796b 100644
 --- a/packages/swap/scripts/dispositions.json
@@ -9721,16 +9751,14 @@ index a926af20..f53b89e9 100644
      asset: leg.asset,
 diff --git a/packages/swap/src/durableRfq.ts b/packages/swap/src/durableRfq.ts
 new file mode 100644
-index 00000000..1f3b55fc
+index 00000000..40a56e18
 --- /dev/null
 +++ b/packages/swap/src/durableRfq.ts
-@@ -0,0 +1,1030 @@
+@@ -0,0 +1,969 @@
 +import { sha256 } from "@noble/hashes/sha2.js";
 +import { base64, hex } from "@scure/base";
 +import {
 +    ArkAddress,
-+    collectPages,
-+    type PageRequest,
 +    assertValidServerUnrollScript,
 +    collectContracts,
 +    hasPendingBatchInput,
@@ -9765,6 +9793,7 @@ index 00000000..1f3b55fc
 +    REFUND_MTP_LAG_SECONDS,
 +} from "./refund";
 +import type { AssetSwapRepository } from "./repository";
++import { RfqRecoveryError } from "./reservations";
 +import { rfqRecordOf } from "./client/driveRecords";
 +import { lockupInputOf, recordLockupInput, type CorridorSwapRecord, type RecordedLockupInput, type SwapRecord } from "./client/record";
 +import { rfqClaimSecretOf, rfqSignerOf } from "./rfqProfileParts";
@@ -10545,37 +10574,6 @@ index 00000000..1f3b55fc
 +    });
 +}
 +
-+function attemptOutpoints(
-+    record: Pick<RfqSwapRecord, "attempts" | "kind" | "recovery">,
-+    except?: string,
-+): Outpoint[] {
-+    if (
-+        record.kind === "lightning_send" &&
-+        record.recovery &&
-+        !record.attempts?.some((a) => a.kind === "fund")
-+    ) {
-+        throw new RfqRecoveryError("attempt_missing");
-+    }
-+    const points: Outpoint[] = [];
-+    for (const attempt of record.attempts ?? []) {
-+        if (
-+            record.recovery !== "conflict" &&
-+            (attempt.transaction.phase === "observed" || attempt.transaction.id === except)
-+        )
-+            continue;
-+        if (
-+            !attempt.inputs?.length ||
-+            attempt.inputs.some(
-+                (p) =>
-+                    !/^[0-9a-f]{64}$/.test(p.txid) || !Number.isSafeInteger(p.vout) || p.vout < 0,
-+            )
-+        )
-+            throw new RfqRecoveryError("record_changed");
-+        points.push(...attempt.inputs.map(({ txid, vout }) => ({ txid, vout })));
-+    }
-+    return points;
-+}
-+
 +// A stopped manager may only undo its own proven-undispatched marker. Late
 +// provider replies cannot overwrite progress made by its successor.
 +function assertWrite(
@@ -10595,17 +10593,6 @@ index 00000000..1f3b55fc
 +              : undefined;
 +    if (!expected || previous !== expected)
 +        throw new Error("The saved attempt has advanced; an old guard cannot rewind it.");
-+}
-+
-+class RfqRecoveryError extends Error {
-+    readonly name = "RfqRecoveryError";
-+    constructor(readonly reason: "attempt_missing" | "record_changed") {
-+        super(
-+            reason === "attempt_missing"
-+                ? "The backup has no exact attempt. Original-device or provider evidence is required."
-+                : "The saved swap terms conflict. Exact records and input reservations are retained.",
-+        );
-+    }
 +}
 +
 +// Deterministic comparison of JSON records, using the library hash primitive.
@@ -10640,24 +10627,6 @@ index 00000000..1f3b55fc
 +            ),
 +        ),
 +    );
-+}
-+
-+/** Current-client exclusions use the same persisted exact attempts as execution. */
-+export async function getSwapLockedOutpoints(
-+    repository: AssetSwapRepository,
-+    except?: string,
-+): Promise<Outpoint[]> {
-+    // Query fresh unresolved/conflicting attempts through the repository index.
-+    // Completed history and the UI state label are not selection authority.
-+    const points: Outpoint[] = [];
-+    for (const record of await collectPages((page: PageRequest) =>
-+        repository.getReservedSwapRecordsPage(page),
-+    )) {
-+        if (record.family === "rfq") {
-+            points.push(...attemptOutpoints(record, except));
-+        }
-+    }
-+    return points;
 +}
 +
 +function swapTerms(record: CorridorSwapRecord): string {
@@ -10756,7 +10725,7 @@ index 00000000..1f3b55fc
 +    if (conflict) throw new RfqRecoveryError("record_changed");
 +}
 diff --git a/packages/swap/src/index.ts b/packages/swap/src/index.ts
-index 9fcf21f7..695028dd 100644
+index 9fcf21f7..73d578d1 100644
 --- a/packages/swap/src/index.ts
 +++ b/packages/swap/src/index.ts
 @@ -124,7 +124,6 @@ export {
@@ -10767,12 +10736,13 @@ index 9fcf21f7..695028dd 100644
      isNetworkRef,
      issuanceOf,
      parseAssetId,
-@@ -287,3 +286,5 @@ export {
+@@ -287,3 +286,6 @@ export {
      verifyJointGraph,
      type JointGraph,
  } from "./jointGraph";
 +
-+export { getSwapLockedOutpoints, restoreSwapRecord } from "./durableRfq";
++export { getSwapLockedOutpoints } from "./reservations";
++export { restoreSwapRecord } from "./durableRfq";
 diff --git a/packages/swap/src/indexedDbRepository.ts b/packages/swap/src/indexedDbRepository.ts
 index ead9aff4..0163b999 100644
 --- a/packages/swap/src/indexedDbRepository.ts
@@ -11125,6 +11095,16 @@ index 86166cbf..87dc05ec 100644
      });
      return {
          txid,
+diff --git a/packages/swap/src/repositories/indexedDB/index.ts b/packages/swap/src/repositories/indexedDB/index.ts
+new file mode 100644
+index 00000000..d888a89b
+--- /dev/null
++++ b/packages/swap/src/repositories/indexedDB/index.ts
+@@ -0,0 +1,4 @@
++// Wallet startup needs the same durable exclusions before any swap client runs.
++export { IndexedDbAssetSwapRepository } from "../../indexedDbRepository";
++export { getSwapLockedOutpoints } from "../../reservations";
++export type { AssetSwapRepository } from "../../repository";
 diff --git a/packages/swap/src/repositories/realm/repository.ts b/packages/swap/src/repositories/realm/repository.ts
 index 1adef504..3f1d91b6 100644
 --- a/packages/swap/src/repositories/realm/repository.ts
@@ -11562,6 +11542,75 @@ index 7ee88604..a7b501f8 100644
 +        (record.recovery === "conflict" ||
 +         !!record.attempts?.some(a => a.transaction.phase !== "observed") ||
 +         (record.kind === "lightning_send" && !!record.recovery && !record.attempts?.some(a => a.kind === "fund")));
++}
+diff --git a/packages/swap/src/reservations.ts b/packages/swap/src/reservations.ts
+new file mode 100644
+index 00000000..06187bd3
+--- /dev/null
++++ b/packages/swap/src/reservations.ts
+@@ -0,0 +1,63 @@
++import { collectPages, type Outpoint, type PageRequest } from "@arkade-os/sdk";
++import type { AssetSwapRepository } from "./repository";
++import type { RfqSwapRecord } from "./rfqRecord";
++
++export class RfqRecoveryError extends Error {
++    readonly name = "RfqRecoveryError";
++    constructor(readonly reason: "attempt_missing" | "record_changed") {
++        super(
++            reason === "attempt_missing"
++                ? "The backup has no exact attempt. Original-device or provider evidence is required."
++                : "The saved swap terms conflict. Exact records and input reservations are retained.",
++        );
++    }
++}
++
++function attemptOutpoints(
++    record: Pick<RfqSwapRecord, "attempts" | "kind" | "recovery">,
++    except?: string,
++): Outpoint[] {
++    if (
++        record.kind === "lightning_send" &&
++        record.recovery &&
++        !record.attempts?.some((a) => a.kind === "fund")
++    ) {
++        throw new RfqRecoveryError("attempt_missing");
++    }
++    const points: Outpoint[] = [];
++    for (const attempt of record.attempts ?? []) {
++        if (
++            record.recovery !== "conflict" &&
++            (attempt.transaction.phase === "observed" || attempt.transaction.id === except)
++        )
++            continue;
++        if (
++            !attempt.inputs?.length ||
++            attempt.inputs.some(
++                (p) =>
++                    !/^[0-9a-f]{64}$/.test(p.txid) || !Number.isSafeInteger(p.vout) || p.vout < 0,
++            )
++        )
++            throw new RfqRecoveryError("record_changed");
++        points.push(...attempt.inputs.map(({ txid, vout }) => ({ txid, vout })));
++    }
++    return points;
++}
++
++/** Current-client exclusions use the same persisted exact attempts as execution. */
++export async function getSwapLockedOutpoints(
++    repository: AssetSwapRepository,
++    except?: string,
++): Promise<Outpoint[]> {
++    // Query fresh unresolved/conflicting attempts through the repository index.
++    // Completed history and the UI state label are not selection authority.
++    const points: Outpoint[] = [];
++    for (const record of await collectPages((page: PageRequest) =>
++        repository.getReservedSwapRecordsPage(page),
++    )) {
++        if (record.family === "rfq") {
++            points.push(...attemptOutpoints(record, except));
++        }
++    }
++    return points;
 +}
 diff --git a/packages/swap/src/rfqRecord.ts b/packages/swap/src/rfqRecord.ts
 index 56252948..707333ed 100644
@@ -12312,16 +12361,17 @@ index e94cd539..b06f58c8 100644
   * those signatures before finalizing, so a mute fake would prove nothing. */
  const fakeOperator = (
 diff --git a/packages/swap/test/client/accept.test.ts b/packages/swap/test/client/accept.test.ts
-index 103164b8..f99b7b28 100644
+index 103164b8..52486f26 100644
 --- a/packages/swap/test/client/accept.test.ts
 +++ b/packages/swap/test/client/accept.test.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  import { collectSwapRecords } from "../../src/repository";
-+import { restoreSwapRecord, getSwapLockedOutpoints } from "../../src/durableRfq";
++import { getSwapLockedOutpoints } from "../../src/reservations";
++import { restoreSwapRecord } from "../../src/durableRfq";
  /**
   * `accept()`: the ordering, the crash windows, and what a duplicate does.
   *
-@@ -115,6 +116,83 @@ const ALL_ROUTES: RouteName[] = [...FUNDING_ROUTES, ...RECEIVE_ROUTES];
+@@ -115,6 +117,83 @@ const ALL_ROUTES: RouteName[] = [...FUNDING_ROUTES, ...RECEIVE_ROUTES];
 
  const quoteFor = (h: Harness, route: RouteName): Promise<Quote> => h.client.quote(ROUTES[route]());
 
@@ -12405,7 +12455,7 @@ index 103164b8..f99b7b28 100644
  const evictPreparationFor = async (h: Harness, id: string): Promise<void> => {
      for (let i = 0; i < 64; i++) {
          await quoteFor(h, "spot");
-@@ -209,6 +287,21 @@ describe("accept() — the ordering", () => {
+@@ -209,6 +288,21 @@ describe("accept() — the ordering", () => {
          expect((await h.repository.getSwapRecord(quote.id))?.fundingTxid).toBe(FUNDING_TXID);
      });
 
@@ -12427,7 +12477,7 @@ index 103164b8..f99b7b28 100644
      it("keeps a swap whose funding landed but whose txid could not be stored", async () => {
          const repository = new InMemoryAssetSwapRepository();
          const h = await setup({ repository });
-@@ -815,60 +908,29 @@ describe("accept() — reconcile from evidence before a second funding", () => {
+@@ -815,60 +909,29 @@ describe("accept() — reconcile from evidence before a second funding", () => {
      });
  });
 
@@ -12508,7 +12558,7 @@ index 103164b8..f99b7b28 100644
  });
 
  describe("accept() — what the record carries", () => {
-@@ -1549,8 +1611,10 @@ describe("unsent funding coverage", () => {
+@@ -1549,8 +1612,10 @@ describe("unsent funding coverage", () => {
          };
          await h.repository.saveSwapRecord(liability);
          h.wallet.watched.length = 0;

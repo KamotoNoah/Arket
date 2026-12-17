@@ -11,6 +11,15 @@ export const paymentMethodAsset=(method:PaymentMethodEntry)=>`/assets/payment-me
 const names=new Intl.DisplayNames(["en"],{type:"currency"});
 export const currencyName=(code:string)=>code==="BTC"?"Bitcoin":code==="XAU"?"Gold · troy ounce":code==="IRT"?"Iranian toman":names.of(code)??code;
 
+// Fiat rendering uses integer minor units throughout.
+export const fiat = (minor: string,currency="USD") => {
+  const digits=currencyInfo(currency)?.decimals;
+  if(digits===undefined)throw new Error("Unsupported currency.");
+  const n=BigInt(minor),unit=10n**BigInt(digits);
+  const symbol=({USD:"$",EUR:"€",GBP:"£",JPY:"¥",BTC:"₿"} as Record<string,string>)[currency]??"";
+  return `${symbol}${(n/unit).toLocaleString("en-US")}${digits?"."+(n%unit).toString().padStart(digits,"0"):""}`;
+};
+
 export function currencyMinor(value:string,code:string):string {
  const currency=currencyInfo(code);
  if(!currency)throw new Error("Choose a supported currency.");

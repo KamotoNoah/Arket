@@ -6,7 +6,8 @@ import {finalizeEvent,generateSecretKey,getPublicKey,verifyEvent,type Event} fro
 import {createRumor,createSeal} from "nostr-tools/nip59";
 import {encrypt,decrypt,getConversationKey} from "nostr-tools/nip44";
 import type {SimplePool} from "nostr-tools/pool";
-import {nativeOnionWebSocket,onionHost,onionWebSocket,WalletRelayPool} from "./relay-route";
+import {nativeOnionWebSocket} from "./tor-capability";
+import {onionHost,onionWebSocket,WalletRelayPool} from "./relay-route";
 import {normalizeURL} from "nostr-tools/utils";
 import {sha256} from "@noble/hashes/sha2.js";
 import { hex, toBase64, fromBase64, NETWORK, COORDINATOR } from "./protocol";

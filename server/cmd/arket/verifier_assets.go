@@ -16,7 +16,7 @@ const verifierAsset = "exit-verify.wasm"
 // and branding paths are nested and keep their ordinary revalidation policy.
 var hashedAssetPath = regexp.MustCompile(`^/assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(js|css|arkid|woff2)$`)
 
-var compressedAssetPath = regexp.MustCompile(`^/assets/([A-Za-z0-9_.-]+\.(js|css)|(currencies|payment-methods)/[A-Za-z0-9_.-]+\.svg)$`)
+var compressedAssetPath = regexp.MustCompile(`^/assets/([A-Za-z0-9_.-]+\.(js|css)|(brand|currencies|payment-methods)/[A-Za-z0-9_.-]+\.svg)$`)
 
 // Only negotiate known asset variants, without changing the original URL.
 func compressedAssets(web string, next http.Handler) http.Handler {

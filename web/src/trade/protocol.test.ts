@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { sessionActorBytes, fiat, hex, unhex } from "../protocol";
+import { sessionActorBytes, hex, unhex } from "../protocol";
 import {tradeCommandBytes} from "./model";
 test("wire hex decodes whole bytes and rejects partial or malformed pairs", () => {
   assert.equal(hex(unhex("00ffA1")), "00ffa1");
@@ -36,8 +36,6 @@ test("shared command bytes, digest and Ed25519 signature", () => {
     false,
   );
 });
-test("fiat remains exact above Number.MAX_SAFE_INTEGER", () =>
-  assert.equal(fiat("900719925474099301"), "$9,007,199,254,740,993.01"));
 test("trade-persona grants bind the nonce and ephemeral session in shared canonical bytes", () => {
   const v = vector.session_actor;
   const bytes = sessionActorBytes(v.nonce, v.session, v.actor);

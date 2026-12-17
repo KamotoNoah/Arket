@@ -52,7 +52,7 @@ import {
 } from "./financial";
 import {parseSubmit} from "./psbt";
 import {withdrawalSession} from "./withdrawal";
-import { ReceivingSession, lightningExitPolicy, lightningExitTerms, prepareCombinedClaim } from "./lightning";
+import {receivingSession} from "./receiving";
 import { WriterSession } from "./writer";
 import {readTradeWithMatchReceipt,restoreCoordinatorHistory} from "./coordinator-recovery";
 import { validateExitRecords, readExitPackage, saveEscrowExit, savedExit, savedExitMaterials,type ExitMaterial } from "./exit";
@@ -124,7 +124,7 @@ function createOutbox(owner:WalletKeys,journal:FinancialJournal,backups:Recovery
         exitCollector?.wake();
       }
       for(const saved of acknowledged){
-        if(saved.entity.startsWith("rfq:"))void receiver?.backup(saved.entity.slice(4));
+        if(saved.entity.startsWith("rfq:"))void receiver?.backup(saved.entity.slice(4)).catch(()=>{});
       }
     },
     flushBackups:async()=>{await receiver?.flushBackups();},
@@ -271,7 +271,7 @@ function observeOrdinaryPayment(active:NonNullable<typeof connection>,owner:type
   }).finally(()=>{if(paymentRead===read)paymentRead=undefined;});
   paymentRead=read;return read.work;
 }
-let receiving:ReceivingSession|undefined;
+let receiving:ReturnType<typeof receivingSession>|undefined;
 let receiveViewOpen=false;
 let trading:(ReturnType<typeof tradeSession>&{
   account:(trade:Trade)=>Promise<unknown>;retryReputation:()=>Promise<void>;refreshReputation:()=>Promise<void>;
@@ -448,7 +448,7 @@ async function adopt(phrase: string) {
       if(writer===owned){state={...state,writer:view};self.postMessage({state});}
     }});
     writer=owned;
-    receiving=new ReceivingSession({
+    receiving=receivingSession({
       keys:next,connection:()=>connection,connect:()=>handle({method:"connect"}),view:()=>state,
       publish:nextState=>{state=nextState;self.postMessage({state});},
       // The preparation belongs to the shared provider, not a displayed swap
@@ -961,11 +961,11 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
     return { state };
   }
   if(command.method==="quoteLightning"||command.method==="payLightning"){
-    await receiving!.send(command);
+    await (await receiving!.open()).send(command);
     return {state};
   }
   if(command.method==="receiveLightning"){
-    const lightningInvoiceID=await receiving!.receive(command);
+    const lightningInvoiceID=await (await receiving!.open()).receive(command);
     return command.reusable ? {state,receiverLnurl:lightningInvoiceID} : {state,lightningInvoiceID};
   }
   if(command.method==="automaticSaleFunding"){
@@ -1406,7 +1406,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         if(state.writer&&!state.writer.owned&&!state.writer.leaseExpired)throw new Error("Another device is active. Continue the unilateral exit there.");
         const retained=records.get(choice?.material?.claim?`exit-combined:${choice.material.claim}`:`exit:${command.outpoint}`);
         const material=retained&&(!choice?.parts||retained.record.payload.claim)?retained.record.payload as ExitMaterial:original?
-          await prepareBoardingRecovery(original,owner.bitcoin,feeWallet,provider,feeRate):await prepareCombinedClaim(choice!.parts!,records,owner.bitcoin,feeWallet,Math.ceil(feeRate));
+          await prepareBoardingRecovery(original,owner.bitcoin,feeWallet,provider,feeRate):await (await import("./lightning")).prepareCombinedClaim(choice!.parts!,records,owner.bitcoin,feeWallet,Math.ceil(feeRate));
         requireCurrent();
         const checked=boardingRecoveryInputs(records,knownBoarding,historyVerified()).get(command.outpoint!);
         if(checked?.blocked)throw new Error(checked.blocked);
@@ -1459,7 +1459,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
         if(JSON.stringify(command.sponsorships??[])!==JSON.stringify(expected))throw new Error("Saved fee sponsorship changed. Review its exact inputs, fees and destination again.");
       }
       const identity=owner.bitcoin;
-      if(command.action==="sponsor")await lightningExitPolicy(material,records,identity);
+      if(command.action==="sponsor")await (await import("./lightning")).lightningExitPolicy(material,records,identity);
       // Do not race an already-running automatic claim/boarding with independent
       // Bitcoin recovery. New receiving work yields while this foreground RPC runs.
       await receiving?.pending;
@@ -1583,10 +1583,17 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
             if(member.actor!==tradeActor(owner,member.id))throw new RecoveryFailure("invalid");
           }
           financialOperations(records);
+          let lightning:typeof import("./lightning")|undefined;
           for(const [entity,{record}]of records)if(entity.startsWith("rfq:")){
             const swap=record.payload as unknown as import("@arkade-os/swap").CorridorSwapRecord;
             if(entity!==`rfq:${swap.id}`)throw new Error("Saved Lightning record binding differs.");
-            lightningExitTerms(swap);
+            if(!lightning){
+              validatingRecords=false;
+              lightning=await import("./lightning");
+              requireCurrent();
+              validatingRecords=true;
+            }
+            lightning.lightningExitTerms(swap);
           }
           if([...records.values()].some(({record})=>record.payload.kind==="trade")&&!connection){
             validatingRecords=false;
@@ -1595,7 +1602,7 @@ async function handle(command: Exclude<WalletCommand,{method:"networkChanged"|"m
           }
           await validateExitRecords(records,destination,escrowPublicKey,new EsploraProvider(walletNetwork.bitcoinURL));
           for(const material of savedExitMaterials(records))if(material.claim){
-            const policy=await lightningExitPolicy(material,records,owner.bitcoin);
+            const policy=await lightning?.lightningExitPolicy(material,records,owner.bitcoin);
             if(policy?.kind!=="claim")throw new Error("Recovery combined claim is missing its exact Lightning terms.");
           }
           validatingRecords=false;
@@ -2058,7 +2065,7 @@ self.onmessage = (
   if(command.method==="lightningDetails"){
     const failed="This device could not open the saved Lightning record. Reconnect, or restore its wallet backup.";
     admission.runSessionGuard(id,msg=>self.postMessage(msg),()=>receiving?captureSession():undefined,
-      async()=>({lightningDetails:await receiving!.details(command.id)}),()=>failed,failed);
+      async()=>({lightningDetails:await (await receiving!.open()).details(command.id)}),()=>failed,failed);
     return;
   }
   // Registering a reusable receiver involves a remote lookup. Preserve normal

@@ -1,3 +1,4 @@
+import "../ui/session.css";
 import {AmberDashboard} from "./AmberDashboard";
 import { NetworkLabel } from "../ui/NetworkLabel";
 import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from "react";

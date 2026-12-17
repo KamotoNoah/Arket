@@ -151,7 +151,9 @@ for(const makerRole of ["buyer","seller"] as const)for(const width of [1440,390]
   await opener.click();await expect(inspector.getByRole("button",{name:"Try again",exact:true})).toBeVisible();await inspector.getByRole("button",{name:"Try again",exact:true}).click();await expect(inspector.getByText("110,000 sats",{exact:true})).toBeVisible();
   if(width===390){await page.setViewportSize({width:320,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);}
   if(width===390&&makerRole==="buyer"){
-   const malformed={...f.trade,id:crypto.randomUUID(),details:"unreadable saved terms"};await network.installTrade(malformed,{fundOutputs:false});
+   // Keep the record indexable by PostgreSQL, but give the inspector an undecodable lock amount.
+   const malformed={...f.trade,id:crypto.randomUUID(),details:JSON.stringify({locks:[{value:"unreadable"}]})};
+   await network.installTrade(malformed,{fundOutputs:false});
    await inspector.getByRole("button",{name:"Back to dashboard",exact:true}).click();await search.fill(malformed.id);await search.press("Enter");await page.getByRole("button",{name:`Trade ${malformed.id.slice(-6)}`,exact:false}).click();
    await expect(inspector.getByText("Detailed financial records could not be decoded. The saved record is unchanged.",{exact:true})).toBeVisible();
    await expect(inspector.locator(".admin-inspector-summary > div").last()).toContainText("Not recorded");

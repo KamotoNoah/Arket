@@ -1,16 +1,10 @@
+import { nativeOnionWebSocket } from "./tor-capability";
 import { SimplePool } from "nostr-tools/pool";
 import { normalizeURL } from "nostr-tools/utils";
 
 export const onionHost = (host: string) => /^[a-z2-7]{56}\.onion$/.test(host);
 export const onionWebSocket = (url: URL) => url.protocol === "ws:" && onionHost(url.hostname);
 export const onionRelayRoundTrip = 15000;
-
-// The Linux shell sets this flag only after applying its own Tor proxy.
-// The wallet passes the same capability to its dedicated worker by name.
-export const nativeOnionWebSocket = import.meta.env?.MODE === "native" &&
-  ((globalThis as { arketTorOnions?: true }).arketTorOnions === true ||
-    (typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlobalScope &&
-      self.name === "arket-wallet-tor-onion"));
 
 // An address saved in Tor mode can remain in a wallet opened in Direct mode.
 // Stop before constructing a socket, including on background backup retries.

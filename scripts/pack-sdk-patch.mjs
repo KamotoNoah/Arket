@@ -1,4 +1,4 @@
-import {readFile,writeFile,mkdir,cp,rm,readdir,realpath} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,cp,rm,readdir,realpath,chmod} from 'node:fs/promises';
 import {resolve,relative,dirname,isAbsolute} from 'node:path';
 import {execFileSync} from 'node:child_process';
 const source=await realpath(process.argv[2]),destination=resolve('patches');
@@ -32,6 +32,7 @@ for(const directory of ['sdk','swap']){
   await cp(resolve(root,'README.md'),resolve(stage,'README.md'));
   // This upstream revision declares MIT in its manifests and ships no LICENSE file.
   await cp(resolve('web/public/licenses/arkade-typescript.txt'),resolve(stage,'LICENSE'));
+  await chmod(resolve(stage,'LICENSE'),0o644);
   execFileSync('npm',['pack','--ignore-scripts','--pack-destination',output],{cwd:stage,stdio:['ignore','ignore','inherit']});
   const built=resolve(output,file),pinned=resolve(destination,file);
   if(!verify)await cp(built,pinned);
