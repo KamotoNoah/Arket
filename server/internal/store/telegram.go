@@ -40,6 +40,8 @@ const (
 	tgChanged     TelegramRefusal = "These settings changed. Reopen Telegram alerts to see the latest settings."
 	tgInvalid     TelegramRefusal = "Check the alert settings and try again."
 	tgExpired     TelegramRefusal = "This link has expired. Connect Telegram again to get a new code."
+	tgConnected                   = "Arket is connected. Manage alerts in Settings or send /stop to disconnect. Never share a recovery phrase or approve a payment in Telegram."
+	tgTest                        = "Arket test alert. This chat is connected. Send /stop to disconnect."
 )
 
 func telegramSecret() string {
@@ -183,7 +185,7 @@ func (s *Store) TelegramSettings(ctx context.Context, account, bot string, req T
 			link_hash=NULL,code_hash=NULL,pending_chat=NULL,expires_at=NULL,failures=0,
 			since_seq=(SELECT coalesce(max(seq),0) FROM arket_v1.events) WHERE account=$1`, account, version, status.Preferences, chat)
 		if err == nil && pending != 0 {
-			err = enqueueTelegram(ctx, tx, chat, account, version, "linked", "Arket is connected. Manage alerts in Settings or send /stop to disconnect. Never share a recovery phrase or approve a payment in Telegram.")
+			err = enqueueTelegram(ctx, tx, chat, account, version, "linked", tgConnected)
 		}
 	case "test":
 		if !status.Linked {
@@ -194,7 +196,7 @@ func (s *Store) TelegramSettings(ctx context.Context, account, bot string, req T
 		}
 		_, err = tx.Exec(ctx, `UPDATE arket_v1.telegram_subscriptions SET last_test=now() WHERE account=$1`, account)
 		if err == nil {
-			err = enqueueTelegram(ctx, tx, chat, account, status.Version, "test:"+version, "Arket test alert. This chat is connected. Send /stop to disconnect.")
+			err = enqueueTelegram(ctx, tx, chat, account, status.Version, "test:"+version, tgTest)
 		}
 	default:
 		return blank, tgInvalid

@@ -127,6 +127,15 @@ func (o telegramOffer) matches(rule TelegramRule) bool {
 	return valid && low <= o.high && high >= o.low
 }
 
+const tgOfferFormat = "New offer · %s BTC\n%s %s · %s\n%s\nFind offer %s in Arket."
+
+func telegramPremium(bps int) string {
+	if bps == 0 {
+		return "Market price"
+	}
+	return fmt.Sprintf("Premium %+.2f%%", float64(bps)/100)
+}
+
 func (o telegramOffer) message(shortID string) string {
 	amount := func(minor int64) string {
 		s := fmt.Sprintf("%0*d", o.decimals+1, minor)
@@ -148,11 +157,15 @@ func (o telegramOffer) message(shortID string) string {
 	if o.side == "sell" {
 		side = "Sell"
 	}
-	premium := "Market price"
-	if o.bps != 0 {
-		premium = fmt.Sprintf("Premium %+.2f%%", float64(o.bps)/100)
+	return fmt.Sprintf(tgOfferFormat, side, total, o.currency, telegramPremium(o.bps), strings.Join(methods, ", "), shortID)
+}
+
+func telegramTradeMessage(shortID, action, state string) string {
+	status := telegramStatus(action, state)
+	if status == "" {
+		return ""
 	}
-	return fmt.Sprintf("New offer · %s BTC\n%s %s · %s\n%s\nFind offer %s in Arket.", side, total, o.currency, premium, strings.Join(methods, ", "), shortID)
+	return "Trade " + shortID + "\n" + status
 }
 
 // Use committed transitions, not a state label alone. Declining cancellation
@@ -296,11 +309,10 @@ func (e telegramEvent) dispatch(ctx context.Context, tx pgx.Tx, after string, re
 		key = "listing:" + e.TradeID + ":" + e.Revision
 		message = offer.message(e.TradeID[:8])
 	} else {
-		status := telegramStatus(e.Action, e.State)
-		if status == "" {
+		message = telegramTradeMessage(e.TradeID[:8], e.Action, e.State)
+		if message == "" {
 			return "", nil
 		}
-		message = "Trade " + e.TradeID[:8] + "\n" + status
 	}
 
 	rows, err := tx.Query(ctx, `SELECT s.account,s.chat_id,s.version,s.preferences

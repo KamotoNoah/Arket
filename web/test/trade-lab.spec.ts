@@ -26,6 +26,112 @@ async function isolate(context:BrowserContext) {
   return {effects,errors};
 }
 
+async function telegramLab(context:BrowserContext) {
+  const check=await isolate(context),page=await context.newPage();
+  await page.goto("/__dev/trade-lab?state=draft&maker=buyer&viewer=buyer&viewport=phone&telegram=1");
+  const inbox=page.getByRole("region",{name:"Telegram inbox",exact:true});
+  const click=(name:string)=>inbox.getByRole("button",{name,exact:true}).click();
+  const frame=page.frameLocator('iframe[title="Interactive trade preview"]');
+  const verifyLocal=async()=>{
+    for(const root of [page,frame])
+      expect(await root.locator("body").evaluate(()=>Reflect.get(window,"labEffects"))).toEqual([]);
+    expect(check.effects).toEqual([]);expect(check.errors).toEqual([]);
+  };
+  return {page,frame,click,log:inbox.getByRole("log"),verifyLocal};
+}
+
+test("lab Telegram separates the published offer from private updates and never sends trade chat",async({context})=>{
+  const {page,frame,click,log,verifyLocal}=await telegramLab(context);
+  await frame.getByRole("button",{name:"Lock 5,000 sats and publish offer",exact:true}).click();
+  await frame.getByRole("button",{name:"Lock 5,000 sats to escrow",exact:true}).click();
+  await expect(log).toContainText("Your offer is live.");
+  await expect(log).not.toContainText("New offer");
+  await click("Seller inbox");
+  await expect(log).toContainText("New offer · Sell BTC");
+  await expect(log).not.toContainText("Your offer is live.");
+  await page.getByLabel("Starting state",{exact:true}).selectOption("funded");
+  await expect(log).toContainText("Escrow is funded.");
+  await page.getByLabel("Screen size",{exact:true}).selectOption("small");
+  await expect(page.locator("iframe")).toHaveAttribute("width","320");
+  await frame.getByLabel("Message",{exact:true}).fill("Private payment reference");
+  await frame.getByRole("button",{name:"Send",exact:true}).click();
+  await expect(frame.getByRole("log",{name:"Trade messages"})).toContainText("Private payment reference");
+  await frame.getByRole("button",{name:/^I've sent /}).click();
+  await expect(log).not.toContainText("The buyer reported payment.");
+  await frame.getByRole("button",{name:"Confirm payment sent",exact:true}).click();
+  for(const role of ["Seller","Buyer"]){
+    await click(role+" inbox");
+    await expect(log).toContainText("The buyer reported payment. This does not confirm receipt.");
+    expect((await log.innerText()).match(/Escrow is funded\./g)).toHaveLength(1);
+    await expect(log).not.toContainText("Private payment reference");
+  }
+  await verifyLocal();
+});
+
+test("lab Telegram settings, tests and pairing stay local to one trader on a phone",async({context})=>{
+  const {page,click,log,verifyLocal}=await telegramLab(context);
+  await page.setViewportSize({width:390,height:844});
+  await click("Alert settings");
+  await page.getByRole("switch",{name:"Trade updates"}).uncheck();
+  await page.getByRole("button",{name:"Save changes",exact:true}).click();
+  await page.getByLabel("Starting state",{exact:true}).selectOption("funded");
+  await click("Seller inbox");
+  await expect(log).toContainText("Escrow is funded.");
+  await click("Buyer inbox");
+  await expect(log).not.toContainText("Escrow is funded.");
+  await click("Send test");
+  await expect(log).toContainText("Arket test alert.");
+  await click("Clear messages");
+  await expect(log).not.toContainText("Arket test alert.");
+  await click("Disconnect");
+  await expect(log).toContainText("Disconnected.");
+  await page.getByLabel("Starting state",{exact:true}).selectOption("payment_sent");
+  await click("Seller inbox");
+  await expect(log).toContainText("The buyer reported payment.");
+  await click("Buyer inbox");
+  await expect(log).not.toContainText("The buyer reported payment.");
+  await click("Connect");
+  await expect(log).toContainText("Your Arket confirmation code is");
+  const code=(await log.innerText()).match(/confirmation code is (\d{6})/)![1];
+  const input=page.getByLabel("Confirmation code",{exact:true});
+  await input.fill(code==="000000"?"111111":"000000");
+  await click("Enable alerts");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await input.fill(code);
+  await click("Enable alerts");
+  await expect(log).toContainText("Arket is connected.");
+  await click("Seller inbox");
+  await expect(log).toContainText("Escrow is funded.");
+  await expect(log).not.toContainText("confirmation code");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  await verifyLocal();
+});
+
+test("lab Telegram filters new offers even while collapsed and resets the simulation",async({context})=>{
+  const {page,click,log,verifyLocal}=await telegramLab(context);
+  await click("Seller inbox");
+  await click("Alert settings");
+  await page.getByRole("button",{name:/Buy or sell · Any currency/}).click();
+  await page.getByLabel("Currency",{exact:true}).selectOption("EUR");
+  await page.getByRole("button",{name:"Update filter"}).click();
+  await page.getByRole("button",{name:"Save changes"}).click();
+  const scene=page.getByLabel("Starting state",{exact:true});
+  await scene.selectOption("listed");
+  await expect(log).not.toContainText("New offer");
+  await page.getByRole("button",{name:"Hide inbox"}).click();
+  await scene.selectOption("mixed-offer");
+  await page.getByRole("button",{name:"Telegram inbox"}).click();
+  await expect(log).toContainText("100.00 EUR");
+  await expect(log.locator("article")).toHaveCount(1);
+  await click("Send test");
+  await page.getByRole("button",{name:"Reset preview"}).click();
+  await click("Seller inbox");
+  await expect(log.locator("article")).toHaveCount(1);
+  await expect(log).toContainText("100.00 EUR");
+  await expect(page).toHaveURL(/telegram=1/);
+  await verifyLocal();
+});
+
 for(const surface of ["market","offers"])test(`create and publish a custom lab offer from ${surface}`,async({browser,baseURL})=>{
  const context=await browser.newContext({baseURL}),check=await isolate(context),page=await context.newPage();
  try{

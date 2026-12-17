@@ -4,7 +4,6 @@
 .lab-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s6); margin-bottom: var(--s6); }
 .lab-header h1 { font-size: var(--type-size-title); margin: var(--s3) 0 var(--s2); }
 .lab-header p { color: var(--muted); max-width: var(--type-measure); margin: 0; line-height: var(--type-leading-reading); }
-.lab-header > .button { flex: none; }
 .lab-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--s3); padding-bottom: var(--s5); }
 .lab-controls .form-field, .lab-search { display: grid; gap: var(--s2); color: var(--muted); font-size: var(--type-size-label); }
 .lab-controls select { min-width: 132px; }
@@ -36,7 +35,6 @@
 @media (max-width: 1000px) {
   .lab-workspace { padding: var(--s4); }
   .lab-header { gap: var(--s3); }
-  .lab-header > .button { padding: var(--s2); font-size: var(--type-size-label); }
   .lab-controls .form-field { flex: 1 1 calc(50% - 12px); min-width: 0; }
   .lab-controls .form-field:first-child { flex-basis: 100%; }
   .lab-controls select { width: 100%; min-width: 0; }
@@ -51,4 +49,51 @@
 
 @media (max-width: 440px) {
   .lab-surface-navigation .button { padding-inline: var(--s2); }
+}
+
+.lab-header-actions { display: flex; gap: var(--s2); flex: none; }
+.lab-header-actions [aria-expanded=true] { background: var(--raised); }
+.lab-inbox {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r2);
+  min-width: 0; padding: var(--s4); font-variant-numeric: tabular-nums;
+}
+.lab-inbox h2 { font-size: var(--type-size-reading); margin: 0 0 var(--s1); }
+.lab-inbox p { margin: 0; line-height: var(--type-leading-reading); }
+.lab-inbox header p, .lab-inbox-tools span, .lab-inbox [role=log] > p, .lab-inbox time,
+.lab-inbox-tabs span { color: var(--muted); font-size: var(--type-size-label); }
+.lab-inbox-tabs, .lab-inbox-tools, .lab-inbox footer { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.lab-inbox-tabs { gap: var(--s5); border-bottom: 1px solid var(--border); margin-top: var(--s2); }
+.lab-inbox-tabs button { background: none; border: 0; border-bottom: 1px solid transparent; color: var(--muted); padding: 0; min-height: 44px; margin-bottom: -1px; cursor: pointer; }
+.lab-inbox-tabs button[aria-pressed=true] { color: var(--text); border-bottom-color: var(--accent); }
+.lab-inbox-tabs span { margin-inline-start: var(--s1); }
+.lab-inbox-tools { justify-content: space-between; padding-block: var(--s2); }
+.lab-inbox footer { padding-top: var(--s3); }
+.lab-inbox :is(footer,.lab-inbox-tools,.lab-inbox-code) .button { font-size: var(--type-size-label); padding: var(--s2); }
+.lab-inbox-code { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: var(--s2); margin-bottom: var(--s3); }
+.lab-inbox-code .form-field, .lab-inbox-code input { min-width: 0; width: 100%; }
+.lab-inbox > [role=alert] { color: var(--negative); margin-bottom: var(--s3); }
+.lab-inbox [role=log] { max-height: 44dvh; overflow: auto; scrollbar-width: thin; border-block: 1px solid var(--border); }
+.lab-inbox article, .lab-inbox [role=log] > p { padding-block: var(--s3); }
+.lab-inbox article+article { border-top: 1px solid var(--border); }
+.lab-inbox article p { white-space: pre-line; overflow-wrap: anywhere; margin-top: var(--s1); }
+@media (min-width: 1001px) {
+  .lab-layout[data-inbox=true] { grid-template-columns: 232px minmax(0,1fr) 342px; }
+  .lab-inbox { grid-column: 3; grid-row: 1; position: sticky; top: var(--s4); max-height: calc(100dvh - 32px); overflow: auto; }
+}
+@media (min-width: 1001px) and (max-width: 1120px) {
+  .lab-layout[data-inbox=true] { grid-template-columns: minmax(0,1fr) 342px; }
+  .lab-layout[data-inbox=true] .lab-scenes { display: none; }
+  .lab-inbox { grid-column: 2; }
+}
+@media (max-width: 1000px) {
+  .lab-workspace { display: flex; flex-direction: column; }
+  .lab-header { order: -2; }
+  .lab-layout[data-inbox=true] { display: contents; }
+  .lab-inbox { order: -1; margin-bottom: var(--s5); }
+}
+@media (max-width: 760px) {
+  .lab-header { flex-direction: column; }
+  .lab-header-actions { flex-wrap: wrap; }
+  .lab-header-actions .button { padding-inline: var(--s3); font-size: var(--type-size-label); }
+  .lab-inbox [role=log] { max-height: 28dvh; }
 }

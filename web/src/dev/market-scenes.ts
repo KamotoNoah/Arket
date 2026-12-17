@@ -18,7 +18,7 @@ import {depositSats,makerFeeSats,takerFeeSats} from "../trade/terms";
 export function labDraft(terms:OfferTerms,at:number):Trade{
   const {trade}=labFixture({scene:"draft",maker:terms.role,viewer:terms.role},at,terms.rate);
   const d=details(trade),amount=BigInt(terms.principal),bond=depositSats(amount,terms.economics).toString();
-  const id="lab-only-"+crypto.randomUUID(),first=terms.paymentOptions[0];
+  const id="lab-"+crypto.randomUUID(),first=terms.paymentOptions[0];
   return {...trade,id,principal_sats:terms.principal,minimum_sats:terms.minimum,maximum_sats:terms.principal,
     fiat_minor:terms.fiat,maximum_fiat_minor:terms.fiat,fiat_currency:terms.currency,trade_window:first.seconds,
     economics:terms.economics,maker_bond_sats:bond,taker_bond_sats:bond,maker_fee_sats:String(makerFeeSats(amount,terms.economics)),taker_fee_sats:String(takerFeeSats(amount,terms.economics)),

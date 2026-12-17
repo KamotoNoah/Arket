@@ -64,6 +64,11 @@ func (s *Store) TelegramOffset(ctx context.Context) (int64, error) {
 
 const tgHelp = "Arket sends alerts only. To connect, open Settings → Telegram alerts in Arket. Use /status to check this chat or /stop to disconnect. Never send passwords, recovery phrases or payment details."
 const tgStart = "That link is invalid, already used or expired. Open Settings → Telegram alerts in Arket for a new link."
+const tgStop = "Disconnected. This chat will no longer receive Arket alerts."
+
+func telegramCodeMessage(code string) string {
+	return "Your Arket confirmation code is " + code + ". Enter it only in Telegram alerts in Arket. If you didn't request this, send /stop."
+}
 
 func (s *Store) TelegramUpdate(ctx context.Context, nextOffset, chat int64, command, token string) error {
 	tx, err := s.Pool.Begin(ctx)
@@ -96,7 +101,7 @@ func telegramCommand(ctx context.Context, tx pgx.Tx, chat int64, command, token 
 		if command == "blocked" {
 			return nil
 		}
-		reply = "Disconnected. This chat will no longer receive Arket alerts."
+		reply = tgStop
 	case "start", "status":
 		var linked, pending bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM arket_v1.telegram_subscriptions WHERE chat_id=$1),
@@ -132,7 +137,7 @@ func telegramCommand(ctx context.Context, tx pgx.Tx, chat int64, command, token 
 				return err
 			}
 			key = "code"
-			reply = "Your Arket confirmation code is " + code + ". Enter it only in Telegram alerts in Arket. If you didn't request this, send /stop."
+			reply = telegramCodeMessage(code)
 		}
 	}
 	// Coalesce unsolicited commands rather than letting a single chat fill

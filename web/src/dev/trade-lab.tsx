@@ -26,6 +26,8 @@ import {TradeUpdates} from "../trade/TradeUpdates";
 import {listenForTradeSounds,playTradeUpdate} from "../ui/feedback";
 import {tradeSoundPlayer} from "../trade/update-sound";
 import type {TradeUpdate} from "../trade/update-view";
+import {TelegramInbox} from "./TelegramInbox";
+import {announce} from "./telegram-lab";
 import "./trade-lab.css";
 
 const readPolicy=async()=>labOfferPolicy;
@@ -127,7 +129,9 @@ function TradePreview() {
       await pause();
       if(action==="pause"&&!failedOnce&&initial.scenario==="taken"){
         setFailedOnce(true);
-        return {trade:labMove(current,"matched"),availabilityFailure:"This offer was taken. Open the trade to continue."};
+        const taken=labMove(current,"matched");
+        announce("match",taken,clock);
+        return {trade:taken,availabilityFailure:"This offer was taken. Open the trade to continue."};
       }
       if(["pause","resume"].includes(action)&&!failedOnce&&["unknown","failed"].includes(initial.scenario)){
         setFailedOnce(true);
@@ -151,13 +155,18 @@ function TradePreview() {
       if(action==="return_cancelled"){d={...details(current)};d.earlyCancellation=structuredClone(d.earlyCancellation!);d.earlyCancellation.returns[actorFor(current)]={consent:labCommand("return_cancelled",actorFor(current)),payout:{signedArkTx:"lab-only",checkpointTxs:[],pendingProof:"lab-only"},observed:"lab-observed-return"};}
       if(action==="cancel")d.cancellation=labCommand("cancel",actorFor(current));
       if(action==="dispute")d.dispute=labCommand("dispute",actorFor(current));
-      projected.details=JSON.stringify(d);onTrade(projected);
+      projected.details=JSON.stringify(d);onTrade(projected);announce(action,projected,clock);
       // The lab skips the intermediate settlement steps and has no live stream.
       const settled=["completed","refunded","resolved","withdrawn"].includes(projected.state);
       soundUpdates([{action:settled?"complete":action,state:projected.state,source:"you"}]);
       return {trade:projected};
     },
   };
+  function simulate(current:Trade,scene:SceneID,action:string,at=clock){
+    const projected=labMove(current,scene,at);
+    onTrade(projected);
+    announce(action,projected,at);
+  }
   const availability=useOfferAvailability(actions,onTrade,fixture.actor);
   function pause(){return new Promise<void>(resolve=>setTimeout(resolve,400));}
   const readRate=useMemo(()=>async(currency:string)=>labRate(currency,LAB_TIME),[]);
@@ -192,22 +201,23 @@ function TradePreview() {
         onTrade={onTrade} onActor={()=>{}} onRecovery={()=>setNote("Open backup & recovery in your wallet.")} onWallet={()=>setNote("Preview only: no funds moved. Open Arket from the lab header to use your wallet.")}/>
       {(advanceFunding||simulateFunding)&&<div className="lab-step-controls" aria-label="Simulated funding events">
         {simulateFunding&&<Button onClick={()=>{
-          onTrade(labMove(trade,"funded",clock));
+          simulate(trade,"funded","payout");
           soundUpdates([{action:"payout",state:"funded",source:"peer"}]);
         }}>{waitingForBuyer?"Simulate buyer wallet returning":"Simulate seller funding"}</Button>}
         {advanceFunding&&<Button onClick={()=>setClock(roomTerms!.fundingDeadline!*1000)}>Advance to funding deadline</Button>}
       </div>}
       {roomTerms?.earlyCancellation?.makerTimeout&&trade.state==="refunding"&&<Button onClick={()=>{
         const at=roomTerms.earlyCancellation!.penalty!.at*1000;
-        setClock(at);onTrade(labMove(trade,"bond-settled",at));
+        setClock(at);simulate(trade,"bond-settled","maker_penalty",at);
       }}>Advance to bond settlement</Button>}
       {trade.state==="releasing"&&<div className="lab-step-controls">
-        <Button onClick={()=>onTrade(labMove(trade,"completed",clock))}>Simulate Bitcoin arrival</Button>
+        <Button onClick={()=>simulate(trade,"completed","complete")}>Simulate Bitcoin arrival</Button>
       </div>}
     </aside>:surface==="updates"?<Button onClick={()=>{
       const event:TradeUpdate={seq:String(updateRows.length+1),trade_id:fixture.trade.id,action:"paid",state:"payment_sent",source:"peer",viewer_role:"seller",occurred_at:new Date(LAB_TIME).toISOString()};
       soundUpdates([event]);
       setUpdateRows(rows=>[event,...rows]);setUpdateCue(rows=>[...rows,event]);setUpdateUnread(true);
+      announce("paid",labMove(fixture.trade,"payment_sent"),clock);
     }}>Show payment report</Button>:surface==="market"?<MarketOffers filter={marketFilter} onFilter={setMarketFilter} at={LAB_TIME} trades={loading?[]:all.slice(0,limit)} actorFor={actorFor} onOpen={open} page={page} onMore={more}
       onCreate={create} onOwnOffers={()=>nav("offers")}/>:
     surface==="offers"?<OwnedOffers at={LAB_TIME} trades={loading?[]:[...all.slice(0,limit),...trades.filter(current=>!ownOffer(current,actorFor(current)))]} actorFor={actorFor} onOpen={open} availability={availability} page={page} onMore={more}
@@ -239,16 +249,23 @@ function TradePreview() {
   </main>;
 }
 
+const inboxOpen=()=>new URLSearchParams(location.search).get("telegram")==="1";
 function TradeLab() {
+  const [telegram,setTelegram]=useState(inboxOpen);
+  function link(next:LabSelection,show:boolean){
+    const query=selectionQuery(next);
+    if(show)query.set("telegram","1");
+    return `${location.pathname}?${query}`;
+  }
   const [selection,setSelection]=useState(initial),[revision,setRevision]=useState(0),[query,setQuery]=useState(""),[share,setShare]=useState<""|"copied"|"manual">("");
   const selected=sceneInfo(selection.scene),dimensions=VIEWPORTS[selection.viewport];
   function select(next:LabSelection) {
     next=normalizeSelection(next);
-    history.pushState(null,"",`${location.pathname}?${selectionQuery(next)}`);
+    history.pushState(null,"",link(next,telegram));
     setSelection(next);setShare("");
   }
   useEffect(()=>{
-    const restore=()=>{setSelection(readSelection(location.search));setShare("");};
+    const restore=()=>{setTelegram(inboxOpen());setSelection(readSelection(location.search));setShare("");};
     window.addEventListener("popstate",restore);
     return()=>window.removeEventListener("popstate",restore);
   },[]);
@@ -266,7 +283,12 @@ function TradeLab() {
   return <main className="lab-workspace" data-trade-lab>
     <header className="lab-header">
       <div><a className="brand" href="/"><Brand/></a><h1>Trade lab</h1><p>Sample trades only. No wallet access or payments.</p></div>
-      <a className="button" href="/">Open Arket <ExternalLink size={16} aria-hidden="true"/></a>
+      <div className="lab-header-actions">
+        <Button aria-expanded={telegram} aria-controls="lab-inbox" onClick={()=>{
+          history.replaceState(null,"",link(selection,!telegram));setTelegram(!telegram);setShare("");
+        }}>{telegram?"Hide inbox":"Telegram inbox"}</Button>
+        <a className="button" href="/">Open Arket <ExternalLink size={16} aria-hidden="true"/></a>
+      </div>
     </header>
     <div className="lab-controls" aria-label="Preview controls">
       <Field label="Screen"><select value={selection.surface} onChange={event=>select({...selection,surface:event.target.value as LabSelection["surface"]})}>{Object.entries(LAB_SURFACES).map(([id,label])=><option value={id} key={id}>{label}</option>)}</select></Field>
@@ -281,7 +303,7 @@ function TradeLab() {
       {"makerOnly" in selected&&<span className="lab-role-note">Only the offer creator can see this state.</span>}
     </div>
     {share==="manual"&&<p role="status">Copy this preview link from your browser's address bar.</p>}
-    <div className="lab-layout">
+    <div className="lab-layout" data-inbox={telegram}>
       <nav className="lab-scenes" aria-label="Trade states">
         <label className="lab-search">Find a state<input type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Payment, refund, dispute…"/></label>
         {Array.from(new Set(scenes.map(scene=>scene.group))).map(group=><section key={group}>
@@ -290,9 +312,10 @@ function TradeLab() {
         </section>)}
         {!scenes.length&&<p className="lab-no-results">No matching states. Try another word.</p>}
       </nav>
+      <TelegramInbox key={revision} selection={selection} open={telegram}/>
       <section className="lab-preview" aria-label="Selected preview">
         <header className="lab-preview-header"><div><h2>{selected.label}</h2><p>{selected.description}</p></div><a href={frameURL} target="_blank" rel="noreferrer">Open at full size <ExternalLink size={15} aria-hidden="true"/></a></header>
-        <div className="lab-canvas"><iframe title="Interactive trade preview" key={frameURL} src={frameURL} width={dimensions.width} height={dimensions.height} sandbox="allow-scripts allow-same-origin"/></div>
+        <div className="lab-canvas"><iframe title="Interactive trade preview" key={frameURL} src={frameURL} width={dimensions.width} height={dimensions.height} sandbox="allow-scripts allow-same-origin allow-forms"/></div>
         <footer className="lab-preview-footer"><span>Starting state: {selected.label} · {selection.viewer} · maker: {selection.maker}</span><span>{dimensions.width} × {dimensions.height}</span></footer>
       </section>
     </div>
